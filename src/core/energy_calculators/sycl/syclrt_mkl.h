@@ -25,6 +25,7 @@ enum cudaDataType { CUDA_R_32F, CUDA_R_64F };
 struct SyclrtLib {
     cudaStream_t stream = nullptr;
     bool device_ptr = false;
+    bool host_potrf = false;   // small Cholesky factorisations by the host LAPACK (gfn1/gfn2 only)
 };
 using cublasHandle_t = SyclrtLib*;
 using cusolverDnHandle_t = SyclrtLib*;
@@ -98,3 +99,5 @@ cufftResult cufftDestroy(cufftHandle);
 
 /// Threads of the host part of the eigensolver (syclrt_eig.h); 0 = default.
 void syclrtSetHostThreads(int n);
+int syclrtHostLimit();   // largest matrix factorised or diagonalised by the host LAPACK
+void syclrtWarmUp(int nao, int nocc, int host_limit);   // syclrt_warmup.cpp, returns at once

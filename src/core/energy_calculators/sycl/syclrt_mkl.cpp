@@ -83,8 +83,38 @@ struct Scratch {   ///< device scratch of one call, released after the call has 
     template <class T> T* as() { return static_cast<T*>(p); }
 };
 
+std::atomic<int> g_hostThreads { 0 };   // -threads of a gfn1/gfn2 run, set by syclrtSetHostThreads
+int hostThreads()   // without a value: the default of XtbGpuComputationalMethod::setThreadCount
+{
+    if (const int n = g_hostThreads.load(); n > 0) return n;
+    const unsigned hc = std::thread::hardware_concurrency();
+    return hc > 0 ? static_cast<int>(std::min(hc, 8u)) : 4;
+}
+/// Largest matrix for the host LAPACK. Eigenvectors, Arc Pro B70 against 8 threads of a Ryzen 9 9950X3D: host faster up to
+/// n = 1700, about equal at 3000.
+int hostLimit() { return hostThreads() >= 4 ? 2000 : 512; }
+
+/// gfn1/gfn2, small matrices: LAPACK of the executable. The first oneMKL call of a process costs 50 to 70 ms (kernel creation).
 template <class T> cusolverStatus_t potrf(cusolverDnHandle_t h, cublasFillMode_t u, int n, T* A, int lda, T* w, int lw, int* info)
 {
+    int v = 0;
+    bool host = false;
+    if (h->host_potrf && n <= hostLimit() && lda == n && curcuma::hostlapack::available()) {
+        try {
+            sycl::queue& q = syclrt::queue_for(h->stream);
+            std::vector<T, curcuma::hostlapack::Aligned<T>> a(static_cast<std::size_t>(n) * n);
+            q.memcpy(a.data(), A, sizeof(T) * a.size()).wait_and_throw();
+            host = curcuma::hostlapack::potrf(u == CUBLAS_FILL_MODE_LOWER, n, a.data(), &v, hostThreads());
+            if (host) {
+                q.memcpy(A, a.data(), sizeof(T) * a.size());
+                q.memcpy(info, &v, sizeof(int)).wait_and_throw();
+            }
+        } catch (const std::exception& e) {
+            syclrt::set_error(cudaErrorUnknown, e.what());
+            return CUSOLVER_STATUS_EXECUTION_FAILED;
+        }
+        if (host) return CUSOLVER_STATUS_SUCCESS;
+    }
     return lapack(h, info, [&](sycl::queue& q) { mkl::lapack::potrf(q, up(u), n, A, lda, w, lw).wait_and_throw(); });
 }
 template <class T> cusolverStatus_t potrs(cusolverDnHandle_t h, cublasFillMode_t u, int n, int m, const T* A, int lda, T* B, int ldb, int* info)
@@ -246,19 +276,11 @@ template <class T> cublasStatus_t nrm2(cublasHandle_t h, int n, const T* x, int 
         sycl::free(t, q);
     });
 }
-std::atomic<int> g_hostThreads { 0 };   // -threads, set by syclrtSetHostThreads
-int hostThreads()   // without a value: the default of XtbGpuComputationalMethod::setThreadCount
-{
-    if (const int n = g_hostThreads.load(); n > 0) return n;
-    const unsigned hc = std::thread::hardware_concurrency();
-    return hc > 0 ? static_cast<int>(std::min(hc, 8u)) : 4;
-}
 /// Eigenvectors 1..ncol. Lower triangle and vectors: small matrices on the host, larger ones with syclrt_eig.h; oneMKL is the
 /// fallback without a host LAPACK (n = 5800, Arc Pro B70: 2.2 s against 21 s).
 template <class T> cusolverStatus_t syevd(cusolverDnHandle_t h, cusolverEigMode_t m, cublasFillMode_t u, int n, int ncol, T* A, int lda, T* W, int* info)
 {
-    // Arc Pro B70 against 8 threads of a Ryzen 9 9950X3D: host faster up to n = 1700, about equal at 3000
-    const int kHostN = hostThreads() >= 4 ? 2000 : 512;
+    const int kHostN = hostLimit();
     return lapack(h, info, [&](sycl::queue& q) {
         if (m == CUSOLVER_EIG_MODE_VECTOR && u == CUBLAS_FILL_MODE_LOWER && curcuma::hostlapack::available()) {
             if (n <= kHostN && lda == n) {
@@ -391,3 +413,4 @@ cufftResult cufftDestroy(cufftHandle h)
 }
 
 void syclrtSetHostThreads(int n) { g_hostThreads.store(n); }
+int syclrtHostLimit() { return hostLimit(); }

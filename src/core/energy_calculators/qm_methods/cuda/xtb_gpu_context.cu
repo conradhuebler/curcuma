@@ -5491,6 +5491,9 @@ XtbGpuContext::XtbGpuContext(int device)
     if (cusolverDnCreate(&m_impl->cusolver) != CUSOLVER_STATUS_SUCCESS)
         return;
     cusolverDnSetStream(m_impl->cusolver, m_impl->stream);
+#ifdef USE_SYCL
+    m_impl->cusolver->host_potrf = true;
+#endif
 
     m_impl->ok = true;
 }

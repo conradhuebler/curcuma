@@ -35,6 +35,10 @@ bool available();
 bool syevd(int n, double* A, double* w, int threads);
 bool syevd(int n, float* A, float* w, int threads);
 
+/// Cholesky factor of A in its lower or upper triangle, the other one is left alone (dpotrf / spotrf). info: LAPACK value.
+bool potrf(bool lower, int n, double* A, int* info, int threads);
+bool potrf(bool lower, int n, float* A, int* info, int threads);
+
 /// Tridiagonal matrix with diagonal d and off-diagonal e: eigenvalues to d, eigenvectors to Z (n x n), dstedc / sstedc.
 bool stedc(int n, double* d, double* e, double* Z, int threads);
 bool stedc(int n, float* d, float* e, float* Z, int threads);

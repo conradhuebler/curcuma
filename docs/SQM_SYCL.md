@@ -18,6 +18,7 @@ written a second time.
 | `xtb_sycl_method.cpp` | host code `xtb_gpu_method.cpp` under SYCL class names (`xtb_sycl_names.h`) |
 | `syclrt_mkl.*` | cuBLAS and cuSOLVER calls on oneMKL |
 | `syclrt_eig.h` | symmetric eigensolver, see below |
+| `syclrt_warmup.cpp` | creates the oneMKL kernels in the background, see Start-up |
 
 ## Tested
 
@@ -25,7 +26,8 @@ written a second time.
 
 - 112 structures up to 231 atoms with charge and spin of the manifest, both methods, default SCF threshold: energies equal within
   1e-8 Eh (printed digits), gradients within 1.2e-5 Eh/A. The gradient difference comes from the SCF threshold: with
-  `-scf_threshold 1e-9` the 40 checked structures agree within 1.4e-9 Eh/A. Failures: see below.
+  `-scf_threshold 1e-9` the 40 checked structures agree within 1.4e-9 Eh/A. Failures: see below. For three of them (trajectory files) only the energy was
+  compared.
 - ALPB, GBSA and COSMO water, spin polarisation, FP64 only, H0 guess (caffeine, triplet methylene): within 6e-10 Eh/A.
 - 64 waters with a cell: within 1.1e-10 Eh/A. MD of two molecules, 5 and 10 steps: equal printed energies.
 - Finite differences of the device energy (caffeine, iodomethane, 6 components each): within 5.2e-6 Eh/A, printed digits.
@@ -39,10 +41,30 @@ Single point with gradient, SCF time, one card (8 host threads, last of 3 runs) 
 
 | Atoms | gfn2 one B70 | gfn2 CPU | gfn1 one B70 | gfn1 CPU |
 |---|---|---|---|---|
-| 231 | 0.32 s | 0.63 s | 0.23 s | 0.43 s |
-| 648 (water) | 0.40 s | 0.75 s | 0.39 s | 1.08 s |
-| 1410 | 1.6 s | 7.3 s | 1.3 s | 8.5 s |
-| 2910 | 4.0 s | 40.6 s | 5.1 s | 82.7 s |
+| 231 | 0.25 s | 0.63 s | 0.19 s | 0.43 s |
+| 648 (water) | 0.24 s | 0.75 s | 0.28 s | 1.08 s |
+| 1410 | 1.1 s | 7.3 s | 1.0 s | 8.5 s |
+| 2910 | 3.7 s | 40.6 s | 4.9 s | 82.7 s |
+
+## Start-up
+
+oneMKL creates its GPU kernels at the first call of a routine in a process, 4 to 70 ms per routine and size class, and stores
+them nowhere. Own kernels are compiled ahead of time and do not have this cost. Two measures (Dec 24, 2026):
+
+- **Background threads** (`syclrt_warmup.cpp`): when the basis is known, four threads call the oneMKL routines of the SCF on
+  scratch matrices of the real size (at most 4096 in FP32, 2100 in FP64) on low-priority queues, once per process, for 300 to
+  12000 basis functions. Up to about 0.8 GB of device memory (computed, not measured) until they are done. `CURCUMA_SYCL_WARMUP=0` switches them off;
+  the gradients are bitwise the same.
+- **Cholesky on the host** up to 2000 basis functions (512 with fewer than 4 threads), gfn1/gfn2 only, not the EEQ solver of GFN-FF.
+  This changes the last digits of the gradient against earlier builds.
+
+| Wall time of `-sp` with gradient, before / after | 231 atoms | 648 | 1410 | 2910 |
+|---|---|---|---|---|
+| gfn2 | 0.56 / 0.47 s | 1.01 / 0.77 s | 2.75 / 2.28 s | 5.78 / 5.60 s |
+| gfn1 | 0.47 / 0.38 s | 0.80 / 0.68 s | 2.42 / 2.19 s | 7.07 / 7.00 s |
+
+(median of three, 8 threads). MD: 25 steps at 231 to 1410 atoms are 0.1 to 0.7 s shorter in total, the time per
+step is unchanged (gfn1, 231 atoms, 120 steps, three runs: 50 against 52 ms).
 
 ## Eigensolver
 

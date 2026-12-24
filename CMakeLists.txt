@@ -1684,7 +1684,7 @@ if(USE_SYCL)
     # make does not rebuild a custom command when its options change: the objects depend on this file
     file(GENERATE OUTPUT ${_gen}/flags.txt CONTENT "${_sy_flags}")
     set(_sy_objs "")
-    foreach(_s syclrt syclrt_mkl gfnff_sycl gfnff_sycl_method xtb_sycl xtb_sycl_method gpu_plugin_entry_sycl)
+    foreach(_s syclrt syclrt_mkl syclrt_warmup gfnff_sycl gfnff_sycl_method xtb_sycl xtb_sycl_method gpu_plugin_entry_sycl)
         set(_o ${CMAKE_CURRENT_BINARY_DIR}/${_s}.sycl.o)
         add_custom_command(OUTPUT ${_o}
             COMMAND ${ICPX_EXECUTABLE} ${_sy_flags} ${_sy_incs} -MD -MF ${_o}.d -c ${_sy}/${_s}.cpp -o ${_o}

@@ -26,6 +26,8 @@ void dstedc_(const char* compz, const int* n, double* d, double* e, double* z, c
              int* iwork, const int* liwork, int* info);
 void sstedc_(const char* compz, const int* n, float* d, float* e, float* z, const int* ldz, float* work, const int* lwork,
              int* iwork, const int* liwork, int* info);
+void dpotrf_(const char* uplo, const int* n, double* a, const int* lda, int* info);
+void spotrf_(const char* uplo, const int* n, float* a, const int* lda, int* info);
 }
 
 namespace {
@@ -56,10 +58,19 @@ template <class T, class F> bool runStedc(int n, T* d, T* e, T* Z, int threads, 
     f("I", &n, d, e, Z, &n, work.data(), &lwork, iwork.data(), &liwork, &info);
     return info == 0;
 }
+template <class T, class F> bool runPotrf(bool lower, int n, T* A, int* info, int threads, F f)
+{
+    if (n < 1 || n > kMaxN) return false;
+    curcuma::xtb::MklThreadScope scope(threads);
+    f(lower ? "L" : "U", &n, A, &n, info);
+    return true;
+}
 } // namespace
 
 namespace curcuma::hostlapack {
 bool available() { return true; }
+bool potrf(bool lower, int n, double* A, int* info, int threads) { return runPotrf(lower, n, A, info, threads, dpotrf_); }
+bool potrf(bool lower, int n, float* A, int* info, int threads) { return runPotrf(lower, n, A, info, threads, spotrf_); }
 bool syevd(int n, double* A, double* w, int threads) { return runSyevd(n, A, w, threads, dsyevd_); }
 bool syevd(int n, float* A, float* w, int threads) { return runSyevd(n, A, w, threads, ssyevd_); }
 bool stedc(int n, double* d, double* e, double* Z, int threads) { return runStedc(n, d, e, Z, threads, dstedc_); }
@@ -70,6 +81,8 @@ bool stedc(int n, float* d, float* e, float* Z, int threads) { return runStedc(n
 
 namespace curcuma::hostlapack {
 bool available() { return false; }
+bool potrf(bool, int, double*, int*, int) { return false; }
+bool potrf(bool, int, float*, int*, int) { return false; }
 bool syevd(int, double*, double*, int) { return false; }
 bool syevd(int, float*, float*, int) { return false; }
 bool stedc(int, double*, double*, double*, int) { return false; }

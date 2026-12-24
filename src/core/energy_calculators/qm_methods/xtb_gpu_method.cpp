@@ -217,6 +217,15 @@ public:
         bd.rep_zeff    = m_bf.rep_zeff.empty() ? nullptr : m_bf.rep_zeff.data();
         m_n = m_bf.nao;
         m_nat = m_bf.nat;
+#ifdef USE_SYCL
+        int nel = 0;   // valence electrons of the neutral atoms, only to choose the kernels created in advance
+        for (const int z : m_bf.z) {
+            int core = 0;
+            for (const int c : { 2, 10, 18, 36, 54, 86 }) if (z > c) core = c;
+            nel += z - core - ((z > 30 && z <= 36) || (z > 48 && z <= 54) ? 10 : z > 80 && z <= 86 ? 24 : z > 71 && z <= 80 ? 14 : 0);
+        }
+        if (m_ctx->ok()) syclrtWarmUp(m_n, nel / 2, syclrtHostLimit());
+#endif
         const bool ok = m_ctx->beginBasis(bd);
         if (!ok) warnDeviceFallback("basis setup");
         return ok;
