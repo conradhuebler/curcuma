@@ -95,3 +95,6 @@ cufftResult cufftSetStream(cufftHandle, cudaStream_t);
 cufftResult cufftExecD2Z(cufftHandle, double*, cufftDoubleComplex*);
 cufftResult cufftExecZ2D(cufftHandle, cufftDoubleComplex*, double*);
 cufftResult cufftDestroy(cufftHandle);
+
+/// Threads of the host part of the eigensolver (syclrt_eig.h); 0 = default.
+void syclrtSetHostThreads(int n);

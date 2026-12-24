@@ -17,6 +17,7 @@ written a second time.
 | `xtb_sycl.cpp` | device unit: the rewritten CUDA context |
 | `xtb_sycl_method.cpp` | host code `xtb_gpu_method.cpp` under SYCL class names (`xtb_sycl_names.h`) |
 | `syclrt_mkl.*` | cuBLAS and cuSOLVER calls on oneMKL |
+| `syclrt_eig.h` | symmetric eigensolver, see below |
 
 ## Tested
 
@@ -34,20 +35,42 @@ Failures: square H4 with gfn2 (degenerate frontier orbitals) does not converge w
 
 ## Times
 
-Single point with gradient, SCF time, n = 1, one card against 16 CPU threads:
+Single point with gradient, SCF time, one card (8 host threads) against 16 CPU threads, n = 1:
 
-| Atoms | gfn2 one B70 | gfn2 CPU | gfn1 one B70 |
+| Atoms | gfn2 one B70 | gfn2 CPU | gfn1 one B70 | gfn1 CPU |
+|---|---|---|---|---|
+| 231 | 0.26 s | 0.63 s | 0.23 s | 0.43 s |
+| 648 (water) | 0.44 s | 0.75 s | 0.54 s | 1.08 s |
+| 1410 | 2.5 s | 7.3 s | 3.3 s | 8.5 s |
+| 2910 | 8.8 s | 40.6 s | 17.0 s | 82.7 s |
+
+## Eigensolver
+
+oneMKL's `syevd` took 80 % of the 1410-atom run. Replacement, chosen by the number of basis functions n:
+
+- n <= 2000 (512 with fewer than 4 threads): LAPACK of the executable (`qm_methods/host_lapack.*`), with the thread count of `-threads`.
+- larger: `sycl/syclrt_eig.h`. Blocked Householder reduction and back-transformation on the card, divide and conquer of the tridiagonal
+  matrix on the host. Only the wanted eigenvectors are back-transformed (`syevdx`).
+- without a host LAPACK (no `USE_BLAS`/`USE_MKL`): oneMKL as before.
+
+| Time in ms, FP64 / FP32 | n = 1300 | 2800 | 5800 |
 |---|---|---|---|
-| 231 | 0.38 s | 0.69 s | - |
-| 648 (water) | 0.74 s | 0.92 s | 1.5 s |
-| 1410 | 7.5 s | 7.0 s | 17.5 s |
-| 2910 | 56 s | - | - |
+| oneMKL `syevd` | 225 / 117 | 2239 / 1022 | 21300 / 10800 |
+| `syclrt_eig.h` | 64 / 39 | 335 / 150 | 2197 / 981 |
+| host, 8 threads | 54 / 27 | 345 / 177 | 5051 / 2237 |
 
-80 % of the 1410-atom run is the eigensolver of oneMKL. Alone (FP64 / FP32): n = 2800 2.2 / 1.0 s, n = 5800 21 / 11 s, while a
-matrix product of n = 5800 takes 0.29 / 0.018 s.
+In the 2910-atom gfn2 run (n about 6200) one FP32 solve takes 1.2 s and one FP64 solve 2.8 s. The limit 2000 belongs to this host CPU.
+
+## Reproducibility
+
+Three runs each of 231, 648 and 1410 atoms (both methods, mixed precision and FP64 only) give bitwise equal gradient files. Some
+oneMKL routines change their last bits from run to run on this card (oneAPI 2026.2, six repeats each): `gemv` without transposition,
+`symv`, `nrm2`. The runtime uses its own `gemv` and `dot` for `nrm2`; `symv` only serves the solver checks here. The host `ssyevd` of MKL
+depends on the alignment of its arrays, which are therefore aligned to 64 bytes. `gemm`, `syrk`, `trsm`, `trmm`, `potrf`, `dot` and
+transposed `gemv` repeated bitwise.
 
 ## Not tested, not implemented
 
 - Two cards for one molecule, large-system modes, long MD, `-gpu_eigen_strategy`, NPT.
-- `syevdx` (part of the spectrum) runs the full solver: oneMKL has no divide and conquer for a part.
+- Builds without a host LAPACK, periodic cells above 192 atoms.
 - Native ab-initio QM. The CUDA source got three explicit `nullptr` arguments and other include paths, not compiled with nvcc.

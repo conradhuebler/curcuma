@@ -1295,6 +1295,9 @@ void XtbGpuComputationalMethod::setThreadCount(int threads)
         threads = (hc > 0) ? static_cast<int>(std::min(hc, 8u)) : 4;
     }
     m_cpu->setThreadCount(threads);
+#ifdef USE_SYCL
+    syclrtSetHostThreads(threads);   // tridiagonal part of the eigensolver, sycl/syclrt_eig.h
+#endif
 }
 
 #endif // USE_CUDA

@@ -11,5 +11,7 @@
  */
 #include "xtb_sycl_names.h"
 
+void syclrtSetHostThreads(int n);   // syclrt_mkl.cpp
+
 #include "src/core/energy_calculators/qm_methods/xtb_gpu_method.cpp"
 #include "src/core/energy_calculators/qm_methods/cuda/xtb_distributed_eigensolver_loader.cpp"
