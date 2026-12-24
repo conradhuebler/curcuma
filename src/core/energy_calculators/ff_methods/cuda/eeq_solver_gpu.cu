@@ -3055,6 +3055,19 @@ static bool tilesWanted(const EEQSolverGPUImpl& impl, int N)
     return impl.tile_split_req && !impl.split_devs.empty() && !impl.split_failed && N >= impl.split_min_atoms;
 }
 
+/// Claude Generated (Dec 2026): stream of a helper's tiles with the highest priority, so the matvec chain of the CG
+/// starts while the dispersion and list kernels of the same device are still queued (as the stored split, Oct 2026).
+static cudaError_t tileStreamCreate(cudaStream_t* st)
+{
+#ifndef USE_SYCL
+    int lo = 0, hi = 0;
+    cudaDeviceGetStreamPriorityRange(&lo, &hi);
+    return cudaStreamCreateWithPriority(st, cudaStreamDefault, hi);
+#else
+    return cudaStreamCreate(st);
+#endif
+}
+
 /// Equal tile shares, this device takes the first. false = unusable (status set), one device computes.
 static bool tilesPrepare(EEQSolverGPUImpl& impl, int N)
 {
@@ -3079,7 +3092,7 @@ static bool tilesPrepare(EEQSolverGPUImpl& impl, int N)
             P.t1 = all * (h + 1) / nparts;
             if (h == 1) P.t0 = impl.tile_own;
             impl.tile_parts.push_back(std::move(part));
-            if (cudaSetDevice(P.dev) != cudaSuccess || cudaStreamCreate(&P.stream) != cudaSuccess
+            if (cudaSetDevice(P.dev) != cudaSuccess || tileStreamCreate(&P.stream) != cudaSuccess
                 || cudaEventCreateWithFlags(&P.done, cudaEventDisableTiming) != cudaSuccess)
                 throw std::runtime_error("stream/event setup failed on device " + std::to_string(P.dev));
             if (impl.free_mode == 0) P.A.alloc((P.t1 - P.t0) << 14);

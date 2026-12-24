@@ -129,6 +129,12 @@ public:
     std::string dispSplitStatus() const;
     /// Claude Generated (Dec 2026): devices and calls of the compact-list D4 split; empty = not in use.
     std::string compactDispSplitStatus() const;
+    /// Claude Generated (Dec 2026): start the helper devices on their ranges of the non-bonded repulsion and H-bond lists
+    /// (CUDA only, no-op elsewhere). Call with current coordinates and lists, before prepareAndLaunchChargeIndependent().
+    void launchListSplitHelpers(bool repulsion, bool hbonds);
+    bool repulsionEnabled() const { return m_repulsion_enabled; }
+    bool hbondEnabled() const { return m_hbond_enabled; }
+    std::string listSplitStatus() const;
 
     /// WP5-A: D2D path — charges already on GPU after GPU Schur complement.
     /// Enqueues a D2D copy on the main workspace stream; no H2D upload happens

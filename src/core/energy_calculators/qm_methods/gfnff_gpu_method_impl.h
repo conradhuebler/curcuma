@@ -1851,7 +1851,10 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
     // energy mode k_dispersion is launched inside Phase 1 on stream A, so the refresh has to be
     // enqueued BEFORE it, from d_cn_final (current step, computeCN above); the event_upload
     // fence in Phase 1 orders stream A after it.
-    if constexpr (Backend::has_fp32_tile_split) m_gpu_workspace->launchDispersionHelpersEarly(gradient);
+    if constexpr (Backend::has_fp32_tile_split) {
+        m_gpu_workspace->launchDispersionHelpersEarly(gradient);
+        m_gpu_workspace->launchListSplitHelpers(m_gpu_workspace->repulsionEnabled(), m_gpu_workspace->hbondEnabled());
+    }
     if (!gradient && !m_gpu_workspace->frozenCN()) {
         m_gpu_workspace->computeGaussianWeightsOnGPU(/*use_cn_final=*/true);
     }
@@ -2734,6 +2737,8 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
             if constexpr (!Backend::has_multi_gpu_split) d = m_gpu_workspace->dispSplitStatus();
             if constexpr (Backend::has_fp32_tile_split) {
                 if (d.empty()) d = m_gpu_workspace->compactDispSplitStatus();
+                const std::string l = m_gpu_workspace->listSplitStatus();
+                if (!l.empty()) d += (d.empty() ? "" : "; ") + l;
             }
             for (const std::string& st : { c, e, d }) {
                 if (st.rfind("unavailable", 0) == 0) {

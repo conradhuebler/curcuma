@@ -77,6 +77,7 @@ const char* const known_options[] = {
     "dev_localinv_host_build",
     "dev_li_fp32",
     "dev_li_split",
+    "dev_list_split",
     "dev_li_threads",
     "dev_localinv_test_indefinite",
     "dev_localinv_test_reject",

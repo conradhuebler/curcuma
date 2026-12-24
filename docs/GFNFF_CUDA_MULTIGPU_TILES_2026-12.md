@@ -55,10 +55,41 @@ Port of `k_eeq_matvec_free_tiles_sycl`. Profile before (nsys, 20736 atoms, 4 dev
 Against off (20736: 21 records; 41472: 5 records, |dq| 3.6e-11 e, |dE| 1.4e-11 Eh). 20736: max |dq| 2.4e-11 e, max |dE term| 3.6e-12 Eh, max |d gradient norm| 9e-12. It changes
 the rounding, so it is off by default. Not measured on one device, another card, or with a cell.
 
+## Compact D4 kernel (`-gfnff.dev_cuda_d4_xe <mask>`, opt-in)
+
+Mask 1 = queue of the pairs within the cutoff, 2 = damping in FP32 pairs, 4 = C6 from the dC6/dCN row. 4 devices,
+20736 atoms, mask 7 against 0: kernel 16.2 -> 8.7 ms per helper (nsys), MD step 42.6 -> 39.7 ms (n = 3); 41472 atoms
+101.8 -> 93.6 ms (n = 2). Against mask 0: |dq| <= 9e-12 e, |dE| <= 7e-12 Eh.
+
+## Priority of the helper tile streams (on by default)
+
+The FP32 tile split created its helper streams with default priority, so the tiles of the CG waited behind the D4
+kernel of the same device (first helper product at 7-9 ms of the step, 2.4 ms with the highest priority, nsys). The
+stored FP64 split already did this. MD step, 20736 atoms, mask 7, without / with: 4 devices 34.6 / 34.7 ms (no gain),
+2 devices 55.1 / 53.2 ms (n = 3).
+
+## Repulsion and H bonds on all devices (`-gfnff.dev_list_split 1`, opt-in)
+
+Every device takes an equal range of both lists; fixed-point sums, the diagnostics are equal to the printed digits.
+MD step with `md_diagnostics` on (dump every 10 steps) on both sides:
+
+| Atoms | devices | off | on | n |
+|---|---|---|---|---|
+| 20736 | 4 | 38.9 ms | 38.1 ms | 3 |
+| 20736 | 2 | 57.4 ms | 62.6 ms | 2 |
+| 41472 | 4 | 91.1 ms | 94.5 ms | 2 |
+
+Off by default. The first device is less busy (27.4 -> 18.7 ms, nsys), but the H-bond work moves onto helpers that
+already carry D4 and tiles, and the lists are copied again after every new H-bond or repulsion list. Buffer growth
+without a margin cost 28 ms per copy (`cudaFree` waits for the device).
+
+Open: the step that re-detects the H bonds (every 10th in this run) takes about 80 ms against 24-26 ms, on the first
+device and the host.
+
 ## Not done, not tested
 
 - The distributed local-inverse build of SYCL is not ported (on CUDA the build is 0.3-1.6 ms per step on one card).
-- H bonds, repulsion and the pair lists stay on the first device, as on SYCL.
+- The pair lists and the H-bond search stay on the first device; repulsion and H bonds too unless `dev_list_split 1`.
 - Only PCIe A4500, no NVLink, no other card. No periodic cell (the split is off there), no NPT, no long NVE, no
   per-component gradient comparison.
 - SYCL was not compiled after the change of the shared files; ROCm has its own copy and is not touched.
