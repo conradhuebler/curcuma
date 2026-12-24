@@ -8344,6 +8344,280 @@ __global__ __launch_bounds__(HB_DETECT_THREADS) void k_hb_detect_rows_pbc(
     }
 }
 // ---------------------------------------------------------------------------
+// Skewed cells (Claude Generated, Dec 23, 2026, triclinic stage 6; mirror of cuda/gfnff_kernels.cu k_hb_*_skew, NOT
+// COMPILED: no hipcc on the machine where it was written, to be verified on the AMD machine). Cell lists of the H-bond
+// searches in fractional coordinates of the reduced cell (d_lattice_inv): n_a = floor(w_a / edge), w_a = 1/|row a of
+// Ainv|; a pair within r <= edge (< w_min/2, cutoff check) has |s_a(d)| <= r / w_a < 1 / n_a, so the 27 neighbour cells
+// (n_a >= 3) hold every partner. FP32 pre-screen on wrapped fractional floats (HbSkewF): d = A (ds - rint(ds)), error
+// bound in thr2_hi (host), NaN within 1e-6 of ds = 1/2 (keeps). The double tests decide; the triples are ordered afterwards.
+// ---------------------------------------------------------------------------
+struct HbSkewF {
+    float A[9];
+    float thr2_hi;
+};
+
+__device__ __forceinline__ float hbSkewR2F(const float* __restrict__ fx, const float* __restrict__ fy,
+    const float* __restrict__ fz, int a, int b, const HbSkewF& f)
+{
+    float s0 = fx[b] - fx[a], s1 = fy[b] - fy[a], s2 = fz[b] - fz[a];
+    s0 -= rintf(s0); s1 -= rintf(s1); s2 -= rintf(s2);
+    if (fabsf(s0) > 0.499999f || fabsf(s1) > 0.499999f || fabsf(s2) > 0.499999f) return __int_as_float(0x7fc00000);
+    const float dx = f.A[0] * s0 + f.A[3] * s1 + f.A[6] * s2;
+    const float dy = f.A[1] * s0 + f.A[4] * s1 + f.A[7] * s2;
+    const float dz = f.A[2] * s0 + f.A[5] * s1 + f.A[8] * s2;
+    return dx * dx + dy * dy + dz * dz;
+}
+
+/// d_hb_strength_decision_fv from the three squared distances (double minimum-image values rounded to float); the
+/// statements after the r^2 lines are those of d_hb_strength_decision_fv (1 % band, expo test).
+__device__ __forceinline__ int d_hb_strength_decision_r2(float r_AH2, float r_HB2, float r_AB2,
+    const int* __restrict__ Z, const double* __restrict__ bas, const double* __restrict__ aci,
+    const double* __restrict__ q, int A, int H, int B, float thr)
+{
+    const float r_AH = sqrtf(r_AH2), r_HB = sqrtf(r_HB2), r_AB = sqrtf(r_AB2);
+    const float r_vdw = static_cast<float>(d_cov_radii[Z[A] - 1] + d_cov_radii[Z[B] - 1]);
+    const float expo = (49.f / r_vdw) * ((r_AH + r_HB) / r_AB - 1.f);
+    if (expo > 15.01f) return -1;
+    if (expo > 14.99f) return 0;
+    const float bA = static_cast<float>(bas[A]), bB = static_cast<float>(bas[B]);
+    const float aA = static_cast<float>(aci[A]), aB = static_cast<float>(aci[B]);
+    const float r_AH4 = r_AH2 * r_AH2, r_HB4 = r_HB2 * r_HB2;
+    const float denom = 1.f / (r_AH4 + r_HB4);
+    auto cs = [](float qq) { const float e = expf(15.f * qq); return e / (e + 1.f); };
+    const float Q_H = cs(static_cast<float>(q[H]));
+    const float Q_A = cs(-static_cast<float>(q[A]));
+    const float Q_B = cs(-static_cast<float>(q[B]));
+    const float b = (Q_A * bA * r_AH4 + Q_B * bB * r_HB4) * denom;
+    const float a = (aB * r_AH4 + aA * r_HB4) * denom;
+    const float rs = 22.f * r_vdw / r_AB2;
+    const float rs2 = rs * rs;
+    const float damp_short = 1.f / (1.f + rs2 * rs2 * rs2);
+    const float t = r_AB2 / 85.f;
+    const float t2 = t * t;
+    const float damp_long = 1.f / (1.f + t2 * t2 * t2);
+    const float damp_outl = 2.f / (1.f + expf(expo));
+    const float est = fabsf(b * a * (damp_short * damp_long / (r_AB2 * r_AB)) * (Q_H * damp_outl));
+    if (!isfinite(est)) return 0;
+    if (est < 0.99f * thr) return -1;
+    if (est > 1.01f * thr) return 1;
+    return 0;
+}
+
+__device__ __forceinline__ int hbFracCellCoordHip(int a, double x, double y, double z, int n)
+{
+    double s = d_lattice_inv[a] * x + d_lattice_inv[3 + a] * y + d_lattice_inv[6 + a] * z;
+    s -= floor(s);
+    const int c = static_cast<int>(s * n);
+    return c < 0 ? 0 : (c >= n ? n - 1 : c);
+}
+
+/// Neighbour cell o (0..26) of the fractional cell of (x, y, z), periodic (pairCellNeighbourHip in fractions).
+__device__ __forceinline__ int hbFracCellNeighbourHip(double x, double y, double z, int3 nc, int o)
+{
+    const int gx = hbFracCellCoordHip(0, x, y, z, nc.x), gy = hbFracCellCoordHip(1, x, y, z, nc.y);
+    const int gz = hbFracCellCoordHip(2, x, y, z, nc.z);
+    const int ox = o / 9 - 1, oy = (o / 3) % 3 - 1, oz = o % 3 - 1;
+    return (((gx + ox + nc.x) % nc.x) * nc.y + (gy + oy + nc.y) % nc.y) * nc.z + (gz + oz + nc.z) % nc.z;
+}
+
+/// k_pcell_count with fractional bins (list: entries t are the atoms list[t], the scatter stores the position t)
+__global__ void k_pcell_count_skew(int N, const int* __restrict__ list, const double* __restrict__ cx,
+                                   const double* __restrict__ cy, const double* __restrict__ cz, int3 nc,
+                                   int* __restrict__ cid, int* __restrict__ cnt)
+{
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= N) return;
+    const int a = list ? list[t] : t;
+    const double x = cx[a], y = cy[a], z = cz[a];
+    const int c = (hbFracCellCoordHip(0, x, y, z, nc.x) * nc.y + hbFracCellCoordHip(1, x, y, z, nc.y)) * nc.z
+                  + hbFracCellCoordHip(2, x, y, z, nc.z);
+    cid[t] = c;
+    atomicAdd(&cnt[c], 1);
+}
+
+__global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_hb_to_frac_skew(int N, const double* __restrict__ cx, const double* __restrict__ cy,
+    const double* __restrict__ cz, float* fx, float* fy, float* fz)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= N) return;
+    const double x = cx[i], y = cy[i], z = cz[i];
+    double s[3];
+    for (int a = 0; a < 3; ++a) {
+        s[a] = d_lattice_inv[a] * x + d_lattice_inv[3 + a] * y + d_lattice_inv[6 + a] * z;
+        s[a] -= floor(s[a]);
+    }
+    fx[i] = static_cast<float>(s[0]); fy[i] = static_cast<float>(s[1]); fz[i] = static_cast<float>(s[2]);
+}
+
+/// k_hb_ab_rows_cells with fractional cells (same predicate on the same values)
+__global__ __launch_bounds__(256) void k_hb_ab_rows_cells_skew(
+    int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const double* __restrict__ bas, const double* __restrict__ aci, const char* __restrict__ ab_ok, double thr1,
+    int3 nc, const int* __restrict__ cell_start, const int* __restrict__ atoms, int cap, int* d_counter, int* ab_i, int* ab_j)
+{
+    const int i = blockIdx.x;
+    if (i >= N || !ab_ok[i]) return;
+    const double bi = bas[i], ai = aci[i];
+    for (int o = 0; o < 27; ++o) {
+        const int cell = hbFracCellNeighbourHip(cx[i], cy[i], cz[i], nc, o);
+        for (int t = cell_start[cell] + static_cast<int>(threadIdx.x); t < cell_start[cell + 1]; t += blockDim.x) {
+            const int j = atoms[t];
+            if (j <= i || !ab_ok[j]) continue;
+            if (d_hb_dist2(cx, cy, cz, i, j) > thr1) continue;
+            const double s1 = bi * aci[j], s2 = bas[j] * ai;
+            if (s1 < 1e-6 && s2 < 1e-6) continue;
+            const int pos = atomicAdd(d_counter, 1);
+            if (pos < cap) { ab_i[pos] = i; ab_j[pos] = j; }
+        }
+    }
+}
+
+/// k_hb_hnb_cells with fractional cells and the HbSkewF pre-screen (entries are hyd_list POSITIONS hq)
+__global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_hb_hnb_cells_skew(int N, const double* __restrict__ cx, const double* __restrict__ cy,
+    const double* __restrict__ cz, const float* __restrict__ fx, const float* __restrict__ fy, const float* __restrict__ fz,
+    const char* __restrict__ ab_ok, const int* __restrict__ hyd_list, HbSkewF skf, int3 nc,
+    const int* __restrict__ cell_start, const int* __restrict__ cell_atoms,
+    int* __restrict__ count, const int* __restrict__ off, int* __restrict__ out)
+{
+    const int a = blockIdx.x * blockDim.x + threadIdx.x;
+    if (a >= N) return;
+    if (!ab_ok[a]) { if (count) count[a] = 0; return; }
+    const double xa = cx[a], ya = cy[a], za = cz[a];
+    int c = 0;
+    const int base = count ? 0 : off[a];
+    for (int o = 0; o < 27; ++o) {
+        const int cell = hbFracCellNeighbourHip(xa, ya, za, nc, o);
+        for (int t = cell_start[cell]; t < cell_start[cell + 1]; ++t) {
+            const int hq = cell_atoms[t];
+            if (hbSkewR2F(fx, fy, fz, a, hyd_list[hq], skf) > skf.thr2_hi) continue;
+            if (!count) out[base + c] = hq;
+            ++c;
+        }
+    }
+    if (count) count[a] = c;
+}
+
+/// k_hb_detect_rows_pbc for a skewed cell: HbSkewF pre-screen, float decision from the double r^2 (copy, the former
+/// kernels keep their source and ISA, see the ROCm B2/L1 trap)
+__global__ __launch_bounds__(HB_DETECT_THREADS) void k_hb_detect_rows_skew(
+    int n_ab, const int* __restrict__ ab_i, const int* __restrict__ ab_j,
+    const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const float* __restrict__ fx, const float* __restrict__ fy, const float* __restrict__ fz, int N,
+    const int* __restrict__ Z, const double* __restrict__ bas, const double* __restrict__ aci,
+    const double* __restrict__ q,
+    const int* __restrict__ hyd_list, const float4* __restrict__ hpos, int n_hyd,
+    const int* __restrict__ bond_off, const int* __restrict__ bond_idx,
+    const int* __restrict__ hyd_off, const int* __restrict__ hyd_idx,
+    const int* __restrict__ nbr_off, const int* __restrict__ nbr_idx,
+    double thr2, double min_pair_energy, int case_rows,
+    int cap, int* d_counter, int* row_count,
+    int* e_A, int* e_H, int* e_B, int* e_ct, int* e_par,
+    const int* __restrict__ hnb_off, const int* __restrict__ hnb_idx, HbSkewF skf)
+{
+    __shared__ int s_queue[HB_DETECT_QUEUE];
+    __shared__ int s_qn, s_emit, s_base;
+    const int pair = blockIdx.x;
+    if (pair >= n_ab) return;   // uniform per workgroup
+    const int tid = threadIdx.x;
+    const int i = ab_i[pair], j = ab_j[pair];
+    const double r_AB_sq = d_hb_dist2(cx, cy, cz, i, j);
+
+    auto store = [&](int pos, int A, int H, int B, int ct, int par) {
+        atomicAdd(row_count + (case_rows ? (ct - 1) * N + A : A), 1);
+        if (pos < cap) {
+            e_A[pos] = A; e_H[pos] = H; e_B[pos] = B; e_ct[pos] = ct; e_par[pos] = par;
+        }
+    };
+
+    // nhb2: hydrogen bonded to the donor (make_nhb2): case 2, 3 (carbonyl-like acceptor O) or 4 (two-coordinate N)
+    if (tid == 0) {
+        s_qn = 0; s_emit = 0;
+        if (!d_hb_bonded(i, j, bond_off, bond_idx)) {
+            auto emit_nhb2 = [&](int donor, int H, int acc) {
+                int ct = 2, par = -1;
+                const int deg = nbr_off[acc + 1] - nbr_off[acc];
+                if (Z[acc] == 8 && deg == 1) {
+                    const int parent = nbr_idx[nbr_off[acc]];
+                    if (Z[parent] == 6 || Z[parent] == 7) { ct = 3; par = parent; }
+                } else if (Z[acc] == 7 && deg == 2) {
+                    ct = 4;
+                }
+                store(atomicAdd(d_counter, 1), donor, H, acc, ct, par);
+            };
+            for (int p = hyd_off[i]; p < hyd_off[i + 1]; ++p) emit_nhb2(i, hyd_idx[p], j);
+            for (int p = hyd_off[j]; p < hyd_off[j + 1]; ++p) {
+                const int H = hyd_idx[p];
+                if (d_hb_bonded(i, H, bond_off, bond_idx)) continue;  // bonded to i takes precedence
+                emit_nhb2(j, H, i);
+            }
+        }
+    }
+    __syncthreads();
+
+    // case 1: hydrogen bonded to neither, sum-of-squared-distances criterion (gfnff_ini2.f90:742). Float pre-filter
+    // (relative margin 1e-4) into the queue, then the double test that decides as on the host.
+    const float f_rab = static_cast<float>(r_AB_sq);
+    // L1 (Nov 2026): walk the hydrogens near i (k_hb_hnb: hyd_list positions, a superset of every H with
+    // r_iH^2 <= thr2, the first exact test); without the hnb lists every HB hydrogen
+    int h_lim = n_hyd, h_begin = 0;
+    if (hnb_off) { h_begin = hnb_off[i]; h_lim = hnb_off[i + 1] - h_begin; }
+    // exact case-1 test of queued hydrogen hq (true: emit (i, H, j))
+    auto exact = [&](int hq) -> bool {
+        const int H = hyd_list[hq];
+        if (H == i) return false;                              // forEachNeighbor excludes the query atom
+        const double r_iH_sq = d_hb_dist2(cx, cy, cz, i, H);
+        if (r_iH_sq > thr2) return false;                      // cell query radius sqrt(thr2)
+        const double r_jH_sq = d_hb_dist2(cx, cy, cz, j, H);
+        if (!(r_AB_sq + r_iH_sq + r_jH_sq < thr2)) return false;
+        if (d_hb_bonded(i, H, bond_off, bond_idx) || d_hb_bonded(j, H, bond_off, bond_idx)) return false;
+        if (min_pair_energy > 0.0) {
+            // Dec 23, 2026: float decision from the double minimum-image r^2 of this triple (CUDA k_hb_detect_skew)
+            const int dec = d_hb_strength_decision_r2(static_cast<float>(r_iH_sq), static_cast<float>(r_jH_sq),
+                static_cast<float>(r_AB_sq), Z, bas, aci, q, i, H, j, static_cast<float>(min_pair_energy));
+            if (dec < 0) return false;
+            if (dec == 0) {                                    // within the float margin: the exact (double) value decides
+                const double est = d_hb_case1_strength_pbc(cx, cy, cz, Z, bas, aci, q, i, H, j, min_pair_energy);
+                if (est < min_pair_energy) return false;       // NaN keeps the entry, as on the host
+            }
+        }
+        return true;
+    };
+    constexpr int round = HB_DETECT_THREADS * HB_DETECT_PER_THREAD;
+    for (int h0 = 0; h0 < h_lim; h0 += round) {
+        for (int u = 0; u < HB_DETECT_PER_THREAD; ++u) {
+            const int kk = h0 + u * HB_DETECT_THREADS + tid;
+            if (kk >= h_lim) break;
+            const int hq = hnb_off ? hnb_idx[h_begin + kk] : kk;
+            // Dec 23, 2026: float pre-screen of a skewed cell (HbSkewF, fx/fy/fz fractional), only rejects
+            const int H = hyd_list[hq];
+            const float pf_ih = hbSkewR2F(fx, fy, fz, i, H, skf);
+            if (pf_ih > skf.thr2_hi) continue;
+            if (f_rab + pf_ih + hbSkewR2F(fx, fy, fz, j, H, skf) > skf.thr2_hi) continue;
+            s_queue[atomicAdd(&s_qn, 1)] = hq;
+        }
+        __syncthreads();
+        const int qn = s_qn;   // uniform after the barrier
+        __syncthreads();       // every thread has read s_qn before the next round appends to it
+        if (qn + round <= HB_DETECT_QUEUE && h0 + round < h_lim) continue;   // room for one more round
+        // work off the queue in rounds of HB_DETECT_THREADS; one global atomic per round reserves the slots
+        for (int r0 = 0; r0 < qn; r0 += HB_DETECT_THREADS) {
+            const int x = r0 + tid;
+            const int hq_x = (x < qn) ? s_queue[x] : -1;
+            const bool emit = (hq_x >= 0) && exact(hq_x);
+            const int local = emit ? atomicAdd(&s_emit, 1) : -1;
+            __syncthreads();
+            if (tid == 0) { s_base = (s_emit > 0) ? atomicAdd(d_counter, s_emit) : 0; }
+            __syncthreads();
+            if (emit) store(s_base + local, i, hyd_list[hq_x], j, 1, -1);
+            __syncthreads();
+            if (tid == 0) s_emit = 0;
+            __syncthreads();
+        }
+        if (tid == 0) s_qn = 0;
+        __syncthreads();
+    }
+}
+// ---------------------------------------------------------------------------
 // Claude Generated (Oct 2026): exclusive scan of an int array on the device (out has n + 1 entries, out[n] is the
 // total; *total_out receives it as well when given). Three launches: tiles of HB_SCAN_TILE elements, the tile sums
 // in one workgroup, the tile offsets added. Shared-memory scan with __syncthreads only (no wavefront intrinsic).
@@ -10769,6 +11043,7 @@ struct FFWorkspaceHipImpl {
     bool               pbc_active = false;
     double             h_lat[9] = {}, h_lat_inv[9] = {};
     double             pbc_L[3] = { 0, 0, 0 };   ///< Dec 2026: orthorhombic edges (Bohr), 0: no cell or not orthorhombic (cell lists off)
+    double             pbc_skew_w[3] = { 0, 0, 0 };   ///< Dec 23, 2026: skewed cell, perpendicular widths 1/|row a of Ainv|, else 0
 
     // Claude Generated (Nov 2026, ROCM_PARITY_SPL; CUDA reference FFWorkspaceGPUImpl::CoulSplitPart / DispSplitPart
     // in cuda/ff_workspace_gpu.cu): multi-GPU split of the implicit Coulomb tiles and of the D4 dispersion of ONE
@@ -12166,6 +12441,25 @@ static bool buildHbCellsHip(FFWorkspaceHipImpl& impl, HipHBDetectDev& D, bool fa
                             const double* cy, const double* cz, const int* list, int n, double thr, int3& nc)
 {
     static const bool hb_cells_on = [] { const char* e = curcuma::gfnff::devopt("dev_hb_cells"); return !e || std::string(e) != "0"; }();
+    if (impl.pbc_skew_w[0] > 0.0) {   // Dec 23, 2026 (triclinic stage 6, as CUDA): fractional cells of a skewed cell
+        if (!hb_cells_on || !impl.pbc_active || !fast_rebuild || n <= 0 || !(thr > 0.0)) return false;
+        const double e = std::sqrt(thr) * 1.001 + 0.05;
+        const double fx = impl.pbc_skew_w[0] / e, fy = impl.pbc_skew_w[1] / e, fz = impl.pbc_skew_w[2] / e;
+        if (fx < 3.0 || fy < 3.0 || fz < 3.0 || fx > 1024.0 || fy > 1024.0 || fz > 1024.0) return false;
+        nc = make_int3(static_cast<int>(fx), static_cast<int>(fy), static_cast<int>(fz));
+        const int ncell = nc.x * nc.y * nc.z;
+        hipStream_t stream = impl.stream;
+        D.cl_cid.ensure(n); D.cl_atom.ensure(n);
+        D.cl_cnt.ensure(ncell); D.cl_fill.ensure(ncell); D.cl_start.ensure(ncell + 1);
+        checkCuda(hipMemsetAsync(D.cl_cnt.ptr, 0, sizeof(int) * ncell, stream), "hb cell list count reset");
+        checkCuda(hipMemsetAsync(D.cl_fill.ptr, 0, sizeof(int) * ncell, stream), "hb cell list fill reset");
+        const LaunchConfig c = getLaunchConfigLight(n);
+        k_pcell_count_skew<<<c.gridSize, c.blockSize, 0, stream>>>(n, list, cx, cy, cz, nc, D.cl_cid.ptr, D.cl_cnt.ptr);
+        hbDeviceExclusiveScan(D.cl_cnt.ptr, D.cl_start.ptr, ncell, D.scan_tiles, nullptr, stream);
+        k_pcell_scatter<<<c.gridSize, c.blockSize, 0, stream>>>(n, D.cl_cid.ptr, D.cl_start.ptr, D.cl_fill.ptr, D.cl_atom.ptr);
+        checkCuda(hipGetLastError(), "hb cell list (skew) launch");
+        return true;
+    }
     if (!hb_cells_on || !impl.pbc_active || !fast_rebuild || impl.pbc_L[0] <= 0.0 || impl.pbc_L[1] <= 0.0
         || impl.pbc_L[2] <= 0.0 || n <= 0 || !(thr > 0.0))
         return false;
@@ -12248,8 +12542,23 @@ int FFWorkspaceHip::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     // pass 1: AB pairs (compacted, arrival order); pass 2: one workgroup per AB pair. Both
     // count past the capacity on overflow; the pass is then rerun with a larger buffer.
     D.fx.ensure(N); D.fy.ensure(N); D.fz.ensure(N);
+    // Dec 23, 2026 (triclinic stage 6, as CUDA): a skewed cell keeps wrapped fractional floats in fx/fy/fz (HbSkewF)
+    const bool hb_skew = impl.pbc_skew_w[0] > 0.0;
+    HbSkewF skf {};
+    if (hb_skew) {
+        double amax = 0.0;   // max_c sum_a |A_ca|: bound of the float error of d
+        for (int c = 0; c < 3; ++c)
+            amax = std::max(amax, std::abs(impl.h_lat[c]) + std::abs(impl.h_lat[3 + c]) + std::abs(impl.h_lat[6 + c]));
+        const double delta = std::sqrt(3.0) * amax * 3e-7;
+        for (int e = 0; e < 9; ++e) skf.A[e] = static_cast<float>(impl.h_lat[e]);
+        skf.thr2_hi = static_cast<float>(in.hbthr2 + 8.0 * delta * std::sqrt(in.hbthr2) + 1e-4 * in.hbthr2);
+    }
     {
         const LaunchConfig c = getLaunchConfigLight(N, m_block_size);
+        if (hb_skew)
+            k_hb_to_frac_skew<<<c.gridSize, c.blockSize, 0, stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
+                impl.coords.d_z.ptr, D.fx.ptr, D.fy.ptr, D.fz.ptr);
+        else
         k_hb_to_float<<<c.gridSize, c.blockSize, 0, stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
             impl.coords.d_z.ptr, D.fx.ptr, D.fy.ptr, D.fz.ptr);
         checkCuda(hipGetLastError(), "k_hb_to_float launch");
@@ -12271,7 +12580,11 @@ int FFWorkspaceHip::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     for (int attempt = 0; attempt < 4; ++attempt) {
         D.ab_i.ensure(ab_cap); D.ab_j.ensure(ab_cap);
         checkCuda(hipMemsetAsync(D.ab_counter.ptr, 0, sizeof(int), stream), "hb ab counter reset");
-        if (ab_cells)
+        if (ab_cells && hb_skew)
+            k_hb_ab_rows_cells_skew<<<std::max(1, N), 256, 0, stream>>>(
+                N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, D.bas.ptr, D.aci.ptr, D.ab_ok.ptr,
+                in.hbthr1, nc_ab, D.cl_start.ptr, D.cl_atom.ptr, ab_cap, D.ab_counter.ptr, D.ab_i.ptr, D.ab_j.ptr);
+        else if (ab_cells)
             k_hb_ab_rows_cells<<<std::max(1, N), 256, 0, stream>>>(
                 N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, D.bas.ptr, D.aci.ptr, D.ab_ok.ptr,
                 in.hbthr1, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc_ab, D.cl_start.ptr, D.cl_atom.ptr, ab_cap,
@@ -12301,7 +12614,11 @@ int FFWorkspaceHip::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         int3 nc_h = make_int3(0, 0, 0);
         const bool hnb_cells = buildHbCellsHip(impl, D, m_list_fast_rebuild, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
                                                impl.coords.d_z.ptr, D.hyd_list.ptr, n_hyd_all, in.hbthr2, nc_h);
-        if (hnb_cells)
+        if (hnb_cells && hb_skew)
+            k_hb_hnb_cells_skew<<<c.gridSize, c.blockSize, 0, stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
+                impl.coords.d_z.ptr, D.fx.ptr, D.fy.ptr, D.fz.ptr, D.ab_ok.ptr, D.hyd_list.ptr, skf, nc_h, D.cl_start.ptr,
+                D.cl_atom.ptr, D.hnb_cnt.ptr, nullptr, nullptr);
+        else if (hnb_cells)
             k_hb_hnb_cells<<<c.gridSize, c.blockSize, 0, stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
                 impl.coords.d_z.ptr, D.ab_ok.ptr, D.hyd_list.ptr, in.hbthr2, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2],
                 nc_h, D.cl_start.ptr, D.cl_atom.ptr, D.hnb_cnt.ptr, nullptr, nullptr);
@@ -12314,7 +12631,11 @@ int FFWorkspaceHip::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         checkCuda(hipMemcpyAsync(&total, D.hnb_off.ptr + N, sizeof(int), hipMemcpyDeviceToHost, stream), "hnb total");
         checkCuda(hipStreamSynchronize(stream), "hnb count sync");
         D.hnb_idx.ensure(std::max(total, 1));
-        if (hnb_cells)
+        if (hnb_cells && hb_skew)
+            k_hb_hnb_cells_skew<<<c.gridSize, c.blockSize, 0, stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
+                impl.coords.d_z.ptr, D.fx.ptr, D.fy.ptr, D.fz.ptr, D.ab_ok.ptr, D.hyd_list.ptr, skf, nc_h, D.cl_start.ptr,
+                D.cl_atom.ptr, nullptr, D.hnb_off.ptr, D.hnb_idx.ptr);
+        else if (hnb_cells)
             k_hb_hnb_cells<<<c.gridSize, c.blockSize, 0, stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
                 impl.coords.d_z.ptr, D.ab_ok.ptr, D.hyd_list.ptr, in.hbthr2, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2],
                 nc_h, D.cl_start.ptr, D.cl_atom.ptr, nullptr, D.hnb_off.ptr, D.hnb_idx.ptr);
@@ -12334,7 +12655,15 @@ int FFWorkspaceHip::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         D.e_A.ensure(cap); D.e_H.ensure(cap); D.e_B.ensure(cap); D.e_ct.ensure(cap); D.e_par.ensure(cap);
         checkCuda(hipMemsetAsync(D.counter.ptr, 0, sizeof(int), stream), "hb counter reset");
         checkCuda(hipMemsetAsync(D.row_cnt.ptr, 0, sizeof(int) * R, stream), "hb row count reset");
-        if (hb_fast)   // L1 (Nov 2026): neighbour-limited walk with float minimum-image pre-filters, same triples
+        if (hb_fast && hb_skew)   // Dec 23, 2026 (triclinic stage 6): skewed-cell pre-screen, same triples
+            k_hb_detect_rows_skew<<<n_ab, HB_DETECT_THREADS, 0, stream>>>(
+                n_ab, D.ab_i.ptr, D.ab_j.ptr, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                D.fx.ptr, D.fy.ptr, D.fz.ptr, N, impl.d_atom_types.ptr, D.bas.ptr, D.aci.ptr, D.q.ptr,
+                D.hyd_list.ptr, D.hpos.ptr, n_hyd_all,
+                D.bond_off.ptr, D.bond_idx.ptr, D.hyd_off.ptr, D.hyd_idx.ptr, D.nbr_off.ptr, D.nbr_idx.ptr,
+                in.hbthr2, in.min_pair_energy, gather ? 1 : 0, cap, D.counter.ptr, D.row_cnt.ptr,
+                D.e_A.ptr, D.e_H.ptr, D.e_B.ptr, D.e_ct.ptr, D.e_par.ptr, D.hnb_off.ptr, D.hnb_idx.ptr, skf);
+        else if (hb_fast)   // L1 (Nov 2026): neighbour-limited walk with float minimum-image pre-filters, same triples
             k_hb_detect_rows_pbc<<<n_ab, HB_DETECT_THREADS, 0, stream>>>(
                 n_ab, D.ab_i.ptr, D.ab_j.ptr, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
                 D.fx.ptr, D.fy.ptr, D.fz.ptr, N, impl.d_atom_types.ptr, D.bas.ptr, D.aci.ptr, D.q.ptr,
@@ -13532,6 +13861,12 @@ void FFWorkspaceHip::setUnitCell(const double* cell_bohr_9, const double* cell_b
             ortho = ortho && std::abs(cell_bohr_9[a]) < 1e-9;
         for (int a = 0; a < 3; ++a)
             m_impl->pbc_L[a] = ortho ? cell_bohr_9[4 * a] : 0.0;
+        // Dec 23, 2026 (triclinic stage 6, as CUDA): widths of a skewed cell for the fractional H-bond cell lists
+        for (int a = 0; a < 3; ++a) {
+            const double b2 = cell_bohr_inv_9[a] * cell_bohr_inv_9[a] + cell_bohr_inv_9[3 + a] * cell_bohr_inv_9[3 + a]
+                + cell_bohr_inv_9[6 + a] * cell_bohr_inv_9[6 + a];
+            m_impl->pbc_skew_w[a] = (has_pbc && !ortho && b2 > 0.0) ? 1.0 / std::sqrt(b2) : 0.0;
+        }
     }
 }
 

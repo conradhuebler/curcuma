@@ -506,9 +506,9 @@ inline void WriteVTF(const std::string& filename, const Mol& mol)
     if (mol.m_has_pbc) {
         // Extract a, b, c from diagonal elements of the cell matrix (works for cubic cells)
         // For non-cubic cells, use the norms of cell vectors
-        Eigen::Vector3d a_vec = mol.m_unit_cell.row(0);
-        Eigen::Vector3d b_vec = mol.m_unit_cell.row(1);
-        Eigen::Vector3d c_vec = mol.m_unit_cell.row(2);
+        Eigen::Vector3d a_vec = mol.m_unit_cell.col(0); // lattice vectors are columns (Dec 2026)
+        Eigen::Vector3d b_vec = mol.m_unit_cell.col(1); // lattice vectors are columns (Dec 2026)
+        Eigen::Vector3d c_vec = mol.m_unit_cell.col(2); // lattice vectors are columns (Dec 2026)
 
         double a = a_vec.norm();
         double b = b_vec.norm();
@@ -524,7 +524,7 @@ inline void WriteVTF(const std::string& filename, const Mol& mol)
         double beta = beta_rad * 180.0 / M_PI;
         double gamma = gamma_rad * 180.0 / M_PI;
 
-        file << fmt::format("unitcell {:.4f} {:.4f} {:.4f} {:.2f} {:.2f} {:.2f}\n",
+        file << fmt::format("unitcell {:.6f} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f}\n",
                            a, b, c, alpha, beta, gamma);
     }
 
@@ -570,9 +570,9 @@ inline void WriteVTFTrajectory(const std::string& filename, const std::vector<Mo
 
     // Write unit cell if present (from first frame)
     if (first_mol.m_has_pbc) {
-        Eigen::Vector3d a_vec = first_mol.m_unit_cell.row(0);
-        Eigen::Vector3d b_vec = first_mol.m_unit_cell.row(1);
-        Eigen::Vector3d c_vec = first_mol.m_unit_cell.row(2);
+        Eigen::Vector3d a_vec = first_mol.m_unit_cell.col(0); // lattice vectors are columns (Dec 2026)
+        Eigen::Vector3d b_vec = first_mol.m_unit_cell.col(1); // lattice vectors are columns (Dec 2026)
+        Eigen::Vector3d c_vec = first_mol.m_unit_cell.col(2); // lattice vectors are columns (Dec 2026)
 
         double a = a_vec.norm();
         double b = b_vec.norm();
@@ -586,7 +586,7 @@ inline void WriteVTFTrajectory(const std::string& filename, const std::vector<Mo
         double beta = beta_rad * 180.0 / M_PI;
         double gamma = gamma_rad * 180.0 / M_PI;
 
-        file << fmt::format("unitcell {:.4f} {:.4f} {:.4f} {:.2f} {:.2f} {:.2f}\n",
+        file << fmt::format("unitcell {:.6f} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f}\n",
                            a, b, c, alpha, beta, gamma);
     }
 

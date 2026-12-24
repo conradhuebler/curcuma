@@ -651,11 +651,11 @@ public:
      * energy (FFWorkspace::setEwald) so that the charges minimise the evaluated functional.
      * Phase 1 is untouched (topological distances, no geometry between fragments).
      */
-    void setPeriodicEwald(const PBCUtils::OrthoCell& cell, const curcuma::ewald::EwaldParameters& p, int dense_max_atoms);
+    void setPeriodicEwald(const PBCUtils::CellGeometry& cell, const curcuma::ewald::EwaldParameters& p, int dense_max_atoms);
     void clearPeriodicEwald() { m_ewald.reset(); m_periodic_last_q.resize(0); m_periodic_q_hist.clear(); }
     /// Claude Generated (Nov 2026, N2): new cell at the same alpha, r_cut and k_max (barostat); the warm-start history
     /// (start values only) is kept, the shared geometry data are invalidated. Throws unless setPeriodicEwald() was called.
-    void updatePeriodicCell(const PBCUtils::OrthoCell& cell);
+    void updatePeriodicCell(const PBCUtils::CellGeometry& cell);  ///< any cell shape since Dec 2026 (triclinic stage 2)
     /// P1 (Nov 2026, Claude Generated): geometry data (pair list, kernel values, phase table) shared with the
     /// workspace Coulomb (FFWorkspace::setEwaldGeometryCache), and the memory cap of the stored kernel in bytes.
     void setEwaldGeometryCache(std::shared_ptr<curcuma::ewald::EwaldGeometryCache> cache, size_t kernel_cap_bytes)
@@ -1507,7 +1507,7 @@ private:
 
     // ===== Periodic EEQ (B3, Nov 2026), see setPeriodicEwald() =====
     std::unique_ptr<curcuma::ewald::EwaldSum> m_ewald;  ///< Ewald sum of the cell; nullptr = non-periodic matrix
-    PBCUtils::OrthoCell m_ewald_cell;                   ///< the cell m_ewald was built for
+    PBCUtils::CellGeometry m_ewald_cell;                ///< the cell m_ewald was built for (any shape, Dec 2026)
     int    m_ewald_dense_max = 1000;                    ///< `auto`: dense up to this many atoms, matrix-free CG above
     bool   m_periodic_ppcg_warned = false;              ///< the ppcg -> pcg redirection is reported once
     Vector m_periodic_last_q;                           ///< warm start of the matrix-free CG

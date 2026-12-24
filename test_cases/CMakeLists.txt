@@ -325,7 +325,7 @@ add_test(NAME xyz_comment_unitcell
          COMMAND test_xyz_comment_unitcell ${CMAKE_CURRENT_BINARY_DIR}/xyz_comment_unitcell)
 # PASS_REGULAR_EXPRESSION replaces the exit-code check: the success line is printed only on exit 0
 set_tests_properties(xyz_comment_unitcell PROPERTIES TIMEOUT 30 LABELS "unit;pbc"
-    PASS_REGULAR_EXPRESSION "no cell was read[^\n]*unitcell abc.*ALL 6 CHECKS PASSED")
+    PASS_REGULAR_EXPRESSION "no cell was read[^\n]*unitcell abc.*ALL 11 CHECKS PASSED")
 
 # Claude Generated (May 2026, WP-D Stage B): fast_exp_neg_sq_block unit test
 add_executable(test_fast_exp
@@ -771,6 +771,39 @@ if(USE_PCH)
 endif()
 add_test(NAME gfnff_gpu_pbc_ewald COMMAND test_gfnff_gpu_pbc_ewald WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(gfnff_gpu_pbc_ewald PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc" SKIP_RETURN_CODE 77)
+# Claude Generated (Dec 2026, triclinic stage 4): CUDA hybrid in skewed cells against the CPU (Ewald and PME), supercell,
+# FD gate, strain virial with shears, bitwise repeat. 77 without CUDA or a device.
+add_executable(test_gfnff_gpu_pbc_triclinic unit/test_gfnff_gpu_pbc_triclinic.cpp)
+target_link_libraries(test_gfnff_gpu_pbc_triclinic curcuma_core test_molecule_registry)
+if(USE_CUDA)
+    target_link_libraries(test_gfnff_gpu_pbc_triclinic curcuma_cuda CUDA::cudart)
+    target_compile_definitions(test_gfnff_gpu_pbc_triclinic PRIVATE USE_CUDA)
+endif()
+if(USE_PCH)
+    target_precompile_headers(test_gfnff_gpu_pbc_triclinic REUSE_FROM curcuma_core)
+endif()
+add_test(NAME gfnff_gpu_pbc_triclinic COMMAND test_gfnff_gpu_pbc_triclinic WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(gfnff_gpu_pbc_triclinic PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc" SKIP_RETURN_CODE 77)
+add_test(NAME gfnff_gpu_pbc_triclinic_pme COMMAND test_gfnff_gpu_pbc_triclinic --pme WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(gfnff_gpu_pbc_triclinic_pme PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc" SKIP_RETURN_CODE 77)
+# Dec 23, 2026 (G7): the skewed cell lists of stage 6 (>= 3 search cells per axis), CUDA only (search counters)
+add_test(NAME gfnff_gpu_pbc_triclinic_cells COMMAND test_gfnff_gpu_pbc_triclinic --cells WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(gfnff_gpu_pbc_triclinic_cells PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc" SKIP_RETURN_CODE 77)
+add_test(NAME gfnff_gpu_pbc_triclinic_cells_pme COMMAND test_gfnff_gpu_pbc_triclinic --cells --pme WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(gfnff_gpu_pbc_triclinic_cells_pme PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc" SKIP_RETURN_CODE 77)
+# Claude Generated (Dec 2026, triclinic stage 4c): the same source with the HIP method class and GfnffEwaldHip; 77 without a HIP device.
+if(USE_ROCM)
+    add_executable(test_gfnff_rocm_pbc_triclinic unit/test_gfnff_gpu_pbc_triclinic.cpp)
+    target_link_libraries(test_gfnff_rocm_pbc_triclinic curcuma_core curcuma_rocm test_molecule_registry)
+    target_compile_definitions(test_gfnff_rocm_pbc_triclinic PRIVATE USE_ROCM GFNFF_PBC_TRICLINIC_ROCM)
+    if(USE_PCH)
+        target_precompile_headers(test_gfnff_rocm_pbc_triclinic REUSE_FROM curcuma_core)
+    endif()
+    add_test(NAME gfnff_rocm_pbc_triclinic COMMAND test_gfnff_rocm_pbc_triclinic WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(gfnff_rocm_pbc_triclinic PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;rocm" SKIP_RETURN_CODE 77)
+    add_test(NAME gfnff_rocm_pbc_triclinic_pme COMMAND test_gfnff_rocm_pbc_triclinic --pme WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(gfnff_rocm_pbc_triclinic_pme PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;rocm" SKIP_RETURN_CODE 77)
+endif()
 # Claude Generated (Nov 24, 2026, ROCm parity B1): device Ewald of the ROCm hybrid (GfnffEwaldHip), checks (a)-(d) without
 # the hybrid virial (B2) plus (e) the device Ewald object vs the CPU EwaldSum incl. its pair virial; 77 without a HIP device.
 if(USE_ROCM)
@@ -927,6 +960,16 @@ if(USE_PCH)
 endif()
 add_test(NAME pbc_foundation COMMAND test_pbc_foundation WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(pbc_foundation PROPERTIES TIMEOUT 120 LABELS "pbc;gfnff")
+
+# Claude Generated (Dec 2026, docs/GFNFF_TRICLINIC_PLAN_2026-12.md stage 0): CellGeometry of skewed cells
+# (reduction, minimum image vs brute force, orthorhombic path = makeOrthoCell)
+add_executable(test_cell_geometry unit/test_cell_geometry.cpp)
+target_link_libraries(test_cell_geometry curcuma_core)
+if(USE_PCH)
+    target_precompile_headers(test_cell_geometry REUSE_FROM curcuma_core)
+endif()
+add_test(NAME cell_geometry COMMAND test_cell_geometry WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(cell_geometry PROPERTIES TIMEOUT 120 LABELS "unit;pbc")
 
 # Claude Generated (Nov 2026, WP-PERIODIC-XTB P1): periodic classical terms of the native GFN1/GFN2
 # (CN, repulsion, halogen bond, D3/D4 image sums): vacuum limit, supercell, lattice shift, brute force,
@@ -1133,6 +1176,49 @@ if(USE_PCH)
 endif()
 add_test(NAME pbc_bonded_repulsion COMMAND test_pbc_bonded_repulsion WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(pbc_bonded_repulsion PROPERTIES TIMEOUT 300 LABELS "pbc;gfnff")
+
+# Claude Generated (Dec 2026, triclinic stage 1): GFN-FF with skewed cells, CPU short-range terms (T1-T5 of
+# docs/GFNFF_TRICLINIC_PLAN_2026-12.md: reduction, forced general path, supercell equivalence, FD, invariances)
+add_executable(test_pbc_triclinic unit/test_pbc_triclinic.cpp)
+target_link_libraries(test_pbc_triclinic curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_pbc_triclinic REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_triclinic COMMAND test_pbc_triclinic WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_triclinic PROPERTIES TIMEOUT 900 LABELS "pbc;gfnff" PASS_REGULAR_EXPRESSION "ALL PBC TRICLINIC CHECKS PASSED")
+
+# Claude Generated (Dec 2026, triclinic stage 5): MD, pressure and NPT in skewed cells (docs/GFNFF_TRICLINIC.md, stage 5).
+# cpu: cell update, equivalence, pressure, NPT, restart, refusals; cuda: CPU vs CUDA (77 without CUDA or device);
+# drift [cuda]: 1 ps NVE drift of a skewed water cell against the cube of equal density.
+add_executable(test_pbc_md_triclinic unit/test_pbc_md_triclinic.cpp)
+target_link_libraries(test_pbc_md_triclinic curcuma_core test_molecule_registry)
+if(USE_CUDA)
+    target_link_libraries(test_pbc_md_triclinic curcuma_cuda CUDA::cudart)
+    target_compile_definitions(test_pbc_md_triclinic PRIVATE USE_CUDA)
+endif()
+if(USE_PCH)
+    target_precompile_headers(test_pbc_md_triclinic REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_md_triclinic COMMAND test_pbc_md_triclinic cpu WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_md_triclinic PROPERTIES TIMEOUT 1800 LABELS "pbc;gfnff;simplemd" PASS_REGULAR_EXPRESSION "ALL PBC MD TRICLINIC CHECKS PASSED")
+add_test(NAME pbc_md_triclinic_drift COMMAND test_pbc_md_triclinic drift WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_md_triclinic_drift PROPERTIES TIMEOUT 3600 LABELS "pbc;gfnff;simplemd;long" PASS_REGULAR_EXPRESSION "ALL PBC MD TRICLINIC CHECKS PASSED")
+add_test(NAME gfnff_gpu_md_triclinic COMMAND test_pbc_md_triclinic cuda WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(gfnff_gpu_md_triclinic PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;simplemd" SKIP_RETURN_CODE 77)
+add_test(NAME gfnff_gpu_md_triclinic_drift COMMAND test_pbc_md_triclinic drift cuda WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(gfnff_gpu_md_triclinic_drift PROPERTIES TIMEOUT 3600 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;simplemd;long" SKIP_RETURN_CODE 77)
+if(USE_ROCM)   # Claude Generated (Dec 2026): the same source with `-gpu rocm`
+    add_executable(test_pbc_md_rocm_triclinic unit/test_pbc_md_triclinic.cpp)
+    target_link_libraries(test_pbc_md_rocm_triclinic curcuma_core curcuma_rocm test_molecule_registry)
+    target_compile_definitions(test_pbc_md_rocm_triclinic PRIVATE USE_ROCM GFNFF_MD_TRICLINIC_ROCM)
+    if(USE_PCH)
+        target_precompile_headers(test_pbc_md_rocm_triclinic REUSE_FROM curcuma_core)
+    endif()
+    add_test(NAME gfnff_rocm_md_triclinic COMMAND test_pbc_md_rocm_triclinic rocm WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(gfnff_rocm_md_triclinic PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;simplemd;rocm" SKIP_RETURN_CODE 77)
+    add_test(NAME gfnff_rocm_md_triclinic_drift COMMAND test_pbc_md_rocm_triclinic drift rocm WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(gfnff_rocm_md_triclinic_drift PROPERTIES TIMEOUT 3600 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;simplemd;long;rocm" SKIP_RETURN_CODE 77)
+endif()
 
 # Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A4b): periodic hydrogen- and halogen-bond terms (minimum image)
 add_executable(test_pbc_hbond unit/test_pbc_hbond.cpp)

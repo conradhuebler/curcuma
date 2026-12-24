@@ -400,7 +400,7 @@ static double coulombFD(GFNFF& ff, const Mol& mol, double h_bohr, int& worst_ato
 {
     FFWorkspace* ws = ff.getWorkspace();
     Eigen::MatrixXd geom = mol.m_geometry * A2B;
-    const PBCUtils::OrthoCell* cell = ws->hasPeriodicCell() ? &ws->periodicCell() : nullptr;
+    const PBCUtils::CellGeometry* cell = ws->hasPeriodicCell() ? &ws->periodicCell() : nullptr;  // Dec 2026: CellGeometry
     auto energy_at = [&]() {
         auto cn = CNCalculator::calculateGFNFFCN(mol.m_atoms, geom, 1600.0, -7.5, 4.4, nullptr, cell);
         ws->setGeometry(geom);

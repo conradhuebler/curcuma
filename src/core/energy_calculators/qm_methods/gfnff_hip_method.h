@@ -124,6 +124,12 @@ struct GFNFFRocmBackend {
     /// the periodic hybrid (FFWorkspaceHip::setWantVirial/downloadVirial, *_vir kernels, *_virial pair kernels, HB/XB
     /// crossing kernels), assembled by the shared assembleHybridVirial(); -compute_pressure and the barostat run.
     static constexpr bool has_periodic_virial = true;
+    /// Dec 2026 (triclinic stage 4c): skewed cells run on the device (reduced engine cell uploaded, general minimum image,
+    /// skewed device Ewald and PME, k_pme_mul_skew); run against the CPU on one RX 9060 XT (docs/GFNFF_TRICLINIC.md).
+    static constexpr bool has_triclinic_cells = true;
+    /// Claude Generated (Dec 2026): a skewed cell uses the device D4 pair list (default_disp_pairs_on_device); on two water boxes
+    /// (1536, 8232 atoms, 80/85/75 deg) energy equal, gradient within 4.2e-16 Eh/A of the host list (docs/GFNFF_TRICLINIC.md).
+    static constexpr bool skew_d4_pairs_on_device = true;
     /// B1 (Nov 2026): device Ewald sum of the periodic hybrid (GfnffEwaldHip, rocm/ewald_hip.hip; HIP port of
     /// GfnffEwaldGPU); defined in gfnff_hip_method.cpp. nullptr when no HIP stream could be created (the hybrid then
     /// keeps the host Ewald, counted fallback).

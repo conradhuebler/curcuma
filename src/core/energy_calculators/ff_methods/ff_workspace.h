@@ -32,6 +32,7 @@
 #include "gfnff_parameters.h"
 #include "ff_terms.h"  // Bond, Angle, Dihedral, Inversion, vdW, EQ, CNDerivStore, GeoGradMatrix
 #include "src/tools/pbc_utils.h"  // PBCUtils::OrthoCell (Nov 2026, A1)
+#include "src/tools/cell_geometry.h"  // PBCUtils::CellGeometry (Dec 2026, skewed cells)
 #include "pme.h"                // PmeHostOps (Dec 19, 2026)
 #include "ewald.h"                // curcuma::ewald::EwaldSum, periodic GFN-FF Coulomb (Nov 2026, B2)
 
@@ -456,8 +457,8 @@ public:
     void setCnZeroGuard(bool v) { m_cn_zero_guard = v; }
     /// Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A1): orthorhombic cell in Bohr. Stored only;
     /// no energy term applies the minimum image yet (A2). Inactive by default = non-periodic path.
-    void setPeriodicCell(const PBCUtils::OrthoCell& cell_bohr) { m_cell_bohr = cell_bohr; }
-    const PBCUtils::OrthoCell& periodicCell() const { return m_cell_bohr; }
+    void setPeriodicCell(const PBCUtils::CellGeometry& cell_bohr) { m_cell_bohr = cell_bohr; }
+    const PBCUtils::CellGeometry& periodicCell() const { return m_cell_bohr; }
     bool hasPeriodicCell() const { return m_cell_bohr.active; }
     int numThreads() const { return m_num_threads; }
 
@@ -766,7 +767,7 @@ private:
     /// Claude Generated (Oct 2026): opt-in, default false = reference formula (gfnff.cn_zero_guard).
     bool   m_cn_zero_guard = false;
     /// Claude Generated (Nov 2026, A1): periodic orthorhombic cell in Bohr (inactive = no PBC).
-    PBCUtils::OrthoCell m_cell_bohr;
+    PBCUtils::CellGeometry m_cell_bohr;
     /// Claude Generated (Nov 2026, B2): Ewald sum of the GFN-FF Coulomb term, see setEwald().
     std::unique_ptr<curcuma::ewald::EwaldSum> m_ewald;
     bool m_coulomb_ewald = false;
@@ -916,13 +917,14 @@ private:
     template <bool VIRIAL> void calcNonbondedRepulsionImpl(int p);
     template <bool VIRIAL> void calcCoulombImpl(int p);
     template <bool VIRIAL> void calcCoulombEwaldImpl(int p);
-    template <bool VIRIAL> void calcHydrogenBondsImpl(int p);
+    /// Dec 2026 (triclinic stage 1): SKEW = skewed engine cell; the false instantiation is the former kernel verbatim
+    template <bool VIRIAL, bool SKEW = false> void calcHydrogenBondsImpl(int p);
     void calcHydrogenBondsScaled(int p);  ///< hb_scale != 1: the unchanged kernel, then its contributions times s
     enum class ScaledTerm { Repulsion, Dispersion, Coulomb };
     /// term-scale != 1 (Nov 2026): runs `kernel` (the unchanged calc*Impl), then multiplies what it added to the
     /// accumulator of partition p (fields of `term`) by s
     void calcTermScaled(int p, ScaledTerm term, double s, const std::function<void()>& kernel);
-    template <bool VIRIAL> void calcHalogenBondsImpl(int p);
+    template <bool VIRIAL, bool SKEW = false> void calcHalogenBondsImpl(int p);  ///< SKEW: as calcHydrogenBondsImpl
     template <bool VIRIAL> void calcATMGradientImpl(int p);
     template <bool VIRIAL> void calcBATMImpl(int p);
     /// N1: CN chain rule, Ewald background and D4 tail parts of the virial (postProcess, gradient calls only)

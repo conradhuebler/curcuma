@@ -716,7 +716,10 @@ struct FFWorkspaceGPUImpl {
     bool pbc_active = false;
     double pbc_L[3] = { 0, 0, 0 };   ///< orthorhombic edge lengths in Bohr, 0: no cell or not orthorhombic (cell lists off)
     CudaBuffer<float4> d_sphere, d_sphere_h;          ///< SYCL: spheres around 32 atoms / 32 hydrogens for the list searches
+    double pbc_skew_w[3] = { 0, 0, 0 };   ///< skewed cell: perpendicular widths 1/|row a of Ainv| (Bohr), else 0 (Dec 23, 2026)
+    double pbc_skew_A[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };   ///< skewed cell: the uploaded lattice (HbSkewF pre-screen)
     CudaBuffer<int> hb_cid, hb_atom, hb_cell_start;   ///< scratch of the H-bond cell lists
+    FFWorkspaceGPU::HbSearchStats hb_stats;   ///< search route of detectHBondsOnDevice (tests, Dec 23, 2026)
     std::vector<int> coul_split_devs;
     int coul_split_min_atoms = 0;
     bool disp_split_wanted = true;               ///< false: the D4 list stays compact (SYCL: split by launchDispCompactHelpers)
@@ -2420,6 +2423,8 @@ void FFWorkspaceGPU::updateHBonds(const std::vector<GFNFFHydrogenBond>& hbonds,
         m_last_hbonds.clear();
 }
 
+FFWorkspaceGPU::HbSearchStats FFWorkspaceGPU::hbSearchStats() const { return m_impl->hb_stats; }
+
 int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vector<int>& hb_i,
                                          std::vector<int>& hb_j, std::vector<int>& hb_k,
                                          std::vector<int>* hb_case, std::vector<int>* hb_parent)
@@ -2465,8 +2470,23 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     const long long n_pairs = static_cast<long long>(N) * (N - 1) / 2;
     D.fx.ensure(N); D.fy.ensure(N); D.fz.ensure(N);
     if (!D.ab_counter.ptr) D.ab_counter.alloc(1);
+    // Dec 23, 2026 (triclinic stage 6): a skewed cell keeps wrapped fractional floats in fx/fy/fz (HbSkewF pre-screen)
+    const bool hb_skew = impl.pbc_skew_w[0] > 0.0;
+    HbSkewF skf {};
+    if (hb_skew) {
+        double amax = 0.0;   // max_c sum_a |A_ca|: bound of the float error of d
+        for (int c = 0; c < 3; ++c)
+            amax = std::max(amax, std::abs(impl.pbc_skew_A[c]) + std::abs(impl.pbc_skew_A[3 + c]) + std::abs(impl.pbc_skew_A[6 + c]));
+        const double delta = std::sqrt(3.0) * amax * 3e-7;
+        for (int e = 0; e < 9; ++e) skf.A[e] = static_cast<float>(impl.pbc_skew_A[e]);
+        skf.thr2_hi = static_cast<float>(in.hbthr2 + 8.0 * delta * std::sqrt(in.hbthr2) + 1e-4 * in.hbthr2);
+    }
     {
         auto c = getLaunchConfigLight(N, m_block_size);
+        if (hb_skew)
+            k_hb_to_frac_skew<<<c.gridSize, c.blockSize, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
+                impl.coords.d_z.ptr, D.fx.ptr, D.fy.ptr, D.fz.ptr);
+        else
         k_hb_to_float<<<c.gridSize, c.blockSize, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
             impl.coords.d_z.ptr, D.fx.ptr, D.fy.ptr, D.fz.ptr);
         checkCuda(cudaGetLastError(), "k_hb_to_float launch");
@@ -2474,7 +2494,24 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     // Dec 17, 2026 (Claude Generated): cell list of `n` atoms (list = nullptr: all) with edge >= sqrt(thr); false = all-pairs search
     static const bool hb_cells_on = [] { const char* e = curcuma::gfnff::devopt("dev_hb_cells"); return !e || std::string(e) != "0"; }();
     int3 nc = make_int3(0, 0, 0);
+    // Dec 23, 2026 (triclinic stage 6): a skewed cell bins fractional coordinates (k_hb_*_skew), n_a = floor(w_a / edge)
     auto build_cells = [&](int n, const int* list, double thr) -> bool {
+        if (hb_skew) {
+            if (!hb_cells_on || !impl.pbc_active || !m_list_fast_rebuild || n <= 0) return false;
+            const double edge = std::sqrt(thr) * 1.001 + 0.05;
+            nc = make_int3(static_cast<int>(impl.pbc_skew_w[0] / edge), static_cast<int>(impl.pbc_skew_w[1] / edge),
+                           static_cast<int>(impl.pbc_skew_w[2] / edge));
+            if (nc.x < 3 || nc.y < 3 || nc.z < 3) return false;
+            const int ncell = nc.x * nc.y * nc.z;
+            impl.hb_cid.ensure(n); impl.hb_atom.ensure(n); impl.hb_cell_start.ensure(ncell + 1);
+            k_hb_cell_id_skew<<<(n + 255) / 256, 256, 0, impl.stream>>>(n, list, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
+                impl.coords.d_z.ptr, nc, impl.hb_cid.ptr, impl.hb_atom.ptr);
+            thrust::device_ptr<int> ck(impl.hb_cid.ptr), cv(impl.hb_atom.ptr);
+            thrust::stable_sort_by_key(pol, ck, ck + n, cv);
+            k_hb_cell_start<<<(ncell + 256) / 256, 256, 0, impl.stream>>>(n, ncell, impl.hb_cid.ptr, impl.hb_cell_start.ptr);
+            checkCuda(cudaGetLastError(), "hb cell list (skew)");
+            return true;
+        }
         if (!hb_cells_on || !impl.pbc_active || !m_list_fast_rebuild || impl.pbc_L[0] <= 0.0 || n <= 0) return false;
         const double edge = std::sqrt(thr) * 1.001 + 0.05;
         nc = make_int3(static_cast<int>(impl.pbc_L[0] / edge), static_cast<int>(impl.pbc_L[1] / edge), static_cast<int>(impl.pbc_L[2] / edge));
@@ -2490,6 +2527,14 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         return true;
     };
     const bool ab_cells = build_cells(N, nullptr, in.hbthr1);
+    // Dec 23, 2026 (Claude Generated): record the route (read-only diagnostics, hbSearchStats())
+    ++impl.hb_stats.calls;
+    if (hb_skew) ++impl.hb_stats.skew_calls;
+    if (ab_cells) ++impl.hb_stats.ab_cell_calls;
+    impl.hb_stats.last_ab_cells[0] = ab_cells ? nc.x : 0;
+    impl.hb_stats.last_ab_cells[1] = ab_cells ? nc.y : 0;
+    impl.hb_stats.last_ab_cells[2] = ab_cells ? nc.z : 0;
+    impl.hb_stats.last_hnb_cells[0] = impl.hb_stats.last_hnb_cells[1] = impl.hb_stats.last_hnb_cells[2] = 0;
     int n_ab = 0;
     int ab_cap = std::max(D.ab_cap, 1 << 17);
     for (int attempt = 0; attempt < 4; ++attempt) {
@@ -2498,7 +2543,11 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         D.ab_counter.upload(&zero, 1);
         auto cfg = getLaunchConfig64(n_pairs, m_block_size);   // GA3: was narrowed to int
         if (kListRowPerWarp) { cfg.gridSize = (N + 7) / 8; cfg.blockSize = 256; }
-        if (ab_cells)
+        if (ab_cells && hb_skew)
+            k_hb_ab_pairs_cells_skew<<<(N + 3) / 4, 128, 0, impl.stream>>>(
+                N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, D.bas.ptr, D.aci.ptr, D.ab_ok.ptr, in.hbthr1,
+                nc, impl.hb_cell_start.ptr, impl.hb_atom.ptr, ab_cap, D.ab_counter.ptr, D.ab_i.ptr, D.ab_j.ptr);
+        else if (ab_cells)
             k_hb_ab_pairs_cells<<<(N + 3) / 4, 128, 0, impl.stream>>>(
                 N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, D.bas.ptr, D.aci.ptr, D.ab_ok.ptr, in.hbthr1,
                 impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.hb_cell_start.ptr, impl.hb_atom.ptr,
@@ -2530,7 +2579,17 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         D.hnb_cnt.ensure(N); D.hnb_off.ensure(N + 1);
         const int hnb_blocks = kListRowPerWarp ? (N + 3) / 4 : (N + 127) / 128;   // one warp per atom, or one thread
         const bool hnb_cells = build_cells(n_hyd, D.hyd_list.ptr, in.hbthr2);
-        if (hnb_cells)
+        ++impl.hb_stats.hnb_calls;
+        if (hnb_cells) {
+            ++impl.hb_stats.hnb_cell_calls;
+            impl.hb_stats.last_hnb_cells[0] = nc.x;
+            impl.hb_stats.last_hnb_cells[1] = nc.y;
+            impl.hb_stats.last_hnb_cells[2] = nc.z;
+        }
+        if (hnb_cells && hb_skew)
+            k_hb_hnb_cells_skew<<<(N + 127) / 128, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                D.fx.ptr, D.fy.ptr, D.fz.ptr, D.ab_ok.ptr, skf, nc, impl.hb_cell_start.ptr, impl.hb_atom.ptr, D.hnb_cnt.ptr, nullptr, nullptr);
+        else if (hnb_cells)
             k_hb_hnb_cells<<<(N + 127) / 128, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
                 D.ab_ok.ptr, in.hbthr2, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.hb_cell_start.ptr, impl.hb_atom.ptr,
                 D.hnb_cnt.ptr, nullptr, nullptr);
@@ -2545,7 +2604,10 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         const int total = last[0] + last[1];
         checkCuda(cudaMemcpyAsync(D.hnb_off.ptr + N, &total, sizeof(int), cudaMemcpyHostToDevice, impl.stream), "hnb end");
         D.hnb_idx.ensure(std::max(total, 1));
-        if (hnb_cells)
+        if (hnb_cells && hb_skew)
+            k_hb_hnb_cells_skew<<<(N + 127) / 128, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                D.fx.ptr, D.fy.ptr, D.fz.ptr, D.ab_ok.ptr, skf, nc, impl.hb_cell_start.ptr, impl.hb_atom.ptr, nullptr, D.hnb_off.ptr, D.hnb_idx.ptr);
+        else if (hnb_cells)
             k_hb_hnb_cells<<<(N + 127) / 128, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
                 D.ab_ok.ptr, in.hbthr2, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.hb_cell_start.ptr, impl.hb_atom.ptr,
                 nullptr, D.hnb_off.ptr, D.hnb_idx.ptr);
@@ -2568,7 +2630,15 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         const int threads = 128;   // 4 warps per block, one warp per AB pair
         const long long blocks = (static_cast<long long>(n_ab) * 32 + threads - 1) / threads;
         // L1 (Nov 2026): with a cell the float minimum-image pre-filter (same entries, setListFastRebuild(false) = former kernel)
-        if (hb_fast)
+        if (hb_fast && hb_skew)
+            k_hb_detect_skew<<<static_cast<unsigned>(blocks), threads, 0, impl.stream>>>(
+                n_ab, D.ab_i.ptr, D.ab_j.ptr, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                D.fx.ptr, D.fy.ptr, D.fz.ptr, N, impl.d_atom_types.ptr, D.bas.ptr, D.aci.ptr, D.q.ptr,
+                D.hyd_list.ptr, static_cast<int>(in.hb_hyd_list.size()),
+                D.bond_off.ptr, D.bond_idx.ptr, D.hyd_off.ptr, D.hyd_idx.ptr, D.nbr_off.ptr, D.nbr_idx.ptr,
+                in.hbthr1, in.hbthr2, in.min_pair_energy, cap, D.counter.ptr, D.key.ptr, D.ct.ptr, D.par.ptr,
+                D.hnb_off.ptr, D.hnb_idx.ptr, skf);
+        else if (hb_fast)
             k_hb_detect_pbc<<<static_cast<unsigned>(blocks), threads, 0, impl.stream>>>(
                 n_ab, D.ab_i.ptr, D.ab_j.ptr, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
                 D.fx.ptr, D.fy.ptr, D.fz.ptr, N, impl.d_atom_types.ptr, D.bas.ptr, D.aci.ptr, D.q.ptr,
@@ -2594,6 +2664,8 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     if (hd_log) fmt::print(stderr, "HBDEV n_entries {}\n", count);
     hd_lap("detect");
     if (count > cap) throw std::runtime_error("GPU H-bond detection: entry count exceeds the buffer after reruns");
+    impl.hb_stats.last_n_ab = n_ab;
+    impl.hb_stats.last_entries = count;
 
     const int n = count;
     soa.n = n;
@@ -2816,6 +2888,13 @@ void FFWorkspaceGPU::setUnitCell(const double* cell_bohr_9, const double* cell_b
             ortho = ortho && std::abs(cell_bohr_9[a]) < 1e-9;
         for (int a = 0; a < 3; ++a)
             m_impl->pbc_L[a] = ortho ? cell_bohr_9[4 * a] : 0.0;
+        // Dec 23, 2026 (triclinic stage 6): widths of a skewed cell for the fractional H-bond cell lists
+        for (int a = 0; a < 3; ++a) {
+            const double b2 = cell_bohr_inv_9[a] * cell_bohr_inv_9[a] + cell_bohr_inv_9[3 + a] * cell_bohr_inv_9[3 + a]
+                + cell_bohr_inv_9[6 + a] * cell_bohr_inv_9[6 + a];
+            m_impl->pbc_skew_w[a] = (has_pbc && !ortho && b2 > 0.0) ? 1.0 / std::sqrt(b2) : 0.0;
+        }
+        for (int e = 0; e < 9; ++e) m_impl->pbc_skew_A[e] = (has_pbc && !ortho) ? cell_bohr_9[e] : 0.0;
     }
     m_impl->pbc_active = has_pbc;   // the Coulomb split runs without PBC only (helpers have no cell)
 }

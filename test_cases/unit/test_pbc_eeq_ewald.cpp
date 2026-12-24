@@ -477,7 +477,7 @@ static void testMicOnlyEEQ(const Mol& box, const char* label, const char* solver
     for (int i = 0; i < N; ++i)
         chi(i) = chi_base(i) + cnf(i) * std::sqrt(std::max(cn(i), 0.0));
     const Eigen::MatrixXd pos = box.m_geometry * A2B;
-    const PBCUtils::OrthoCell& cell = ws->periodicCell();
+    const PBCUtils::OrthoCell& cell = ws->periodicCell().oc;  // Dec 2026: CellGeometry, orthorhombic part
     const double TSQRT2PI = 0.797884560802866;
     // Both matrices with the same local diagonal and the instance's own fragment constraints (a dense packing can
     // merge waters into one fragment: 970 waters at 1.7 A gave 939 fragments, so "one row per water" would be wrong).

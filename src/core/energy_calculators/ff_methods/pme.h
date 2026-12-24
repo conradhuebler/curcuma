@@ -23,6 +23,8 @@
 
 #include "ewald.h"
 
+#include <chrono>
+
 namespace curcuma {
 namespace ewald {
 
@@ -60,6 +62,10 @@ public:
 private:
     /// FFT[Q] -> (optionally virial) -> G -> IFFT, result in m_grid (real part = P).
     void convolve(const Eigen::VectorXd& q, Eigen::Matrix3d* virial);
+    /// Dec 2026 (triclinic stage 3): mesh, influence function and spline weights of a skewed cell (rest of prepare()).
+    bool prepareSkewed(const EwaldSum& ew, const Eigen::MatrixXd& positions, std::chrono::steady_clock::time_point t0);
+    void skewedK(int x, int y, int z, double* k) const;     ///< Cartesian k of a mesh index, skewed cell
+    void skewedVirial(Eigen::Matrix3d& virial) const;       ///< reciprocal virial from the transformed mesh, skewed cell
 
     const EwaldSum* m_ew = nullptr;
     EwaldGeometryCache m_cache;
@@ -69,6 +75,11 @@ private:
     int m_K[3] = { 0, 0, 0 };
     double m_L[3] = { 0, 0, 0 };
     double m_alpha = 0.0;
+    // Dec 2026 (triclinic stage 3): skewed cell. Mesh axis a runs along the reduced lattice vector a_a with
+    // K_a >= |a_a| / spacing points, u_ia = K_a s_ia with s = Ainv r, k = 2 pi Ainv^T m (Cartesian, non-separable k^2),
+    // dE/dr_i = sum_a dE/du_ia K_a Ainv(a, :). The orthorhombic statements are kept in separate branches.
+    bool m_skew = false;
+    double m_Ainv[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };  ///< key and fractional map of the skewed mesh (column-major)
     std::vector<double> m_G;                    ///< influence function on the K_x K_y K_z mesh
     std::vector<std::complex<double>> m_grid;   ///< charge mesh / potential mesh
     std::vector<double> m_w, m_dw;              ///< [atom][axis][order] spline weights and derivatives
