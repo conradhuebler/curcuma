@@ -85,8 +85,8 @@ up to 7e-5 Eh after 1100 steps (a repeat on one card is identical).
 | Atoms | one B70 | two B70 | n | host memory |
 |---|---|---|---|---|
 | 7320 (polymer in water) | 7.1-7.3 ms | 7.1-7.3 ms | 4 / 3 | 0.7 GB |
-| 20736 | 40 ms | 26 ms | 2 | 4.5 GB |
-| 41472 | 115-116 ms | 72 ms | 2 | 12 GB |
+| 20736 | 39 ms | 24-25 ms | 1 / 2 | 4.5 GB |
+| 41472 | 113 ms | 69 ms | 1 / 2 | 12 GB |
 | 77760 | 0.30 s | 0.16 s | 1 | 33 GB |
 
 At 7320 atoms the second card neither helps nor costs, at 20736 it already saves 30 %. At 77760 atoms the
@@ -130,6 +130,15 @@ MD step at 41472 atoms 124 -> 115 ms on one card and 78 -> 72 on two; unchanged 
 first card only, a split would now save about 2 ms per rebuild for the repulsion. Checked against the state before: checksums of
 the hydrogen-bond, repulsion and D4 lists, number of CN pairs and the final MD state file identical for ten systems without a cell
 (up to 41472 atoms, one of them 50000 A away from the origin) and one with a cell, cell lists on and off.
+
+Hydrogen-bond list, 4.1 million entries at 41472 atoms: sort 26 -> 5 ms (`sort_pairs`: one sub-group per chunk, equal digits found by
+masks, instead of one work item per chunk; 4.1 million pairs alone 37 -> 3.5 ms), filling the columns 11 -> 1.3 ms (arrays with
+1/16 reserve; before, every rebuild allocated 20 new ones). Same lists and final MD state. Left per rebuild: detection 8.6 ms,
+download 4.5, host part (`rebuildBondHBData`, `updateHBAlphaPairs`) 12 ms.
+
+Why the hydrogen bonds stay on the first card: the timeline at 41472 atoms shows the first card waiting about 5 ms for D4 on the
+second before the EEQ solve. Moving more work there would lengthen the step. A small part of D4 on the first card
+(`dev_disp_share` 0.8 to 0.92) changed the step by no more than the scatter (1 to 2 ms, n = 1-2).
 
 What limits now at 41472 atoms (kernel times, one card, per step): Coulomb 31, EEQ products 24 + 9, D4 18, hydrogen bonds 8,
 repulsion 6 ms.

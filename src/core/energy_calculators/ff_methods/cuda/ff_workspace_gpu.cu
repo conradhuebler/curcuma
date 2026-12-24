@@ -2603,7 +2603,7 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     if (n == 0) { soa.total_nb_B = 0; soa.total_nb_C = 0; return 0; }
 
     // deterministic order: sort by (A, H, B)
-    D.perm.ensure(n);
+    D.perm.ensure(D.cap);
     thrust::device_ptr<int> pp(D.perm.ptr);
     thrust::device_ptr<long long> pk(D.key.ptr);
     thrust::sequence(pol, pp, pp + n);
@@ -2615,8 +2615,13 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
                                  &soa.nb_C_count };
     CudaBuffer<double>* dcols[] = { &soa.q_H, &soa.q_A, &soa.q_B, &soa.basicity_A, &soa.basicity_B,
                                     &soa.acidity_A, &soa.acidity_B, &soa.r_cut, &soa.repz_B };
-    for (auto* b : icols) b->ensure(n);
-    for (auto* b : dcols) b->ensure(n);
+#ifdef USE_SYCL   // Dec 2026: the list grows a little at every rebuild; new arrays for 4.1 million entries took 9 ms each time
+    const auto cap_for = [](int have, int need) { return need <= have ? need : need + need / 16; };
+#else
+    const auto cap_for = [](int, int need) { return need; };
+#endif
+    for (auto* b : icols) b->ensure(cap_for(b->n, n));
+    for (auto* b : dcols) b->ensure(cap_for(b->n, n));
     {
         auto cfg = getLaunchConfigLight(n, m_block_size);   // the two fill kernels are __launch_bounds__(256, 4)
         k_hb_fill_columns<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
@@ -2639,8 +2644,8 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         checkCuda(cudaStreamSynchronize(impl.stream), "hb fill sync");
         soa.total_nb_B = lastB[0] + lastB[1];
         soa.total_nb_C = lastC[0] + lastC[1];
-        if (soa.total_nb_B > 0) soa.nb_B_flat.ensure(soa.total_nb_B);
-        if (soa.total_nb_C > 0) soa.nb_C_flat.ensure(soa.total_nb_C);
+        if (soa.total_nb_B > 0) soa.nb_B_flat.ensure(cap_for(soa.nb_B_flat.n, soa.total_nb_B));
+        if (soa.total_nb_C > 0) soa.nb_C_flat.ensure(cap_for(soa.nb_C_flat.n, soa.total_nb_C));
         k_hb_fill_neighbors<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
             n, soa.idx_k.ptr, soa.case_type.ptr, soa.acceptor_parent.ptr, D.nbr_off.ptr, D.nbr_idx.ptr,
             soa.nb_B_offset.ptr, soa.nb_C_offset.ptr, soa.nb_B_flat.ptr, soa.nb_C_flat.ptr);
