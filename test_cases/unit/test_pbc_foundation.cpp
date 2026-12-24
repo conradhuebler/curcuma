@@ -6,7 +6,7 @@
  *
  * (a) PBCUtils::minimumImageOrtho: pair across the boundary, on the boundary, exact magnitude,
  *     symmetry mic(-d) = -mic(d), agreement with the general applyMinimumImage().
- * (b) GFN-FF cell check: a cell too small for the cutoffs (and a triclinic cell) raises an error,
+ * (b) GFN-FF cell check: a cell too small for the cutoffs raises an error (a triclinic cell only before Dec 2026),
  *     no cell and a large cell do not; without minimum image in the energy terms (A1) the energy
  *     with a large cell equals the energy without a cell bit for bit.
  * (c) PBCUtils::wrapFragmentsIntoCell on a water dimer: every intramolecular distance kept to
@@ -156,9 +156,11 @@ static void testCutoffCheck()
     const Eigen::Matrix3d small = Eigen::Matrix3d::Identity() * 20.0;
     check(gfnffEnergy(&small).first, "20 A cell: cutoff check raises an error");
 
-    // triclinic cell: refused
+    // triclinic cell: refused before Dec 2026; since triclinic stage 1 (docs/GFNFF_TRICLINIC.md) accepted with
+    // coulomb_ewald false (set above), and the dimer far from every image keeps its cluster energy
     const Eigen::Matrix3d tri = PBCUtils::buildLatticeVectors(100, 100, 100, 90, 90, 60);
-    check(gfnffEnergy(&tri).first, "triclinic cell: refused with an error");
+    const auto tri_e = gfnffEnergy(&tri);
+    check(!tri_e.first, "triclinic cell (coulomb_ewald false): accepted since Dec 2026");
 
     // 100 A cube: L/2 = 94.5 Bohr > every default cutoff (largest: D4 build 60)
     const Eigen::Matrix3d large = Eigen::Matrix3d::Identity() * 100.0;
@@ -168,7 +170,9 @@ static void testCutoffCheck()
     // the MIC arithmetic (d*inv_L*L) is not bit-exact, so compare to 1e-12 Eh instead of bit for bit.
     // Nov 2026 (B3): coulomb_ewald false above, because the periodic Coulomb/EEQ differ from the cluster by the image terms.
     check(std::abs(big.second - none.second) < 1e-12, "100 A cell: energy equals the no-cell energy to 1e-12 Eh");
-    std::printf("water dimer GFN-FF: no cell %.15f Eh, 100 A cell %.15f Eh\n", none.second, big.second);
+    check(std::abs(tri_e.second - none.second) < 1e-12, "100 A triclinic cell: energy equals the no-cell energy to 1e-12 Eh");
+    std::printf("water dimer GFN-FF: no cell %.15f Eh, 100 A cell %.15f Eh, 100 A triclinic (gamma 60) %.15f Eh\n", none.second,
+        big.second, tri_e.second);
 }
 
 // ---------------------------------------------------------------------------------------------

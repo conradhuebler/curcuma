@@ -29,6 +29,7 @@
 #include "src/core/energy_calculators/ff_methods/forcefield.h"
 
 #include "src/core/energy_calculators/ff_methods/ff_workspace.h"  // Claude Generated (Mar 2026): Unified workspace
+#include "src/tools/cell_geometry.h"  // PBCUtils::CellGeometry, skewed cells (Dec 2026)
 #include "src/core/energy_calculators/ff_methods/eeq_solver.h"  // EEQ charge calculation (Dec 2025 - Phase 3)
 #include "src/core/energy_calculators/ff_methods/gfnff_cutoffs.h"  // Claude Generated (Dec 2026, LG0a): one cutoff set
 #include "src/core/energy_calculators/ff_methods/huckel_solver.h"  // Full Hückel calculation (Jan 2026 - Phase 1)
@@ -447,8 +448,16 @@ PARAM(dev_hybdiff, String, "", "Developer option (diagnostics or A/B switch), em
 PARAM(dev_invdbg, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GFNFF_INVDBG.", "Developer", {})
 PARAM(dev_lgfnff_grid_min_atoms, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_LGFNFF_GRID_MIN_ATOMS.", "Developer", {})
 PARAM(dev_listhash, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GFNFF_LISTHASH.", "Developer", {})
+PARAM(dev_cell_general, Bool, false, "Developer option (test hook, Dec 2026): treat a rectangular periodic cell as a general (skewed) one: fractional-rounding minimum image, perpendicular widths, the skewed-cell code of every term. Equal to the default path to rounding (ctest pbc_triclinic T3), not bitwise. docs/GFNFF_TRICLINIC.md.", "Developer", {})
+PARAM(dev_cell_reduce, Bool, true, "Developer option (test hook, Dec 2026): false skips the lattice reduction of a skewed cell; the minimum image then uses the input basis, exact only while every cutoff is below half its smallest perpendicular width (the cutoff check uses that basis). docs/GFNFF_TRICLINIC.md.", "Developer", {})
 PARAM(dev_localinv_dump, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Path prefix: dump the first local-inverse build of the process for the locality analysis (scripts/localinv_locality/). Former environment variable CURCUMA_LOCALINV_DUMP.", "Developer", {})
 PARAM(dev_localinv_host_build, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_LOCALINV_HOST_BUILD.", "Developer", {})
+PARAM(dev_cuda_row_lists, String, "", "Developer option (CUDA, Dec 2026), lists without a cell: bit mask of the lists built one row per warp with spheres around 32 atoms first (SYCL technique; same lists): 1 CN pairs, 2 D4 rows, 4 repulsion rows, 8 H-bond donor-acceptor pairs, 16 hydrogens near each atom (then the H-bond detection of the cell path). Empty = all (31), 0 = the former kernels.", "Developer", {})
+PARAM(dev_cuda_eeq_loads, String, "", "Developer option (CUDA, Dec 2026): 0 = the former k_eeq_free_reduce and k_li_csr_spmv. Empty = the versions with eight loads in flight (SYCL technique); same bits.", "Developer", {})
+PARAM(dev_cuda_eeq_free_rel, String, "", "Developer option (CUDA, Dec 2026): 0 = the former FP32 product without a stored matrix (dev_eeq_gpu_free 1) with FP64 coordinate differences per element. Empty = coordinates relative to the tile in FP32, no FP64 per element (SYCL technique); changes the rounding of the approximate CG matrix only.", "Developer", {})
+PARAM(dev_cuda_soa_forces, String, "", "Developer option (CUDA, Dec 2026): 0 = the former D4 (compact list) and non-bonded repulsion kernels. Empty = forces on the atoms j in three separate fixed-point arrays, repulsion force on i summed per warp (SYCL technique); same gradient bits.", "Developer", {})
+PARAM(dev_cuda_coulomb_xe, String, "", "Developer option (CUDA, Dec 2026, opt-in): 1 = Coulomb tiles with the far pairs (erf = 1) in FP32 pairs (two floats, about 46 bits) and near pairs evaluated afterwards in FP64 (SYCL technique). Changes the last bits of the Coulomb energy and gradient; one device only.", "Developer", {})
+PARAM(dev_cuda_hb_shared, String, "", "Developer option (CUDA, Dec 2026): 0 = the former H-bond kernel. Empty = forces on A and H summed in the warp before the atomic (SYCL add_grad_shared); same gradient bits.", "Developer", {})
 PARAM(dev_li_fp32, String, "", "Developer option (SYCL): 0 = factorise the blocks of the local-inverse preconditioner in FP64. Empty = FP32 together with cuda_eeq_fp32; the solution is checked in FP64 either way.", "Developer", {})
 PARAM(dev_li_split, String, "", "Developer option (SYCL): 0 = build the local-inverse preconditioner on the first device only. Empty = on all devices of gpu_split_devices.", "Developer", {})
 PARAM(dev_li_threads, String, "", "Developer option, CUDA and SYCL: threads per atom block of the EEQ local-inverse build (multiple of 32 up to 1024), empty = 128 on CUDA, 256 on SYCL. Changes the time only, the best value depends on the GPU.", "Developer", {})
@@ -1370,7 +1379,7 @@ public:
      * two calls (the reference is reset at every rebuild). Inactive cell: the function above.
      */
     static double maxAtomDisplacement(const Eigen::MatrixXd& a, const Eigen::MatrixXd& b,
-                                      const PBCUtils::OrthoCell& cell);
+                                      const PBCUtils::CellGeometry& cell);
 
     /**
      * @brief The two radii of the D4 pair list, one source of truth - Claude Generated (Nov 2026, A3b)
@@ -1582,12 +1591,17 @@ public:
 
     // Periodic Coulomb by Ewald summation (Claude Generated, Nov 2026, WP-PERIODIC-NONBONDED B2)
     /// true when a cell is active and coulomb_ewald is set: the workspace sums the Coulomb pair term by Ewald.
-    bool coulombEwaldActive() const { return m_cell_bohr_ortho.active && m_coulomb_ewald; }
+    bool coulombEwaldActive() const { return m_cell_bohr.active && m_coulomb_ewald; }
     /// Claude Generated (Nov 2026, S1): the coulomb_ewald option as read from the parameters (before any cell is
     /// known); MethodFactory::periodicCellNeedsCpu() and the GPU wrapper decide the periodic GPU release with it.
     bool coulombEwaldRequested() const { return m_coulomb_ewald; }
     /// Claude Generated (Nov 2026, S1): PARAM gpu_periodic (opt-in for the CUDA GFN-FF path with a cell).
     bool gpuPeriodicRequested() const { return m_gpu_periodic; }
+    /// Claude Generated (Dec 2026, triclinic stage 1): the engine cell runs the general (skewed) code path.
+    bool hasSkewedCell() const { return m_cell_bohr.active && !m_cell_bohr.ortho; }
+    /// Claude Generated (Dec 2026, triclinic stage 4): the reduced engine cell (Bohr) the GPU wrapper uploads; the user
+    /// cell (getUnitCellBohr) is a different basis whenever the reduction matrix M is not the identity.
+    const PBCUtils::CellGeometry& engineCellBohr() const { return m_cell_bohr; }
     /// true when the Phase-2 EEQ runs with the periodic Ewald matrix (cell and coulomb_ewald).
     bool periodicEEQActive() const;
     /// Claude Generated (Nov 2026, GPU_PERIODIC_GAPS A2/S3): hand the device Ewald back end (CUDA hybrid, owned by the
@@ -1897,7 +1911,7 @@ private:
     /**
      * @brief Periodic cell set-up and cell-size check (WP-PERIODIC-NONBONDED A1) - Claude Generated (Nov 2026)
      *
-     * Without a cell (m_has_pbc false) this only resets m_cell_bohr_ortho and the non-periodic
+     * Without a cell (m_has_pbc false) this only resets m_cell_bohr and the non-periodic
      * path stays unchanged. With a cell: refuses a non-orthorhombic cell and every active cutoff
      * that is not below L_min/2 (D4 evaluation radius, since A3b not the build radius, and reduced to
      * L_min/2 when no dispersion_cutoff_bohr is set; repulsion incl. Verlet skin, CN list
@@ -1922,8 +1936,8 @@ private:
     Eigen::RowVector3d pairVectorBohr(int i, int j) const
     {
         Eigen::RowVector3d d = m_geometry_bohr.row(i) - m_geometry_bohr.row(j);
-        if (m_cell_bohr_ortho.active)
-            PBCUtils::applyMinimumImageOrtho(m_cell_bohr_ortho, d(0), d(1), d(2));
+        if (m_cell_bohr.active)
+            PBCUtils::minimumImage(m_cell_bohr, d(0), d(1), d(2));
         return d;
     }
     /**
@@ -2711,7 +2725,7 @@ public:
      *
      * The caller scales the atom positions itself (SimpleMD: all positions by mu, then this call with the cell
      * scaled by mu; the next UpdateMolecule()/Calculation() sees both). Keeps consistent: m_unit_cell (A),
-     * m_cell_bohr_ortho, the workspace cell, the Ewald sums of the workspace and of the EEQ solver (new lattice
+     * m_cell_bohr, the workspace cell, the Ewald sums of the workspace and of the EEQ solver (new lattice
      * and k vectors at the FIXED alpha, r_cut and k_max of m_ewald_params; n_max per axis follows L), the shared
      * Ewald geometry data (invalidated), the D4 generator cell, the D4 tail (reads the cell per call), and every
      * pair list / HB-XB detection (forced rebuild at the next Calculation(), see m_lists_rebuild_pending). The
@@ -3117,7 +3131,7 @@ private:
     Eigen::Matrix3d m_unit_cell = Eigen::Matrix3d::Identity();          ///< Unit cell (Angstrom, from Mol)
     /// Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A1): orthorhombic cell in Bohr, set by
     /// configurePeriodicCell() and handed to the FFWorkspace; inactive without a cell.
-    PBCUtils::OrthoCell m_cell_bohr_ortho;
+    PBCUtils::CellGeometry m_cell_bohr;  ///< Dec 2026 (triclinic stage 1): reduced engine cell, any shape
 
     double m_energy_total; ///< Total energy in Hartree
     Vector m_charges; ///< Atomic partial charges
@@ -3223,6 +3237,8 @@ private:
     double m_ewald_tolerance = 1e-8;  ///< Nov 2026 (B2): PARAM ewald_tolerance
     double m_ewald_r_cut = 0.0;       ///< Nov 2026 (B2): PARAM ewald_r_cut, 0 = automatic
     bool m_pme = false;               ///< Dec 2026: PARAM pme
+    bool m_dev_cell_general = false;  ///< Dec 2026 (triclinic stage 1): PARAM dev_cell_general
+    bool m_dev_cell_reduce = true;    ///< Dec 2026 (triclinic stage 1): PARAM dev_cell_reduce
     double m_pme_spacing = 1.0;       ///< Dec 2026: PARAM pme_spacing (Bohr)
     int m_pme_order = 6;              ///< Dec 2026: PARAM pme_order
     std::shared_ptr<curcuma::ewald::PmeHostOps> m_pme_host;  ///< Dec 19, 2026: host PME of this instance (null without pme); shared with the EEQ solver and the workspace

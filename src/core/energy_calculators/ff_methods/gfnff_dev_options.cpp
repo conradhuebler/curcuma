@@ -22,6 +22,12 @@ namespace {
 
 const char* const known_options[] = {
     "dev_cn_cells",
+    "dev_cuda_coulomb_xe",
+    "dev_cuda_eeq_free_rel",
+    "dev_cuda_eeq_loads",
+    "dev_cuda_hb_shared",
+    "dev_cuda_row_lists",
+    "dev_cuda_soa_forces",
     "dev_rep_cells",
     "dev_rocm_fail_schur",
     "dev_rocm_eeq_small",

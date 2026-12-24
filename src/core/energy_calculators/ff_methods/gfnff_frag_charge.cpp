@@ -226,7 +226,7 @@ std::vector<GFNFF::FragEdge> GFNFF::fragWindowEdges(const std::vector<int>& frag
             }
         }
     };
-    if (m_cell_bohr_ortho.active)
+    if (m_cell_bohr.active)
         collect([&](int i, int j) { return pairVectorBohr(i, j).norm(); });
     else
         collect([&](int i, int j) { return (m_geometry_bohr.row(i) - m_geometry_bohr.row(j)).norm(); });
