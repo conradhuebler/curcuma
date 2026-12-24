@@ -41,8 +41,8 @@ Single point with gradient, SCF time, one card (8 host threads) against 16 CPU t
 |---|---|---|---|---|
 | 231 | 0.26 s | 0.63 s | 0.23 s | 0.43 s |
 | 648 (water) | 0.44 s | 0.75 s | 0.54 s | 1.08 s |
-| 1410 | 2.4 s | 7.3 s | 3.1 s | 8.5 s |
-| 2910 | 8.3 s | 40.6 s | 15.6 s | 82.7 s |
+| 1410 | 2.4 s | 7.3 s | 2.9 s | 8.5 s |
+| 2910 | 7.7 s | 40.6 s | 13.9 s | 82.7 s |
 
 ## Eigensolver
 
@@ -56,10 +56,11 @@ oneMKL's `syevd` took 80 % of the 1410-atom run. Replacement, chosen by the numb
 | Time in ms, FP64 / FP32 | n = 1300 | 2800 | 5800 |
 |---|---|---|---|
 | oneMKL `syevd` | 225 / 117 | 2239 / 1022 | 21300 / 10800 |
-| `syclrt_eig.h` | 64 / 39 | 335 / 150 | 2197 / 981 |
+| `syclrt_eig.h` | 56 / 33 | 304 / 139 | 1907 / 854 |
 | host, 8 threads | 54 / 27 | 345 / 177 | 5051 / 2237 |
 
-In the 2910-atom gfn2 run (n about 6200) one FP32 solve takes 1.2 s and one FP64 solve 2.8 s. The limit 2000 belongs to this host CPU.
+The reduction multiplies the trailing matrix with one vector per column, which is most of its time. Above 2000 rows `symvLower` reads only
+the lower triangle (n = 5800: FP32 160 us, gemv 239; FP64 370, gemv 467). The limit 2000 belongs to this host CPU.
 
 ## Density
 
@@ -68,8 +69,8 @@ In the 2910-atom gfn2 run (n about 6200) one FP32 solve takes 1.2 s and one FP64
 - Screened storage: block products of which only the stored pairs are kept (`densityPatternBlocks`), in FP64 only above 20 % stored
   pairs, else the kernel of the CUDA backend. Dense storage: `syrk` instead of `gemm`.
 - Density and populations of the whole SCF at 2910 atoms: gfn1 2.3 to 0.8 s, gfn2 1.1 to 0.5 s.
-- 2910 atoms against the CPU at the default SCF threshold: gradients within 2.3e-5 Eh/A (gfn1), 1.5e-5 (gfn2); 1410 atoms with
-  `-scf_threshold 1e-9`: 2.0e-9 and 1.8e-10.
+- 2910 atoms against the CPU at the default SCF threshold: gradients within 5.1e-5 Eh/A (gfn1), 1.5e-5 (gfn2); 1410 atoms with
+  `-scf_threshold 1e-9`: 1.8e-9 and 1e-10.
 
 ## Reproducibility
 

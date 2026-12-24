@@ -24,6 +24,7 @@ template <class T> struct Aligned {
     template <class U> Aligned(const Aligned<U>&) {}
     T* allocate(std::size_t n) { return static_cast<T*>(::operator new(n * sizeof(T), std::align_val_t(64))); }
     void deallocate(T* p, std::size_t) { ::operator delete(p, std::align_val_t(64)); }
+    template <class U> void construct(U*) noexcept {}   // no zero fill: work space and buffers that are overwritten
     template <class U> bool operator==(const Aligned<U>&) const { return true; }
     template <class U> bool operator!=(const Aligned<U>&) const { return false; }
 };
