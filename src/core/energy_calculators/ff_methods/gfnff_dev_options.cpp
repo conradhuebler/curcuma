@@ -96,6 +96,8 @@ const char* const known_options[] = {
     "dev_rocm_d4_pairs",
     "dev_rocm_coul_pairs",
     "dev_rocm_nm_pairs",
+    "dev_ws_parts_per_thread",
+    "dev_cpu_recip",
     "dev_rocm_lean_step",
     "dev_rocm_rep_dump",
     "dev_rocm_rep_gather",

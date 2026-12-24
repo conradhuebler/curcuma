@@ -1124,13 +1124,10 @@ void FFWorkspace::calcD4DispersionCompactImpl(int p)
     // list, which the generator then no longer rewrites every step. Pairs beyond r_cut are
     // skipped before any C6 work.
     const D4FusedC6View* fv = m_d4_fused_c6;
+    static const bool fast_recip = [] { const char* e = curcuma::gfnff::devopt("dev_cpu_recip"); return e && e[0] == '1'; }();
     constexpr int NREF = 7;  // D4ParameterGenerator::MAX_REF, row length of the view arrays
     for (int idx = begin; idx < end; ++idx) {
         const D4PairCompact& disp = m_d4_compact[idx];
-        // H11: the values the full list held for this pair (checked bit for bit in compactD4Pairs())
-        const size_t e_pair = static_cast<size_t>(m_d4c_slot[disp.i]) * m_d4c_K + m_d4c_slot[disp.j];
-        const double disp_r0_squared = m_d4c_r0sq[e_pair];
-        const double disp_r4r2ij = m_d4c_r4r2[e_pair];
 
         Eigen::Vector3d ri = m_geometry.row(disp.i);
         Eigen::Vector3d rj = m_geometry.row(disp.j);
@@ -1144,6 +1141,12 @@ void FFWorkspace::calcD4DispersionCompactImpl(int p)
         double rij = rij_vec.norm();
 
         if (rij > m_d4c_rcut || rij < 1e-10) continue;
+        // Claude Generated (Dec 2026): the table loads follow the range test (the list reaches 10 Bohr beyond the
+        // evaluation radius, so up to about 40 % of the pairs (uniform density) end at the test above); values and operations unchanged.
+        // H11: the values the full list held for this pair (checked bit for bit in compactD4Pairs())
+        const size_t e_pair = static_cast<size_t>(m_d4c_slot[disp.i]) * m_d4c_K + m_d4c_slot[disp.j];
+        const double disp_r0_squared = m_d4c_r0sq[e_pair];
+        const double disp_r4r2ij = m_d4c_r4r2[e_pair];
         const double disp_zetac6 = m_d4c_zeta[disp.i] * m_d4c_zeta[disp.j];
 
         double r2 = rij * rij;
@@ -1171,7 +1174,9 @@ void FFWorkspace::calcD4DispersionCompactImpl(int p)
             double ddisp_dr2 = d6 + 2.0 * disp_r4r2ij * d8;
             double dEdr = -C6 * disp_zetac6 * ddisp_dr2 * rij;
 
-            Eigen::Vector3d grad = dEdr * rij_vec / rij;
+            // Claude Generated (Dec 2026): -gfnff.dev_cpu_recip 1: one division for the three components (the
+            // quotient dEdr / rij times the vector; another rounding in the last bit)
+            Eigen::Vector3d grad = fast_recip ? Eigen::Vector3d((dEdr / rij) * rij_vec) : Eigen::Vector3d(dEdr * rij_vec / rij);
             acc.gradient.row(disp.i) += grad.transpose();
             acc.gradient.row(disp.j) -= grad.transpose();
             if constexpr (VIRIAL)
