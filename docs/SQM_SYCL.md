@@ -152,6 +152,29 @@ trajectories with and without reuse agree in all printed digits. 200 steps of 0.
 The energy-weighted density W is symmetric, only its lower triangle is computed: 30 to 15 ms (gfn2), 73 to 24 ms (gfn1) at 1410 atoms. W carries FP32
 corrections after the last SCF step, so the gradient changes by up to 1.8e-8 Eh/A (distance to the CPU unchanged, 3.8e-7 and 1.7e-7).
 
+## Short cuts in the rotation steps
+
+Three products per SCF step are cut down once the rotation is small (Dec 24, 2026; `CURCUMA_GPU_STEP_SHORT` is a bit mask, default 7, 0 = off):
+
+- **1, F C in FP32**: only the occupied columns below max|dq| = 1e-2. The virtual Rayleigh quotients only divide in theta; those of an earlier
+  step are taken. The last FP64 step computes them again, so the printed LUMO is not affected.
+- **2, orthonormalisation**: after a rotation theta below 3e-3 the overlap of the occupied orbitals is 1 + theta^T theta, no product with L.
+- **4, density**: P changes by D S^T + S D^T with D = C - C_old, S = C + C_old. D is small, so FP32 is enough. One FP64 density per
+  geometry is left (first step below max|dq| = 3e-4); a change above 1e-2 in a coefficient takes the full product.
+
+| MD, ms per step | none | 1 | 2 | 4 | all |
+|---|---|---|---|---|---|
+| gfn2, 1410 atoms | 699 | 702 | 691 | 666 | 629 |
+| gfn1, 1410 atoms | 590 | 578 | 585 | 543 | 504 |
+| gfn2, 2910 atoms | 2555 | 2589 | 2530 | 2413 | 2297 |
+| gfn1, 2910 atoms | 3738 | 3674 | 3716 | 3350 | 3112 |
+
+(one run each, 10 and 4 steps; numbers of iterations unchanged.) Gradient against the CPU, 1410 atoms: at `-scf_threshold 1e-9` 4.6e-10 (gfn2) and 9.4e-10
+Eh/A (gfn1), at the default 3.9e-7 and 1.7e-7, as before. Against the former build at 2910 atoms 2.7e-7 and 1.5e-7. Repeats are bitwise equal.
+
+F and S by blocks do not help: at 2910 atoms 22.8 % (gfn1) and 15.8 % (gfn2) of the entries are in the pattern, but with tiles of 256
+functions 87 % of the area is occupied even after sorting the atoms in space (computed from the geometry, not run).
+
 ## After the SCF
 
 - **D4 three-body term** (`k_atm32_triples`): it took 113 of the 122 ms of the dispersion at 1410 atoms. The triples are now FP32, the

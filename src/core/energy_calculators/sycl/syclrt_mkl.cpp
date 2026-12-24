@@ -424,5 +424,11 @@ cublasStatus_t syclrtDgemmtLowerNT(cublasHandle_t h, int n, int k, const double*
         bl::gemmtr(q, mkl::uplo::lower, mkl::transpose::nontrans, mkl::transpose::trans, n, k, 1.0, A, lda, B, ldb, 0.0, C, ldc);
     });
 }
+cublasStatus_t syclrtSsyr2kLower(cublasHandle_t h, int n, int k, const float* A, int lda, const float* B, int ldb, float* C, int ldc)
+{
+    return blas(h, [&](sycl::queue& q) {
+        bl::syr2k(q, mkl::uplo::lower, mkl::transpose::nontrans, n, k, 1.0f, A, lda, B, ldb, 0.0f, C, ldc);
+    });
+}
 void syclrtSetHostThreads(int n) { g_hostThreads.store(n); }
 int syclrtHostLimit() { return hostLimit(); }

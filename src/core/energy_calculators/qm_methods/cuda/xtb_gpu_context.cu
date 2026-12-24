@@ -653,7 +653,9 @@ struct XtbGpuContext::Impl {
 #endif
         dCprev64.free(); dPsT64.free(); dPsGov64.free(); dPsWork64.free();
 #ifdef USE_SYCL
-        dDbTf.free(); dDbCwf.free(); dDbCf.free(); dPsB64.free();
+        dDbTf.free(); dDbCwf.free(); dDbCf.free(); dPsB64.free(); dDensBase.free();
+        dens_base_ncol = 0;
+        ps_gv_valid = ps_orth_valid = false;
         cprev64_occ_only = false;
 #endif
         cprev_valid = cprev64_valid = false;
@@ -706,7 +708,18 @@ struct XtbGpuContext::Impl {
     /// (F and the vectors untouched), -1 = failed after the FP32 vectors were changed (F untouched),
     /// -2 = failed while F was overwritten.
     int  pseudoDiagStepOcc64(int n);
-    int  orthonormaliseOccF(int n, int no, const float* L, float* C, float* B, float* M);
+    int  orthonormaliseOccF(int n, int no, const float* L, float* C, float* B, float* M, const float* theta = nullptr);
+    /// Claude Generated (Dec 2026): short cuts of the FP32 pseudo steps, bit mask CURCUMA_GPU_STEP_SHORT (default 7, 0 = off):
+    /// 1 = virtual Rayleigh quotients of an earlier step, 2 = overlap from theta^T theta, 4 = density by its change (densityDelta).
+    static int stepShort() { static const int m = [] { const char* e = std::getenv("CURCUMA_GPU_STEP_SHORT"); return e && *e ? std::atoi(e) : 7; }(); return m; }
+    bool ps_gv_valid = false;    ///< dPsG holds the virtual Rayleigh quotients of this SCF
+    bool ps_orth_valid = false;  ///< C_o was orthonormalised with the overlap matrix in this SCF
+    /// P += D S^T + S D^T with D = C_o - C_base, S = C_o + C_base in FP32; C_base (FP64) belongs to the stored FP64 density.
+    CudaBuffer<double> dDensBase;
+    int dens_base_ncol = 0;      ///< columns of dDensBase, 0 = none
+    int densityDelta(int n, int ncol);
+    bool densityKeepBase(int n, int ncol);
+    bool pseudoOccupied(int ncol) const { return !c_exact_eigenvectors && loop_nao == resident_n && !loop_open && ncol == loop_nocc_pairs; }
     CudaBuffer<double> dPsB64;
     /// Claude Generated (Dec 2026): F C_o of the last FP64 step for the energy-weighted density of the gradient. It is in dPsT64,
     /// after releasePseudoDiag in dFcT, and belongs to the potentials v stored in dFcV. The gradient uses the potentials of the
@@ -736,6 +749,8 @@ struct XtbGpuContext::Impl {
         if (carry_age == 0) carry_steps_ref = scf_steps;
         else if (scf_steps > carry_steps_ref + 4) carry_age = carry_max;
         scf_steps = 0;
+        ps_gv_valid = ps_orth_valid = false;
+        dens_base_ncol = 0;
     }
     bool storePotentials(int n);
     /// Claude Generated (Dec 2026): Cw = C (2 G) for an occupied block G close to diagonal: diagonal in FP64, the rest in FP32.
@@ -6118,9 +6133,9 @@ inline cusolverStatus_t potrf(cusolverDnHandle_t h, int n, double* M, double* w,
 
 #ifdef USE_SYCL
 // As k_pseudo_gram_error for an FP32 Gram matrix M = B^T B (n columns of length len): the diagonal is summed again in FP64
-// from B, see k_pseudo_gram_diag. Claude Generated (Dec 2026).
+// from B, see k_pseudo_gram_diag. E = M - shift. Claude Generated (Dec 2026).
 __global__ void k_pseudo_gram_error_f(const float* __restrict__ M, const float* __restrict__ B, float* __restrict__ E, int n, int len,
-                                      unsigned int* __restrict__ maxbits)
+                                      double shift, unsigned int* __restrict__ maxbits)
 {
     extern __shared__ double sred[];
     const size_t j = blockIdx.x;
@@ -6135,7 +6150,7 @@ __global__ void k_pseudo_gram_error_f(const float* __restrict__ M, const float* 
         if (threadIdx.x < s) sred[threadIdx.x] += sred[threadIdx.x + s];
         __syncthreads();
     }
-    const double diag = sred[0] - 1.0;
+    const double diag = sred[0] - shift;
     __syncthreads();
     acc = 0.0;
     for (size_t i = threadIdx.x; i < static_cast<size_t>(n); i += blockDim.x) {
@@ -6169,20 +6184,26 @@ __global__ void k_pseudo_half(const float* __restrict__ A, float* __restrict__ B
  * C_o <- C_o (C_o^T S C_o)^(-1/2) in FP32 for the occupied orbitals only (Claude Generated, Dec 2026), by the series
  * 1 - E/2 + 3/8 E^2. B: n x no scratch, M: n x n scratch. The virtual orbitals keep an error of theta^2; they enter the
  * next step only through theta. 1 = done, 0 = not applicable (C untouched), -1 = failed.
+ * With theta (nv x no) the overlap comes from the rotation itself: C_o + C_v theta of an orthonormal set has
+ * C_o^T S C_o = 1 + theta^T theta, no product with L. Used for small rotations after a step with the full product.
  */
-int XtbGpuContext::Impl::orthonormaliseOccF(int n, int no, const float* L, float* C, float* B, float* M)
+int XtbGpuContext::Impl::orthonormaliseOccF(int n, int no, const float* L, float* C, float* B, float* M, const float* theta)
 {
     const size_t oo = static_cast<size_t>(no) * no, nocc = static_cast<size_t>(n) * no;
     if (2 * oo > static_cast<size_t>(n) * n) return 0;
     const int b = 256;
     const float one = 1.0f, zero = 0.0f, mone = -1.0f, c1 = 0.5f, c2 = -0.375f;
     float *Q = M, *E = M + oo;
-    if (cublasStrmm(cublas, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_T, CUBLAS_DIAG_NON_UNIT, n, no, &one, L, n, C, n, B, n)
+    if (theta) {
+        if (cublasSsyrk(cublas, CUBLAS_FILL_MODE_UPPER, CUBLAS_OP_T, no, n - no, &one, theta, n - no, &zero, M, no) != CUBLAS_STATUS_SUCCESS)
+            return -1;
+    } else if (cublasStrmm(cublas, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_T, CUBLAS_DIAG_NON_UNIT, n, no, &one, L, n, C, n, B, n)
             != CUBLAS_STATUS_SUCCESS
         || cublasSsyrk(cublas, CUBLAS_FILL_MODE_UPPER, CUBLAS_OP_T, no, n, &one, B, n, &zero, M, no) != CUBLAS_STATUS_SUCCESS)
         return -1;
     dPsMax.zero(1, stream);
-    k_pseudo_gram_error_f<<<no, b, b * sizeof(double), stream>>>(M, B, E, no, n, dPsMax.ptr);
+    k_pseudo_gram_error_f<<<no, b, b * sizeof(double), stream>>>(M, theta ? theta : B, E, no, theta ? n - no : n, theta ? 0.0 : 1.0,
+                                                                 dPsMax.ptr);
     unsigned int maxbits = 0u;
     dPsMax.download(&maxbits, 1, stream);
     if (cudaGetLastError() != cudaSuccess || cudaStreamSynchronize(stream) != cudaSuccess) return -1;
@@ -6221,9 +6242,18 @@ int XtbGpuContext::Impl::pseudoRotateOrthonormalise(int n, int no, const R* F, c
     auto mark = [&](const char* what) { I.profMark((std::string(tag) + what).c_str()); };
 
     // 1. T = F C, g = diag(C^T F C), G_ov = C_v^T (F C_o).
-    if (pb::gemm(I.cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, n, n, &one, F, n, C, n, &zero, Tb, n) != CUBLAS_STATUS_SUCCESS)
+    int nt = n;
+#ifdef USE_SYCL
+    // The virtual quotients only divide in theta; close to convergence those of an earlier step do.
+    const bool fp32_step = std::is_same_v<R, float>;
+    if (fp32_step && I.ps_gv_valid && I.carry_rotations == 0 && I.last_dq < 1.0e-2 && (Impl::stepShort() & 1)) nt = no;
+#endif
+    if (pb::gemm(I.cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, nt, n, &one, F, n, C, n, &zero, Tb, n) != CUBLAS_STATUS_SUCCESS)
         return 0;
-    k_pseudo_coldot<R><<<n, b, b * sizeof(double), stream>>>(C, Tb, n, g);
+    k_pseudo_coldot<R><<<nt, b, b * sizeof(double), stream>>>(C, Tb, n, g);
+#ifdef USE_SYCL
+    if (fp32_step) I.ps_gv_valid = true;
+#endif
     if (pb::gemm(I.cublas, CUBLAS_OP_T, CUBLAS_OP_N, nv, no, n, &one, Cv, n, Tb, n, &zero, Gov, nv) != CUBLAS_STATUS_SUCCESS)
         return 0;
     mark("F*C, diag(G), G_ov");
@@ -6267,8 +6297,10 @@ int XtbGpuContext::Impl::pseudoRotateOrthonormalise(int n, int no, const R* F, c
 #ifdef USE_SYCL
     if constexpr (std::is_same_v<R, float>) {
         if (max_theta < 1.0e-2f && !I.dens_compl) {
-            const int rc = I.orthonormaliseOccF(n, no, L, C, Tb, M);
+            const bool from_theta = I.ps_orth_valid && max_theta < 3.0e-3f && (Impl::stepShort() & 2);
+            const int rc = I.orthonormaliseOccF(n, no, L, C, Tb, M, from_theta ? Gov : nullptr);
             if (rc < 0) return -1;
+            if (rc == 1) I.ps_orth_valid = true;
             mark("orth (occupied, series)");
             if (rc == 1) return 1;
         }
@@ -7399,6 +7431,7 @@ bool XtbGpuContext::eigensolveResidentFock(double* eps_out, bool fp32, int n_eig
     }
 #ifdef USE_SYCL
     if (fp32) I.carry_age = 0;
+    I.ps_gv_valid = I.ps_orth_valid = false;   // new vectors
 #endif
     const bool ok = eigensolveResidentFockFull(eps_out, fp32, n_eig, download_eps);
     if (ok) I.c_exact_eigenvectors = true;
@@ -7987,6 +8020,105 @@ bool XtbGpuContext::Impl::densityPatternBlocks(int n, int ncol, double* Psp, boo
 }
 #endif
 
+#ifdef USE_SYCL
+// D = C - B, S = C + B in FP32, then B = C; maxbits = largest |D| (bits as in k_pseudo_theta). Claude Generated (Dec 2026).
+__global__ void k_density_split(const double* __restrict__ C, double* __restrict__ B, float* __restrict__ D, float* __restrict__ S,
+                                size_t total, unsigned int* __restrict__ maxbits)
+{
+    float m = 0.0f;
+    for (size_t e = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x; e < total; e += static_cast<size_t>(gridDim.x) * blockDim.x) {
+        const double c = C[e], o = B[e];
+        D[e] = static_cast<float>(c - o);
+        S[e] = static_cast<float>(c + o);
+        B[e] = c;
+        m = fmaxf(m, fabsf(D[e]));
+    }
+    atomicMax(maxbits, __float_as_uint(m));
+}
+
+// As k_density_gather, but adds to the stored entries.
+__global__ void k_density_gather_add(int e0, int ne, int j0, int ldt, const int* __restrict__ row, const int* __restrict__ col,
+                                     const int* __restrict__ perm, const float* __restrict__ T, double* __restrict__ Psp)
+{
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= ne) return;
+    const int e = e0 + t, r = row[e], c = col[e];
+    if (r < c) return;
+    const double v = Psp[e] + T[static_cast<size_t>(r - j0) + static_cast<size_t>(c - j0) * ldt];
+    Psp[e] = v;
+    Psp[perm[e]] = v;
+}
+
+// P += T for the lower triangle of T, mirrored.
+__global__ void k_density_add_lower(const float* __restrict__ T, double* __restrict__ P, int n)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x, j = blockIdx.y * blockDim.y + threadIdx.y;
+    if (i >= n || j > i) return;
+    const size_t e = i + static_cast<size_t>(j) * n;
+    const double v = P[e] + T[e];
+    P[e] = v;
+    P[j + static_cast<size_t>(i) * n] = v;
+}
+
+bool XtbGpuContext::Impl::densityKeepBase(int n, int ncol)
+{
+    dens_base_ncol = 0;
+    if (!(stepShort() & 4) || !pseudoOccupied(ncol)) return true;
+    const size_t nc = static_cast<size_t>(n) * ncol;
+    try { dDensBase.ensure(static_cast<int>(nc)); } catch (...) { return true; }   // without it the next density is a full one
+    if (cudaMemcpyAsync(dDensBase.ptr, dC.ptr, sizeof(double) * nc, cudaMemcpyDeviceToDevice, stream) != cudaSuccess) return false;
+    dens_base_ncol = ncol;
+    return true;
+}
+
+/**
+ * Closed-shell density from the previous one (Claude Generated, Dec 2026). With all occupations 2,
+ *     2 C C^T - 2 B B^T = D S^T + S D^T,   D = C - B,  S = C + B  (occupied columns).
+ * B and the stored density are FP64, D is formed in FP64. Close to convergence D is small, so the FP32 products leave an error of
+ * 1e-7 |D| where the FP32 product C C^T leaves 1e-7. 1 = done, 0 = not applicable (density untouched), -1 = failed.
+ */
+int XtbGpuContext::Impl::densityDelta(int n, int ncol)
+{
+    if (dens_base_ncol != ncol || ncol <= 0 || !dDensBase.ptr || !(stepShort() & 4) || !pseudoOccupied(ncol)) return 0;
+    const size_t nc = static_cast<size_t>(n) * ncol;
+    const int nb = std::min(1024, n), b = 256;
+    dens_base_ncol = 0;
+    try {
+        dDbCwf.ensure(static_cast<int>(nc)); dDbCf.ensure(static_cast<int>(nc)); dPsMax.ensure(1);
+        dDbTf.ensure(sparse ? n * nb : n * n);
+    } catch (...) { return 0; }
+    dPsMax.zero(1, stream);
+    k_density_split<<<1024, b, 0, stream>>>(dC.ptr, dDensBase.ptr, dDbCf.ptr, dDbCwf.ptr, nc, dPsMax.ptr);
+    unsigned int maxbits = 0u;
+    dPsMax.download(&maxbits, 1, stream);
+    std::vector<int> cp;
+    if (sparse) { cp.resize(n + 1); dSpColPtr.download(cp.data(), n + 1, stream); }
+    if (cudaGetLastError() != cudaSuccess || cudaStreamSynchronize(stream) != cudaSuccess) return -1;
+    float max_d = 0.0f;
+    std::memcpy(&max_d, &maxbits, sizeof(float));
+    static const bool trace = std::getenv("CURCUMA_PSEUDO_TRACE") != nullptr;
+    if (trace) fprintf(stderr, "PSTRACE density change: max |D| %.3g\n", static_cast<double>(max_d));
+    if (!(max_d < 1.0e-2f)) return 0;
+    const float one = 1.0f, zero = 0.0f, *D = dDbCf.ptr, *S = dDbCwf.ptr;
+    if (!sparse) {
+        if (syclrtSsyr2kLower(cublas, n, ncol, D, n, S, n, dDbTf.ptr, n) != CUBLAS_STATUS_SUCCESS) return -1;
+        k_density_add_lower<<<grid_for_square(n), dim3(16, 16), 0, stream>>>(dDbTf.ptr, dP.ptr, n);
+    } else {
+        for (int j = 0; j < n; j += nb) {
+            const int w = std::min(nb, n - j), m = n - j, ne = cp[j + w] - cp[j];
+            if (ne <= 0) continue;
+            if (cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_T, m, w, ncol, &one, D + j, n, S + j, n, &zero, dDbTf.ptr, m) != CUBLAS_STATUS_SUCCESS
+                || cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_T, m, w, ncol, &one, S + j, n, D + j, n, &one, dDbTf.ptr, m) != CUBLAS_STATUS_SUCCESS)
+                return -1;
+            k_density_gather_add<<<(ne + b - 1) / b, b, 0, stream>>>(cp[j], ne, j, m, dSpRow.ptr, dSpCol.ptr, dSpPerm.ptr, dDbTf.ptr, dSpP.ptr);
+        }
+    }
+    if (cudaGetLastError() != cudaSuccess) return -1;
+    dens_base_ncol = ncol;
+    return 1;
+}
+#endif
+
 bool XtbGpuContext::residentDensityResident(int n, int ncol, double* band_out)
 {
     if (!ok() || n <= 0 || n != m_impl->resident_n || !band_out) return false;
@@ -7994,6 +8126,13 @@ bool XtbGpuContext::residentDensityResident(int n, int ncol, double* band_out)
     cudaStream_t stream = I.stream;
     const double one = 1.0, zero = 0.0;
     I.last_ncol = ncol;
+#ifdef USE_SYCL
+    if (const int rc = I.densityDelta(n, ncol)) {
+        if (rc < 0) return false;
+        I.p_dense_valid = !I.sparse;
+        return populationsAndBand(n, band_out);
+    }
+#endif
     if (ncol > 0) {
         try { I.dCw.ensure(n * ncol); } catch (...) { return false; }   // n x ncol
     }
@@ -8047,6 +8186,10 @@ bool XtbGpuContext::residentDensityResident(int n, int ncol, double* band_out)
             return false;
         I.p_dense_valid = true;
     }
+#ifdef USE_SYCL
+    if (I.densityFP32()) I.dens_base_ncol = 0;
+    else if (!I.densityKeepBase(n, ncol)) return false;
+#endif
     return populationsAndBand(n, band_out);
 }
 
