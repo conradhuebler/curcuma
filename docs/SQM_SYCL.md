@@ -33,7 +33,8 @@ written a second time.
 - Finite differences of the device energy (caffeine, iodomethane, 6 components each): within 5.2e-6 Eh/A, printed digits.
 
 Failures: square H4 with gfn2 (degenerate frontier orbitals) does not converge with mixed precision, it does with
-`-scf_mixed_precision false`. `cg-spheres2` and `polymerbuild-fragment-2xx` fail on the CPU too.
+`-scf_mixed_precision false`. `na2cl2-isolated-ions` with gfn2 needs 90 to 150 of at most 151 iterations and converges by chance: with
+24 random displacements of 1e-7 A, 16 converge on the card (former and new integral kernels alike) and 11 on the CPU. `cg-spheres2` and `polymerbuild-fragment-2xx` fail on the CPU too.
 
 ## Times
 
@@ -104,6 +105,29 @@ In the SCF: 2910 atoms 0.12 s (gfn2) and 0.23 s (gfn1), as the first solve of a 
 
 The matrix is scaled by a power of two when its largest element is far from 1, and remainders far below the rounding error are dropped in the
 reduction: matrices of rank 1 gave vectors that were not orthogonal (up to 0.2 in FP32, now 3e-5).
+
+## Integrals and gradient by shell pairs
+
+The CUDA kernels treat every pair of basis functions on its own: nine times the same exponentials for two p shells, and for gfn2 all
+derivatives of the dipole and quadrupole integrals per function pair. On this backend (Dec 24, 2026) S, H0 and the H0/Pulay gradient run
+over shell pairs. In the gradient the weights are contracted first, so that one operator of second order around atom B is left per
+shell pair; the formulas are at `k_grad_h0_shellpair` in `xtb_gpu_context.cu`. The pair list is built on the host with the screening
+cutoffs, sorted by angular momentum and number of primitives. Not changed: multipole integrals (38 ms at 2910 atoms), cells.
+
+| Time in ms, before / after | 231 atoms | 648 | 1410 | 2910 |
+|---|---|---|---|---|
+| S and H0, gfn2 | 9 / 3 | 20 / 3 | 35 / 5 | 83 / 7 |
+| S and H0, gfn1 | 21 / 5 | 80 / 6 | 216 / 12 | 397 / 20 |
+| H0/Pulay gradient, gfn2 | 27 / 3 | 144 / 5 | 324 / 39 | 460 / 54 |
+| H0/Pulay gradient, gfn1 | 7 / 2 | 36 / 6 | 223 / 23 | 156 / 34 |
+
+(`CURCUMA_GPU_PROFILE=1`, one card.) MD, time per step, 25 minus 5 steps, one run each: 648 atoms gfn2 458 to 279 ms, gfn1 391 to 303; 1410 atoms
+1399 to 1092 and 1303 to 907; 231 atoms 99 to 88 and 49 to 48.
+
+The gradient kernel alone changes the gradient by at most 3e-13 Eh/A. The last digits of S and H0 also change the path of the FP32 steps: up
+to 1.2e-7 Eh/A at the default threshold (1410 atoms, gfn2; distance to the converged CPU gradient 4.0e-7, before 4.2e-7), 5.5e-11 with
+`-scf_threshold 1e-9`. A molecule with s, p and d shells on nine atoms: 1.2e-14 against the former kernels, 1.5e-10 against the CPU.
+`CURCUMA_GPU_GRAD_AO=1` and `CURCUMA_GPU_INTS_AO=1` select the former kernels.
 
 ## FP64 steps without a full solve
 

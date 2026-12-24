@@ -1177,6 +1177,16 @@ struct XtbGpuContext::Impl {
     std::vector<int>   h_sp_row, h_sp_col;       // host copy (dense downloads)
     // Per-atom screening data captured in beginBasis (geometry independent).
     std::vector<int>    h_z, h_at_ao0, h_at_nao;
+#ifdef USE_SYCL
+    /// Claude Generated (Dec 2026): shell pairs (A < B) of the pattern for k_grad_h0_shellpair, grouped by (l_a, l_b) and by the
+    /// number of primitives, so that neighbouring work items do the same work.
+    CudaBuffer<int>  dShPair;
+    int              shpair_off[10] = {0};             ///< first pair of class 3 l_a + l_b
+    int              shpair_kind = -1;                 ///< indices of the pairs: 1 pattern, 0 dense matrix, -1 no list
+    std::vector<int> h_sh_ang, h_sh_iao, h_sh_nprim, h_at_sh0;
+    void buildShellPairs(const std::vector<std::vector<int>>& nb, const std::vector<std::vector<int>>& nb_off,
+                         const std::vector<int>& colptr);   ///< empty nb_off: dense matrix
+#endif
     std::vector<double> h_at_amin, h_at_cmax;
     bool                h_ao_contiguous = false;
 
@@ -2038,6 +2048,253 @@ __global__ void k_grad_h0_pulay_spP(
                          sh_nprim, sh_prim_off, prim_alpha, prim_coeff, sh_zeta, shpoly, kcn,
                          valence, z, se, xyz, v_ao, v_dp, v_qp, grad, dEdcn);
 }
+
+#ifdef USE_SYCL
+/// Scale factor of H0 for two shells of different atoms without the distance polynomials, as in k_overlap_h0.
+__device__ __forceinline__ double d_h0_shell_scale(int is_gfn2, int zi, int zj, int la, int lb, int va, int vb, double za, double zb)
+{
+    double den = c_pauling[zi-1] - c_pauling[zj-1]; den *= den;
+    if (is_gfn2) return sqrt(2.0 * sqrt(za * zb) / (za + zb)) * d_kshell_gfn2(la, lb) * (1.0 + 2.0e-2 * den);
+    if (va && vb) return d_kpair_gfn1(zi, zj) * d_kshell_gfn1(la, lb) * (1.0 + (-7.0e-3) * den);
+    if (va) return 0.5 * (d_kshell_gfn1(la, la) + 2.85);
+    if (vb) return 0.5 * (d_kshell_gfn1(lb, lb) + 2.85);
+    return 2.85;
+}
+
+/// S and H0 of the shell pairs between different atoms, both triangles of the dense matrices (Claude Generated, Dec 2026). Same
+/// integrals as k_overlap_h0, but one exponential per primitive pair for all functions of both shells, and each pair once.
+template <int LA, int LB>
+__global__ void k_overlap_h0_shellpair(
+    int npair, int n, int sparse, const int* __restrict__ pair, const int* __restrict__ row, const int* __restrict__ col,
+    int is_gfn2, const int* __restrict__ ao2sh, const int* __restrict__ ao2at, const int* __restrict__ sh_nprim,
+    const int* __restrict__ sh_prim_off, const double* __restrict__ prim_alpha, const double* __restrict__ prim_coeff,
+    const double* __restrict__ sh_zeta, const double* __restrict__ shpoly, const int* __restrict__ valence,
+    const int* __restrict__ z, const double* __restrict__ se, const double* __restrict__ xyz,
+    double* __restrict__ S, double* __restrict__ H0)
+{
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= npair) return;
+    const int e0 = pair[t], mu0 = sparse ? row[e0] : e0 % n, nu0 = sparse ? col[e0] : e0 / n;
+    const int iat = ao2at[mu0], jat = ao2at[nu0], isha = ao2sh[mu0], ishb = ao2sh[nu0];
+    const double dR[3] = { xyz[3*jat] - xyz[3*iat], xyz[3*jat+1] - xyz[3*iat+1], xyz[3*jat+2] - xyz[3*iat+2] };
+    const double r2 = dR[0]*dR[0] + dR[1]*dR[1] + dR[2]*dR[2];
+    const int zi = z[iat], zj = z[jat];
+    const double rr = sqrt(sqrt(r2) / (c_atomic_rad[zi-1] + c_atomic_rad[zj-1]));
+    const double h = 0.5 * (se[isha] + se[ishb]) * (1.0 + shpoly[isha] * rr) * (1.0 + shpoly[ishb] * rr)
+        * d_h0_shell_scale(is_gfn2, zi, zj, LA, LB, valence[isha], valence[ishb], sh_zeta[isha], sh_zeta[ishb]);
+
+    constexpr int CA = (LA + 1)*(LA + 2)/2, CB = (LB + 1)*(LB + 2)/2;
+    double sc[CA*CB];
+    for (int k = 0; k < CA*CB; ++k) sc[k] = 0.0;
+    const double *aa = prim_alpha + sh_prim_off[isha], *ca_ = prim_coeff + sh_prim_off[isha];
+    const double *ab = prim_alpha + sh_prim_off[ishb], *cb_ = prim_coeff + sh_prim_off[ishb];
+    const int npa = sh_nprim[isha], npb = sh_nprim[ishb];
+    for (int ip = 0; ip < npa; ++ip)
+        for (int jp = 0; jp < npb; ++jp) {
+            const double ai = aa[ip], aj = ab[jp], ig = 1.0 / (ai + aj), hg = 0.5 * ig;
+            const double pg = 3.14159265358979323846 * ig;
+            const double fac = ca_[ip] * cb_[jp] * pg * sqrt(pg) * exp(-ai * aj * ig * r2);
+            double o[3][LA + 1][LB + 1];
+            for (int x = 0; x < 3; ++x) {
+                const double PA = aj * ig * dR[x], PB = -ai * ig * dR[x];
+                o[x][0][0] = 1.0;
+                for (int i = 0; i < LA; ++i) o[x][i+1][0] = PA * o[x][i][0] + (i > 0 ? i * hg * o[x][i > 0 ? i-1 : 0][0] : 0.0);
+                for (int j = 0; j < LB; ++j)
+                    for (int i = 0; i <= LA; ++i)
+                        o[x][i][j+1] = PB * o[x][i][j] + (i > 0 ? i * hg * o[x][i > 0 ? i-1 : 0][j] : 0.0)
+                                     + (j > 0 ? j * hg * o[x][i][j > 0 ? j-1 : 0] : 0.0);
+            }
+            for (int cb = 0; cb < CB; ++cb) {
+                int bx, by, bz;
+                d_cart_pow(LB, cb, bx, by, bz);
+                for (int ca = 0; ca < CA; ++ca) {
+                    int ax, ay, az;
+                    d_cart_pow(LA, ca, ax, ay, az);
+                    sc[ca + CA*cb] += fac * o[0][ax][bx] * o[1][ay][by] * o[2][az][bz];
+                }
+            }
+        }
+    for (int j = 0; j < 2*LB + 1; ++j)
+        for (int i = 0; i < 2*LA + 1; ++i) {
+            double v = 0.0;
+            if (LA < 2 && LB < 2)
+                v = sc[(LA == 1 ? (i + 1) % 3 : 0) + CA * (LB == 1 ? (j + 1) % 3 : 0)];   // p order y, z, x
+            else
+                for (int cb = 0; cb < CB; ++cb)
+                    for (int ca = 0; ca < CA; ++ca) v += d_sph_cart_coeff(LA, i, ca) * d_sph_cart_coeff(LB, j, cb) * sc[ca + CA*cb];
+            const size_t mu = mu0 + i, nu = nu0 + j;
+            S[mu + nu * n] = S[nu + mu * n] = v;
+            H0[mu + nu * n] = H0[nu + mu * n] = h * v;
+        }
+}
+
+/**
+ * H0/Pulay gradient by shell pairs (Claude Generated, Dec 2026). Same sum as d_grad_h0_pulay_pair, other order of the work.
+ *
+ * All terms with an integral derivative are d/dA of one integral per shell pair. With r = position relative to atom B, dR = B - A,
+ * u = 1.5 v_qp(A) - 0.5 tr v_qp(A) and Q(v) the traceless transform:
+ *     sum_ab <a| w_ab - P_ab (c.r + r q r) |b>,
+ *     w_ab = 2 P h_av - 2 W - P (v_a + v_b) - P (dR.v_dp(A) + dR u dR),
+ *     c    = v_dp(A) + v_dp(B) + 2 u dR (off-diagonal elements of u stored once),  q = Q(v_qp(A) + v_qp(B)).
+ * The weights are contracted first; a power of r at B only raises the angular momentum of b. One exponential and three small
+ * tables of 1-D overlaps (Obara-Saika) per primitive pair then serve all functions of both shells.
+ * The rest needs no derivative: it holds sum P S and the first moments sum P <a| r |b>.
+ *
+ * pair[]: storage index of S and H0 of the first function pair of each shell pair. Function pair (i, j) is at
+ * pair + i + j * stride with the column length as stride: n for a dense matrix, else the length of the pattern column (the
+ * pattern consists of whole atom blocks). P and W are dense (pw_dense) or stored like S.
+ */
+template <int LA, int LB, int MP>
+__global__ void k_grad_h0_shellpair(
+    int npair, int n, int sparse, int pw_dense, const int* __restrict__ pair, const int* __restrict__ row, const int* __restrict__ col,
+    const int* __restrict__ colptr, const double* __restrict__ Ssp, const double* __restrict__ H0sp,
+    const double* __restrict__ Psp, const double* __restrict__ Wsp, int is_gfn2,
+    const int* __restrict__ ao2sh, const int* __restrict__ ao2at, const int* __restrict__ sh_nprim,
+    const int* __restrict__ sh_prim_off, const double* __restrict__ prim_alpha, const double* __restrict__ prim_coeff,
+    const double* __restrict__ sh_zeta, const double* __restrict__ shpoly, const double* __restrict__ kcn,
+    const int* __restrict__ valence, const int* __restrict__ z, const double* __restrict__ se,
+    const double* __restrict__ xyz, const double* __restrict__ v_ao, const double* __restrict__ v_dp,
+    const double* __restrict__ v_qp, double* __restrict__ grad, double* __restrict__ dEdcn)
+{
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= npair) return;
+    const int e0 = pair[t], mu0 = sparse ? row[e0] : e0 % n, nu0 = sparse ? col[e0] : e0 / n;
+    const int len = sparse ? colptr[nu0 + 1] - colptr[nu0] : n;
+    const int p0 = pw_dense ? mu0 + nu0 * n : e0, plen = pw_dense ? n : len;
+    const int iat = ao2at[mu0], jat = ao2at[nu0], isha = ao2sh[mu0], ishb = ao2sh[nu0];
+    const double dR[3] = { xyz[3*jat] - xyz[3*iat], xyz[3*jat+1] - xyz[3*iat+1], xyz[3*jat+2] - xyz[3*iat+2] };
+    const double r2 = dR[0]*dR[0] + dR[1]*dR[1] + dR[2]*dR[2];
+    if (r2 < 1.0e-12) return;
+    const int zi = z[iat], zj = z[jat];
+    const double rr = sqrt(sqrt(r2) / (c_atomic_rad[zi-1] + c_atomic_rad[zj-1]));
+    const double pi_a = 1.0 + shpoly[isha] * rr, pi_b = 1.0 + shpoly[ishb] * rr;
+    const double hs = d_h0_shell_scale(is_gfn2, zi, zj, LA, LB, valence[isha], valence[ishb], sh_zeta[isha], sh_zeta[ishb]);
+    const double h_factor = hs * pi_a * pi_b;
+    const double h_av = 0.5 * (se[isha] + se[ishb]) * h_factor;
+
+    // potentials of the atom pair; quadrupole order xx, xy, yy, xz, yz, zz
+    double cS = 0.0, c[3] = {0.0, 0.0, 0.0}, q[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0}, u[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    if (MP) {
+        const double *di = v_dp + 3*iat, *dj = v_dp + 3*jat, *qi = v_qp + 6*iat, *qj = v_qp + 6*jat;
+        const double ti = 0.5 * (qi[0] + qi[2] + qi[5]), tj = 0.5 * (qj[0] + qj[2] + qj[5]);
+        for (int k = 0; k < 6; ++k) {
+            const bool diag = k == 0 || k == 2 || k == 5;
+            u[k] = 1.5 * qi[k] - (diag ? ti : 0.0);
+            q[k] = u[k] + 1.5 * qj[k] - (diag ? tj : 0.0);
+        }
+        const double ux = 2.0*u[0]*dR[0] + u[1]*dR[1] + u[3]*dR[2];
+        const double uy = u[1]*dR[0] + 2.0*u[2]*dR[1] + u[4]*dR[2];
+        const double uz = u[3]*dR[0] + u[4]*dR[1] + 2.0*u[5]*dR[2];
+        cS = dR[0]*di[0] + dR[1]*di[1] + dR[2]*di[2] + 0.5 * (dR[0]*ux + dR[1]*uy + dR[2]*uz);
+        c[0] = di[0] + dj[0] + ux; c[1] = di[1] + dj[1] + uy; c[2] = di[2] + dj[2] + uz;
+    }
+
+    // weights of the spherical functions, contracted to Cartesian ones
+    constexpr int NA = 2*LA + 1, NB = 2*LB + 1;
+    constexpr int CA = (LA + 1)*(LA + 2)/2, CB = (LB + 1)*(LB + 2)/2;
+    double w[CA*CB], p[CA*CB];
+    for (int k = 0; k < CA*CB; ++k) w[k] = p[k] = 0.0;
+    double sumPS = 0.0, sumPH = 0.0;
+    for (int j = 0; j < NB; ++j)
+        for (int i = 0; i < NA; ++i) {
+            const int e = e0 + i + j*len, ep = p0 + i + j*plen;
+            const double P = Psp[ep];
+            sumPS += P * Ssp[e];
+            sumPH += P * H0sp[e];
+            const double ws = P * (2.0*h_av - v_ao[mu0 + i] - v_ao[nu0 + j] - cS) - 2.0*Wsp[ep];
+            if (LA < 2 && LB < 2) {
+                const int k = (LA == 1 ? (i + 1) % 3 : 0) + CA * (LB == 1 ? (j + 1) % 3 : 0);   // p order y, z, x
+                w[k] = ws;
+                p[k] = -P;
+            } else {
+                for (int cb = 0; cb < CB; ++cb) {
+                    const double tb = d_sph_cart_coeff(LB, j, cb);
+                    if (tb == 0.0) continue;
+                    for (int ca = 0; ca < CA; ++ca) {
+                        const double tt = tb * d_sph_cart_coeff(LA, i, ca);
+                        w[ca + CA*cb] += tt * ws;
+                        p[ca + CA*cb] -= tt * P;
+                    }
+                }
+            }
+        }
+
+    double G[3] = {0.0, 0.0, 0.0}, D[3] = {0.0, 0.0, 0.0};   // D = -sum P <a| r |b>
+    const double *aa = prim_alpha + sh_prim_off[isha], *ca_ = prim_coeff + sh_prim_off[isha];
+    const double *ab = prim_alpha + sh_prim_off[ishb], *cb_ = prim_coeff + sh_prim_off[ishb];
+    const int npa = sh_nprim[isha], npb = sh_nprim[ishb];
+    constexpr int TB = LB + 1 + (MP ? 2 : 0);   // powers at B
+    for (int ip = 0; ip < npa; ++ip)
+        for (int jp = 0; jp < npb; ++jp) {
+            const double ai = aa[ip], aj = ab[jp], ig = 1.0 / (ai + aj), h = 0.5 * ig;
+            const double pg = 3.14159265358979323846 * ig;
+            const double fac = ca_[ip] * cb_[jp] * pg * sqrt(pg) * exp(-ai * aj * ig * r2);
+            double o[3][LA + 2][TB], d[3][LA + 1][TB];   // overlaps and their derivatives with respect to A
+            for (int x = 0; x < 3; ++x) {
+                const double PA = aj * ig * dR[x], PB = -ai * ig * dR[x];
+                o[x][0][0] = 1.0;
+                for (int i = 0; i <= LA; ++i) o[x][i+1][0] = PA * o[x][i][0] + (i > 0 ? i * h * o[x][i > 0 ? i-1 : 0][0] : 0.0);
+                for (int j = 0; j + 1 < TB; ++j)
+                    for (int i = 0; i <= LA + 1; ++i)
+                        o[x][i][j+1] = PB * o[x][i][j] + (i > 0 ? i * h * o[x][i > 0 ? i-1 : 0][j] : 0.0)
+                                     + (j > 0 ? j * h * o[x][i][j > 0 ? j-1 : 0] : 0.0);
+                for (int i = 0; i <= LA; ++i)
+                    for (int j = 0; j < TB; ++j) d[x][i][j] = 2.0*ai * o[x][i+1][j] - (i > 0 ? i * o[x][i > 0 ? i-1 : 0][j] : 0.0);
+            }
+            double g0 = 0.0, g1 = 0.0, g2 = 0.0, d0 = 0.0, d1 = 0.0, d2 = 0.0;
+            for (int cb = 0; cb < CB; ++cb) {
+                int bx, by, bz;
+                d_cart_pow(LB, cb, bx, by, bz);
+                for (int ca = 0; ca < CA; ++ca) {
+                    int ax, ay, az;
+                    d_cart_pow(LA, ca, ax, ay, az);
+                    const double W = w[ca + CA*cb], Q = p[ca + CA*cb];
+                    const double *X = &o[0][ax][bx], *Y = &o[1][ay][by], *Z = &o[2][az][bz];
+                    const double *dX = &d[0][ax][bx], *dY = &d[1][ay][by], *dZ = &d[2][az][bz];
+                    if (!MP) {
+                        g0 += W * dX[0] * Y[0] * Z[0];
+                        g1 += W * X[0] * dY[0] * Z[0];
+                        g2 += W * X[0] * Y[0] * dZ[0];
+                    } else {
+                        // polynomial in z for each power of x and y: x^0 y^0, y^1, y^2, x^1 y^0
+                        const double z00 = W * Z[0] + Q * (c[2] * Z[1] + q[5] * Z[2]), z01 = Q * (c[1] * Z[0] + q[4] * Z[1]);
+                        const double z10 = Q * (c[0] * Z[0] + q[3] * Z[1]), qz = Q * Z[0];
+                        const double e00 = W * dZ[0] + Q * (c[2] * dZ[1] + q[5] * dZ[2]), e01 = Q * (c[1] * dZ[0] + q[4] * dZ[1]);
+                        const double e10 = Q * (c[0] * dZ[0] + q[3] * dZ[1]), qe = Q * dZ[0];
+                        const double x0 = Y[0] * z00 + Y[1] * z01 + Y[2] * q[2] * qz, x1 = Y[0] * z10 + Y[1] * q[1] * qz, x2 = Y[0] * q[0] * qz;
+                        g0 += dX[0] * x0 + dX[1] * x1 + dX[2] * x2;
+                        g1 += X[0] * (dY[0] * z00 + dY[1] * z01 + dY[2] * q[2] * qz) + X[1] * (dY[0] * z10 + dY[1] * q[1] * qz)
+                            + X[2] * dY[0] * q[0] * qz;
+                        g2 += X[0] * (Y[0] * e00 + Y[1] * e01 + Y[2] * q[2] * qe) + X[1] * (Y[0] * e10 + Y[1] * q[1] * qe)
+                            + X[2] * Y[0] * q[0] * qe;
+                        d0 += X[1] * Y[0] * qz;
+                        d1 += X[0] * Y[1] * qz;
+                        d2 += X[0] * Y[0] * Q * Z[1];
+                    }
+                }
+            }
+            G[0] += fac * g0; G[1] += fac * g1; G[2] += fac * g2;
+            D[0] += fac * d0; D[1] += fac * d1; D[2] += fac * d2;
+        }
+
+    // terms without an integral derivative: the origin B moves against A, and the shell polynomials
+    const double shp = -2.0 * sumPH * (shpoly[isha] / pi_a + shpoly[ishb] / pi_b) * rr / (2.0 * r2);
+    G[0] += shp * dR[0]; G[1] += shp * dR[1]; G[2] += shp * dR[2];
+    if (MP) {
+        const double *di = v_dp + 3*iat;
+        const double b0 = sumPS * dR[0] - D[0], b1 = sumPS * dR[1] - D[1], b2 = sumPS * dR[2] - D[2];
+        G[0] += sumPS * di[0] + 2.0*u[0]*b0 + u[1]*b1 + u[3]*b2;
+        G[1] += sumPS * di[1] + u[1]*b0 + 2.0*u[2]*b1 + u[4]*b2;
+        G[2] += sumPS * di[2] + u[3]*b0 + u[4]*b1 + 2.0*u[5]*b2;
+    }
+    for (int k = 0; k < 3; ++k) {
+        gfix_add(&grad[3*iat + k], G[k]);
+        gfix_add(&grad[3*jat + k], -G[k]);
+    }
+    gfix_add(&dEdcn[iat], -kcn[isha] * h_factor * sumPS);
+    gfix_add(&dEdcn[jat], -kcn[ishb] * h_factor * sumPS);
+}
+#endif
 
 // Section 3: isotropic Coulomb gradient. One thread per shell is, inner js<is.
 //
@@ -8207,6 +8464,14 @@ bool XtbGpuContext::beginBasis(const XtbGpuBasisData& b)
     ensureStage3Constants();
     try {
         // Molecule-constant uploads (synchronous memcpy inside CudaBuffer::upload).
+#ifdef USE_SYCL
+        m_impl->h_sh_ang.assign(b.ang_sh, b.ang_sh + b.nsh);
+        m_impl->h_sh_iao.assign(b.iao_sh, b.iao_sh + b.nsh);
+        m_impl->h_sh_nprim.assign(b.sh_nprim, b.sh_nprim + b.nsh);
+        m_impl->h_at_sh0.assign(b.nat + 1, 0);
+        for (int is = 0; is < b.nsh; ++is) ++m_impl->h_at_sh0[b.sh2at[is] + 1];
+        for (int a = 0; a < b.nat; ++a) m_impl->h_at_sh0[a + 1] += m_impl->h_at_sh0[a];
+#endif
         m_impl->dZ.upload(b.z, b.nat, m_impl->stream);
         m_impl->dSh2at.upload(b.sh2at, b.nsh, m_impl->stream);
         m_impl->dAng.upload(b.ang_sh, b.nsh, m_impl->stream);
@@ -8344,6 +8609,9 @@ bool XtbGpuContext::buildScreenedPairs(const double* xyz_bohr, bool& use_sparse)
     const int nat = I.basis_nat, nao = I.basis_nao;
     I.sp_fraction = 1.0;
     I.screen_nk = 0;
+#ifdef USE_SYCL
+    I.shpair_kind = -1;
+#endif
     if (I.sparse_mode == 0 || !I.h_ao_contiguous || nat <= 0) return true;
 
     // Element-pair cutoffs (atoms of one element share amin/cmax).
@@ -8400,7 +8668,12 @@ bool XtbGpuContext::buildScreenedPairs(const double* xyz_bohr, bool& use_sparse)
     I.sp_fraction = static_cast<double>(nnz) / (static_cast<double>(nao) * nao);
     const bool want = (I.sparse_mode == 2) || (I.sparse_mode == 1 && I.sp_fraction < 0.5);
     // The device buffers are int-indexed; the quadrupole block is 6 * nnz.
-    if (!want || nnz <= 0 || nnz > INT_MAX / 6) return true;
+    if (!want || nnz <= 0 || nnz > INT_MAX / 6) {
+#ifdef USE_SYCL
+        try { I.buildShellPairs(nb, {}, {}); } catch (const std::exception&) { I.shpair_kind = -1; }
+#endif
+        return true;
+    }
 
     // colptr per AO (column-major), then row/col/perm.
     std::vector<int> colptr(nao + 1, 0);
@@ -8472,6 +8745,9 @@ bool XtbGpuContext::buildScreenedPairs(const double* xyz_bohr, bool& use_sparse)
             I.sp_nup = static_cast<int>(up.size());
             I.dSpUp.upload(up.data(), I.sp_nup, I.stream);
         }
+#ifdef USE_SYCL
+        I.buildShellPairs(nb, nb_off, colptr);
+#endif
         I.dSpColPtr.upload(colptr.data(), nao + 1, I.stream);
         I.dSpDiagIdx.upload(diag_idx.data(), nao, I.stream);
     } catch (const std::exception& ex) {
@@ -8502,6 +8778,34 @@ bool XtbGpuContext::buildScreenedPairs(const double* xyz_bohr, bool& use_sparse)
     }
     return true;
 }
+
+#ifdef USE_SYCL
+void XtbGpuContext::Impl::buildShellPairs(const std::vector<std::vector<int>>& nb, const std::vector<std::vector<int>>& nb_off,
+                                          const std::vector<int>& colptr)
+{
+    const bool dense = nb_off.empty();
+    constexpr int NP = 8;   // primitives per shell, more share the last group
+    std::vector<int> count(9 * NP * NP + 1, 0);
+    const auto visit = [&](const auto& f) {
+        for (size_t b = 0; b < nb.size(); ++b)
+            for (size_t ia = 0; ia < nb[b].size() && nb[b][ia] < static_cast<int>(b); ++ia) {   // neighbour lists are sorted
+                const int a = nb[b][ia];
+                for (int sb = h_at_sh0[b]; sb < h_at_sh0[b + 1]; ++sb)
+                    for (int sa = h_at_sh0[a]; sa < h_at_sh0[a + 1]; ++sa)
+                        f(((3 * h_sh_ang[sa] + h_sh_ang[sb]) * NP + std::min(h_sh_nprim[sa], NP) - 1) * NP + std::min(h_sh_nprim[sb], NP) - 1,
+                          dense ? h_sh_iao[sa] + h_sh_iao[sb] * basis_nao
+                                : colptr[h_sh_iao[sb]] + nb_off[b][ia] + h_sh_iao[sa] - h_at_ao0[a]);
+            }
+    };
+    visit([&](int key, int) { ++count[key + 1]; });
+    for (size_t k = 1; k < count.size(); ++k) count[k] += count[k - 1];
+    for (int c = 0; c <= 9; ++c) shpair_off[c] = count[c * NP * NP];
+    std::vector<int> pairs(std::max(1, count.back()));
+    visit([&](int key, int e) { pairs[count[key]++] = e; });
+    dShPair.upload(pairs.data(), static_cast<int>(pairs.size()), stream);
+    shpair_kind = dense ? 0 : 1;
+}
+#endif
 
 bool XtbGpuContext::computeCnSelfEnergy(const double* xyz_bohr)
 {
@@ -8615,7 +8919,19 @@ bool XtbGpuContext::computeIntegrals(const double* xyz_bohr)
     const double* H_dense_dst = use_sparse ? I.dC.ptr : I.dH0.ptr;
     const dim3 block(16, 16);
     const dim3 grid((nsh + block.x - 1) / block.x, (nsh + block.y - 1) / block.y);
-    const int screen_nk = use_sparse ? I.screen_nk : 0;
+    int screen_nk = use_sparse ? I.screen_nk : 0;
+#ifdef USE_SYCL
+    // pairs of different atoms by shell pairs; k_overlap_h0 with a cutoff of zero is left with the pairs on one atom
+    static const bool ints_by_ao = [] { const char* e = std::getenv("CURCUMA_GPU_INTS_AO"); return e && *e && *e != '0'; }();
+    const bool shpair = !ints_by_ao && I.shpair_kind == (use_sparse ? 1 : 0);
+    CudaBuffer<double> zero_cut;
+    CudaBuffer<int> one_kind;
+    if (shpair) {
+        screen_nk = 1;
+        zero_cut.ensure(1); zero_cut.zero(1, stream);
+        one_kind.ensure(nat); one_kind.zero(nat, stream);
+    }
+#endif
     if (screen_nk > 0
         && (cudaMemsetAsync(const_cast<double*>(S_dense_dst), 0, sizeof(double) * nn, stream) != cudaSuccess
             || cudaMemsetAsync(const_cast<double*>(H_dense_dst), 0, sizeof(double) * nn, stream) != cudaSuccess))
@@ -8627,8 +8943,36 @@ bool XtbGpuContext::computeIntegrals(const double* xyz_bohr)
         I.dPrimCoeff.ptr, I.dShZeta.ptr, I.dShpoly.ptr,
         I.dSE.ptr, I.dZ.ptr, I.dValence.ptr, I.dXyz.ptr,
         const_cast<double*>(S_dense_dst), const_cast<double*>(H_dense_dst),
+#ifdef USE_SYCL
+        shpair ? one_kind.ptr : screen_nk > 0 ? I.dAtKind.ptr : nullptr, shpair ? zero_cut.ptr : screen_nk > 0 ? I.dScreenCut2.ptr : nullptr,
+        screen_nk);
+#else
         screen_nk > 0 ? I.dAtKind.ptr : nullptr, screen_nk > 0 ? I.dScreenCut2.ptr : nullptr, screen_nk);
+#endif
     if (cudaGetLastError() != cudaSuccess) return false;
+#ifdef USE_SYCL
+    if (shpair) {
+        const int bs = 256;
+#define SHPAIR_RUN(LA, LB)                                                                                                    \
+    k_overlap_h0_shellpair<LA, LB><<<(np + bs - 1) / bs, bs, 0, stream>>>(                                                    \
+        np, nao, use_sparse ? 1 : 0, I.dShPair.ptr + o, I.dSpRow.ptr, I.dSpCol.ptr, I.basis_is_gfn2, I.dAo2sh.ptr,            \
+        I.dAo2at.ptr, I.dShNprim.ptr, I.dShPrimOff.ptr, I.dPrimAlpha.ptr, I.dPrimCoeff.ptr, I.dShZeta.ptr, I.dShpoly.ptr,     \
+        I.dValence.ptr, I.dZ.ptr, I.dSE.ptr, I.dXyz.ptr, const_cast<double*>(S_dense_dst), const_cast<double*>(H_dense_dst))
+#define SHPAIR_CASE(LA, LB) case 3 * LA + LB: SHPAIR_RUN(LA, LB); break;
+        for (int cl = 0; cl < 9; ++cl) {
+            const int o = I.shpair_off[cl], np = I.shpair_off[cl + 1] - o;
+            if (np <= 0) continue;
+            switch (cl) {
+                SHPAIR_CASE(0, 0) SHPAIR_CASE(0, 1) SHPAIR_CASE(0, 2)
+                SHPAIR_CASE(1, 0) SHPAIR_CASE(1, 1) SHPAIR_CASE(1, 2)
+                SHPAIR_CASE(2, 0) SHPAIR_CASE(2, 1) SHPAIR_CASE(2, 2)
+            }
+        }
+#undef SHPAIR_CASE
+#undef SHPAIR_RUN
+        if (cudaGetLastError() != cudaSuccess) return false;
+    }
+#endif
     if (use_sparse) {
         const int b1 = 256;
         const int g1 = (I.sp_nnz + b1 - 1) / b1;
@@ -13037,6 +13381,36 @@ bool XtbGpuContext::computeGradient(const double* P, const double* C, const doub
 
     const dim3 block(16, 16);
     const dim3 grid((nao + block.x - 1) / block.x, (nao + block.y - 1) / block.y);
+#ifdef USE_SYCL
+    static const bool by_ao = [] { const char* e = std::getenv("CURCUMA_GPU_GRAD_AO"); return e && *e && *e != '0'; }();
+    if (!by_ao && m_impl->shpair_kind == (m_impl->sparse ? 1 : 0)) {
+        Impl& I = *m_impl;
+        const double *Ss = I.sparse ? I.dSpS.ptr : I.dS.ptr, *Hs = I.sparse ? I.dSpH0.ptr : I.dH0.ptr;
+        const double *Ps = use_pattern_pw ? I.dSpP.ptr : I.dP.ptr, *Ws = use_pattern_pw ? I.dSpW.ptr : I.dW.ptr;
+        const int bs = 256;
+#define SHPAIR_RUN(LA, LB, MP)                                                                                                \
+    k_grad_h0_shellpair<LA, LB, MP><<<(np + bs - 1) / bs, bs, 0, stream>>>(                                                   \
+        np, nao, I.sparse ? 1 : 0, use_pattern_pw ? 0 : 1, I.dShPair.ptr + o, I.dSpRow.ptr, I.dSpCol.ptr, I.dSpColPtr.ptr,    \
+        Ss, Hs, Ps, Ws, I.basis_is_gfn2, I.dAo2sh.ptr, I.dAo2at.ptr, I.dShNprim.ptr, I.dShPrimOff.ptr, I.dPrimAlpha.ptr,      \
+        I.dPrimCoeff.ptr, I.dShZeta.ptr, I.dShpoly.ptr, I.dKcn.ptr, I.dValence.ptr, I.dZ.ptr, I.dSE.ptr, I.dXyz.ptr,          \
+        I.dVao.ptr, with_mp ? I.dVdp.ptr : nullptr, with_mp ? I.dVqp.ptr : nullptr, I.dGrad.ptr, I.dEdcn.ptr)
+#define SHPAIR_CASE(LA, LB)                                                                                                   \
+    case 3 * LA + LB:                                                                                                         \
+        if (with_mp) { SHPAIR_RUN(LA, LB, 1); } else { SHPAIR_RUN(LA, LB, 0); }                                               \
+        break;
+        for (int cl = 0; cl < 9; ++cl) {
+            const int o = I.shpair_off[cl], np = I.shpair_off[cl + 1] - o;
+            if (np <= 0) continue;
+            switch (cl) {
+                SHPAIR_CASE(0, 0) SHPAIR_CASE(0, 1) SHPAIR_CASE(0, 2)
+                SHPAIR_CASE(1, 0) SHPAIR_CASE(1, 1) SHPAIR_CASE(1, 2)
+                SHPAIR_CASE(2, 0) SHPAIR_CASE(2, 1) SHPAIR_CASE(2, 2)
+            }
+        }
+#undef SHPAIR_CASE
+#undef SHPAIR_RUN
+    } else
+#endif
     if (use_pattern_pw) {
         const int bs = 256;
         k_grad_h0_pulay_spP<<<(m_impl->sp_nnz + bs - 1) / bs, bs, 0, stream>>>(
