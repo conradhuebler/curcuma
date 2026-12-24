@@ -83,12 +83,43 @@ Off by default. The first device is less busy (27.4 -> 18.7 ms, nsys), but the H
 already carry D4 and tiles, and the lists are copied again after every new H-bond or repulsion list. Buffer growth
 without a margin cost 28 ms per copy (`cudaFree` waits for the device).
 
-Open: the step that re-detects the H bonds (every 10th in this run) takes about 80 ms against 24-26 ms, on the first
-device and the host.
+## Where the slow steps come from (nsys, 20736 atoms, 4 devices, 80 steps)
+
+Corrects an earlier version of this page, which put the slow steps down to the H-bond search. A step of about 80 ms
+(others 25 ms) is mainly the rebuild of the local-inverse preconditioner (`k_li_blocks`, FP64, first device only,
+about 40 ms, 4 of 80 steps, 2.1 ms per step on average; faster since, see below) plus the CN pair list (about 9 ms). The H-bond search runs in 8
+of 80 steps, 1.0 ms per step on average.
+
+`-gfnff.eeq_localinv_rebuild_bohr` 1.0 / 1.5 / 2.0 / 3.0 / never (400 steps, n = 2): 36.1 / 35.8 / 35.3 / 35.6 / 36.5 ms,
+charges within 7e-11 e. The differences are of the order of the scatter; the default stays.
+
+## Local-inverse build in FP32 on all devices (on by default inside this path)
+
+Port of `liBuildF32` to the CUDA block kernel (`liBuildFree`), for the matrix-free product and the tile split. The blocks
+are split over the devices by the sum of n^3 (same bits), and factorised in FP32 (`-gfnff.dev_li_fp32 0` = FP64,
+`-gfnff.dev_li_split 0` = first device). A non-positive pivot in FP32 switches this system to FP64 blocks. The buffers
+of G get a margin: their regrowth freed and allocated on almost every build, and `cudaFree` waits for the running kernels.
+
+Build time (`dev_ppcg_iters`, median of the builds of the run; iterations per step unchanged):
+
+| Atoms | devices | before | now | charges vs before |
+|---|---|---|---|---|
+| 20736 | 4 | 57.9 ms | 11.9 ms | 1.2e-10 e |
+| 20736 | 2 | 45.8 ms | 16.0 ms | 1.2e-10 e |
+| 20736 | 1 | 46.9 ms | 15.4 ms | 1.2e-10 e |
+| 41472 | 4 | 96.3 ms | 21.2 ms | 1.3e-10 e |
+
+Split only: 27 ms, FP32 only: 28 ms (20736, 4 devices, without the buffer margin). MD step, n = 2-3: 20736 atoms 38.5 ->
+37.4 ms (4 devices), 57.9 -> 56.5 (2), 85.9 -> 84.6 (1); 41472 atoms 91.1 -> 90.8 (4). Less than the build time suggests:
+part of the old time was a wait for kernels that run anyway. nsys, 41472 atoms, 4 devices: a step with a build 156 ->
+77 ms (2 of 58 steps), mean step 84.6 -> 82.0 ms.
+
+Open: in the same profile the steps with an H-bond re-detection (7 of 58) take about 175 ms against 66-70: about 30 ms
+of search kernels on the first device and more than 70 ms in which no device computes (host).
 
 ## Not done, not tested
 
-- The distributed local-inverse build of SYCL is not ported (on CUDA the build is 0.3-1.6 ms per step on one card).
+- The neighbour search of the local-inverse build stays in FP64 on the first device (1.4 ms at 20736 atoms).
 - The pair lists and the H-bond search stay on the first device; repulsion and H bonds too unless `dev_list_split 1`.
 - Only PCIe A4500, no NVLink, no other card. No periodic cell (the split is off there), no NPT, no long NVE, no
   per-component gradient comparison.

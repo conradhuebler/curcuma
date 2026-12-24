@@ -163,12 +163,16 @@ struct EEQSolverGPUImpl {
         CudaBufferBig<float> A;
         CudaBufferBig<double> P;                 ///< tile partials, entries of foreign tiles stay 0
         CudaBuffer<double> x, y, z, alpha, gam, p, out;
-#ifdef USE_SYCL   // blocks of the local inverse on this device (liBuildF32)
-        CudaBuffer<float4> li_xf, li_sphere;
+        // blocks of the local inverse on this device (liBuildF32 on SYCL, liBuildFree on CUDA)
+        CudaBuffer<float4> li_xf;
         CudaBuffer<unsigned int> li_maxabs;
-        CudaBuffer<int> li_nblk, li_nkeep, li_rowptr, li_atoms, li_col, li_fail;
+        CudaBuffer<int> li_nblk, li_rowptr, li_atoms, li_col, li_fail;
+        CudaBuffer<double> li_val, li_ag;
+        double cff_x2 = GFNFF_COUL_FARFIELD_X2;   ///< value of d_cff_x2_eeq on this device (CUDA)
+#ifdef USE_SYCL
+        CudaBuffer<float4> li_sphere;
+        CudaBuffer<int> li_nkeep;
         CudaBufferBig<int> li_list;
-        CudaBuffer<double> li_val;
 #endif
     };
     bool tile_split_req = false;
@@ -182,9 +186,10 @@ struct EEQSolverGPUImpl {
             cudaSetDevice(pp->dev);
             pp->A.free(); pp->P.free();
             pp->x.free(); pp->y.free(); pp->z.free(); pp->alpha.free(); pp->gam.free(); pp->p.free(); pp->out.free();
+            pp->li_xf.free(); pp->li_maxabs.free(); pp->li_val.free(); pp->li_ag.free();
+            for (auto* b : { &pp->li_nblk, &pp->li_rowptr, &pp->li_atoms, &pp->li_col, &pp->li_fail }) b->free();
 #ifdef USE_SYCL
-            pp->li_xf.free(); pp->li_sphere.free(); pp->li_maxabs.free(); pp->li_list.free(); pp->li_val.free();
-            for (auto* b : { &pp->li_nblk, &pp->li_nkeep, &pp->li_rowptr, &pp->li_atoms, &pp->li_col, &pp->li_fail }) b->free();
+            pp->li_sphere.free(); pp->li_nkeep.free(); pp->li_list.free();
 #endif
             if (pp->done)   cudaEventDestroy(pp->done);
             if (pp->stream) cudaStreamDestroy(pp->stream);
@@ -429,10 +434,10 @@ struct EEQSolverGPUImpl {
     CudaBuffer<float4>  d_li_sphere;        ///< [N / 32] spheres of k_li_neighbours_sycl
     CudaBufferBig<int>  d_li_list;          ///< [N * li_list_cap] neighbours within the block radius
     int                 li_list_cap = 96;
+#endif
     bool                li_split_failed = false; ///< a helper device failed (memory): blocks on the first device from then on
     int                 li_helper_fail = 0; ///< fail flag of the helper devices in the last build
-#endif
-    bool                m_li_no_f32 = false;   ///< SYCL: a block failed in FP32, blocks in FP64 from then on
+    bool                m_li_no_f32 = false;   ///< a block failed in FP32, blocks in FP64 from then on
     int                 m_li_N = 0, m_li_nfrag = 0;
     long                m_li_runtime_fallbacks = 0;
     // Claude Generated (Oct 2026): device build of the local inverse (buildLocalInverseOnDevice).
@@ -1274,9 +1279,13 @@ std::string EEQSolverGPU::splitStatus() const
         + " builds, " + std::to_string(I.split_matvecs) + " matvecs";
 }
 
+/// Host copy of d_cff_x2_eeq for the helper devices; reading the symbol would wait for every kernel of the device.
+static double s_cff_x2_eeq_host = GFNFF_COUL_FARFIELD_X2;
+
 void EEQSolverGPU::setFarfieldShortcut(bool on)
 {
     const double x2 = on ? GFNFF_COUL_FARFIELD_X2 : 1.0e300;
+    s_cff_x2_eeq_host = x2;
     checkCudaEEQ(cudaMemcpyToSymbol(d_cff_x2_eeq, &x2, sizeof(double)), "far-field threshold upload");
 }
 
@@ -3872,7 +3881,8 @@ __global__ void k_li_count(int N, const double* __restrict__ cx, const double* _
 // the gathered block is double either way).
 // SRC: 0 = dense column-major A, 1 = FP32 tiled lower triangle (B1), 2 = no matrix, elements from the coordinates with
 // A = [alpha(N), gam(N), cutoff_sq] (B6). The signature is the same for all three.
-template <typename AT, int SRC = 0>
+// WT (Dec 2026): working precision of the block and its solve; float only with SRC 2 (the elements are then formed in float).
+template <typename AT, int SRC = 0, typename WT = double>
 __global__ void k_li_blocks(int N, const int* __restrict__ atoms, int count,
                             const double* __restrict__ cx, const double* __restrict__ cy,
                             const double* __restrict__ cz, const float4* __restrict__ xf,
@@ -3886,16 +3896,16 @@ __global__ void k_li_blocks(int N, const int* __restrict__ atoms, int count,
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, nwarps = blockDim.x >> 5;
     const int bd = blockDim.x;
     const long long npk = static_cast<long long>(n_max) * (n_max + 1) / 2;
-    double* L;
+    WT* L;
     int* idx;
     if (use_global) {
-        L = gscratch + static_cast<long long>(blockIdx.x) * gstride;
+        L = reinterpret_cast<WT*>(gscratch + static_cast<long long>(blockIdx.x) * gstride);
         idx = reinterpret_cast<int*>(li_smem);
     } else {
-        L = li_smem;
-        idx = reinterpret_cast<int*>(li_smem + npk + n_max);
+        L = reinterpret_cast<WT*>(li_smem);
+        idx = reinterpret_cast<int*>(L + npk + n_max);
     }
-    double* x = L + npk;
+    WT* x = L + npk;
     unsigned char* keep = reinterpret_cast<unsigned char*>(idx + n_max);
     int* wlist = reinterpret_cast<int*>(keep + ((n_max + 15) / 16) * 16);   // nwarps * n_max: (j << 1) | kept
 
@@ -3953,8 +3963,25 @@ __global__ void k_li_blocks(int N, const int* __restrict__ atoms, int count,
         }
         // (b) packed lower triangle of B = A[idx, idx] from the device matrix (column-major, lda)
         for (int c = warp; c < n; c += nwarps) {
-            double* Lc = L + li_col(c, n);
-            if constexpr (SRC == 1) {   // B1: tiled lower triangle; idx is ascending, so idx[r] >= idx[c]
+            WT* Lc = L + li_col(c, n);
+            if constexpr (SRC == 2 && sizeof(WT) == sizeof(float)) {
+                const double* ag = reinterpret_cast<const double*>(A);
+                const int jc = idx[c];
+                const float far2 = static_cast<float>(d_cff_x2_eeq), cut2 = static_cast<float>(ag[2 * lda]);
+                for (int r = c + lane; r < n; r += 32) {
+                    const int ir = idx[r];
+                    if (ir == jc) { Lc[r - c] = static_cast<float>(ag[lda + ir] + TSQRT2PI_GPU / sqrt(ag[ir])); continue; }
+                    const float dx = static_cast<float>(cx[ir] - cx[jc]), dy = static_cast<float>(cy[ir] - cy[jc]),
+                                dz = static_cast<float>(cz[ir] - cz[jc]);
+                    const float r2 = dx * dx + dy * dy + dz * dz, asum = static_cast<float>(ag[ir] + ag[jc]);
+                    float a = 0.0f;
+                    if (!(cut2 > 0.0f && r2 > cut2)) {
+                        const float rinv = rsqrtf(r2);
+                        a = r2 >= far2 * asum ? rinv : erff(sqrtf(r2 / asum)) * rinv;
+                    }
+                    Lc[r - c] = a;
+                }
+            } else if constexpr (SRC == 1) {   // B1: tiled lower triangle; idx is ascending, so idx[r] >= idx[c]
                 for (int r = c + lane; r < n; r += 32) Lc[r - c] = A[eeq_tile_index(idx[r], idx[c])];
             } else if constexpr (SRC == 2) {
                 const int jc = idx[c];
@@ -3973,19 +4000,19 @@ __global__ void k_li_blocks(int N, const int* __restrict__ atoms, int count,
         // (c) right-looking Cholesky B = L L^T (same operation order per element as the host
         //     localCholeskyLower). Pivot <= 0: the block is not positive definite.
         for (int kk = 0; kk < n; ++kk) {
-            double* Lk = L + li_col(kk, n);
+            WT* Lk = L + li_col(kk, n);
             if (tid == 0) {
-                const double p = Lk[0];
-                if (!(p > 0.0)) s_fail = 1; else Lk[0] = sqrt(p);
+                const WT p = Lk[0];
+                if (!(p > WT(0))) s_fail = 1; else Lk[0] = sqrt(p);
             }
             __syncthreads();
             if (s_fail) break;
-            const double inv = 1.0 / Lk[0];
+            const WT inv = WT(1) / Lk[0];
             for (int r = kk + 1 + tid; r < n; r += bd) Lk[r - kk] *= inv;
             __syncthreads();
             for (int c = kk + 1 + warp; c < n; c += nwarps) {
-                const double l = Lk[c - kk];
-                double* Lc = L + li_col(c, n);
+                const WT l = Lk[c - kk];
+                WT* Lc = L + li_col(c, n);
                 for (int r = c + lane; r < n; r += 32) Lc[r - c] -= l * Lk[r - kk];
             }
             __syncthreads();
@@ -3995,13 +4022,13 @@ __global__ void k_li_blocks(int N, const int* __restrict__ atoms, int count,
             return;
         }
         // (d) L y = e_k (y_m = 0 for m < k)
-        for (int m = tid; m < n; m += bd) x[m] = (m == k) ? 1.0 : 0.0;
+        for (int m = tid; m < n; m += bd) x[m] = (m == k) ? WT(1) : WT(0);
         __syncthreads();
         for (int c = k; c < n; ++c) {
-            const double* Lc = L + li_col(c, n);
+            const WT* Lc = L + li_col(c, n);
             if (tid == 0) x[c] /= Lc[0];
             __syncthreads();
-            const double xc = x[c];
+            const WT xc = x[c];
             for (int r = c + 1 + tid; r < n; r += bd) x[r] -= Lc[r - c] * xc;
             __syncthreads();
         }
@@ -4009,7 +4036,7 @@ __global__ void k_li_blocks(int N, const int* __restrict__ atoms, int count,
         for (int c = n - 1; c >= 0; --c) {
             if (tid == 0) x[c] /= L[li_col(c, n)];
             __syncthreads();
-            const double xc = x[c];
+            const WT xc = x[c];
             for (int r = tid; r < c; r += bd) x[r] -= L[li_col(r, n) + (c - r)] * xc;
             __syncthreads();
         }
@@ -4210,6 +4237,110 @@ static void liBuildF32(EEQSolverGPUImpl& impl, int N, const double* cx, const do
 }
 #endif
 
+#ifndef USE_SYCL
+/// Blocks of the no-matrix mode (SRC 2) into d_li_G_col / d_li_Gl_val, on all devices of the tile split: every device takes a
+/// range of atoms of equal work (sum of n^3); a row does not depend on the split. WT float: blocks in single precision, the
+/// solution of the CG is checked in FP64 either way. Returns false if a block does not fit the local memory (the caller then
+/// builds as before). Claude Generated (Dec 2026).
+template <typename WT>
+static bool liBuildFree(EEQSolverGPUImpl& impl, int N, const double* cx, const double* cy, const double* cz, double E2, double R2,
+                        const std::vector<int>& nblk, const std::vector<int>& rowptr, int nparts)
+{
+    const int kThreads = liThreads(), nwarps = kThreads / 32, nh = nparts - 1;
+    const auto smemOf = [&](int nb) {
+        return static_cast<size_t>(static_cast<long long>(nb) * (nb + 1) / 2 + nb) * sizeof(WT) + static_cast<size_t>(nb) * 5 + 16
+             + static_cast<size_t>(nwarps) * nb * sizeof(int) + 16;
+    };
+    if (smemOf(*std::max_element(nblk.begin(), nblk.end())) + 1024 > static_cast<size_t>(impl.m_li_max_smem)) return false;
+    std::vector<int> cut(nparts + 1, N);
+    cut[0] = 0;
+    double all = 0.0, sum = 0.0;
+    for (int n : nblk) all += static_cast<double>(n) * n * n;
+    for (int i = 0, k = 1; i < N && k < nparts; ++i) {
+        sum += static_cast<double>(nblk[i]) * nblk[i] * nblk[i];
+        if (sum * nparts >= all * k) cut[k++] = i + 1;
+    }
+    std::vector<std::vector<int>> order(nparts);   // read by the copies until the synchronisation below
+    // one device: the atoms [lo, hi) in classes of block size, each with the local memory of its largest block
+    const auto launch = [&](cudaStream_t st, int part, CudaBuffer<int>& d_atoms, const double* x, const double* y, const double* z,
+                            const float4* xf, const unsigned int* maxabs, const double* ag, const int* d_nblk, const int* d_rowptr,
+                            int* col, double* val, int* fail) {
+        std::vector<int>& o = order[part];
+        std::vector<std::pair<int, int>> classes;   // count, largest block
+        for (int a = 0, b = 32; a < 100000; a = b, b *= 2) {
+            int count = 0, nb = 0;
+            for (int i = cut[part]; i < cut[part + 1]; ++i)
+                if (nblk[i] > a && nblk[i] <= b) { o.push_back(i); ++count; nb = std::max(nb, nblk[i]); }
+            if (count) classes.push_back({ count, nb });
+        }
+        if (o.empty()) return;
+        if (d_atoms.n < static_cast<int>(o.size())) d_atoms.alloc(N);
+        checkCudaEEQ(cudaMemcpyAsync(d_atoms.ptr, o.data(), o.size() * sizeof(int), cudaMemcpyHostToDevice, st), "H2D li atom order");
+        auto kern = k_li_blocks<double, 2, WT>;
+        int begin = 0;
+        for (const auto& c : classes) {
+            const size_t smem = smemOf(c.second);
+            if (smem > 48 * 1024)
+                checkCudaEEQ(cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, static_cast<int>(smem)),
+                             "li smem attribute");
+            kern<<<c.first, kThreads, smem, st>>>(N, d_atoms.ptr + begin, c.first, x, y, z, xf, maxabs, E2, R2, ag, N, d_nblk,
+                                                  d_rowptr, c.second, col, val, fail, 0, nullptr, 0LL);
+            begin += c.first;
+        }
+        checkCudaEEQ(cudaGetLastError(), "launch k_li_blocks (free)");
+    };
+    const auto fillAg = [&](double* dst, const double* alpha, const double* gam, cudaStream_t st) {
+        cudaMemcpyAsync(dst, alpha, N * sizeof(double), cudaMemcpyDeviceToDevice, st);
+        cudaMemcpyAsync(dst + N, gam, N * sizeof(double), cudaMemcpyDeviceToDevice, st);
+        checkCudaEEQ(cudaMemcpyAsync(dst + 2 * N, &impl.free_cutoff_sq, sizeof(double), cudaMemcpyHostToDevice, st), "li free inputs");
+    };
+    for (int h = 0; h < nh; ++h) {   // coordinates, alpha and gam are there since tilesBuild()
+        auto& P = *impl.tile_parts[h];
+        cudaSetDevice(P.dev);
+        if (P.cff_x2 != s_cff_x2_eeq_host) {   // synchronous copy: only when the value changes
+            cudaMemcpyToSymbol(d_cff_x2_eeq, &s_cff_x2_eeq_host, sizeof(double));
+            P.cff_x2 = s_cff_x2_eeq_host;
+        }
+        P.li_xf.ensure(N); P.li_maxabs.ensure(1); P.li_nblk.ensure(N); P.li_rowptr.ensure(N + 1); P.li_fail.ensure(1);
+        P.li_ag.ensure(2 * N + 1);
+        if (P.li_col.n < rowptr[N]) { P.li_col.ensure(rowptr[N] + rowptr[N] / 4); P.li_val.ensure(rowptr[N] + rowptr[N] / 4); }
+        cudaMemsetAsync(P.li_maxabs.ptr, 0, sizeof(unsigned int), P.stream);
+        cudaMemsetAsync(P.li_fail.ptr, 0, sizeof(int), P.stream);
+        checkCudaEEQ(cudaMemcpyAsync(P.li_nblk.ptr, nblk.data(), N * sizeof(int), cudaMemcpyHostToDevice, P.stream), "H2D li nblk helper");
+        checkCudaEEQ(cudaMemcpyAsync(P.li_rowptr.ptr, rowptr.data(), (N + 1) * sizeof(int), cudaMemcpyHostToDevice, P.stream), "H2D li rowptr helper");
+        fillAg(P.li_ag.ptr, P.alpha.ptr, P.gam.ptr, P.stream);
+        k_li_pack_f<<<(N + 255) / 256, 256, 0, P.stream>>>(N, P.x.ptr, P.y.ptr, P.z.ptr, P.li_xf.ptr, P.li_maxabs.ptr);
+        launch(P.stream, h + 1, P.li_atoms, P.x.ptr, P.y.ptr, P.z.ptr, P.li_xf.ptr, P.li_maxabs.ptr, P.li_ag.ptr, P.li_nblk.ptr,
+               P.li_rowptr.ptr, P.li_col.ptr, P.li_val.ptr, P.li_fail.ptr);
+    }
+    if (nh) cudaSetDevice(impl.own_device);
+    if (impl.d_free_ag.n < 2 * N + 1) impl.d_free_ag.alloc(2 * N + 1);
+    fillAg(impl.d_free_ag.ptr, impl.free_alpha, impl.free_gam, impl.stream);
+    launch(impl.stream, 0, impl.d_li_atoms, cx, cy, cz, impl.d_li_xf.ptr, impl.d_li_maxabs.ptr, impl.d_free_ag.ptr,
+           impl.d_li_nblk.ptr, impl.d_li_G_rowptr.ptr, impl.d_li_G_col.ptr, impl.d_li_Gl_val.ptr, impl.d_li_fail.ptr);
+    // Copies back after the launch on this device: submitting them can block until the kernels of the helper are done.
+    int fail = 0;
+    for (int h = 0; h < nh; ++h) {
+        auto& P = *impl.tile_parts[h];
+        cudaSetDevice(P.dev);
+        const size_t e0 = rowptr[cut[h + 1]], n = rowptr[cut[h + 2]] - e0;
+        if (n) {
+            cudaMemcpyPeerAsync(impl.d_li_G_col.ptr + e0, impl.own_device, P.li_col.ptr + e0, P.dev, n * sizeof(int), P.stream);
+            cudaMemcpyPeerAsync(impl.d_li_Gl_val.ptr + e0, impl.own_device, P.li_val.ptr + e0, P.dev, n * sizeof(double), P.stream);
+        }
+        cudaEventRecord(P.done, P.stream);
+        int f = 0;
+        checkCudaEEQ(cudaMemcpyAsync(&f, P.li_fail.ptr, sizeof(int), cudaMemcpyDeviceToHost, P.stream), "D2H li fail helper");
+        checkCudaEEQ(cudaStreamSynchronize(P.stream), "sync li helper");
+        fail = std::max(fail, f);
+    }
+    if (nh) cudaSetDevice(impl.own_device);
+    for (int h = 0; h < nh; ++h) cudaStreamWaitEvent(impl.stream, impl.tile_parts[h]->done, 0);
+    impl.li_helper_fail = fail;
+    return true;
+}
+#endif
+
 /// Test hook -gfnff.dev_localinv_test_indefinite: 1 = G -> -G (negative definite), 2 = G_ii -> -G_ii
 /// for every 10th atom (indefinite), 3 = G unchanged but the true-residual check fails every time.
 /// Only for exercising the fallbacks; 0 / unset = off.
@@ -4288,9 +4419,11 @@ static bool buildLocalInverseOnDevice(EEQSolverGPUImpl& impl, int N, int nfrag, 
         sum_block += nblk[i];
     }
     const int nnz = rowptr[N];
-    if (impl.d_li_G_col.n < nnz) impl.d_li_G_col.alloc(nnz);
-    if (impl.d_li_G_val.n < nnz) impl.d_li_G_val.alloc(nnz);
-    if (impl.d_li_Gl_val.n < nnz) impl.d_li_Gl_val.alloc(nnz);
+    // with a margin (Dec 2026): nnz changes with every build, and the cudaFree of a regrowth waits for every kernel of
+    // the device (12 ms of a 19 ms build at 20736 atoms)
+    if (impl.d_li_G_col.n < nnz) impl.d_li_G_col.alloc(nnz + nnz / 8);
+    if (impl.d_li_G_val.n < nnz) impl.d_li_G_val.alloc(nnz + nnz / 8);
+    if (impl.d_li_Gl_val.n < nnz) impl.d_li_Gl_val.alloc(nnz + nnz / 8);
     checkCudaEEQ(cudaMemcpyAsync(impl.d_li_G_rowptr.ptr, rowptr.data(), (N + 1) * sizeof(int),
                                  cudaMemcpyHostToDevice, s), "H2D li rowptr");
     cudaMemsetAsync(impl.d_li_fail.ptr, 0, sizeof(int), s);
@@ -4323,6 +4456,35 @@ static bool buildLocalInverseOnDevice(EEQSolverGPUImpl& impl, int N, int nfrag, 
             liBuildF32(impl, N, cx, cy, cz, E2, R2, nblk, rowptr, li_order);
         }
         li_done = true;
+    }
+#else
+    // Claude Generated (Dec 2026): no-matrix mode: the blocks on all devices of the tile split (-gfnff.dev_li_split 0 = first
+    // device only) and in FP32 (-gfnff.dev_li_fp32 0 = FP64)
+    static const bool li_f32_wanted = [] { const char* e = curcuma::gfnff::devopt("dev_li_fp32"); return !e || std::string(e) != "0"; }();
+    static const bool split_off = [] { const char* e = curcuma::gfnff::devopt("dev_li_split"); return e && std::string(e) == "0"; }();
+    const bool li_free = impl.fp32_matrix && (impl.free_mode != 0 || impl.tile_N != 0) && impl.split_N == 0;
+    bool li_f32 = false;
+    impl.li_helper_fail = 0;
+    if (li_free) {
+        int nparts = (impl.tile_N == N && !split_off && !impl.li_split_failed) ? 1 + static_cast<int>(impl.tile_parts.size()) : 1;
+        const bool f32 = li_f32_wanted && !impl.m_li_no_f32;
+        const auto build = [&](int np) {
+            return f32 ? liBuildFree<float>(impl, N, cx, cy, cz, E2, R2, nblk, rowptr, np)
+                       : liBuildFree<double>(impl, N, cx, cy, cz, E2, R2, nblk, rowptr, np);
+        };
+        try {
+            li_done = build(nparts);
+        } catch (const std::exception& e) {
+            if (nparts == 1) throw;
+            for (auto& pp : impl.tile_parts) { cudaSetDevice(pp->dev); cudaStreamSynchronize(pp->stream); }
+            cudaSetDevice(impl.own_device);
+            cudaStreamSynchronize(s);
+            cudaGetLastError();
+            impl.li_split_failed = true;
+            fprintf(stderr, "EEQ local inverse: second device unavailable (%s), built on the first one\n", e.what());
+            li_done = build(1);
+        }
+        li_f32 = li_done && f32;
     }
 #endif
     // Buckets of block size (<= 32, <= 64, <= 128, larger), each launch with the shared memory of its
@@ -4436,6 +4598,12 @@ static bool buildLocalInverseOnDevice(EEQSolverGPUImpl& impl, int N, int nfrag, 
     checkCudaEEQ(cudaStreamSynchronize(s), "sync li build");
 #ifdef USE_SYCL
     if (li_f32) h_fail = std::max(h_fail, impl.li_helper_fail);
+    if (li_f32 && h_fail == 1) {   // a pivot <= 0 in FP32: this system stays with FP64 blocks
+        impl.m_li_no_f32 = true;
+        return buildLocalInverseOnDevice(impl, N, nfrag, cx, cy, cz, why);
+    }
+#else
+    h_fail = std::max(h_fail, impl.li_helper_fail);
     if (li_f32 && h_fail == 1) {   // a pivot <= 0 in FP32: this system stays with FP64 blocks
         impl.m_li_no_f32 = true;
         return buildLocalInverseOnDevice(impl, N, nfrag, cx, cy, cz, why);
