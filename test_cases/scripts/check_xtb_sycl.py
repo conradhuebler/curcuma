@@ -75,6 +75,9 @@ def main():
             for o in (["-solvent_model", "alpb", "-solvent", "water"], ["-solvent_model", "gbsa", "-solvent", "water"],
                       ["-xtb.solvent_model", "cosmo", "-solvent", "water"], ["-scf_mixed_precision", "false"], ["-scf_guess", "h0"]):
                 sp("caffeine " + " ".join(o), f, o)
+            # small gap: the LUMO occupation is above 1e-12, W must still take the occupied block of the pseudo step only
+            for m in ("caesium-iodide", "caffeine"):
+                sp(m + ", FP64 pseudo-diagonalisation", path(("small/" if m != "caffeine" else "medium/") + m + ".xyz"), ["-scf_pseudo_diag_fp64", "true"])
             sp("triplet methylene, spin polarisation", path("small/methylene-triplet.xyz"),
                ["-spin", "2", "-xtb.spin_polarization", "true"])
         elif mode == "periodic":

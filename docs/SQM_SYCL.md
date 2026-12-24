@@ -35,14 +35,14 @@ Failures: square H4 with gfn2 (degenerate frontier orbitals) does not converge w
 
 ## Times
 
-Single point with gradient, SCF time, one card (8 host threads) against 16 CPU threads, n = 1:
+Single point with gradient, SCF time, one card (8 host threads, last of 3 runs) against 16 CPU threads (n = 1):
 
 | Atoms | gfn2 one B70 | gfn2 CPU | gfn1 one B70 | gfn1 CPU |
 |---|---|---|---|---|
-| 231 | 0.26 s | 0.63 s | 0.23 s | 0.43 s |
-| 648 (water) | 0.44 s | 0.75 s | 0.54 s | 1.08 s |
-| 1410 | 2.4 s | 7.3 s | 2.9 s | 8.5 s |
-| 2910 | 7.7 s | 40.6 s | 13.9 s | 82.7 s |
+| 231 | 0.32 s | 0.63 s | 0.23 s | 0.43 s |
+| 648 (water) | 0.45 s | 0.75 s | 0.57 s | 1.08 s |
+| 1410 | 2.0 s | 7.3 s | 2.3 s | 8.5 s |
+| 2910 | 5.9 s | 40.6 s | 10.9 s | 82.7 s |
 
 ## Eigensolver
 
@@ -62,6 +62,21 @@ oneMKL's `syevd` took 80 % of the 1410-atom run. Replacement, chosen by the numb
 The reduction multiplies the trailing matrix with one vector per column, which is most of its time. Above 2000 rows `symvLower` reads only
 the lower triangle (n = 5800: FP32 160 us, gemv 239; FP64 370, gemv 467). The limit 2000 belongs to this host CPU.
 
+## FP64 steps without a full solve
+
+`-scf_pseudo_diag_fp64` (one rotation between occupied and virtual orbitals in FP64, started from the FP32 vectors) is on by default from
+2000 basis functions on; an explicit value holds for every size. 2910 atoms: gfn1 14.1 to 10.9 s, gfn2 7.9 to 5.9 s; the gradient then builds
+its energy-weighted density from a rebuilt Fock matrix (about 0.5 to 0.9 s more). 1410 atoms, default threshold, against the CPU at
+`-scf_threshold 1e-9`: 2.2e-7 (gfn1) and 3.5e-7 Eh/A (gfn2), with full solves 5.1e-6 and 7.0e-6.
+
+Checked with the switch forced on for the 112 structures. This found a defect of the shared CUDA code, corrected here: with a gap between
+30 kT and about 55 kT the gradient took the LUMO as occupied (CsI, Cl2 with gfn1, up to 0.27 Eh/A). ROCm was not affected.
+
+## Two cards
+
+Measured, not built: one column of the reduction with half of the product on each card, exchange 17 to 40 us, pays from about 3000 rows on.
+Estimate for gfn1 at 2910 atoms with full solves: 1.3 to 1.7 s of 13.9 s. A shared SYCL context of the two cards fails (out of device memory).
+
 ## Density
 
 - FP32 products while the eigenvectors are FP32 and the previous step had max|dq| > 3e-4 (`CURCUMA_GPU_DENSITY_FP32_DQ`). At 2910 atoms
@@ -69,7 +84,7 @@ the lower triangle (n = 5800: FP32 160 us, gemv 239; FP64 370, gemv 467). The li
 - Screened storage: block products of which only the stored pairs are kept (`densityPatternBlocks`), in FP64 only above 20 % stored
   pairs, else the kernel of the CUDA backend. Dense storage: `syrk` instead of `gemm`.
 - Density and populations of the whole SCF at 2910 atoms: gfn1 2.3 to 0.8 s, gfn2 1.1 to 0.5 s.
-- 2910 atoms against the CPU at the default SCF threshold: gradients within 5.1e-5 Eh/A (gfn1), 1.5e-5 (gfn2); 1410 atoms with
+- 2910 atoms against the CPU at the default SCF threshold: gradients within 3.0e-5 Eh/A (gfn1), 8.2e-6 (gfn2); 1410 atoms with
   `-scf_threshold 1e-9`: 1.8e-9 and 1e-10.
 
 ## Reproducibility

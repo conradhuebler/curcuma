@@ -1086,6 +1086,10 @@ XtbGpuComputationalMethod::XtbGpuComputationalMethod(MethodType method, const js
                        : x->is_number()  ? x->get<double>() != 0.0
                        : (x->is_string() && (x->get<std::string>() == "true" || x->get<std::string>() == "1"));
             bool pseudo64 = false;
+#ifdef USE_SYCL
+            pseudo64 = true;   // default on Intel GPUs from 2000 basis functions on, docs/SQM_SYCL.md
+            ctx->setPseudoFp64MinNao(scfval("scf_pseudo_diag_fp64") ? 0 : 2000);
+#endif
             if (const json* x = scfval("scf_pseudo_diag_fp64"))
                 pseudo64 = x->is_boolean() ? x->get<bool>()
                          : x->is_number()  ? x->get<double>() != 0.0

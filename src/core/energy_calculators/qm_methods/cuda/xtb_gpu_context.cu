@@ -630,6 +630,7 @@ struct XtbGpuContext::Impl {
     // FP64 pseudo steps (-scf_pseudo_diag_fp64): the same step in FP64 (stage 3 of the cost plan,
     // and the whole SCF on GPUs whose FP64 is not throttled).
     bool   pseudo_fp64 = false;
+    int    pseudo_fp64_min_nao = 0;   // FP64 pseudo steps from this many basis functions on (setPseudoFp64MinNao)
     bool   cprev64_valid = false;
     int    pseudo_consecutive64 = 0;
     float  pseudo_last_max_theta = 0.0f;
@@ -6542,6 +6543,8 @@ void XtbGpuContext::setPseudoDiagonalisation(bool on, double max_dq, int max_ste
     if (!on) m_impl->releasePseudoDiag();
 }
 
+void XtbGpuContext::setPseudoFp64MinNao(int n) { if (m_impl) m_impl->pseudo_fp64_min_nao = n; }
+
 // Claude Generated (Nov 2026, WP-PERIODIC-XTB G1c): the gates of the resident pseudo-diagonalisation for one step
 // of the host-driven loop (closed shell; the loop sets on = false for open shells and after the SCF). Sets the
 // loop_* occupation fields the gap gate and pseudoDiagStep read; the resident loop begin overwrites them.
@@ -6601,7 +6604,7 @@ bool XtbGpuContext::eigensolveResidentFock(double* eps_out, bool fp32, int n_eig
         ++I.pseudo_rejected;
         if (pstrace) fprintf(stderr, "PSTRACE rejected (gate failed): full solve follows\n");
         // dCprev32 may be half-rotated; the full solve below refreshes it.
-    } else if (pseudo_ok && !fp32 && I.pseudo_fp64 && (I.cprev64_valid || I.cprev_valid)
+    } else if (pseudo_ok && !fp32 && I.pseudo_fp64 && n >= I.pseudo_fp64_min_nao && (I.cprev64_valid || I.cprev_valid)
                && I.pseudo_consecutive64 < I.pseudo_max_steps) {
         const int rc = I.pseudoDiagStep64(n);
         if (rc < 0) {
@@ -6629,7 +6632,7 @@ bool XtbGpuContext::eigensolveResidentFock(double* eps_out, bool fp32, int n_eig
         I.cprev_valid = stored;
         I.pseudo_consecutive = 0;
         I.cprev64_valid = false;
-        if (I.pseudo_fp64 && !fp32) {   // an FP64 solve seeds the FP64 pseudo steps directly
+        if (I.pseudo_fp64 && n >= I.pseudo_fp64_min_nao && !fp32) {   // an FP64 solve seeds the FP64 pseudo steps directly
             try {
                 I.dCprev64.ensure(static_cast<int>(nn));
                 I.cprev64_valid = cudaMemcpyAsync(I.dCprev64.ptr, I.dC.ptr, sizeof(double) * nn,
@@ -12460,6 +12463,10 @@ bool XtbGpuContext::computeGradient(const double* P, const double* C, const doub
     if (w_spin) {
         m_impl->profMark("grad: W of both spins (spinWeightedDensity)");
     } else if (w_from_goo) {
+        // Claude Generated (Dec 2026): the occupied block of the pseudo step, not the caller's count of orbitals with
+        // occupation > 1e-12. The step accepts gaps from 30 kT on, where the LUMO still holds up to 3e-7; counted here it would
+        // enter W with the full weight 2 (CsI and Cl2, GFN1: gradient wrong by up to 0.27 Eh/A).
+        nocc_orbs = std::min(nocc_orbs, m_impl->loop_nocc_pairs);
         const int no = nocc_orbs;
         CudaBuffer<double> Cbak, Goo;
         try {
