@@ -1033,6 +1033,12 @@ static bool cudaEeqLoads()
 }
 /// -gfnff.dev_cuda_eeq_free_rel 0 restores k_eeq_matvec_free_tiles_f32 (FP64 differences per element) for the FP32 product
 /// without a stored matrix (dev_eeq_gpu_free 1); default: k_eeq_matvec_free_tiles_f32_cu.
+static bool cudaEeqCheckXe()
+{
+    static const bool on = [] { const char* e = curcuma::gfnff::devopt("dev_cuda_eeq_check_xe"); return e && *e && std::string(e) != "0"; }();
+    return on;
+}
+
 static bool cudaEeqFreeRel()
 {
     static const bool off = [] { const char* e = curcuma::gfnff::devopt("dev_cuda_eeq_free_rel"); return e && std::string(e) == "0"; }();
@@ -1044,6 +1050,19 @@ static void cudaFreeReduce(cudaStream_t s, int N, int nT, const double* P, doubl
     else k_eeq_free_reduce<<<(N + 255) / 256, 256, 0, s>>>(N, nT, P, y);
 }
 #endif
+
+/// Claude Generated (Dec 2026): the FP64 check product of the matrix-free CG; CUDA opt-in in FP32 pairs.
+static void launchCheckTiles(unsigned n, cudaStream_t stream, int N, int nT, const double* cx, const double* cy, const double* cz,
+                             const double* alpha, const double* gam, double cutoff_sq, const double* x, double* P, long long t_first)
+{
+#ifndef USE_SYCL
+    if (cudaEeqCheckXe()) {
+        k_eeq_matvec_free_tiles_xe_cu<<<n, 256, 0, stream>>>(N, nT, cx, cy, cz, alpha, gam, cutoff_sq, x, P, t_first);
+        return;
+    }
+#endif
+    k_eeq_matvec_free_tiles<<<n, 256, 0, stream>>>(N, nT, cx, cy, cz, alpha, gam, cutoff_sq, x, P, t_first);
+}
 
 // ============================================================================
 // WP-B (Jun 2026): mixed-precision cast/axpy helpers (FP32 factor + FP64 refine)
@@ -3120,7 +3139,7 @@ static void tilesMatvec(EEQSolverGPUImpl& impl, int N, const double* x, double* 
         cudaStreamWaitEvent(P.stream, impl.ev_split, 0);
         cudaMemcpyPeerAsync(P.p.ptr, P.dev, x, impl.own_device, bytes, P.stream);
         if (exact)
-            k_eeq_matvec_free_tiles<<<n, 256, 0, P.stream>>>(N, nT, P.x.ptr, P.y.ptr, P.z.ptr, P.alpha.ptr, P.gam.ptr,
+            launchCheckTiles(n, P.stream, N, nT, P.x.ptr, P.y.ptr, P.z.ptr, P.alpha.ptr, P.gam.ptr,
                                                              impl.free_cutoff_sq, P.p.ptr, P.P.ptr, P.t0);
 #ifndef USE_SYCL
         else if (impl.free_mode == 1 && cudaEeqFreeRel())
@@ -3141,7 +3160,7 @@ static void tilesMatvec(EEQSolverGPUImpl& impl, int N, const double* x, double* 
     cudaSetDevice(impl.own_device);
     const unsigned n = static_cast<unsigned>(impl.tile_own);
     if (exact)
-        k_eeq_matvec_free_tiles<<<n, 256, 0, impl.stream>>>(N, nT, impl.free_cx, impl.free_cy, impl.free_cz, impl.free_alpha,
+        launchCheckTiles(n, impl.stream, N, nT, impl.free_cx, impl.free_cy, impl.free_cz, impl.free_alpha,
                                                             impl.free_gam, impl.free_cutoff_sq, x, impl.d_free_P.ptr, 0LL);
 #ifndef USE_SYCL
     else if (impl.free_mode == 1 && cudaEeqFreeRel())
@@ -3367,8 +3386,7 @@ static void freeMatvecCpuShare(EEQSolverGPUImpl& impl, int N, const double* x, d
     impl.d_free_P.ensure(static_cast<size_t>(nT) * N);
     const long long ntiles = static_cast<long long>(B0) * (B0 + 1) / 2;
     if (fp64)
-        k_eeq_matvec_free_tiles<<<static_cast<unsigned>(ntiles), 256, 0, s>>>(
-            N, nT, impl.free_cx, impl.free_cy, impl.free_cz, impl.free_alpha, impl.free_gam, impl.free_cutoff_sq, x,
+        launchCheckTiles(static_cast<unsigned>(ntiles), s, N, nT, impl.free_cx, impl.free_cy, impl.free_cz, impl.free_alpha, impl.free_gam, impl.free_cutoff_sq, x,
             impl.d_free_P.ptr, 0LL);
     else
         (eeqShortF32Sums() ? k_eeq_matvec_free_tiles_f32<true> : k_eeq_matvec_free_tiles_f32<false>)<<<static_cast<unsigned>(ntiles), 256, 0, s>>>(
@@ -3422,8 +3440,7 @@ static void eeqMatvec(EEQSolverGPUImpl& impl, int N, const double* x, double* y,
                 const int nT = (N + 127) / 128;
                 impl.d_free_P.ensure(static_cast<size_t>(nT) * N);
                 const long long ntiles = static_cast<long long>(nT) * (nT + 1) / 2;
-                k_eeq_matvec_free_tiles<<<static_cast<unsigned>(ntiles), 256, 0, impl.stream>>>(
-                    N, nT, impl.free_cx, impl.free_cy, impl.free_cz, impl.free_alpha, impl.free_gam,
+                launchCheckTiles(static_cast<unsigned>(ntiles), impl.stream, N, nT, impl.free_cx, impl.free_cy, impl.free_cz, impl.free_alpha, impl.free_gam,
                     impl.free_cutoff_sq, x, impl.d_free_P.ptr, 0LL);
 #ifndef USE_SYCL
                 cudaFreeReduce(impl.stream, N, nT, impl.d_free_P.ptr, y);

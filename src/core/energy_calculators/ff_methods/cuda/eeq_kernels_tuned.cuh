@@ -13,6 +13,8 @@
 #pragma once
 #ifndef USE_SYCL
 
+#include "fp32_pair.cuh"
+
 /// k_eeq_free_reduce with eight loads in flight: the same additions in the same order, same bits.
 __global__ void k_eeq_free_reduce_cu(int N, int nT, const double* __restrict__ P, double* __restrict__ y)
 {
@@ -144,6 +146,88 @@ void k_eeq_matvec_free_tiles_f32_cu(int N, const double* __restrict__ cx, const 
             P[static_cast<size_t>(bj) * N + i0 + tid] = s;
         }
         if (bi != bj && j0 + tid < N) P[static_cast<size_t>(bi) * N + j0 + tid] = cols[tid];
+    }
+}
+
+/// Opt-in (-gfnff.dev_cuda_eeq_check_xe 1, Dec 2026): port of k_eeq_matvec_free_tiles_sycl, the FP64 check product of the
+/// matrix-free CG. Far pairs (erf = 1) in FP32 pairs relative to the first atom of the row tile; near pairs are marked and
+/// evaluated afterwards with the FP64 element of k_eeq_matvec_free_tiles. Changes the rounding (about 1e-14 per far element).
+__global__ __launch_bounds__(256)
+void k_eeq_matvec_free_tiles_xe_cu(int N, int nT, const double* __restrict__ cx, const double* __restrict__ cy,
+                                   const double* __restrict__ cz, const double* __restrict__ alpha,
+                                   const double* __restrict__ gam, double cutoff_sq, const double* __restrict__ x,
+                                   double* __restrict__ P, long long t_first)
+{
+    constexpr int T = 128;
+    __shared__ double sx[T], sy[T], sz[T], sa[T], sv[T];
+    __shared__ TwPair px[T], py[T], pz[T], pv[T], wcs[8][64];
+    __shared__ float pc[T];
+    __shared__ double rs[2][T];
+    __shared__ unsigned long long fcol[T];
+    int bi, bj;
+    eeq_tile_coords(t_first + blockIdx.x, bi, bj);
+    const int i0 = bi * T, j0 = bj * T;
+    const int tid = threadIdx.x, lane = tid & 31, w = tid >> 5;
+    const double cff = d_cff_x2_eeq;
+    const double ox = cx[i0], oy = cy[i0], oz = cz[i0];
+    if (tid < T) {
+        const int j = j0 + tid;
+        const bool in = j < N;
+        sx[tid] = in ? cx[j] : 0.0; sy[tid] = in ? cy[j] : 0.0; sz[tid] = in ? cz[j] : 0.0;
+        sa[tid] = in ? alpha[j] : 1.0; sv[tid] = in ? x[j] : 0.0;
+        fcol[tid] = 0ull;
+        px[tid] = tw_split(sx[tid] - ox); py[tid] = tw_split(sy[tid] - oy); pz[tid] = tw_split(sz[tid] - oz);
+        pv[tid] = tw_split(sv[tid]);
+        pc[tid] = __fmul_rn(__double2float_rn(cff * sa[tid]), 1.f + 1e-6f);
+    }
+    wcs[w][lane] = TwPair { 0.f, 0.f }; wcs[w][lane + 32] = TwPair { 0.f, 0.f };
+    __syncthreads();
+    const double rc2 = cutoff_sq > 0.0 ? cutoff_sq : 1e300;
+    const int rl = 32 * (w & 3) + lane, i = i0 + rl;
+    const bool row_in = i < N, diag_tile = bi == bj;
+    const double xi = row_in ? cx[i] : 0.0, yi = row_in ? cy[i] : 0.0, zi = row_in ? cz[i] : 0.0;
+    const double ai = row_in ? alpha[i] : 1.0, vi = row_in ? x[i] : 0.0;
+    const int c0 = 64 * (w >> 2), ncol = N - j0;
+    const TwPair xp = tw_split(xi - ox), yp = tw_split(yi - oy), zp = tw_split(zi - oz), vp = tw_split(vi);
+    const float ci = __fmul_rn(__double2float_rn(cff * ai), 1.f + 1e-6f);
+    const float rcf = __fmul_rn(__double2float_rn(fmin(rc2, 1e38)), 1.f - 1e-6f);
+    TwPair rfar { 0.f, 0.f };
+    unsigned near[2] = { 0u, 0u };
+    for (int sub = 0; sub < 2; ++sub) {
+        for (int k = 0; k < 32; ++k) {
+            const int cb = (lane + k) & 31, cw = sub * 32 + cb, cl = c0 + cw;   // 32 different columns per warp
+            if (row_in && cl < ncol) {
+                const TwPair r2 = tw_norm2(tw_diff(xp, px[cl]), tw_diff(yp, py[cl]), tw_diff(zp, pz[cl]));
+                if (!(r2.h > __fadd_rn(ci, pc[cl]))) near[sub] |= 1u << cb;   // also the diagonal element
+                else if (!(r2.h > rcf) || tw_value(r2) <= rc2) {
+                    const TwPair a = tw_rsqrt_pair2(r2);
+                    tw_add(rfar, tw_mul(a, pv[cl]));
+                    if (!diag_tile) tw_add(wcs[w][cw], tw_mul(a, vp));
+                }
+            }
+            __syncwarp();
+        }
+    }
+    double racc = tw_value(rfar);
+    for (int sub = 0; sub < 2; ++sub) {
+        for (unsigned m = near[sub]; m; m &= m - 1) {
+            const int cl = c0 + sub * 32 + (__ffs(static_cast<int>(m)) - 1);
+            const double a = (diag_tile && cl == rl) ? gam[i] + TSQRT2PI_GPU / sqrt(ai)
+                : eeq_offdiag_rsqrt(xi, yi, zi, ai, sx[cl], sy[cl], sz[cl], sa[cl], cutoff_sq);
+            racc = fma(a, sv[cl], racc);
+            if (!diag_tile) atomicAdd(&fcol[cl], static_cast<unsigned long long>(llrint(a * vi * GFNFF_FIX_FORCE)));
+        }
+    }
+    rs[w >> 2][rl] = racc;
+    __syncthreads();
+    if (tid < T) {
+        if (i0 + tid < N) P[static_cast<size_t>(bj) * N + i0 + tid] = rs[0][tid] + rs[1][tid];
+        if (!diag_tile && j0 + tid < N) {
+            const int h = tid >> 6, cw = tid & 63;
+            P[static_cast<size_t>(bi) * N + j0 + tid] =
+                (((tw_value(wcs[4 * h][cw]) + tw_value(wcs[4 * h + 1][cw])) + tw_value(wcs[4 * h + 2][cw])) + tw_value(wcs[4 * h + 3][cw]))
+                + static_cast<double>(static_cast<long long>(fcol[tid])) * (1.0 / GFNFF_FIX_FORCE);
+        }
     }
 }
 

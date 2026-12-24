@@ -41,6 +41,20 @@ lengths. "mf" = `cuda_eeq_fp32 true dev_eeq_gpu_free 1 dev_eeq_f32_acc 1`. Befor
 - ctest `gfnff_gpu_split_fp32_tiles` (polymer_2x, 2+ devices): charges, energy terms and gradient norms of the split
   against one device; both split paths must be reported.
 
+## Check product in FP32 pairs (`-gfnff.dev_cuda_eeq_check_xe 1`, opt-in)
+
+Port of `k_eeq_matvec_free_tiles_sycl`. Profile before (nsys, 20736 atoms, 4 devices): the FP64 check product took
+5.6 ms per step on every device. A/B, interleaved, 4 devices, settings of "mf + `coulomb_xe`", `md_diagnostics` on
+(dump every 10 steps) in the long run of both sides:
+
+| Atoms | off | on | n |
+|---|---|---|---|
+| 20736 | 46.1 ms (44.3-46.6) | 42.6 ms (41.6-42.9) | 5 |
+| 41472 | 114.8 ms (111.5-119.3) | 108.3 ms (107.0-111.0) | 3 |
+
+Against off (20736: 21 records; 41472: 5 records, |dq| 3.6e-11 e, |dE| 1.4e-11 Eh). 20736: max |dq| 2.4e-11 e, max |dE term| 3.6e-12 Eh, max |d gradient norm| 9e-12. It changes
+the rounding, so it is off by default. Not measured on one device, another card, or with a cell.
+
 ## Not done, not tested
 
 - The distributed local-inverse build of SYCL is not ported (on CUDA the build is 0.3-1.6 ms per step on one card).

@@ -201,6 +201,7 @@ and division after the unchanged cutoff test), `k_coulomb` (sqrt and division), 
 |---|---|---|
 | `-gfnff.gpu_split_devices auto\|0,1\|none` | auto | Devices for the split. `auto` = the `-gpu_devices` pool, else every visible device; off in a leased batch worker and when the run is pinned with an explicit `-gpu_device`. `none` = one device. |
 | `-gfnff.cuda_eeq_fp32 true` with the split | off | Uses the FP32 tile split instead of the FP64 column split, D4 on the second device; with `dev_eeq_gpu_free 1 dev_eeq_f32_acc 1` and `dev_cuda_coulomb_xe 1` 76 -> 36-42 ms per MD step at 20736 atoms on 4x A4500 ([measurements](GFNFF_CUDA_MULTIGPU_TILES_2026-12.md)). |
+| `-gfnff.dev_cuda_eeq_check_xe 1` | off | CUDA, matrix-free CG (`dev_eeq_gpu_free`): FP64 check product with far pairs in FP32 pairs, changes rounding. Useful on cards with slow FP64; 4x A4500: 46.1 -> 42.6 ms per step at 20736 atoms (n = 5). |
 | `-gfnff.gpu_split_min_atoms N` | 1000 | Coulomb split from N atoms on (measured gain at 1410 atoms, see above; below 1000 not measured). |
 | `-gfnff.gpu_split_eeq_min_atoms N` | 4000 | EEQ split from N atoms on: at 1410 atoms the per-iteration peer latency eats the gain (EEQ 8.1 vs 8.2 ms), at 7320 atoms 77 -> 35 ms. Only the projected-PCG path is split. |
 | `-gfnff.dev_coulomb_rowwise=1` | unset | Diagnostic: the old row-wise Coulomb kernel (every pair twice). The tiled kernel is 3x (7320 atoms, 93.7 -> 31.6 ms) to 6x (1410 atoms, 17.4 -> 2.7 ms) faster; gradients equal to 9e-16. |
