@@ -2712,10 +2712,43 @@ __global__ void k_gather_hb_charges(
     }
 }
 
+#ifdef USE_SYCL
+__device__ __forceinline__ unsigned long long fix_incr(double v, double scale);
+/// add_grad() for lists in which the lanes of a sub-group often name the same atom: the fixed-point forces of equal atoms are
+/// added in the sub-group first, one atomic per atom and component. Integer sums, same bits. Every lane has to call it,
+/// a < 0 = nothing to add. Claude Generated (Dec 2026).
+__device__ void add_grad_shared(double* grad, int a, double fx, double fy, double fz)
+{
+    const auto sg = syclrt::tw::get_sub_group();
+    const unsigned long long ix = a < 0 ? 0ull : fix_incr(fx, GFNFF_FIX_FORCE), iy = a < 0 ? 0ull : fix_incr(fy, GFNFF_FIX_FORCE),
+                             iz = a < 0 ? 0ull : fix_incr(fz, GFNFF_FIX_FORCE);
+    for (int left = a;;) {
+        const int m = sycl::reduce_over_group(sg, left, sycl::maximum<int>());
+        if (m < 0) break;
+        const bool mine = left == m;
+        const unsigned long long x = sycl::reduce_over_group(sg, mine ? ix : 0ull, sycl::plus<unsigned long long>());
+        const unsigned long long y = sycl::reduce_over_group(sg, mine ? iy : 0ull, sycl::plus<unsigned long long>());
+        const unsigned long long z = sycl::reduce_over_group(sg, mine ? iz : 0ull, sycl::plus<unsigned long long>());
+        if ((threadIdx.x & 31) == 0) {
+            unsigned long long* g = reinterpret_cast<unsigned long long*>(grad) + 3 * static_cast<size_t>(m);
+            atomicAdd(g, x); atomicAdd(g + 1, y); atomicAdd(g + 2, z);
+        }
+        if (mine) left = -1;
+    }
+}
+#endif
+
 // A1 (Nov 2026): the body is a device function; the kernel k_hbonds<PBC> keeps its former signature and statements
 // (an added kernel parameter changed the register/FMA choices and the last bits without a cell); k_hbonds_vir is
 // the virial instantiation (cell only).
+// Dec 24, 2026 (Claude Generated): SH = true (CUDA only, k_hbonds_sh_cu in gfnff_kernels_tuned.cuh) adds the forces on A and H
+// through add_grad_shared_cu; SH = false instantiates the former statements.
+#ifndef USE_SYCL
+__device__ void add_grad_shared_cu(double* grad, int a, double fx, double fy, double fz);
+template <bool PBC, bool VIR, bool SH = false>
+#else
 template <bool PBC, bool VIR>
+#endif
 __device__ __forceinline__ void k_hbonds_body(
     int n,
     const int*    __restrict__ idx_i,
@@ -2746,13 +2779,26 @@ __device__ __forceinline__ void k_hbonds_body(
     double*                    grad,
     double*                    energy,
     double*       __restrict__ e_triple,
-    double*                    vir)      // A1 (Nov 2026)
+    double*                    vir       // A1 (Nov 2026)
+#ifdef USE_SYCL
+    , int tid, long long* e_sum          // entry (>= n: none); e_sum: the caller sums the energies (k_hbonds_sycl)
+#endif
+    )
 {
+#ifndef USE_SYCL
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
+#endif
     double local_E = 0.0;
     // A1: frame positions relative to H (the frame anchor), contracted with every gradient row written (VIR only)
     [[maybe_unused]] double vacc[9] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
 
+#ifdef USE_SYCL
+    int sA = -1, sB = -1, sH = -1;   // atoms and forces of this lane for the sums after the term
+    double sF[9] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+#else
+    [[maybe_unused]] int sA = -1, sH = -1;   // SH only
+    [[maybe_unused]] double sF[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+#endif
     if (tid < n) {
 
     // Constants
@@ -3307,9 +3353,20 @@ __device__ __forceinline__ void k_hbonds_body(
         gh_x += -dga_o_x - dgb_o_x; gh_y += -dga_o_y - dgb_o_y; gh_z += -dga_o_z - dgb_o_z;
     }
 
+#ifdef USE_SYCL
+    sA = A; sB = B; sH = H;
+    sF[0] = ga_x; sF[1] = ga_y; sF[2] = ga_z; sF[3] = gb_x; sF[4] = gb_y; sF[5] = gb_z; sF[6] = gh_x; sF[7] = gh_y; sF[8] = gh_z;
+#else
+    if constexpr (SH) {
+        sA = A; sH = H;
+        sF[0] = ga_x; sF[1] = ga_y; sF[2] = ga_z; sF[3] = gh_x; sF[4] = gh_y; sF[5] = gh_z;
+        add_grad(grad, B, gb_x, gb_y, gb_z);
+    } else {
     add_grad(grad, A, ga_x, ga_y, ga_z);
     add_grad(grad, B, gb_x, gb_y, gb_z);
     add_grad(grad, H, gh_x, gh_y, gh_z);
+    }
+#endif
     if constexpr (VIR) {   // H is the origin of the frame: its row drops out
         vir_outer(vacc, ax - hx, ay - hy, az - hz, ga_x, ga_y, ga_z);
         vir_outer(vacc, bx - hx, by - hy, bz - hz, gb_x, gb_y, gb_z);
@@ -3324,7 +3381,21 @@ __device__ __forceinline__ void k_hbonds_body(
     if (e_triple)
         e_triple[tid] = local_E;
     } // tid < n
+#ifdef USE_SYCL
+    // The list is sorted by A, H, B: the lanes of a sub-group mostly share A and H (atomics on one address take turns)
+    add_grad_shared(grad, sA, sF[0], sF[1], sF[2]);
+    if (sB >= 0) add_grad(grad, sB, sF[3], sF[4], sF[5]);
+    add_grad_shared(grad, sH, sF[6], sF[7], sF[8]);
+#else
+    if constexpr (SH) {
+        add_grad_shared_cu(grad, sA, sF[0], sF[1], sF[2]);
+        add_grad_shared_cu(grad, sH, sF[3], sF[4], sF[5]);
+    }
+#endif
 
+#ifdef USE_SYCL
+    if (e_sum) { *e_sum += fix_round(local_E, GFNFF_FIX_ENERGY); return; }
+#endif
     blockReduceAddEnergy(local_E, energy);
     if constexpr (VIR) blockReduceAddVirial(vacc, vir);
 }
@@ -3361,7 +3432,11 @@ __global__ void k_hbonds(
     double*                    energy,
     double*       __restrict__ e_triple)
 {
-    k_hbonds_body<PBC, false>(n, idx_i, idx_j, idx_k, elem_A, elem_B, q_H, q_A, q_B, basicity_A, basicity_B, acidity_A, acidity_B, r_cut, case_type, nb_B_offset, nb_B_count, nb_B_flat, acceptor_parent, nb_C_offset, nb_C_count, nb_C_flat, repz_B, cx, cy, cz, grad, energy, e_triple, nullptr);
+    k_hbonds_body<PBC, false>(n, idx_i, idx_j, idx_k, elem_A, elem_B, q_H, q_A, q_B, basicity_A, basicity_B, acidity_A, acidity_B, r_cut, case_type, nb_B_offset, nb_B_count, nb_B_flat, acceptor_parent, nb_C_offset, nb_C_count, nb_C_flat, repz_B, cx, cy, cz, grad, energy, e_triple, nullptr
+#ifdef USE_SYCL
+        , blockIdx.x * blockDim.x + threadIdx.x, nullptr
+#endif
+        );
 }
 
 __global__ __launch_bounds__(512) void k_hbonds_vir(
@@ -3396,7 +3471,11 @@ __global__ __launch_bounds__(512) void k_hbonds_vir(
     double*       __restrict__ e_triple,
     double*                    vir)      // A1 (Nov 2026)
 {
-    k_hbonds_body<true, true>(n, idx_i, idx_j, idx_k, elem_A, elem_B, q_H, q_A, q_B, basicity_A, basicity_B, acidity_A, acidity_B, r_cut, case_type, nb_B_offset, nb_B_count, nb_B_flat, acceptor_parent, nb_C_offset, nb_C_count, nb_C_flat, repz_B, cx, cy, cz, grad, energy, e_triple, vir);
+    k_hbonds_body<true, true>(n, idx_i, idx_j, idx_k, elem_A, elem_B, q_H, q_A, q_B, basicity_A, basicity_B, acidity_A, acidity_B, r_cut, case_type, nb_B_offset, nb_B_count, nb_B_flat, acceptor_parent, nb_C_offset, nb_C_count, nb_C_flat, repz_B, cx, cy, cz, grad, energy, e_triple, vir
+#ifdef USE_SYCL
+        , blockIdx.x * blockDim.x + threadIdx.x, nullptr
+#endif
+        );
 }
 
 // ============================================================================
@@ -6850,7 +6929,11 @@ void launch_k_hbonds(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n
     // A1 (Nov 2026): vir != nullptr (only with a cell) launches the virial instantiation
     if (pbc && vir) k_hbonds_vir<<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, elem_A, elem_B, q_H, q_A, q_B, basicity_A, basicity_B, acidity_A, acidity_B, r_cut, case_type, nb_B_offset, nb_B_count, nb_B_flat, acceptor_parent, nb_C_offset, nb_C_count, nb_C_flat, repz_B, cx, cy, cz, grad, energy, e_triple, vir);
     else if (pbc) k_hbonds<true><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, elem_A, elem_B, q_H, q_A, q_B, basicity_A, basicity_B, acidity_A, acidity_B, r_cut, case_type, nb_B_offset, nb_B_count, nb_B_flat, acceptor_parent, nb_C_offset, nb_C_count, nb_C_flat, repz_B, cx, cy, cz, grad, energy, e_triple);
+#ifdef USE_SYCL
+    else     k_hbonds_sycl<<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, elem_A, elem_B, q_H, q_A, q_B, basicity_A, basicity_B, acidity_A, acidity_B, r_cut, case_type, nb_B_offset, nb_B_count, nb_B_flat, acceptor_parent, nb_C_offset, nb_C_count, nb_C_flat, repz_B, cx, cy, cz, grad, energy, e_triple);
+#else
     else     k_hbonds<false><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, elem_A, elem_B, q_H, q_A, q_B, basicity_A, basicity_B, acidity_A, acidity_B, r_cut, case_type, nb_B_offset, nb_B_count, nb_B_flat, acceptor_parent, nb_C_offset, nb_C_count, nb_C_flat, repz_B, cx, cy, cz, grad, energy, e_triple);
+#endif
 }
 
 // A1 (Nov 2026): BATM launch (template on VIR, host stub visibility as above)
@@ -6962,3 +7045,7 @@ void launch_k_xb_crossing(dim3 grid, dim3 block, cudaStream_t stream, int n, con
 {
     k_xb_crossing<<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, elem_A, elem_B, q_X, q_B, acidity_X, r_cut, cx, cy, cz, h0, thr_ab, vir_cross);
 }
+
+#ifndef USE_SYCL
+#include "gfnff_kernels_tuned.cuh"   // Dec 2026: CUDA versions of the SYCL techniques (not seen by scripts/cuda2sycl.py)
+#endif

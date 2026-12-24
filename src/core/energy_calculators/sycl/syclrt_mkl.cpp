@@ -1,0 +1,265 @@
+/*
+ * < cuBLAS / cuSOLVER / cuFFT subset on oneMKL - implementation >
+ * Copyright (C) 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * Claude Generated (Dec 2026), see syclrt_mkl.h.
+ */
+#include "syclrt_mkl.h"
+
+#include <oneapi/mkl.hpp>
+
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+
+namespace {
+namespace mkl = oneapi::mkl;
+namespace bl = oneapi::mkl::blas::column_major;
+
+mkl::uplo up(cublasFillMode_t u) { return u == CUBLAS_FILL_MODE_LOWER ? mkl::uplo::lower : mkl::uplo::upper; }
+
+template <class F> cublasStatus_t blas(cublasHandle_t h, F f)
+{
+    try {
+        f(syclrt::queue_for(h->stream));
+        syclrt::finish(h->stream);
+        return CUBLAS_STATUS_SUCCESS;
+    } catch (const std::exception& e) {
+        syclrt::set_error(cudaErrorUnknown, e.what());
+        return CUBLAS_STATUS_EXECUTION_FAILED;
+    }
+}
+
+/// Scalar argument in either pointer mode; the device mode costs a read-back.
+template <class T> T scalar(cublasHandle_t h, sycl::queue& q, const T* p)
+{
+    if (!h->device_ptr) return *p;
+    T v;
+    q.memcpy(&v, p, sizeof(T)).wait();
+    return v;
+}
+
+/// Runs a LAPACK call to completion and stores info (0, or the LAPACK value of a failed factorisation) on the device.
+template <class F> cusolverStatus_t lapack(cusolverDnHandle_t h, int* info, F f)
+{
+    int v = 0;
+    try {
+        sycl::queue& q = syclrt::queue_for(h->stream);
+        try {
+            f(q);
+            q.wait_and_throw();
+        } catch (const mkl::lapack::exception& e) {
+            v = static_cast<int>(e.info());
+            if (v == 0) v = -1;
+        }
+        q.memcpy(info, &v, sizeof(int)).wait();
+        return CUSOLVER_STATUS_SUCCESS;
+    } catch (const std::exception& e) {
+        syclrt::set_error(cudaErrorUnknown, e.what());
+        return CUSOLVER_STATUS_EXECUTION_FAILED;
+    }
+}
+
+struct Scratch {   ///< device scratch of one call, released after the call has completed
+    sycl::queue& q;
+    void* p;
+    Scratch(sycl::queue& qq, std::size_t bytes) : q(qq), p(sycl::malloc_device(std::max<std::size_t>(bytes, 8), qq))
+    {
+        if (!p) throw std::runtime_error("oneMKL scratch allocation failed");
+    }
+    ~Scratch() { q.wait(); sycl::free(p, q); }
+    template <class T> T* as() { return static_cast<T*>(p); }
+};
+
+template <class T> cusolverStatus_t potrf(cusolverDnHandle_t h, cublasFillMode_t u, int n, T* A, int lda, T* w, int lw, int* info)
+{
+    return lapack(h, info, [&](sycl::queue& q) { mkl::lapack::potrf(q, up(u), n, A, lda, w, lw).wait_and_throw(); });
+}
+template <class T> cusolverStatus_t potrs(cusolverDnHandle_t h, cublasFillMode_t u, int n, int m, const T* A, int lda, T* B, int ldb, int* info)
+{
+    return lapack(h, info, [&](sycl::queue& q) {
+        const std::int64_t s = mkl::lapack::potrs_scratchpad_size<T>(q, up(u), n, m, lda, ldb);
+        Scratch w(q, s * sizeof(T));
+        mkl::lapack::potrs(q, up(u), n, m, const_cast<T*>(A), lda, B, ldb, w.as<T>(), s).wait_and_throw();
+    });
+}
+template <class F> cusolverStatus_t size(cusolverDnHandle_t h, int* lw, F f)
+{
+    try {
+        *lw = static_cast<int>(std::max<std::int64_t>(1, f(syclrt::queue_for(h->stream))));
+        return CUSOLVER_STATUS_SUCCESS;
+    } catch (const std::exception& e) {
+        syclrt::set_error(cudaErrorUnknown, e.what());
+        return CUSOLVER_STATUS_EXECUTION_FAILED;
+    }
+}
+
+using Desc = mkl::dft::descriptor<mkl::dft::precision::DOUBLE, mkl::dft::domain::REAL>;
+struct Plan {
+    std::unique_ptr<Desc> d;
+    cudaStream_t stream = nullptr;
+    std::optional<sycl::queue> queue;
+    bool committed = false;
+};
+std::mutex g_mtx;
+std::map<int, Plan> g_plans;
+int g_next = 1;
+template <class F> cufftResult fft(cufftHandle h, F f)
+{
+    try {
+        Plan* p;
+        {
+            std::lock_guard<std::mutex> l(g_mtx);
+            p = &g_plans.at(h);
+        }
+        sycl::queue& q = syclrt::queue_for(p->stream);
+        if (!p->committed) {
+            p->d->commit(q);
+            p->committed = true;
+        }
+        f(*p->d);
+        syclrt::finish(p->stream);
+        return CUFFT_SUCCESS;
+    } catch (const std::exception& e) {
+        syclrt::set_error(cudaErrorUnknown, e.what());
+        return CUFFT_EXEC_FAILED;
+    }
+}
+} // namespace
+
+cublasStatus_t cublasDaxpy(cublasHandle_t h, int n, const double* a, const double* x, int ix, double* y, int iy)
+{
+    return blas(h, [&](sycl::queue& q) { bl::axpy(q, n, scalar(h, q, a), x, ix, y, iy); });
+}
+cublasStatus_t cublasDcopy(cublasHandle_t h, int n, const double* x, int ix, double* y, int iy)
+{
+    return blas(h, [&](sycl::queue& q) { bl::copy(q, n, x, ix, y, iy); });
+}
+cublasStatus_t cublasDdot(cublasHandle_t h, int n, const double* x, int ix, const double* y, int iy, double* r)
+{
+    return blas(h, [&](sycl::queue& q) {
+        if (h->device_ptr) {
+            bl::dot(q, n, x, ix, y, iy, r);
+            return;
+        }
+        double* t = sycl::malloc_host<double>(1, q);
+        bl::dot(q, n, x, ix, y, iy, t).wait_and_throw();
+        *r = *t;
+        sycl::free(t, q);
+    });
+}
+cublasStatus_t cublasDsymv_64(cublasHandle_t h, cublasFillMode_t u, std::int64_t n, const double* a, const double* A, std::int64_t lda, const double* x, std::int64_t ix, const double* b, double* y, std::int64_t iy)
+{
+    return blas(h, [&](sycl::queue& q) { bl::symv(q, up(u), n, scalar(h, q, a), A, lda, x, ix, scalar(h, q, b), y, iy); });
+}
+cublasStatus_t cublasSsymv_64(cublasHandle_t h, cublasFillMode_t u, std::int64_t n, const float* a, const float* A, std::int64_t lda, const float* x, std::int64_t ix, const float* b, float* y, std::int64_t iy)
+{
+    return blas(h, [&](sycl::queue& q) { bl::symv(q, up(u), n, scalar(h, q, a), A, lda, x, ix, scalar(h, q, b), y, iy); });
+}
+cublasStatus_t cublasDsymm(cublasHandle_t h, cublasSideMode_t s, cublasFillMode_t u, int m, int n, const double* a, const double* A, int lda, const double* B, int ldb, const double* b, double* C, int ldc)
+{
+    return blas(h, [&](sycl::queue& q) {
+        bl::symm(q, s == CUBLAS_SIDE_LEFT ? mkl::side::left : mkl::side::right, up(u), m, n, scalar(h, q, a), A, lda, B, ldb, scalar(h, q, b), C, ldc);
+    });
+}
+
+cusolverStatus_t cusolverDnDpotrf_bufferSize(cusolverDnHandle_t h, cublasFillMode_t u, int n, double*, int lda, int* lw)
+{
+    return size(h, lw, [&](sycl::queue& q) { return mkl::lapack::potrf_scratchpad_size<double>(q, up(u), n, lda); });
+}
+cusolverStatus_t cusolverDnSpotrf_bufferSize(cusolverDnHandle_t h, cublasFillMode_t u, int n, float*, int lda, int* lw)
+{
+    return size(h, lw, [&](sycl::queue& q) { return mkl::lapack::potrf_scratchpad_size<float>(q, up(u), n, lda); });
+}
+cusolverStatus_t cusolverDnDpotrf(cusolverDnHandle_t h, cublasFillMode_t u, int n, double* A, int lda, double* w, int lw, int* info) { return potrf(h, u, n, A, lda, w, lw, info); }
+cusolverStatus_t cusolverDnSpotrf(cusolverDnHandle_t h, cublasFillMode_t u, int n, float* A, int lda, float* w, int lw, int* info) { return potrf(h, u, n, A, lda, w, lw, info); }
+cusolverStatus_t cusolverDnDpotrs(cusolverDnHandle_t h, cublasFillMode_t u, int n, int m, const double* A, int lda, double* B, int ldb, int* info) { return potrs(h, u, n, m, A, lda, B, ldb, info); }
+cusolverStatus_t cusolverDnSpotrs(cusolverDnHandle_t h, cublasFillMode_t u, int n, int m, const float* A, int lda, float* B, int ldb, int* info) { return potrs(h, u, n, m, A, lda, B, ldb, info); }
+cusolverStatus_t cusolverDnDpotri_bufferSize(cusolverDnHandle_t h, cublasFillMode_t u, int n, double*, int lda, int* lw)
+{
+    return size(h, lw, [&](sycl::queue& q) { return mkl::lapack::potri_scratchpad_size<double>(q, up(u), n, lda); });
+}
+cusolverStatus_t cusolverDnDpotri(cusolverDnHandle_t h, cublasFillMode_t u, int n, double* A, int lda, double*, int, int* info)
+{
+    // the callers size their buffer for the largest fragment, oneMKL checks it per n: own scratch
+    return lapack(h, info, [&](sycl::queue& q) {
+        const std::int64_t s = mkl::lapack::potri_scratchpad_size<double>(q, up(u), n, lda);
+        Scratch w(q, s * sizeof(double));
+        mkl::lapack::potri(q, up(u), n, A, lda, w.as<double>(), s).wait_and_throw();
+    });
+}
+cusolverStatus_t cusolverDnDgetrf_bufferSize(cusolverDnHandle_t h, int m, int n, double*, int lda, int* lw)
+{
+    return size(h, lw, [&](sycl::queue& q) { return mkl::lapack::getrf_scratchpad_size<double>(q, m, n, lda); });
+}
+cusolverStatus_t cusolverDnDgetrf(cusolverDnHandle_t h, int m, int n, double* A, int lda, double* w, int* piv, int* info)
+{
+    return lapack(h, info, [&](sycl::queue& q) {
+        const int k = std::min(m, n);
+        Scratch p(q, k * sizeof(std::int64_t));
+        std::int64_t* p64 = p.as<std::int64_t>();
+        mkl::lapack::getrf(q, m, n, A, lda, p64, w, mkl::lapack::getrf_scratchpad_size<double>(q, m, n, lda)).wait_and_throw();
+        q.parallel_for(sycl::range<1>(k), [=](sycl::id<1> i) { piv[i] = static_cast<int>(p64[i]); });
+    });
+}
+cusolverStatus_t cusolverDnDgetrs(cusolverDnHandle_t h, cublasOperation_t t, int n, int m, const double* A, int lda, const int* piv, double* B, int ldb, int* info)
+{
+    return lapack(h, info, [&](sycl::queue& q) {
+        const auto tr = t == CUBLAS_OP_N ? mkl::transpose::nontrans : mkl::transpose::trans;
+        const std::int64_t s = mkl::lapack::getrs_scratchpad_size<double>(q, tr, n, m, lda, ldb);
+        Scratch p(q, n * sizeof(std::int64_t)), w(q, s * sizeof(double));
+        std::int64_t* p64 = p.as<std::int64_t>();
+        q.parallel_for(sycl::range<1>(n), [=](sycl::id<1> i) { p64[i] = piv[i]; });
+        mkl::lapack::getrs(q, tr, n, m, const_cast<double*>(A), lda, p64, B, ldb, w.as<double>(), s).wait_and_throw();
+    });
+}
+
+cufftResult cufftPlan3d(cufftHandle* h, int nx, int ny, int nz, cufftType)
+{
+    try {
+        Plan p;
+        p.d = std::make_unique<Desc>(std::vector<std::int64_t> { nx, ny, nz });
+        const std::int64_t hz = nz / 2 + 1;
+        p.d->set_value(mkl::dft::config_param::PLACEMENT, mkl::dft::config_value::NOT_INPLACE);
+        p.d->set_value(mkl::dft::config_param::FWD_STRIDES, std::vector<std::int64_t> { 0, std::int64_t(ny) * nz, nz, 1 });
+        p.d->set_value(mkl::dft::config_param::BWD_STRIDES, std::vector<std::int64_t> { 0, ny * hz, hz, 1 });
+        std::lock_guard<std::mutex> l(g_mtx);
+        *h = g_next++;
+        g_plans[*h] = std::move(p);
+        return CUFFT_SUCCESS;
+    } catch (const std::exception& e) {
+        syclrt::set_error(cudaErrorUnknown, e.what());
+        return CUFFT_EXEC_FAILED;
+    }
+}
+cufftResult cufftSetStream(cufftHandle h, cudaStream_t s)
+{
+    std::lock_guard<std::mutex> l(g_mtx);
+    g_plans.at(h).stream = s;
+    if (s) g_plans.at(h).queue = s == cudaStreamLegacy ? syclrt::queue_for(nullptr) : syclrt::queue_for(s);
+    g_plans.at(h).committed = false;
+    return CUFFT_SUCCESS;
+}
+cufftResult cufftExecD2Z(cufftHandle h, double* in, cufftDoubleComplex* out)
+{
+    return fft(h, [&](Desc& d) { mkl::dft::compute_forward<Desc, double, std::complex<double>>(d, in, reinterpret_cast<std::complex<double>*>(out)); });
+}
+cufftResult cufftExecZ2D(cufftHandle h, cufftDoubleComplex* in, double* out)
+{
+    return fft(h, [&](Desc& d) { mkl::dft::compute_backward<Desc, std::complex<double>, double>(d, reinterpret_cast<std::complex<double>*>(in), out); });
+}
+cufftResult cufftDestroy(cufftHandle h)
+{
+    std::lock_guard<std::mutex> l(g_mtx);
+    auto it = g_plans.find(h);
+    if (it == g_plans.end()) return CUFFT_EXEC_FAILED;
+    if (it->second.queue) it->second.queue->wait();   // the caller may have destroyed the stream already
+    g_plans.erase(it);
+    return CUFFT_SUCCESS;
+}

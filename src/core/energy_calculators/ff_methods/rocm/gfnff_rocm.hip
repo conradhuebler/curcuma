@@ -11726,6 +11726,13 @@ FFWorkspaceHip::FFWorkspaceHip(const GFNFFParameterSet& params,
 
     // WP5-C (May 2026): GPU-side D4 dc6dcn skip-check buffers
     m_impl->d_cn_d4_ref.alloc(natoms);
+    // Fix (Dec 24, 2026, Claude Generated): the snapshot was uninitialised, so the first skip test compared the CN with
+    // whatever the memory held and could skip the first Gaussian-weight / dC6/dCN rebuild (found by compute-sanitizer
+    // initcheck; a 1-ulp gradient change that came and went with the memory content). A huge value never skips.
+    {
+        const std::vector<double> never_skip(natoms, 1e30);
+        hipMemcpy(m_impl->d_cn_d4_ref.ptr, never_skip.data(), sizeof(double) * natoms, hipMemcpyHostToDevice);
+    }
     // d_dc6dcn_block_max sized for max possible blocks (~8 for N=2000, blockSize=256)
     m_impl->d_dc6dcn_block_max.alloc(32);
     m_impl->d_dc6dcn_skip.alloc(1);

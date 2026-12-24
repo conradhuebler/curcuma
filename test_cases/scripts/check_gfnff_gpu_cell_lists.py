@@ -11,7 +11,7 @@ three cells per edge, so smaller boxes silently take the old path and would test
 and once more with -gfnff.pme true (A2, B2). Fixed-point accumulation is the default, so the potential energies of A and
 B must be identical to the printed 6 decimals; limit 1e-6 Eh.
 Exit 0 = pass, 1 = fail, 77 = skipped (no plugin or no device).
-Usage: check_gfnff_gpu_cell_lists.py <curcuma-binary> [cuda|rocm]
+Usage: check_gfnff_gpu_cell_lists.py <curcuma-binary> [cuda|rocm|sycl]
 """
 import csv
 import glob
@@ -52,7 +52,7 @@ def main():
         return 1
     binary = os.path.abspath(sys.argv[1])
     be = sys.argv[2] if len(sys.argv) > 2 else "cuda"
-    if be not in ("cuda", "rocm") or not os.path.exists(os.path.join(os.path.dirname(binary), f"libcurcuma_{be}.so")):
+    if be not in ("cuda", "rocm", "sycl") or not os.path.exists(os.path.join(os.path.dirname(binary), f"libcurcuma_{be}.so")):
         print("SKIP: no plugin of that backend next to the binary")
         return 77
     tmp = tempfile.mkdtemp(prefix="gfnff_cells_")

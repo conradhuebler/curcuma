@@ -125,6 +125,9 @@ option(USE_ROCM
 # Claude Generated (June 2026): Vulkan-compute-accelerated native xTB (-gpu vulkan).
 # Hand-written SPIR-V compute shaders (no BLAS/LAPACK on Vulkan).
 # Requires the Vulkan SDK (loader + headers + glslc/glslangValidator).
+option(USE_SYCL
+    "Build the SYCL GPU plugin libcurcuma_sycl.so (gfnff -gpu sycl on Intel GPUs, requires oneAPI icpx and oneMKL SYCL)" OFF)
+
 option(USE_VULKAN
     "Build the Vulkan GPU plugin libcurcuma_vulkan.so (gfn1/gfn2 -gpu vulkan, requires Vulkan SDK)" OFF)
 
@@ -1625,6 +1628,79 @@ if(USE_ROCM)
     add_dependencies(curcuma curcuma_rocm)
 
     message(STATUS "ROCm enabled: gfn1/gfn2/gfnff -gpu rocm via loadable libcurcuma_rocm.so (arch ${ROCM_GPU_ARCH})")
+endif()
+
+# Claude Generated (Dec 2026): SYCL backend for Intel GPUs (gfnff -gpu sycl), docs/GFNFF_SYCL.md.
+# There is no third copy of the kernels: scripts/cuda2sycl.py rewrites the launch and storage syntax of the CUDA sources
+# at build time, sycl/compat/ supplies the CUDA headers they include. icpx compiles and links the plugin through custom
+# commands, the rest of curcuma keeps its compiler.
+# Build: cmake -DUSE_SYCL=ON && make -j4   (oneAPI in /opt/intel/oneapi or -DONEAPI_ROOT=...)
+if(USE_SYCL)
+    set(ONEAPI_ROOT "/opt/intel/oneapi" CACHE PATH "oneAPI installation (icpx, oneMKL SYCL)")
+    find_program(ICPX_EXECUTABLE icpx REQUIRED HINTS ${ONEAPI_ROOT}/compiler/latest/bin)
+    find_library(MKL_SYCL_BLAS mkl_sycl_blas REQUIRED HINTS ${ONEAPI_ROOT}/mkl/latest/lib)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    get_filename_component(_mkl_lib ${MKL_SYCL_BLAS} DIRECTORY)
+    get_filename_component(_icpx_root ${ICPX_EXECUTABLE} DIRECTORY)
+    # Kernels are compiled ahead of time for the listed devices (icpx names, intel_gpu_bmg_g31 = Arc Pro B70); spir64 adds
+    # the generic form that the driver compiles at the first launch on any other Intel GPU (seconds per run).
+    set(SYCL_GPU_TARGETS "intel_gpu_bmg_g31,spir64" CACHE STRING "icpx -fsycl-targets of the SYCL plugin")
+    set(_sy ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/sycl)
+    set(_cu ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/ff_methods/cuda)
+    set(_gen ${CMAKE_CURRENT_BINARY_DIR}/sycl_gen)
+    file(MAKE_DIRECTORY ${_gen})
+    set(_gen_files "")
+    foreach(_f gfnff_kernels.cu eeq_solver_gpu.cu ewald_gpu.cu ff_workspace_gpu.cu gfnff_kernels.cuh gfnff_kernels_sycl.cu)
+        set(_o ${_gen}/${_f})
+        set(_i ${_cu}/${_f})
+        if(_f STREQUAL "gfnff_kernels_sycl.cu")   # pair kernels tuned for Intel GPUs, started instead of the CUDA ones
+            set(_i ${_sy}/${_f})
+        endif()
+        if(_f MATCHES "\\.cu$")
+            set(_o ${_o}.h)
+        endif()
+        add_custom_command(OUTPUT ${_o}
+            COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/cuda2sycl.py ${_i} ${_o}
+            DEPENDS ${_i} ${PROJECT_SOURCE_DIR}/scripts/cuda2sycl.py
+            VERBATIM)
+        list(APPEND _gen_files ${_o})
+    endforeach()
+
+    # -fp-model=precise: the icpx default is fast-math, which removes the NaN checks of the kernels.
+    # -fsycl-id-queries-range=size_t: grid x block exceeds 2^31 from about 70000 atoms on.
+    set(_sy_flags -fsycl -fsycl-id-queries-range=size_t -fsycl-targets=${SYCL_GPU_TARGETS} -fPIC -O2 -std=c++17 -fp-model=precise -DUSE_CUDA -DUSE_SYCL -DMKL_ILP64 -DFMT_HEADER_ONLY=1
+        "-D$<JOIN:$<TARGET_PROPERTY:curcuma_core,COMPILE_DEFINITIONS>,$<SEMICOLON>-D>")
+    if(NOT CURCUMA_EIGEN_ALIGN EQUAL 0)
+        list(APPEND _sy_flags -DEIGEN_MAX_ALIGN_BYTES=${CURCUMA_EIGEN_ALIGN})
+    endif()
+    set(_sy_incs -I${_sy}/compat -I${_gen} -I${_sy} -I${_cu} -I${PROJECT_SOURCE_DIR} -I${PROJECT_BINARY_DIR}
+        -I${PROJECT_SOURCE_DIR}/external -I${PROJECT_SOURCE_DIR}/external/fmt/include
+        -I${PROJECT_SOURCE_DIR}/external/eigen-3.4.0 -I${PROJECT_SOURCE_DIR}/external/cpp-d4/include
+        -I${PROJECT_SOURCE_DIR}/external/LBFGSpp/include -I${PROJECT_SOURCE_DIR}/external/ripser
+        -I${_mkl_lib}/../include)
+    # make does not rebuild a custom command when its options change: the objects depend on this file
+    file(GENERATE OUTPUT ${_gen}/flags.txt CONTENT "${_sy_flags}")
+    set(_sy_objs "")
+    foreach(_s syclrt syclrt_mkl gfnff_sycl gfnff_sycl_method gpu_plugin_entry_sycl)
+        set(_o ${CMAKE_CURRENT_BINARY_DIR}/${_s}.sycl.o)
+        add_custom_command(OUTPUT ${_o}
+            COMMAND ${ICPX_EXECUTABLE} ${_sy_flags} ${_sy_incs} -MD -MF ${_o}.d -c ${_sy}/${_s}.cpp -o ${_o}
+            DEPENDS ${_sy}/${_s}.cpp ${_gen_files} ${_gen}/flags.txt
+            DEPFILE ${_o}.d
+            COMMENT "Compiling ${_s}.cpp with icpx"
+            COMMAND_EXPAND_LISTS VERBATIM)
+        list(APPEND _sy_objs ${_o})
+    endforeach()
+    set(_sy_lib ${CMAKE_BINARY_DIR}/libcurcuma_sycl.so)
+    add_custom_command(OUTPUT ${_sy_lib}
+        COMMAND ${ICPX_EXECUTABLE} -fsycl -fsycl-id-queries-range=size_t -fsycl-targets=${SYCL_GPU_TARGETS} -shared -fPIC -fsycl-device-code-split=per_kernel -fsycl-max-parallel-link-jobs=8 ${_sy_objs} -o ${_sy_lib}
+                -L${_mkl_lib} -lmkl_sycl_blas -lmkl_sycl_lapack -lmkl_sycl_dft -lmkl_intel_ilp64 -lmkl_sequential -lmkl_core
+                -Wl,-rpath,${_mkl_lib} -Wl,-rpath,${_icpx_root}/../lib
+        DEPENDS ${_sy_objs}
+        COMMENT "Linking libcurcuma_sycl.so"
+        VERBATIM)
+    add_custom_target(curcuma_sycl ALL DEPENDS ${_sy_lib})
+    message(STATUS "SYCL enabled: gfnff -gpu sycl via loadable libcurcuma_sycl.so (${ICPX_EXECUTABLE})")
 endif()
 
 # Claude Generated (June 2026): Vulkan compute backend (gfn1/gfn2 -gpu vulkan).

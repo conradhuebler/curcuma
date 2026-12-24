@@ -402,6 +402,28 @@ private:
     }
 
     // Oct 2026: energy criterion for the explicit batched solver (replaces eeq_batched_min_distance).
+    /// -gfnff.cuda_eeq_fp32: true, false or auto (Backend::eeq_fp32_default); gfnff scope first, then top level. An unknown
+    /// value is an error. Claude Generated (Dec 2026).
+    bool eeqFp32Wanted() const
+    {
+        const char* k = "cuda_eeq_fp32";
+        const json* v = nullptr;
+        if (m_parameters.is_object()) {
+            if (m_parameters.contains("gfnff") && m_parameters["gfnff"].is_object() && m_parameters["gfnff"].contains(k))
+                v = &m_parameters["gfnff"][k];
+            else if (m_parameters.contains(k))
+                v = &m_parameters[k];
+        }
+        if (!v) return Backend::eeq_fp32_default;
+        if (v->is_boolean()) return v->get<bool>();
+        if (v->is_number()) return v->get<double>() != 0.0;
+        const std::string s = v->is_string() ? v->get<std::string>() : v->dump();
+        if (s == "auto") return Backend::eeq_fp32_default;
+        if (s == "true" || s == "1") return true;
+        if (s == "false" || s == "0") return false;
+        throw std::invalid_argument("-gfnff.cuda_eeq_fp32: '" + s + "' is not one of true, false, auto");
+    }
+
     double m_eeq_batched_max_error = 1e-6;   ///< eeq_batched_max_error_eh; 0 = no estimate
     bool   m_eeq_batched_check_pending = true; ///< estimate after the next batched solve (set per topology)
 
@@ -957,10 +979,7 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
         // read like cfg_get_bool in the set-up below (gfnff scope first, then top level). ROCm: unchanged call.
         bool mem_ok = true;
         if constexpr (Backend::has_eeq_fp32_matrix) {
-            const bool fp32_eeq = (m_parameters.contains("gfnff") && m_parameters["gfnff"].is_object()
-                                   && m_parameters["gfnff"].contains("cuda_eeq_fp32"))
-                ? m_parameters["gfnff"].value("cuda_eeq_fp32", false)
-                : m_parameters.value("cuda_eeq_fp32", false);
+            const bool fp32_eeq = eeqFp32Wanted();
             // Dec 17, 2026 (Claude Generated): the periodic hybrid solves its EEQ on the host, no dense device matrix
             mem_ok = m_periodic_hybrid ? GPUUtils::checkGPUMemoryAvailablePeriodicHybrid(natoms, 0.8)
                 : fp32_eeq ? GPUUtils::checkGPUMemoryAvailableFP32Eeq(natoms, 0.8)
@@ -1223,16 +1242,18 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
         // Claude Generated (March 2026): GPU EEQ solver (cuSOLVER/rocSOLVER Cholesky)
         // EEQ staging buffers pre-allocated above (before device init). Create solver here.
         // Lazy refactorization is RMSD-based: force_refactor flag passed per solve() call.
-        // G3 (Dec 2026, Claude Generated): -gfnff.cuda_eeq_fp32 (default false) on CUDA; ROCm constructs as before.
+        // G3 (Dec 2026, Claude Generated): -gfnff.cuda_eeq_fp32 (auto: false on CUDA, true on SYCL); ROCm constructs as before.
         if constexpr (Backend::has_eeq_fp32_matrix) {
             m_gpu_workspace->setD4PairFP32(cfg_get_bool("gpu_d4_fp32", false));   // Dec 2026
-            const bool fp32_matrix = cfg_get_bool("cuda_eeq_fp32", false);
+            const bool fp32_matrix = eeqFp32Wanted();
             // Dec 17, 2026 (Claude Generated): in the periodic hybrid the device solver is never called for Phase 2, so it
             // is created without the N x N matrix (the lazy allocation of the FP32 mode).
-            m_eeq_gpu = std::make_unique<GpuEEQSolver>(natoms, fp32_matrix || m_periodic_hybrid);
+            m_eeq_gpu = std::make_unique<GpuEEQSolver>(natoms, fp32_matrix || m_periodic_hybrid, Backend::eeq_packed_matrix);
             if (cfg_get_bool("rocm_eeq_no_matrix", false))
                 CurcumaLogger::warn("GFN-FF GPU EEQ: -gfnff.rocm_eeq_no_matrix is implemented on ROCm only, ignored");
-            if (fp32_matrix && CurcumaLogger::get_verbosity() >= 1)
+            if (fp32_matrix && Backend::eeq_fp32_default)
+                CurcumaLogger::info("GFN-FF GPU EEQ: " + m_eeq_gpu->fp32MatrixStatus() + " (default, -gfnff.cuda_eeq_fp32 false = FP64)");
+            else if (fp32_matrix && CurcumaLogger::get_verbosity() >= 1)
                 CurcumaLogger::warn("GFN-FF GPU EEQ: " + m_eeq_gpu->fp32MatrixStatus()
                                     + " (-gfnff.cuda_eeq_fp32, changes results; projected PCG only)");
         } else {
@@ -1240,7 +1261,7 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
             // Claude Generated (Dec 18, 2026): the CUDA-only switches were ignored here without a word; warning, and a
             // stop under -gpu_strict (counted like a fallback).
             for (const char* k : { "cuda_eeq_fp32", "gpu_d4_fp32" })
-                if (cfg_get_bool(k, false)) {
+                if (std::string(k) == "cuda_eeq_fp32" ? eeqFp32Wanted() : cfg_get_bool(k, false)) {
                     const std::string msg = fmt::format("GFN-FF {}: -gfnff.{} is implemented on CUDA only, ignored", Backend::name, k);
                     CurcumaLogger::warn(msg);
                     if (curcuma::gpuStrict()) curcuma::reportGpuFallback("GFN-FF: CUDA-only switch on another backend", msg);
@@ -1260,7 +1281,7 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
         // Nov 2026 (ROCM_PARITY_A6): a backend with has_multi_gpu_split_opt_in (ROCm) compiles the same block, but the
         // split runs only with -gfnff.rocm_multi_gpu_split true (never run with more than one device).
         if constexpr (Backend::has_multi_gpu_split || Backend::has_multi_gpu_split_opt_in) {
-            std::string spec = "auto";
+            std::string spec = Backend::multi_gpu_split_on_request ? "none" : "auto";
             for (const json* scope : { &gfnff_cfg, &m_parameters })
                 if (scope->contains("gpu_split_devices") && (*scope)["gpu_split_devices"].is_string()) {
                     spec = (*scope)["gpu_split_devices"].get<std::string>();
@@ -1319,10 +1340,15 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
                 }
             }
             if (devs.size() > 1) {
-                m_gpu_workspace->setCoulombSplitDevices(devs, min_atoms);
+                // FP32 tile split: EEQ and Coulomb tiles, the compact D4 list by launchDispersionHelpersEarly(). The older dispersion
+                // split needs the explicit pair list on this device (about 10 GB at 41000 atoms) and stays off then.
+                const bool tile_split = Backend::has_fp32_tile_split && eeqFp32Wanted();
+                if constexpr (Backend::has_fp32_tile_split) m_gpu_workspace->setCoulombSplitDevices(devs, min_atoms, !tile_split);
+                else m_gpu_workspace->setCoulombSplitDevices(devs, min_atoms);
                 m_eeq_gpu->setSplitMixedPrecision(cfg_get_bool("gpu_eeq_mixed_precision", true),
                                                   cfg_get_dbl("gpu_eeq_mixed_rho", 1e-5));
                 m_eeq_gpu->setSplitDevices(devs, std::max(min_atoms, cfg_get_int("gpu_split_eeq_min_atoms", 4000)));
+                if constexpr (Backend::has_fp32_tile_split) m_eeq_gpu->setTileSplit(tile_split);
                 m_split_configured = true;
             }
         }
@@ -1825,6 +1851,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
     // energy mode k_dispersion is launched inside Phase 1 on stream A, so the refresh has to be
     // enqueued BEFORE it, from d_cn_final (current step, computeCN above); the event_upload
     // fence in Phase 1 orders stream A after it.
+    if constexpr (Backend::has_fp32_tile_split) m_gpu_workspace->launchDispersionHelpersEarly(gradient);
     if (!gradient && !m_gpu_workspace->frozenCN()) {
         m_gpu_workspace->computeGaussianWeightsOnGPU(/*use_cn_final=*/true);
     }

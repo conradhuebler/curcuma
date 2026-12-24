@@ -274,7 +274,7 @@ const std::vector<MethodCatalogEntry> kCatalog = {
       kQmRestr + "; tested on H, C, O only", "docs/DFT_ROADMAP/WP10_korrelation_ri_mpn_ccsd.md", "qm",
       { "qm_basis", "qm_scf_correlated", "qm_cpu", "qm_gpu", "qm_ri", "qm_lmp2", "scf_correlated" },
       {} },
-    { { "gfnff", "gfnff-fast" }, "native force field", "native (GFN-FF port, FFWorkspace)", kAI, "analytic", "cuda, rocm",
+    { { "gfnff", "gfnff-fast" }, "native force field", "native (GFN-FF port, FFWorkspace)", kAI, "analytic", "cuda, rocm, sycl",
       "GFN-FF generic force field (Spicher, Grimme 2020), port of the reference; default method of every capability.",
       "energy depends on atom numbering like the reference (Known Issue #34); force field accuracy; skewed cells: CPU, CUDA and ROCm "
       "(-gfnff.gpu_periodic true), MD and isotropic NPT",
