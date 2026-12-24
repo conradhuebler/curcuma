@@ -20,6 +20,9 @@
 #include <limits>
 #include "gfnff_soa.h"
 #include "gfnff_kernels.cuh"
+#ifndef USE_SYCL
+#include "gfnff_kernels_tuned.h"   // Dec 2026: CUDA versions of the SYCL techniques
+#endif
 
 #include "../gfnff_parameters.h"
 #include "../ff_terms.h"   // Bond, Angle, Dihedral, Inversion structs
@@ -787,6 +790,8 @@ struct FFWorkspaceGPUImpl {
 #ifdef USE_SYCL
     CudaBuffer<double> d_disp_soa;         ///< [((nt + 1) * MAX_REF + 3) * N] W, dgw reordered and forces on j (k_disp_soa_sycl), written every step
     CudaBuffer<double> d_rep_soa;          ///< [3 N] forces on j of the non-bonded repulsion, x, y, z apart (k_repulsion_soa_sycl)
+#else
+    CudaBuffer<unsigned long long> d_cu_disp_fj, d_cu_rep_fj;   ///< [3 N] fixed-point forces on j, x, y, z apart (CUDA, Dec 2026); zero between uses
 #endif
     std::string disp_compact_off;          ///< why the last build stayed full (diagnostics)
 #ifdef USE_SYCL
@@ -1737,6 +1742,52 @@ static const float4* listSpheres(FFWorkspaceGPUImpl& impl, int n, const int* lis
 #define LIST_SPHERES(p) , p
 #else
 #define LIST_SPHERES(p)
+/// CUDA (Dec 24, 2026, Claude Generated): the row-per-warp list kernels of the SYCL port (gfnff_kernels_tuned.cuh) for
+/// the searches without a cell; -gfnff.dev_cuda_row_lists 0 restores the pair-per-thread kernels. Same sets.
+/// Dec 24, 2026 (Claude Generated): -gfnff.dev_cuda_soa_forces 0 = the former D4 and non-bonded repulsion kernels; empty =
+/// forces on j in three separate fixed-point arrays (k_*_soa_cu), the same integers, the same gradient bits.
+/// Dec 24, 2026 (Claude Generated): -gfnff.dev_cuda_coulomb_xe 1 = k_coulomb_tiles_xe_cu (opt-in, rounding changes).
+static bool cudaCoulombXe()
+{
+    static const bool on = [] { const char* e = curcuma::gfnff::devopt("dev_cuda_coulomb_xe"); return e && *e && std::string(e) != "0"; }();
+    return on;
+}
+static bool cudaHbShared()
+{
+    static const bool off = [] { const char* e = curcuma::gfnff::devopt("dev_cuda_hb_shared"); return e && std::string(e) == "0"; }();
+    return !off;
+}
+static bool cudaSoaForces()
+{
+    static const bool off = [] { const char* e = curcuma::gfnff::devopt("dev_cuda_soa_forces"); return e && std::string(e) == "0"; }();
+    return !off;
+}
+/// A zeroed [3 N] buffer; the kernels that use it leave it zero (k_soa_force_add_cu).
+static unsigned long long* zeroedForceSoa(CudaBuffer<unsigned long long>& b, int N, cudaStream_t s)
+{
+    if (b.n < 3 * N) {
+        b.alloc(3 * N);
+        cudaMemsetAsync(b.ptr, 0, sizeof(unsigned long long) * 3 * static_cast<size_t>(N), s);
+    }
+    return b.ptr;
+}
+/// Lists by bit: 1 CN pairs, 2 D4 rows, 4 repulsion rows, 8 H-bond donor-acceptor pairs, 16 hydrogens near each atom
+/// (then k_hb_detect_pbc). -gfnff.dev_cuda_row_lists takes the mask, empty = all, 0 = none.
+enum : int { kRowCN = 1, kRowD4 = 2, kRowRep = 4, kRowHbAB = 8, kRowHnb = 16 };
+static bool cudaRowLists(const FFWorkspaceGPUImpl& impl, int bit)
+{
+    static const int mask = [] { const char* e = curcuma::gfnff::devopt("dev_cuda_row_lists"); return (e && *e) ? std::atoi(e) : 31; }();
+    return (mask & bit) && !impl.pbc_active;
+}
+/// Spheres around 32 consecutive atoms (or entries of list) for the CUDA row kernels; nullptr with a cell.
+static const float4* listSpheresCu(FFWorkspaceGPUImpl& impl, int n, const int* list = nullptr)
+{
+    if (impl.pbc_active || n <= 0) return nullptr;
+    auto& s = list ? impl.d_sphere_h : impl.d_sphere;
+    if (s.n < (n + 31) / 32) s.alloc((n + 31) / 32);
+    k_spheres_cu<<<(n + 255) / 256, 256, 0, impl.stream>>>(n, list, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, s.ptr);
+    return s.ptr;
+}
 #endif
 
 void FFWorkspaceGPU::setFarfieldShortcut(bool on)
@@ -2559,6 +2610,12 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
                 N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, D.bas.ptr, D.aci.ptr, D.ab_ok.ptr, in.hbthr1,
                 impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.hb_cell_start.ptr, impl.hb_atom.ptr,
                 ab_cap, D.ab_counter.ptr, D.ab_i.ptr, D.ab_j.ptr);
+#ifndef USE_SYCL
+        else if (cudaRowLists(impl, kRowHbAB))   // Dec 24, 2026: one row per warp, spheres around 32 atoms (same candidate set)
+            k_hb_ab_pairs_cu<<<(N + 7) / 8, 256, 0, impl.stream>>>(
+                N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, D.bas.ptr, D.aci.ptr, D.ab_ok.ptr,
+                in.hbthr1, ab_cap, D.ab_counter.ptr, D.ab_i.ptr, D.ab_j.ptr, listSpheresCu(impl, N));
+#endif
         else
         k_hb_ab_pairs<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
             N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, D.bas.ptr, D.aci.ptr, D.ab_ok.ptr,
@@ -2579,7 +2636,8 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
 #ifdef USE_SYCL
     const bool hb_fast = m_list_fast_rebuild;   // Dec 2026: k_hb_hnb_sycl tests the distance without a cell too
 #else
-    const bool hb_fast = impl.pbc_active && m_list_fast_rebuild;
+    // Dec 24, 2026: without a cell too (k_hb_hnb_cu tests the distance there), see cudaRowLists
+    const bool hb_fast = (impl.pbc_active || cudaRowLists(impl, kRowHnb)) && m_list_fast_rebuild;
 #endif
     if (hb_fast && n_ab > 0) {
         const int n_hyd = static_cast<int>(in.hb_hyd_list.size());
@@ -2600,6 +2658,11 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
             k_hb_hnb_cells<<<(N + 127) / 128, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
                 D.ab_ok.ptr, in.hbthr2, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.hb_cell_start.ptr, impl.hb_atom.ptr,
                 D.hnb_cnt.ptr, nullptr, nullptr);
+#ifndef USE_SYCL
+        else if (cudaRowLists(impl, kRowHnb))
+            k_hb_hnb_cu<<<(N + 7) / 8, 256, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                D.ab_ok.ptr, D.hyd_list.ptr, n_hyd, in.hbthr2, D.hnb_cnt.ptr, nullptr, nullptr, listSpheresCu(impl, n_hyd, D.hyd_list.ptr));
+#endif
         else
         k_hb_hnb<<<hnb_blocks, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
             D.ab_ok.ptr, D.hyd_list.ptr, n_hyd, in.hbthr2, D.hnb_cnt.ptr, nullptr, nullptr LIST_SPHERES(listSpheres(impl, n_hyd, D.hyd_list.ptr)));
@@ -2618,6 +2681,11 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
             k_hb_hnb_cells<<<(N + 127) / 128, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
                 D.ab_ok.ptr, in.hbthr2, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.hb_cell_start.ptr, impl.hb_atom.ptr,
                 nullptr, D.hnb_off.ptr, D.hnb_idx.ptr);
+#ifndef USE_SYCL
+        else if (cudaRowLists(impl, kRowHnb))
+            k_hb_hnb_cu<<<(N + 7) / 8, 256, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                D.ab_ok.ptr, D.hyd_list.ptr, n_hyd, in.hbthr2, nullptr, D.hnb_off.ptr, D.hnb_idx.ptr, impl.d_sphere_h.ptr);
+#endif
         else
         k_hb_hnb<<<hnb_blocks, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
             D.ab_ok.ptr, D.hyd_list.ptr, n_hyd, in.hbthr2, nullptr, D.hnb_off.ptr, D.hnb_idx.ptr
@@ -3008,7 +3076,13 @@ void FFWorkspaceGPU::generateCNPairListOnGPU()
         k_generate_cn_pairs_cells<<<(N + 3) / 4, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
             impl.d_atom_types.ptr, m_cn_pair_cutoff_factor, 2.0 * m_cn_pair_skin_bohr, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc,
             impl.hb_cell_start.ptr, impl.hb_atom.ptr, impl.d_cn_pair_counter.ptr, nullptr, nullptr, nullptr);
-    } else
+    }
+#ifndef USE_SYCL
+    else if (cudaRowLists(impl, kRowCN))   // Dec 24, 2026: one row per warp, spheres around 32 atoms (same pairs)
+        k_generate_cn_pairs_count_cu<<<(N + 7) / 8, 256, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            impl.d_atom_types.ptr, m_cn_pair_cutoff_factor, 2.0 * m_cn_pair_skin_bohr, impl.d_cn_pair_counter.ptr, listSpheresCu(impl, N));
+#endif
+    else
     k_generate_cn_pairs_count<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
         N,
         impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
@@ -3044,6 +3118,12 @@ void FFWorkspaceGPU::generateCNPairListOnGPU()
         k_generate_cn_pairs_cells<<<(N + 3) / 4, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
             impl.d_atom_types.ptr, m_cn_pair_cutoff_factor, 2.0 * m_cn_pair_skin_bohr, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc,
             impl.hb_cell_start.ptr, impl.hb_atom.ptr, impl.d_cn_pair_counter.ptr, impl.d_cn_idx_i.ptr, impl.d_cn_idx_j.ptr, impl.d_cn_rcov_sum.ptr);
+#ifndef USE_SYCL
+    else if (cudaRowLists(impl, kRowCN))
+        k_generate_cn_pairs_write_cu<<<(N + 7) / 8, 256, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            impl.d_atom_types.ptr, m_cn_pair_cutoff_factor, 2.0 * m_cn_pair_skin_bohr, impl.d_cn_pair_counter.ptr,
+            impl.d_cn_idx_i.ptr, impl.d_cn_idx_j.ptr, impl.d_cn_rcov_sum.ptr, impl.d_sphere.ptr);
+#endif
     else
     k_generate_cn_pairs_write<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
         N,
@@ -3056,6 +3136,28 @@ void FFWorkspaceGPU::generateCNPairListOnGPU()
         impl.d_cn_idx_j.ptr,
         impl.d_cn_rcov_sum.ptr LIST_SPHERES(impl.pbc_active ? nullptr : impl.d_sphere.ptr));
     checkCuda(cudaStreamSynchronize(impl.stream), "k_generate_cn_pairs_write sync");
+    {   // Dec 24, 2026 (Claude Generated): -gfnff.dev_listhash=1 also hashes the CN pair list, sorted (the order is not fixed)
+        static const bool on = [] { const char* e = curcuma::gfnff::devopt("dev_listhash"); return e && *e && std::string(e) != "0"; }();
+        if (on) {
+            std::vector<int> vi(h_count), vj(h_count);
+            std::vector<double> vr(h_count);
+            checkCuda(cudaMemcpy(vi.data(), impl.d_cn_idx_i.ptr, sizeof(int) * h_count, cudaMemcpyDeviceToHost), "listhash");
+            checkCuda(cudaMemcpy(vj.data(), impl.d_cn_idx_j.ptr, sizeof(int) * h_count, cudaMemcpyDeviceToHost), "listhash");
+            checkCuda(cudaMemcpy(vr.data(), impl.d_cn_rcov_sum.ptr, sizeof(double) * h_count, cudaMemcpyDeviceToHost), "listhash");
+            std::vector<int> perm(h_count);
+            for (int k = 0; k < h_count; ++k) perm[k] = k;
+            std::sort(perm.begin(), perm.end(), [&](int a, int b) { return vi[a] != vi[b] ? vi[a] < vi[b] : vj[a] < vj[b]; });
+            std::uint64_t h = 1469598103934665603ull;
+            auto mix = [&](const void* p, size_t bytes) {
+                const unsigned char* c = static_cast<const unsigned char*>(p);
+                for (size_t k = 0; k < bytes; ++k) { h ^= c[k]; h *= 1099511628211ull; }
+            };
+            for (int k : perm) { mix(&vi[k], 4); mix(&vj[k], 4); mix(&vr[k], 8); }
+            fmt::print(stderr, "LISTHASH cnpairs {} {:016x}\n", h_count, h);
+            if (std::string(curcuma::gfnff::devopt("dev_listhash")) == "2")   // the pairs themselves
+                for (int k : perm) fmt::print(stderr, "CNPAIR {} {} {:.17g}\n", vi[k], vj[k], vr[k]);
+        }
+    }
 
     m_cn_pairs_on_gpu = true;
     ++m_cn_pair_builds;
@@ -3314,6 +3416,16 @@ static void launchDispersionCompact(FFWorkspaceGPUImpl& impl, int grid, int bloc
             W = impl.d_disp_soa.ptr;
         }
 #endif
+#ifndef USE_SYCL
+        if (!impl.disp_pair_fp32 && cudaSoaForces())
+            launch_dispersion_compact_rows_soa_cu(st, impl.disp_compact_rows, row_off, gradient, n_own,
+                impl.disp.idx_i.ptr, impl.disp.idx_j.ptr, impl.d_atom_types.ptr, impl.dc6tab.atype_idx.ptr, impl.dc6tab.nt,
+                impl.d_gw.ptr, impl.d_dgw.ptr, impl.dc6tab.A.ptr, W, impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr,
+                impl.d_disp_zeta_atom.ptr, impl.disp_compact_rcut, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                impl.d_dEdcn.ptr, impl.d_grad.ptr, &impl.d_energies.ptr[impl.E_DISP],
+                zeroedForceSoa(impl.d_cu_disp_fj, impl.disp_compact_rows, st));
+        else
+#endif
         launch_dispersion_compact_rows(st, impl.disp_compact_rows, row_off, impl.disp_pair_fp32, gradient, n_own,
             impl.disp.idx_i.ptr, impl.disp.idx_j.ptr, impl.d_atom_types.ptr, impl.dc6tab.atype_idx.ptr, impl.dc6tab.nt,
             impl.d_gw.ptr, impl.d_dgw.ptr, impl.dc6tab.A.ptr, W, impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr,
@@ -3532,6 +3644,10 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
         k_disp_rows_sycl<<<(N + 7) / 8, 256, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
             impl.d_atom_types.ptr, cutoff_sq, impl.d_disp_pair_counter.ptr, nullptr, nullptr, nullptr, listSpheres(impl, N));
 #else
+        if (cudaRowLists(impl, kRowD4))   // Dec 24, 2026: one row per warp, spheres around 32 atoms (same counts)
+            k_disp_rows_cu<<<(N + 7) / 8, 256, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                impl.d_atom_types.ptr, cutoff_sq, impl.d_disp_pair_counter.ptr, nullptr, nullptr, nullptr, listSpheresCu(impl, N));
+        else
         k_disp_rows_count<<<N, 256, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
             impl.d_atom_types.ptr, cutoff_sq, impl.d_disp_pair_counter.ptr);
 #endif
@@ -3636,6 +3752,11 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
                 impl.d_atom_types.ptr, cutoff_sq, nullptr, impl.d_disp_row_off.ptr, impl.disp.idx_i.ptr, impl.disp.idx_j.ptr,
                 impl.pbc_active ? nullptr : impl.d_sphere.ptr);
 #else
+            if (cudaRowLists(impl, kRowD4))   // same pairs in the same order
+                k_disp_rows_cu<<<(N + 7) / 8, 256, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                    impl.d_atom_types.ptr, cutoff_sq, nullptr, impl.d_disp_row_off.ptr, impl.disp.idx_i.ptr, impl.disp.idx_j.ptr,
+                    impl.d_sphere.ptr);
+            else
             launch_disp_rows_build_idx(impl.stream, N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
                 impl.d_atom_types.ptr, cutoff_sq, impl.d_disp_row_off.ptr, impl.disp.idx_i.ptr, impl.disp.idx_j.ptr);
 #endif
@@ -3875,7 +3996,9 @@ void FFWorkspaceGPU::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
 #ifdef USE_SYCL   // Dec 2026: on Intel GPUs also without a cell
     const bool rows_build = m_list_fast_rebuild;
 #else
-    const bool rows_build = impl.pbc_active && m_list_fast_rebuild;
+    // Dec 24, 2026: without a cell the row kernels of cudaRowLists (spheres around 32 atoms), same pairs in (i, j) order
+    const bool rows_cu = cudaRowLists(impl, kRowRep) && m_list_fast_rebuild;
+    const bool rows_build = (impl.pbc_active || rows_cu) && m_list_fast_rebuild;
 #endif
     // Dec 2026 (Claude Generated): with a cell of at least 3 build radii per edge, candidates from a cell list
     static const bool cells_on = [] { const char* e = curcuma::gfnff::devopt("dev_rep_cells"); return !e || std::string(e) != "0"; }();
@@ -3898,7 +4021,15 @@ void FFWorkspaceGPU::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
             impl.d_atom_types.ptr, cutoff_sq, t, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.hb_cell_start.ptr, impl.hb_atom.ptr,
             impl.d_rep_counter.ptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
         checkCuda(cudaGetLastError(), "k_rep_pairs_cells count launch");
-    } else if (rows_build) {
+    }
+#ifndef USE_SYCL
+    else if (rows_cu) {
+        k_rep_rows_count_cu<<<(N + 7) / 8, 256, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            cutoff_sq, t, impl.d_rep_counter.ptr, listSpheresCu(impl, N));
+        checkCuda(cudaGetLastError(), "k_rep_rows_count_cu launch");
+    }
+#endif
+    else if (rows_build) {
         k_rep_rows_count<<<kListRowPerWarp ? (N + 7) / 8 : N, 256, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
             cutoff_sq, t, impl.d_rep_counter.ptr LIST_SPHERES(listSpheres(impl, N)));
         checkCuda(cudaGetLastError(), "k_rep_rows_count launch");
@@ -3929,6 +4060,12 @@ void FFWorkspaceGPU::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
             k_rep_pairs_cells<<<(N + 3) / 4, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
                 impl.d_atom_types.ptr, cutoff_sq, t, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.hb_cell_start.ptr, impl.hb_atom.ptr,
                 nullptr, impl.d_rep_row_off.ptr, nb.idx_i.ptr, nb.idx_j.ptr, nb.alpha.ptr, nb.repab.ptr, nb.r_cut.ptr);
+#ifndef USE_SYCL
+        else if (rows_cu)
+            k_rep_rows_build_cu<<<(N + 7) / 8, 256, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                impl.d_atom_types.ptr, cutoff_sq, t, impl.d_rep_row_off.ptr, nb.idx_i.ptr, nb.idx_j.ptr, nb.alpha.ptr, nb.repab.ptr,
+                nb.r_cut.ptr, impl.d_sphere.ptr);
+#endif
         else
         k_rep_rows_build<<<kListRowPerWarp ? (N + 7) / 8 : N, 256, 0, impl.stream>>>(
             N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, impl.d_atom_types.ptr,
@@ -4431,6 +4568,14 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
                 &impl.d_energies.ptr[impl.E_NBREP]);
             k_soa_force_add_sycl<<<(N + 255) / 256, 256, 0, sA>>>(N, impl.d_rep_soa.ptr, impl.d_grad.ptr);
 #else
+            if (cudaSoaForces()) {   // Dec 24, 2026: forces on j apart, i summed per warp (same integers)
+                k_repulsion_soa_cu<<<cfg.gridSize, cfg.blockSize, 0, sA>>>(
+                    impl.nonbonded_rep.n, impl.nonbonded_rep.idx_i.ptr, impl.nonbonded_rep.idx_j.ptr,
+                    impl.nonbonded_rep.alpha.ptr, impl.nonbonded_rep.repab.ptr, impl.nonbonded_rep.r_cut.ptr,
+                    impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, impl.d_grad.ptr,
+                    &impl.d_energies.ptr[impl.E_NBREP], zeroedForceSoa(impl.d_cu_rep_fj, N, sA), N);
+                k_soa_force_add_cu<<<(N + 255) / 256, 256, 0, sA>>>(N, impl.d_cu_rep_fj.ptr, impl.d_grad.ptr);
+            } else
             k_repulsion<<<cfg.gridSize, cfg.blockSize, 0, sA>>>(
                 impl.nonbonded_rep.n,
                 impl.nonbonded_rep.idx_i.ptr,  impl.nonbonded_rep.idx_j.ptr,
@@ -4679,7 +4824,12 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
         const bool want_cross = want_vir && m_hb_cross_on;
         if (want_cross)
             ensureHBTripleEnergyBuffer(impl, *this);
+#ifndef USE_SYCL
+        // Dec 24, 2026: forces on A and H summed in the warp (k_hbonds_sh_cu, same bits); -gfnff.dev_cuda_hb_shared 0 = former
+        (cudaHbShared() ? launch_k_hbonds_sh_cu : launch_k_hbonds)(impl.pbc_active, cfg.gridSize, cfg.blockSize, sC,
+#else
         launch_k_hbonds(impl.pbc_active, cfg.gridSize, cfg.blockSize, sC,
+#endif
             impl.hbonds.n,
             impl.hbonds.idx_i.ptr, impl.hbonds.idx_j.ptr, impl.hbonds.idx_k.ptr,
             impl.hbonds.elem_A.ptr, impl.hbonds.elem_B.ptr,
@@ -4911,7 +5061,16 @@ double FFWorkspaceGPU::launchChargeDependentAndFinish(bool gradient)
             ensureCoulombTiles();
             if (prepareCoulombSplit()) {
                 launchCoulombSplit();
-            } else {
+            }
+#ifndef USE_SYCL
+            else if (cudaCoulombXe()) {   // opt-in, Dec 24, 2026: far pairs in FP32 pairs (changes the rounding)
+                k_coulomb_tiles_xe_cu<<<impl.coul_ntiles, GFNFF_COUL_TILE, 0, impl.stream_pairwise>>>(
+                    m_natoms, impl.d_coul_tiles.ptr, impl.d_coul_alp.ptr, impl.coulomb_rcut,
+                    impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                    impl.d_charges.ptr, impl.d_grad.ptr, &impl.d_energies.ptr[impl.E_COUL]);
+            }
+#endif
+            else {
                 k_coulomb_tiles<<<impl.coul_ntiles, GFNFF_COUL_TILE, 0, impl.stream_pairwise>>>(
                     m_natoms, impl.d_coul_tiles.ptr, impl.d_coul_alp.ptr, impl.coulomb_rcut,
                     impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,

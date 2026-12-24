@@ -2741,7 +2741,14 @@ __device__ void add_grad_shared(double* grad, int a, double fx, double fy, doubl
 // A1 (Nov 2026): the body is a device function; the kernel k_hbonds<PBC> keeps its former signature and statements
 // (an added kernel parameter changed the register/FMA choices and the last bits without a cell); k_hbonds_vir is
 // the virial instantiation (cell only).
+// Dec 24, 2026 (Claude Generated): SH = true (CUDA only, k_hbonds_sh_cu in gfnff_kernels_tuned.cuh) adds the forces on A and H
+// through add_grad_shared_cu; SH = false instantiates the former statements.
+#ifndef USE_SYCL
+__device__ void add_grad_shared_cu(double* grad, int a, double fx, double fy, double fz);
+template <bool PBC, bool VIR, bool SH = false>
+#else
 template <bool PBC, bool VIR>
+#endif
 __device__ __forceinline__ void k_hbonds_body(
     int n,
     const int*    __restrict__ idx_i,
@@ -2788,6 +2795,9 @@ __device__ __forceinline__ void k_hbonds_body(
 #ifdef USE_SYCL
     int sA = -1, sB = -1, sH = -1;   // atoms and forces of this lane for the sums after the term
     double sF[9] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+#else
+    [[maybe_unused]] int sA = -1, sH = -1;   // SH only
+    [[maybe_unused]] double sF[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
 #endif
     if (tid < n) {
 
@@ -3347,9 +3357,15 @@ __device__ __forceinline__ void k_hbonds_body(
     sA = A; sB = B; sH = H;
     sF[0] = ga_x; sF[1] = ga_y; sF[2] = ga_z; sF[3] = gb_x; sF[4] = gb_y; sF[5] = gb_z; sF[6] = gh_x; sF[7] = gh_y; sF[8] = gh_z;
 #else
+    if constexpr (SH) {
+        sA = A; sH = H;
+        sF[0] = ga_x; sF[1] = ga_y; sF[2] = ga_z; sF[3] = gh_x; sF[4] = gh_y; sF[5] = gh_z;
+        add_grad(grad, B, gb_x, gb_y, gb_z);
+    } else {
     add_grad(grad, A, ga_x, ga_y, ga_z);
     add_grad(grad, B, gb_x, gb_y, gb_z);
     add_grad(grad, H, gh_x, gh_y, gh_z);
+    }
 #endif
     if constexpr (VIR) {   // H is the origin of the frame: its row drops out
         vir_outer(vacc, ax - hx, ay - hy, az - hz, ga_x, ga_y, ga_z);
@@ -3370,6 +3386,11 @@ __device__ __forceinline__ void k_hbonds_body(
     add_grad_shared(grad, sA, sF[0], sF[1], sF[2]);
     if (sB >= 0) add_grad(grad, sB, sF[3], sF[4], sF[5]);
     add_grad_shared(grad, sH, sF[6], sF[7], sF[8]);
+#else
+    if constexpr (SH) {
+        add_grad_shared_cu(grad, sA, sF[0], sF[1], sF[2]);
+        add_grad_shared_cu(grad, sH, sF[3], sF[4], sF[5]);
+    }
 #endif
 
 #ifdef USE_SYCL
@@ -7024,3 +7045,7 @@ void launch_k_xb_crossing(dim3 grid, dim3 block, cudaStream_t stream, int n, con
 {
     k_xb_crossing<<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, elem_A, elem_B, q_X, q_B, acidity_X, r_cut, cx, cy, cz, h0, thr_ab, vir_cross);
 }
+
+#ifndef USE_SYCL
+#include "gfnff_kernels_tuned.cuh"   // Dec 2026: CUDA versions of the SYCL techniques (not seen by scripts/cuda2sycl.py)
+#endif
