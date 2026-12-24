@@ -696,9 +696,11 @@ struct XtbGpuContext::Impl {
     /// (F and the vectors untouched), -1 = failed after the FP32 vectors were changed (F untouched),
     /// -2 = failed while F was overwritten.
     int  pseudoDiagStepOcc64(int n);
+    int  orthonormaliseOccF(int n, int no, const float* L, float* C, float* B, float* M);
     CudaBuffer<double> dPsB64;
     /// Claude Generated (Dec 2026): Cw = C (2 G) for an occupied block G close to diagonal: diagonal in FP64, the rest in FP32.
     bool scaleByGoo(const double* C, const double* G, double* Cw, int n, int no);
+    bool pseudo_occ64 = true;        ///< setPseudoOccupiedOnly
     bool cprev64_occ_only = false;   ///< dCprev64 holds the occupied columns only
 #endif
     // Claude Generated (Nov 2026, WP-PERIODIC-XTB A1r): FP64 eigenpairs of F C = S C eps by iterative refinement of an
@@ -5814,6 +5816,88 @@ inline cusolverStatus_t potrf(cusolverDnHandle_t h, int n, double* M, double* w,
 { return cusolverDnDpotrf(h, CUBLAS_FILL_MODE_UPPER, n, M, n, w, lw, info); }
 } // namespace pseudo_blas
 
+#ifdef USE_SYCL
+// As k_pseudo_gram_error for an FP32 Gram matrix M = B^T B (n columns of length len): the diagonal is summed again in FP64
+// from B, see k_pseudo_gram_diag. Claude Generated (Dec 2026).
+__global__ void k_pseudo_gram_error_f(const float* __restrict__ M, const float* __restrict__ B, float* __restrict__ E, int n, int len,
+                                      unsigned int* __restrict__ maxbits)
+{
+    extern __shared__ double sred[];
+    const size_t j = blockIdx.x;
+    double acc = 0.0;
+    for (size_t k = threadIdx.x; k < static_cast<size_t>(len); k += blockDim.x) {
+        const double x = static_cast<double>(B[k + j * len]);
+        acc += x * x;
+    }
+    sred[threadIdx.x] = acc;
+    __syncthreads();
+    for (int s = blockDim.x >> 1; s > 0; s >>= 1) {
+        if (threadIdx.x < s) sred[threadIdx.x] += sred[threadIdx.x + s];
+        __syncthreads();
+    }
+    const double diag = sred[0] - 1.0;
+    __syncthreads();
+    acc = 0.0;
+    for (size_t i = threadIdx.x; i < static_cast<size_t>(n); i += blockDim.x) {
+        const double m = i == j ? diag : static_cast<double>(i < j ? M[i + j * n] : M[j + i * n]);
+        E[i + j * n] = static_cast<float>(m);
+        acc += fabs(m);
+    }
+    sred[threadIdx.x] = acc;
+    __syncthreads();
+    for (int s = blockDim.x >> 1; s > 0; s >>= 1) {
+        if (threadIdx.x < s) sred[threadIdx.x] += sred[threadIdx.x + s];
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) atomicMax(maxbits, __float_as_uint(static_cast<float>(sred[0])));
+}
+
+// A += D, B = c A (Claude Generated, Dec 2026).
+__global__ void k_add_f(const float* __restrict__ D, float* __restrict__ A, size_t total)
+{
+    const size_t e = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x;
+    if (e < total) A[e] += D[e];
+}
+
+__global__ void k_pseudo_half(const float* __restrict__ A, float* __restrict__ B, float c, size_t total)
+{
+    const size_t e = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x;
+    if (e < total) B[e] = c * A[e];
+}
+
+/**
+ * C_o <- C_o (C_o^T S C_o)^(-1/2) in FP32 for the occupied orbitals only (Claude Generated, Dec 2026), by the series
+ * 1 - E/2 + 3/8 E^2. B: n x no scratch, M: n x n scratch. The virtual orbitals keep an error of theta^2; they enter the
+ * next step only through theta. 1 = done, 0 = not applicable (C untouched), -1 = failed.
+ */
+int XtbGpuContext::Impl::orthonormaliseOccF(int n, int no, const float* L, float* C, float* B, float* M)
+{
+    const size_t oo = static_cast<size_t>(no) * no, nocc = static_cast<size_t>(n) * no;
+    if (2 * oo > static_cast<size_t>(n) * n) return 0;
+    const int b = 256;
+    const float one = 1.0f, zero = 0.0f, mone = -1.0f, c1 = 0.5f, c2 = -0.375f;
+    float *Q = M, *E = M + oo;
+    if (cublasStrmm(cublas, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_T, CUBLAS_DIAG_NON_UNIT, n, no, &one, L, n, C, n, B, n)
+            != CUBLAS_STATUS_SUCCESS
+        || cublasSsyrk(cublas, CUBLAS_FILL_MODE_UPPER, CUBLAS_OP_T, no, n, &one, B, n, &zero, M, no) != CUBLAS_STATUS_SUCCESS)
+        return -1;
+    dPsMax.zero(1, stream);
+    k_pseudo_gram_error_f<<<no, b, b * sizeof(double), stream>>>(M, B, E, no, n, dPsMax.ptr);
+    unsigned int maxbits = 0u;
+    dPsMax.download(&maxbits, 1, stream);
+    if (cudaGetLastError() != cudaSuccess || cudaStreamSynchronize(stream) != cudaSuccess) return -1;
+    float max_e = 0.0f;
+    std::memcpy(&max_e, &maxbits, sizeof(float));
+    if (!(max_e < 3.0e-3f)) return 0;
+    k_pseudo_half<<<static_cast<int>((oo + b - 1) / b), b, 0, stream>>>(E, Q, c1, oo);
+    if (cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, no, no, no, &c2, E, no, E, no, &one, Q, no) != CUBLAS_STATUS_SUCCESS
+        || cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, no, no, &mone, C, n, Q, no, &zero, B, n) != CUBLAS_STATUS_SUCCESS)
+        return -1;
+    k_add_f<<<static_cast<int>((nocc + b - 1) / b), b, 0, stream>>>(B, C, nocc);
+    return cudaGetLastError() == cudaSuccess ? 1 : -1;
+}
+#endif
+
 /**
  * One pseudo-diagonalisation step in precision R (float or double), Claude Generated (Sep 29, 2026).
  * In:  F (n x n Fock, AO basis), L (lower Cholesky factor of S), C (previous eigenvectors, C^T S C = I,
@@ -5880,6 +5964,16 @@ int XtbGpuContext::Impl::pseudoRotateOrthonormalise(int n, int no, const R* F, c
             != CUBLAS_STATUS_SUCCESS)
         return -1;
     mark("rotation");
+#ifdef USE_SYCL
+    if constexpr (std::is_same_v<R, float>) {
+        if (max_theta < 1.0e-2f && !I.dens_compl) {
+            const int rc = I.orthonormaliseOccF(n, no, L, C, Tb, M);
+            if (rc < 0) return -1;
+            mark("orth (occupied, series)");
+            if (rc == 1) return 1;
+        }
+    }
+#endif
 
     // 4. S-orthonormalise: B = L^T C (into Tb), M = B^T B (upper, diagonal re-summed in FP64),
     //    M = R^T R, C <- C R^-1. The Cholesky order keeps the occupied span (column i mixes only
@@ -6085,13 +6179,6 @@ __global__ void k_pseudo_residual(const double* __restrict__ T, const double* __
     if (e < total) R[e] = static_cast<float>(T[e] - g[e / n] * X[e]);
 }
 
-// B = c A (Claude Generated, Dec 2026).
-__global__ void k_pseudo_half(const float* __restrict__ A, float* __restrict__ B, float c, size_t total)
-{
-    const size_t e = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x;
-    if (e < total) B[e] = c * A[e];
-}
-
 // A += D for an FP32 correction D (Claude Generated, Dec 2026).
 __global__ void k_add_f2d(const float* __restrict__ D, double* __restrict__ A, size_t total)
 {
@@ -6148,11 +6235,16 @@ __global__ void k_scale_add_f2d(const double* __restrict__ C, const double* __re
  *     C_o <- C_o + C_v theta,  C_v <- C_v - C_o theta^T,  then C_o <- C_o R_c^-1 with R_c^T R_c = C_o^T S C_o (FP64).
  * The term S C_o diag(g) also removes the 1e-7 overlap between C_v and C_o that FP32 vectors carry. C_v is not
  * orthonormalised again; its error is theta^2, hence the limit on the rotation angle.
+ *
+ * Only for max|dq| > 1e-6: S C_o diag(g) leaves out the off-diagonal part of C_o^T F C_o, so the FP32 overlap of C_v and C_o
+ * shifts the fixed point by 2e-8 to 1e-7 in max|dq|. With -scf_threshold 1e-9 the SCF then took 33 instead of 22 iterations
+ * (1410 atoms). A tight threshold therefore switches it off for the whole SCF (setPseudoOccupiedOnly): changing the step
+ * on the way also costs iterations (27).
  */
 int XtbGpuContext::Impl::pseudoDiagStepOcc64(int n)
 {
     const int no = loop_nocc_pairs, nv = n - no;
-    if (!cprev_valid || dens_compl || no <= 0 || nv <= 0) return 0;
+    if (!pseudo_occ64 || !cprev_valid || dens_compl || last_dq < 1.0e-6 || no <= 0 || nv <= 0) return 0;
     const size_t nn = static_cast<size_t>(n) * n, nocc = static_cast<size_t>(n) * no, nvir = static_cast<size_t>(n) * nv;
     dPsWork.free();
     try {
@@ -6276,6 +6368,10 @@ bool XtbGpuContext::Impl::scaleByGoo(const double* C, const double* G, double* C
     const size_t nc = static_cast<size_t>(n) * no, ng = static_cast<size_t>(no) * no;
     const int b = 256;
     const float onef = 1.0f, zerof = 0.0f;
+    if (!pseudo_occ64) {   // tight SCF threshold: the FP32 part would limit the gradient to about 1e-8 Eh/A
+        const double two = 2.0, zero = 0.0;
+        return cublasDgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, no, no, &two, C, n, G, no, &zero, Cw, n) == CUBLAS_STATUS_SUCCESS;
+    }
     CudaBuffer<double> d;
     CudaBuffer<float> O, Cf, D;
     try {
@@ -6783,6 +6879,14 @@ void XtbGpuContext::setPseudoDiagonalisation(bool on, double max_dq, int max_ste
 }
 
 void XtbGpuContext::setPseudoEarlyMaxDq(double dq) { if (m_impl) m_impl->pseudo_early_max_dq = dq; }
+void XtbGpuContext::setPseudoOccupiedOnly(bool on)
+{
+#ifdef USE_SYCL
+    if (m_impl) m_impl->pseudo_occ64 = on;
+#else
+    (void)on;
+#endif
+}
 void XtbGpuContext::setPseudoFp64MinNao(int n) { if (m_impl) m_impl->pseudo_fp64_min_nao = n; }
 
 // Claude Generated (Nov 2026, WP-PERIODIC-XTB G1c): the gates of the resident pseudo-diagonalisation for one step

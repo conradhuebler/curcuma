@@ -40,9 +40,9 @@ Single point with gradient, SCF time, one card (8 host threads, last of 3 runs) 
 | Atoms | gfn2 one B70 | gfn2 CPU | gfn1 one B70 | gfn1 CPU |
 |---|---|---|---|---|
 | 231 | 0.32 s | 0.63 s | 0.23 s | 0.43 s |
-| 648 (water) | 0.39 s | 0.75 s | 0.45 s | 1.08 s |
-| 1410 | 1.6 s | 7.3 s | 1.4 s | 8.5 s |
-| 2910 | 4.2 s | 40.6 s | 5.7 s | 82.7 s |
+| 648 (water) | 0.40 s | 0.75 s | 0.39 s | 1.08 s |
+| 1410 | 1.6 s | 7.3 s | 1.3 s | 8.5 s |
+| 2910 | 4.0 s | 40.6 s | 5.2 s | 82.7 s |
 
 ## Eigensolver
 
@@ -81,8 +81,14 @@ all sizes on the 112 structures: same energies, iterations +1 % in sum, one case
 The FP64 step (`pseudoDiagStepOcc64`) treats only the occupied orbitals in FP64: the residual `F C_o - S C_o diag(g)` is small, so its product
 with the virtual orbitals and the rotation are FP32. `C_o` is orthonormalised by `1 - E/2 + 3/8 E^2` (E = C^T S C - 1, column sums below
 3e-3, else Cholesky). 2910 atoms: step 2.8 to 1.0 s (gfn1), 1.4 to 0.65 s (gfn2). Rotations above 1e-3 and the complement density of
-periodic cells use the step with all orbitals. 1410 atoms, `-scf_threshold 1e-9`, up to 20 such steps in a row: within 9.8e-10 (gfn1)
-and 9.3e-11 Eh/A (gfn2) of the CPU. The virtual orbitals handed back are FP32 (error about 1e-7).
+periodic cells use the step with all orbitals. The virtual orbitals handed back are FP32 (error about 1e-7).
+
+With `-scf_threshold` below 1e-6 all orbitals and the energy-weighted density stay in FP64: the short form shifts the fixed point by 2e-8
+to 1e-7 in max|dq| (1410 atoms, 1e-9: 33 instead of 22 iterations for gfn2, 28 instead of 18 for gfn1) and limits the gradient to about
+1e-8 Eh/A. 1410 atoms at 1e-9: 22 and 18 iterations, within 9.6e-11 (gfn2) and 9.4e-10 Eh/A (gfn1) of the CPU.
+
+FP32 steps with rotations below 1e-2 orthonormalise only the occupied orbitals, by the same series (`orthonormaliseOccF`): 2910 atoms gfn1
+5.7 to 5.2 s, gfn2 4.2 to 4.0 s; sum of the iterations over the 112 structures unchanged within 0.5 %.
 
 ## Two cards
 

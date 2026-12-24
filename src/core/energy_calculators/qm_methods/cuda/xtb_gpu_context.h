@@ -300,6 +300,9 @@ public:
     /// Claude Generated (Dec 2026): FP64 pseudo steps only from n basis functions on (0 = always). SYCL default: smaller matrices
     /// are solved faster on the host.
     void setPseudoFp64MinNao(int n);
+    /// Claude Generated (Dec 2026): allow the FP64 pseudo step for the occupied orbitals only (Intel GPUs; no effect elsewhere).
+    /// Off for tight SCF thresholds, see pseudoDiagStepOcc64.
+    void setPseudoOccupiedOnly(bool on);
     /// Claude Generated (Dec 2026): FP32 pseudo steps also for max|dq| between the limit of setPseudoDiagonalisation and dq, but only
     /// from 1000 basis functions on, with a gap above 0.05 Eh and rotation angles below 0.05 (0 = off). Replaces full solves of the first iterations.
     void setPseudoEarlyMaxDq(double dq);
