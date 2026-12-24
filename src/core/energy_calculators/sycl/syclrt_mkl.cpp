@@ -220,6 +220,69 @@ cusolverStatus_t cusolverDnDgetrs(cusolverDnHandle_t h, cublasOperation_t t, int
     });
 }
 
+// ---- gfn1/gfn2 (Claude Generated, Dec 2026) -------------------------------------------------------------------------
+namespace {
+mkl::transpose tr(cublasOperation_t t) { return t == CUBLAS_OP_N ? mkl::transpose::nontrans : mkl::transpose::trans; }
+mkl::side sd(cublasSideMode_t s) { return s == CUBLAS_SIDE_LEFT ? mkl::side::left : mkl::side::right; }
+mkl::diag dg(cublasDiagType_t d) { return d == CUBLAS_DIAG_UNIT ? mkl::diag::unit : mkl::diag::nonunit; }
+template <class T> cublasStatus_t nrm2(cublasHandle_t h, int n, const T* x, int ix, T* r)
+{
+    return blas(h, [&](sycl::queue& q) {
+        if (h->device_ptr) {
+            bl::nrm2(q, n, x, ix, r);
+            return;
+        }
+        T* t = sycl::malloc_host<T>(1, q);
+        bl::nrm2(q, n, x, ix, t).wait_and_throw();
+        *r = *t;
+        sycl::free(t, q);
+    });
+}
+template <class T> cusolverStatus_t syevd(cusolverDnHandle_t h, cusolverEigMode_t m, cublasFillMode_t u, int n, T* A, int lda, T* W, T* w, int lw, int* info)
+{
+    return lapack(h, info, [&](sycl::queue& q) {
+        mkl::lapack::syevd(q, m == CUSOLVER_EIG_MODE_VECTOR ? mkl::job::vec : mkl::job::novec, up(u), n, A, lda, W, w, lw).wait_and_throw();
+    });
+}
+} // namespace
+
+cublasStatus_t cublasSaxpy(cublasHandle_t h, int n, const float* a, const float* x, int ix, float* y, int iy)
+{
+    return blas(h, [&](sycl::queue& q) { bl::axpy(q, n, scalar(h, q, a), x, ix, y, iy); });
+}
+// syevdx: oneMKL has no divide and conquer for a part of the spectrum; the full solve leaves the wanted vectors in the
+// leading columns (the callers ask for 1..iu), as cuSOLVER does.
+#define SYCLRT_XTB_IMPL(P, T) \
+    cublasStatus_t cublas##P##nrm2(cublasHandle_t h, int n, const T* x, int ix, T* r) { return nrm2(h, n, x, ix, r); } \
+    cublasStatus_t cublas##P##scal(cublasHandle_t h, int n, const T* a, T* x, int ix) \
+    { return blas(h, [&](sycl::queue& q) { bl::scal(q, n, scalar(h, q, a), x, ix); }); } \
+    cublasStatus_t cublas##P##gemv(cublasHandle_t h, cublasOperation_t t, int m, int n, const T* a, const T* A, int lda, const T* x, int ix, const T* b, T* y, int iy) \
+    { return blas(h, [&](sycl::queue& q) { bl::gemv(q, tr(t), m, n, scalar(h, q, a), A, lda, x, ix, scalar(h, q, b), y, iy); }); } \
+    cublasStatus_t cublas##P##trmv(cublasHandle_t h, cublasFillMode_t u, cublasOperation_t t, cublasDiagType_t d, int n, const T* A, int lda, T* x, int ix) \
+    { return blas(h, [&](sycl::queue& q) { bl::trmv(q, up(u), tr(t), dg(d), n, A, lda, x, ix); }); } \
+    cublasStatus_t cublas##P##gemm(cublasHandle_t h, cublasOperation_t ta, cublasOperation_t tb, int m, int n, int k, const T* a, const T* A, int lda, const T* B, int ldb, const T* b, T* C, int ldc) \
+    { return blas(h, [&](sycl::queue& q) { bl::gemm(q, tr(ta), tr(tb), m, n, k, scalar(h, q, a), A, lda, B, ldb, scalar(h, q, b), C, ldc); }); } \
+    cublasStatus_t cublas##P##syrk(cublasHandle_t h, cublasFillMode_t u, cublasOperation_t t, int n, int k, const T* a, const T* A, int lda, const T* b, T* C, int ldc) \
+    { return blas(h, [&](sycl::queue& q) { bl::syrk(q, up(u), tr(t), n, k, scalar(h, q, a), A, lda, scalar(h, q, b), C, ldc); }); } \
+    cublasStatus_t cublas##P##trsm(cublasHandle_t h, cublasSideMode_t s, cublasFillMode_t u, cublasOperation_t t, cublasDiagType_t d, int m, int n, const T* a, const T* A, int lda, T* B, int ldb) \
+    { return blas(h, [&](sycl::queue& q) { bl::trsm(q, sd(s), up(u), tr(t), dg(d), m, n, scalar(h, q, a), A, lda, B, ldb); }); } \
+    cublasStatus_t cublas##P##trmm(cublasHandle_t h, cublasSideMode_t s, cublasFillMode_t u, cublasOperation_t t, cublasDiagType_t d, int m, int n, const T* a, const T* A, int lda, const T* B, int ldb, T* C, int ldc) \
+    { return blas(h, [&](sycl::queue& q) { bl::trmm(q, sd(s), up(u), tr(t), dg(d), m, n, scalar(h, q, a), A, lda, B, ldb, T(0), C, ldc); }); } \
+    cusolverStatus_t cusolverDn##P##syevd_bufferSize(cusolverDnHandle_t h, cusolverEigMode_t m, cublasFillMode_t u, int n, const T*, int lda, const T*, int* lw) \
+    { return size(h, lw, [&](sycl::queue& q) { return mkl::lapack::syevd_scratchpad_size<T>(q, m == CUSOLVER_EIG_MODE_VECTOR ? mkl::job::vec : mkl::job::novec, up(u), n, lda); }); } \
+    cusolverStatus_t cusolverDn##P##syevd(cusolverDnHandle_t h, cusolverEigMode_t m, cublasFillMode_t u, int n, T* A, int lda, T* W, T* w, int lw, int* info) \
+    { return syevd(h, m, u, n, A, lda, W, w, lw, info); } \
+    cusolverStatus_t cusolverDn##P##syevdx_bufferSize(cusolverDnHandle_t h, cusolverEigMode_t m, cusolverEigRange_t, cublasFillMode_t u, int n, const T* A, int lda, T, T, int, int, int*, const T* W, int* lw) \
+    { return cusolverDn##P##syevd_bufferSize(h, m, u, n, A, lda, W, lw); } \
+    cusolverStatus_t cusolverDn##P##syevdx(cusolverDnHandle_t h, cusolverEigMode_t m, cusolverEigRange_t r, cublasFillMode_t u, int n, T* A, int lda, T, T, int il, int iu, int* found, T* W, T* w, int lw, int* info) \
+    { \
+        if (r == CUSOLVER_EIG_RANGE_V || (r == CUSOLVER_EIG_RANGE_I && il != 1)) return CUSOLVER_STATUS_NOT_SUPPORTED; \
+        *found = r == CUSOLVER_EIG_RANGE_I ? iu : n; \
+        return syevd(h, m, u, n, A, lda, W, w, lw, info); \
+    }
+SYCLRT_XTB_IMPL(D, double)
+SYCLRT_XTB_IMPL(S, float)
+
 cufftResult cufftPlan3d(cufftHandle* h, int nx, int ny, int nz, cufftType)
 {
     try {

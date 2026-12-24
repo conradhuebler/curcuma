@@ -64,6 +64,27 @@ inline cusolverStatus_t cusolverDnDsytrf(cusolverDnHandle_t, cublasFillMode_t, i
 inline cusolverStatus_t cusolverDnXsytrs_bufferSize(cusolverDnHandle_t, cublasFillMode_t, std::int64_t, std::int64_t, cudaDataType, const void*, std::int64_t, const std::int64_t*, cudaDataType, void*, std::int64_t, std::size_t*, std::size_t*) { return CUSOLVER_STATUS_NOT_SUPPORTED; }
 inline cusolverStatus_t cusolverDnXsytrs(cusolverDnHandle_t, cublasFillMode_t, std::int64_t, std::int64_t, cudaDataType, const void*, std::int64_t, const std::int64_t*, cudaDataType, void*, std::int64_t, void*, std::size_t, void*, std::size_t, int*) { return CUSOLVER_STATUS_NOT_SUPPORTED; }
 
+// ---- gfn1/gfn2 (Dec 2026) -------------------------------------------------------------------------------------------
+enum cublasDiagType_t { CUBLAS_DIAG_NON_UNIT, CUBLAS_DIAG_UNIT };
+enum cusolverEigMode_t { CUSOLVER_EIG_MODE_NOVECTOR, CUSOLVER_EIG_MODE_VECTOR };
+enum cusolverEigRange_t { CUSOLVER_EIG_RANGE_ALL, CUSOLVER_EIG_RANGE_I, CUSOLVER_EIG_RANGE_V };
+#define SYCLRT_XTB_DECL(P, T) \
+    cublasStatus_t cublas##P##nrm2(cublasHandle_t, int, const T*, int, T*); \
+    cublasStatus_t cublas##P##scal(cublasHandle_t, int, const T*, T*, int); \
+    cublasStatus_t cublas##P##gemv(cublasHandle_t, cublasOperation_t, int, int, const T*, const T*, int, const T*, int, const T*, T*, int); \
+    cublasStatus_t cublas##P##trmv(cublasHandle_t, cublasFillMode_t, cublasOperation_t, cublasDiagType_t, int, const T*, int, T*, int); \
+    cublasStatus_t cublas##P##gemm(cublasHandle_t, cublasOperation_t, cublasOperation_t, int, int, int, const T*, const T*, int, const T*, int, const T*, T*, int); \
+    cublasStatus_t cublas##P##syrk(cublasHandle_t, cublasFillMode_t, cublasOperation_t, int, int, const T*, const T*, int, const T*, T*, int); \
+    cublasStatus_t cublas##P##trsm(cublasHandle_t, cublasSideMode_t, cublasFillMode_t, cublasOperation_t, cublasDiagType_t, int, int, const T*, const T*, int, T*, int); \
+    cublasStatus_t cublas##P##trmm(cublasHandle_t, cublasSideMode_t, cublasFillMode_t, cublasOperation_t, cublasDiagType_t, int, int, const T*, const T*, int, const T*, int, T*, int); \
+    cusolverStatus_t cusolverDn##P##syevd_bufferSize(cusolverDnHandle_t, cusolverEigMode_t, cublasFillMode_t, int, const T*, int, const T*, int*); \
+    cusolverStatus_t cusolverDn##P##syevd(cusolverDnHandle_t, cusolverEigMode_t, cublasFillMode_t, int, T*, int, T*, T*, int, int*); \
+    cusolverStatus_t cusolverDn##P##syevdx_bufferSize(cusolverDnHandle_t, cusolverEigMode_t, cusolverEigRange_t, cublasFillMode_t, int, const T*, int, T, T, int, int, int*, const T*, int*); \
+    cusolverStatus_t cusolverDn##P##syevdx(cusolverDnHandle_t, cusolverEigMode_t, cusolverEigRange_t, cublasFillMode_t, int, T*, int, T, T, int, int, int*, T*, T*, int, int*);
+SYCLRT_XTB_DECL(D, double)
+SYCLRT_XTB_DECL(S, float)
+cublasStatus_t cublasSaxpy(cublasHandle_t, int, const float*, const float*, int, float*, int);
+
 // ---- cuFFT: 3D real <-> half-complex, out of place, unnormalised ----------------------------------------------------
 enum cufftResult { CUFFT_SUCCESS = 0, CUFFT_EXEC_FAILED = 6 };
 enum cufftType { CUFFT_D2Z, CUFFT_Z2D };

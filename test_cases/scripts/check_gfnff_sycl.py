@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 
+METHOD = "gfnff"       # check_xtb_sycl.py sets gfn1 or gfn2
 GRAD_LIMIT = 1e-9      # Eh/Angstrom
 MD_LIMIT = 1e-6        # Eh, printed with 6 decimals
 ENERGY_LIMIT = 2e-8    # Eh, the printed energy has 8 decimals
@@ -37,8 +38,9 @@ def run(binary, xyz, extra, sp=True):
     tmp = tempfile.mkdtemp(prefix="gfnff_sycl_")
     try:
         shutil.copy(xyz, os.path.join(tmp, "m.xyz"))
-        cmd = [binary, "-sp" if sp else "-md", "m.xyz", "-method", "gfnff", "-no_bmt", "-verbosity", "1", "-threads", "4",
-               "-gfnff.cache_topology", "false"] + (["-dump_gradient", "g.txt"] if sp else []) + extra
+        cmd = [binary, "-sp" if sp else "-md", "m.xyz", "-method", METHOD, "-no_bmt", "-verbosity", "1", "-threads", "4"]
+        cmd += (["-gfnff.cache_topology", "false"] if METHOD == "gfnff" else [])
+        cmd += (["-dump_gradient", "g.txt"] if sp else []) + extra
         p = subprocess.run(cmd, cwd=tmp, capture_output=True, text=True, timeout=300)
         out = re.sub(r"\x1b\[[0-9;]*m", "", p.stdout + p.stderr)
         if p.returncode != 0:
@@ -86,10 +88,10 @@ def shifted(xyz, d):
     return name
 
 
-def water_box():
-    """1728 waters on a grid; the cell must exceed the cutoffs in use, water216-box is too small."""
+def water_box(n=12):
+    """n^3 waters on a grid; with GFN-FF the cell must exceed the cutoffs in use, water216-box is too small."""
     tmp = tempfile.mkdtemp(prefix="gfnff_sycl_box_")
-    cell, n, a = os.path.join(tmp, "box.xyz"), 12, 3.1
+    cell, a = os.path.join(tmp, "box.xyz"), 3.1
     mol = [("O", 0.0, 0.0, 0.0), ("H", 0.9572, 0.0, 0.0), ("H", -0.2397, 0.9267, 0.0)]
     with open(cell, "w") as fh:
         fh.write(f"{3 * n**3}\nunitcell {n * a} {n * a} {n * a}\n")

@@ -56,7 +56,7 @@ enum cudaError_t {
     cudaErrorUnknown = 999
 };
 enum cudaMemcpyKind { cudaMemcpyHostToHost, cudaMemcpyHostToDevice, cudaMemcpyDeviceToHost, cudaMemcpyDeviceToDevice, cudaMemcpyDefault };
-enum cudaDeviceAttr { cudaDevAttrMultiProcessorCount, cudaDevAttrMaxThreadsPerMultiProcessor, cudaDevAttrMaxSharedMemoryPerBlockOptin };
+enum cudaDeviceAttr { cudaDevAttrSingleToDoublePrecisionPerfRatio, cudaDevAttrComputeCapabilityMajor, cudaDevAttrComputeCapabilityMinor, cudaDevAttrMultiProcessorCount, cudaDevAttrMaxThreadsPerMultiProcessor, cudaDevAttrMaxSharedMemoryPerBlockOptin };
 enum cudaFuncAttribute { cudaFuncAttributeMaxDynamicSharedMemorySize };
 enum cudaStreamCaptureMode { cudaStreamCaptureModeThreadLocal };
 
@@ -147,6 +147,8 @@ namespace tw = sycl::ext::oneapi::this_work_item;
 
 // CUDA x is the fastest index: dimension 2 of an nd_range<3>.
 inline int tid_x() { return static_cast<int>(tw::get_nd_item<3>().get_local_id(2)); }
+inline int tid_y() { return static_cast<int>(tw::get_nd_item<3>().get_local_id(1)); }
+inline int bdim_y() { return static_cast<int>(tw::get_nd_item<3>().get_local_range(1)); }
 inline int bid_x() { return static_cast<int>(tw::get_nd_item<3>().get_group(2)); }
 inline int bid_y() { return static_cast<int>(tw::get_nd_item<3>().get_group(1)); }
 inline int bdim_x() { return static_cast<int>(tw::get_nd_item<3>().get_local_range(2)); }
@@ -212,6 +214,8 @@ inline void m_sincospi(double x, double* s, double* c)
     *s = sycl::sinpi(x);
     *c = sycl::cospi(x);
 }
+inline void m_sincos(double x, double* s, double* c) { *s = sycl::sincos(x, sycl::private_ptr<double>(c)); }
+inline long m_lround(double x) { return static_cast<long>(sycl::round(x)); }
 inline double m_nan(const char*) { return __builtin_nan(""); }
 inline int m_popc(unsigned m) { return static_cast<int>(sycl::popcount(m)); }
 template <class To, class From> inline To m_bits(From v) { return sycl::bit_cast<To>(v); }

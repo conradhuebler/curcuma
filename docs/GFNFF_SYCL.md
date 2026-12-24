@@ -290,7 +290,7 @@ The changes in the shared `.cu` files (first-tile argument, packed matrix, tile 
 
 ## Not implemented
 
-- gfn1, gfn2 and the native QM methods: calculation on the CPU, counted as GPU fallback.
+- The native QM methods. gfn1 and gfn2: [SQM_SYCL.md](SQM_SYCL.md).
 - `solve_method sytrf` and `ldlt` (oneMKL has no `sytrs` on the device).
 - Implicit solvent: CPU fallback, as on CUDA. The segmented sort runs on the host.
 - The split of one molecule is off unless `gpu_split_devices` is set. With `cuda_eeq_fp32 false` it uses the FP64 column blocks

@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+# Claude Generated (Dec 2026)
+# Copyright (C) 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
+"""gfn1 and gfn2 on Intel GPUs: energy and gradient of -gpu sycl against the CPU, SCF threshold 1e-9.
+
+Modes:  sp        closed and open shells, d and heavy elements, charged systems, up to 231 atoms
+        options   solvation, spin polarisation, FP64 only, SCF guess
+        periodic  water box with a cell
+        md        short MD, potential energy per step
+        fd        gradient of the device against central differences of its own energy
+
+Usage: check_xtb_sycl.py <curcuma-binary> <test_cases/structures> <mode>      exit 77 = skipped
+"""
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+
+import check_gfnff_sycl as c
+
+c.GRAD_LIMIT = 2e-8    # Eh/Angstrom, follows the SCF threshold
+TIGHT = ["-scf_threshold", "1e-9"]
+SP = [("small/water.xyz", []), ("small/iodomethane.xyz", []), ("small/methylene-triplet.xyz", ["-spin", "2"]),
+      ("small/water-cation.xyz", ["-charge", "1", "-spin", "1"]), ("small/hydrogen-sulfide.d-shell-validation.xyz", []),
+      ("small/caesium-iodide.xyz", []), ("medium/caffeine.xyz", []), ("clusters/water8-cluster.xyz", []),
+      ("clusters/macrocycle-bgal.xyz", [])]
+
+
+def fd(name, binary, xyz, common, count=6, h=0.002):
+    """Central differences of the assembled energy, `count` random components."""
+    args = ["-gpu", "sycl", "-gpu_strict", "true"] + TIGHT + common
+    _, g = c.run(binary, xyz, args)
+    lines = open(xyz).read().splitlines()
+    rng, worst = random.Random(3), 0.0
+    for _ in range(count):
+        a, k = rng.randrange(len(g)), rng.randrange(3)
+        e = []
+        for s in (1, -1):
+            w = lines[2 + a].split()
+            w[1 + k] = f"{float(w[1 + k]) + s * h:.10f}"
+            with tempfile.NamedTemporaryFile("w", suffix=".xyz", delete=False) as t:
+                t.write("\n".join(lines[:2 + a] + [" ".join(w)] + lines[3 + a:]) + "\n")
+            e.append(c.run(binary, t.name, args)[0])
+            os.unlink(t.name)
+        worst = max(worst, abs((e[0] - e[1]) / (2 * h) - g[a][k]))
+    ok = worst <= 1e-5     # the printed energy has 8 decimals: 2.5e-6 from rounding alone
+    print(f"FD {name}: max |dE/dx - g| = {worst:.1e} Eh/A {'ok' if ok else 'FAIL'}")
+    return ok
+
+
+def main():
+    if len(sys.argv) < 4:
+        print(__doc__)
+        return 2
+    binary, root, mode = os.path.abspath(sys.argv[1]), sys.argv[2], sys.argv[3]
+    if not os.path.exists(os.path.join(os.path.dirname(binary), "libcurcuma_sycl.so")):
+        print("SKIP: no SYCL plugin next to the binary")
+        return 77
+    path = lambda f: os.path.abspath(os.path.join(root, f))
+    if subprocess.run([binary, "-sp", path("small/water.xyz"), "-method", "gfn2", "-gpu", "sycl", "-gpu_strict", "true", "-no_bmt"],
+                      capture_output=True, cwd=tempfile.gettempdir()).returncode == 3:
+        print("SKIP: no usable Intel GPU")
+        return 77
+    res = []
+    for m in ("gfn2", "gfn1"):
+        c.METHOD = m
+        sp = lambda n, f, o: res.append(c.compare(f"{m} {n}", binary, f, [], TIGHT + o))
+        if mode == "sp":
+            for f, o in SP:
+                sp(os.path.basename(f), path(f), o)
+        elif mode == "options":
+            f = path("medium/caffeine.xyz")
+            for o in (["-solvent_model", "alpb", "-solvent", "water"], ["-solvent_model", "gbsa", "-solvent", "water"],
+                      ["-xtb.solvent_model", "cosmo", "-solvent", "water"], ["-scf_mixed_precision", "false"], ["-scf_guess", "h0"]):
+                sp("caffeine " + " ".join(o), f, o)
+            sp("triplet methylene, spin polarisation", path("small/methylene-triplet.xyz"),
+               ["-spin", "2", "-xtb.spin_polarization", "true"])
+        elif mode == "periodic":
+            cell, tmp = c.water_box(4)
+            sp("64 waters with a cell", cell, [])
+            shutil.rmtree(tmp, ignore_errors=True)
+        elif mode == "md":
+            res.append(c.md(f"{m} caffeine", binary, path("medium/caffeine.xyz"), [], 10, TIGHT))
+            res.append(c.md(f"{m} jl22-bgal", binary, path("clusters/jl22-bgal.conf6.xyz"), [], 5, TIGHT))
+        elif mode == "fd":
+            res.append(fd(f"{m} caffeine", binary, path("medium/caffeine.xyz"), []))
+            res.append(fd(f"{m} iodomethane", binary, path("small/iodomethane.xyz"), []))
+        else:
+            print(__doc__)
+            return 2
+    return 0 if all(res) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

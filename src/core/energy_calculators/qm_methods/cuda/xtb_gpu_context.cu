@@ -11,7 +11,7 @@
 
 #ifdef USE_CUDA
 
-#include "xtb_gpu_context.h"
+#include "src/core/energy_calculators/qm_methods/cuda/xtb_gpu_context.h"
 #include "src/core/units.h"
 
 #include <cublas_v2.h>
@@ -36,13 +36,13 @@
 // CudaBuffer<T> (RAII cudaMalloc/cudaFree) — the project's established device
 // allocation helper; routing every allocation through it is the mitigation for
 // the GFN-FF GPU heap-corruption class of bug.
-#include "../../ff_methods/cuda/gfnff_soa.h"
+#include "src/core/energy_calculators/ff_methods/cuda/gfnff_soa.h"
 
 // Stage 3 device integral functions (CN counting; later overlap/multipole) and
 // the host element-parameter tables that seed __constant__ memory.
 #include "xtb_gpu_integrals_device.cuh"
-#include "../parameters/xtb_params_extra.hpp"
-#include "xtb_distributed_eigensolver.h"
+#include "src/core/energy_calculators/qm_methods/parameters/xtb_params_extra.hpp"
+#include "src/core/energy_calculators/qm_methods/cuda/xtb_distributed_eigensolver.h"
 
 namespace curcuma {
 namespace xtb {
@@ -11043,7 +11043,7 @@ bool XtbGpuContext::dispersionBuildRefW(int nat, const double* q, double* W_out,
         nat, MR, m_impl->dQat.ptr, m_impl->dD4Cn.ptr, m_impl->dD4Gi.ptr,
         m_impl->dD4Zeff.ptr, m_impl->dD4Nref.ptr, m_impl->dD4Refcn.ptr,
         m_impl->dD4Refcovcn.ptr, m_impl->dD4Refq.ptr,
-        m_impl->dD4W.ptr, m_impl->dD4dWq.ptr);
+        m_impl->dD4W.ptr, m_impl->dD4dWq.ptr, nullptr);
     if (cudaGetLastError() != cudaSuccess) return false;
     if (W_out)   m_impl->dD4W.download(W_out, nat * MR, stream);
     if (dWq_out) m_impl->dD4dWq.download(dWq_out, nat * MR, stream);
@@ -11544,7 +11544,7 @@ bool XtbGpuContext::residentScfStep(bool fp32, double* dq_out, double* e_band,
         k_d4_build_refw<<<(nat + b - 1) / b, b, 0, stream>>>(
             nat, Impl::D4_MAX_REF, m_impl->dQat.ptr, m_impl->dD4Cn.ptr, m_impl->dD4Gi.ptr,
             m_impl->dD4Zeff.ptr, m_impl->dD4Nref.ptr, m_impl->dD4Refcn.ptr,
-            m_impl->dD4Refcovcn.ptr, m_impl->dD4Refq.ptr, m_impl->dD4W.ptr, m_impl->dD4dWq.ptr);
+            m_impl->dD4Refcovcn.ptr, m_impl->dD4Refq.ptr, m_impl->dD4W.ptr, m_impl->dD4dWq.ptr, nullptr);
         if (cudaGetLastError() != cudaSuccess) return fail("D4 reference-weight kernel failed");
         m_impl->profMark("scf: D4 reference weights");
     }
@@ -12176,7 +12176,7 @@ bool XtbGpuContext::convergedPotentials(bool gfn2)
             return false;
         k_d4_build_refw<<<(nat + b - 1) / b, b, 0, stream>>>(
             nat, Impl::D4_MAX_REF, I.dQat.ptr, I.dD4Cn.ptr, I.dD4Gi.ptr, I.dD4Zeff.ptr, I.dD4Nref.ptr,
-            I.dD4Refcn.ptr, I.dD4Refcovcn.ptr, I.dD4Refq.ptr, I.dD4W.ptr, I.dD4dWq.ptr);
+            I.dD4Refcn.ptr, I.dD4Refcovcn.ptr, I.dD4Refq.ptr, I.dD4W.ptr, I.dD4dWq.ptr, nullptr);
         good = buildDevicePotentialOnly(nao);
     } else {
         good = buildDevicePotentialOnlyGfn1(nao);
