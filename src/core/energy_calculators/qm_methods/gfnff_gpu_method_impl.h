@@ -1603,6 +1603,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
     bool hbxb_updated = false;
     bool hb_on_device = false;                       // the H-bond list of this refresh was built on the device
     std::vector<int> dev_hb_i, dev_hb_j, dev_hb_k;   // its (A, H, B) triples on the host
+    bool hb_alpha_device = false;                    // SYCL: (H, B) list from the triples on the device
     if constexpr (Backend::has_device_hb_detect) {
         if (m_hb_detect_on_device) {
             hb_on_device = true;
@@ -1612,6 +1613,11 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
                 const auto in = m_gfnff->prepareHBDetectInputs(topo_q);
                 hb_lap("prepare_inputs");
                 std::vector<int> dev_case, dev_parent;
+                if constexpr (Backend::has_fp32_tile_split) {   // SYCL: the triples stay on the device when nothing here reads them
+                    hb_alpha_device = cn_pair_skin_mode && m_cn_pair_regen && m_cn_pairs_generated && !m_hb_detect_verify && m_gpu_params
+                        && m_gpu_workspace->hbAlphaDeviceReady(m_gpu_params->bonds, m_atom_types);
+                    m_gpu_workspace->setHBTriplesOnHost(!hb_alpha_device);
+                }
                 const int n_hb = m_gpu_workspace->detectHBondsOnDevice(in, dev_hb_i, dev_hb_j, dev_hb_k,
                     m_hb_detect_verify ? &dev_case : nullptr, m_hb_detect_verify ? &dev_parent : nullptr);
                 hb_lap("device_detect");
@@ -1646,7 +1652,10 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         // Without this, the bond SoA's nr_hb/hb_H_atom and the HB alpha pair list become stale,
         // causing gradient errors at H-bond atoms during optimization/MD.
         // Reference: Fortran gfnff_ini2.f90:1008-1060 (bond_hb_AHB_set0/set1)
-        if (m_gpu_params) {
+        if (hb_alpha_device) {
+            if constexpr (Backend::has_fp32_tile_split) m_gpu_workspace->updateHBAlphaOnDevice(m_cn_pair_max_disp);
+            hb_lap("updateHBAlphaOnDevice");
+        } else if (m_gpu_params) {
             const auto t_hb_rb0 = std::chrono::high_resolution_clock::now();
             auto hb_update = hb_on_device
                 ? m_gfnff->rebuildBondHBDataFromTriples(dev_hb_i, dev_hb_j, dev_hb_k, m_gpu_params->bonds)
@@ -1681,6 +1690,11 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         // Phase 8: HB/XB SoA n-values changed → captured graph is stale
         m_gpu_workspace->invalidateGraph();
     }
+    bool hb_pairs = m_gpu_params && !m_gpu_params->bond_hb_data.empty();
+    if constexpr (Backend::has_fp32_tile_split) {
+        if (m_gpu_workspace->hbAlphaOutdated()) m_gpu_workspace->updateHBAlphaOnDevice(m_cn_pair_max_disp);   // new CN pair list, new reference
+        hb_pairs = hb_pairs || m_gpu_workspace->hbAlphaOnDevice();
+    }
     auto t_hbxb_end = std::chrono::high_resolution_clock::now();
     gap_t = t_hbxb_end;
 
@@ -1688,7 +1702,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
     // Claude Generated (Apr 2026): HB CN computed entirely on GPU via two-pass kernel.
     // Replaces CPU loop over bond_hb_data (O(n_hb_pairs) erf() evaluations).
     auto t_hb_cn_start = std::chrono::high_resolution_clock::now();
-    if (m_gpu_params && !m_gpu_params->bond_hb_data.empty()) {
+    if (hb_pairs) {
         m_gpu_workspace->computeBondHBCN();
     }
     auto t_hb_cn_end = std::chrono::high_resolution_clock::now();

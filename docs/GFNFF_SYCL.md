@@ -84,10 +84,10 @@ up to 7e-5 Eh after 1100 steps (a repeat on one card is identical).
 
 | Atoms | one B70 | two B70 | n | host memory |
 |---|---|---|---|---|
-| 7320 (polymer in water) | 7.1-7.3 ms | 7.1-7.3 ms | 4 / 3 | 0.7 GB |
-| 20736 | 39 ms | 24-25 ms | 1 / 2 | 4.5 GB |
-| 41472 | 113 ms | 69 ms | 1 / 2 | 12 GB |
-| 77760 | 0.30 s | 0.16 s | 1 | 33 GB |
+| 7320 (polymer in water) | 6.9 ms | 7.1 ms | 1 / 1 | 0.7 GB |
+| 20736 | 36 ms | 23-24 ms | 2 | 4.5 GB |
+| 41472 | 106 ms | 66 ms | 1 | 12 GB |
+| 77760 | 0.25 s | 0.16 s | 1 | 33 GB |
 
 At 7320 atoms the second card neither helps nor costs, at 20736 it already saves 30 %. At 77760 atoms the
 host memory is the next limit on this machine (59 GB). Never run two of this size at once: on Dec 23 that exhausted it. First
@@ -133,8 +133,12 @@ the hydrogen-bond, repulsion and D4 lists, number of CN pairs and the final MD s
 
 Hydrogen-bond list, 4.1 million entries at 41472 atoms: sort 26 -> 5 ms (`sort_pairs`: one sub-group per chunk, equal digits found by
 masks, instead of one work item per chunk; 4.1 million pairs alone 37 -> 3.5 ms), filling the columns 11 -> 1.3 ms (arrays with
-1/16 reserve; before, every rebuild allocated 20 new ones). Same lists and final MD state. Left per rebuild: detection 8.6 ms,
-download 4.5, host part (`rebuildBondHBData`, `updateHBAlphaPairs`) 12 ms.
+1/16 reserve; before, every rebuild allocated 20 new ones). Same lists and final MD state. Left per rebuild: detection 8.6 ms.
+
+(H, B) list of the hydrogen-bond coordination number: built on the device from the triples (`k_hb_alpha_select_sycl`, 1.3 ms instead
+of about 17 ms for download and host rebuild). It holds only pairs that can contribute until the CN pair list is rebuilt: beyond
+x = 7 in erfc(x) and exp(-x^2) both terms round to zero in the fixed-point sums. Same final MD state as with all pairs on ten
+systems (up to 20736 atoms), same MD energies up to 77760 atoms. Not used with a periodic cell; `-gfnff.dev_hb_alpha_device 0` = host.
 
 Why the hydrogen bonds stay on the first card: the timeline at 41472 atoms shows the first card waiting about 5 ms for D4 on the
 second before the EEQ solve. Moving more work there would lengthen the step. A small part of D4 on the first card

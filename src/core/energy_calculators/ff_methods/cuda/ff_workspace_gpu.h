@@ -276,6 +276,14 @@ public:
      * @param hb_case,hb_parent  optional host copies of case type and acceptor parent (verification)
      * @return number of triples
      */
+    /// SYCL (Dec 2026, Claude Generated): the (H, B) list of the hydrogen-bond coordination number built on the device from the
+    /// triples, short (only pairs that can contribute until the CN pair list is rebuilt). hbAlphaDeviceReady() false: host path.
+    bool hbAlphaDeviceReady(const std::vector<Bond>& bonds, const std::vector<int>& atom_types);
+    void updateHBAlphaOnDevice(double max_disp_bohr);
+    bool hbAlphaOnDevice() const;
+    bool hbAlphaOutdated() const;   ///< the CN pair list was rebuilt since
+    void setHBTriplesOnHost(bool on);   ///< false: detectHBondsOnDevice() leaves hb_i, hb_j, hb_k empty
+
     int detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vector<int>& hb_i, std::vector<int>& hb_j,
                              std::vector<int>& hb_k, std::vector<int>* hb_case = nullptr,
                              std::vector<int>* hb_parent = nullptr);
