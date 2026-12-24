@@ -1089,6 +1089,7 @@ XtbGpuComputationalMethod::XtbGpuComputationalMethod(MethodType method, const js
 #ifdef USE_SYCL
             pseudo64 = true;   // default on Intel GPUs from 2000 basis functions on, docs/SQM_SYCL.md
             ctx->setPseudoFp64MinNao(scfval("scf_pseudo_diag_fp64") ? 0 : 2000);
+            if (!scfval("scf_pseudo_diag_max_dq")) ctx->setPseudoEarlyMaxDq(1.5);   // an explicit limit is taken as it is
 #endif
             if (const json* x = scfval("scf_pseudo_diag_fp64"))
                 pseudo64 = x->is_boolean() ? x->get<bool>()

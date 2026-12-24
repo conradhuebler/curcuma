@@ -630,6 +630,8 @@ struct XtbGpuContext::Impl {
     // FP64 pseudo steps (-scf_pseudo_diag_fp64): the same step in FP64 (stage 3 of the cost plan,
     // and the whole SCF on GPUs whose FP64 is not throttled).
     bool   pseudo_fp64 = false;
+    static constexpr int PSEUDO_EARLY_MIN_NAO = 1000;   // below: no time gained, about 1 % more iterations
+    double pseudo_early_max_dq = 0.0;  // FP32 pseudo steps up to this max|dq| under stricter gates (setPseudoEarlyMaxDq), 0 = off
     int    pseudo_fp64_min_nao = 0;   // FP64 pseudo steps from this many basis functions on (setPseudoFp64MinNao)
     bool   cprev64_valid = false;
     int    pseudo_consecutive64 = 0;
@@ -5853,6 +5855,9 @@ int XtbGpuContext::Impl::pseudoRotateOrthonormalise(int n, int no, const R* F, c
                     stats[1] - stats[0], static_cast<double>(max_theta));
     }
     if (!(stats[1] - stats[0] > std::max(30.0 * kT, 1.0e-3)) || !(max_theta < 0.1f)) return 0;
+    // Early step (Claude Generated, Dec 2026): far from convergence only for a clear gap and a small rotation. Without this
+    // the SCF of separated ions (Na2Cl2, gap below 0.01 Eh) no longer converged.
+    if (I.last_dq >= I.pseudo_max_dq && !(stats[1] - stats[0] > 0.05 && max_theta < 0.05f)) return 0;
     mark("gap/theta check");
 
     // 3. Rotate: keep the old C_v in Tb, then C_v -= C_o theta^T, C_o += C_v(old) theta.
@@ -6543,6 +6548,7 @@ void XtbGpuContext::setPseudoDiagonalisation(bool on, double max_dq, int max_ste
     if (!on) m_impl->releasePseudoDiag();
 }
 
+void XtbGpuContext::setPseudoEarlyMaxDq(double dq) { if (m_impl) m_impl->pseudo_early_max_dq = dq; }
 void XtbGpuContext::setPseudoFp64MinNao(int n) { if (m_impl) m_impl->pseudo_fp64_min_nao = n; }
 
 // Claude Generated (Nov 2026, WP-PERIODIC-XTB G1c): the gates of the resident pseudo-diagonalisation for one step
@@ -6582,7 +6588,7 @@ bool XtbGpuContext::eigensolveResidentFock(double* eps_out, bool fp32, int n_eig
     const bool closed_shell = !I.loop_open && std::fabs(I.loop_nelec - 2.0 * I.loop_nocc_pairs) < 1e-9;
     const bool step_ok = (I.in_resident_step && I.loop_nao == n) || (I.host_pseudo && I.host_pseudo_n == n);   // G1c
     const bool pseudo_ok = I.pseudo_enabled && step_ok && !partial && closed_shell
-        && I.last_dq < I.pseudo_max_dq;
+        && (I.last_dq < I.pseudo_max_dq || (fp32 && n >= Impl::PSEUDO_EARLY_MIN_NAO && I.last_dq < I.pseudo_early_max_dq));
     static const bool pstrace = std::getenv("CURCUMA_PSEUDO_TRACE") != nullptr;
     if (pstrace && I.in_resident_step)
         fprintf(stderr, "PSTRACE call: fp32 %d pseudo_ok %d cprev %d consecutive %d last_dq %.17g\n", fp32 ? 1 : 0,

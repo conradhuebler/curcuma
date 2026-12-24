@@ -40,9 +40,9 @@ Single point with gradient, SCF time, one card (8 host threads, last of 3 runs) 
 | Atoms | gfn2 one B70 | gfn2 CPU | gfn1 one B70 | gfn1 CPU |
 |---|---|---|---|---|
 | 231 | 0.32 s | 0.63 s | 0.23 s | 0.43 s |
-| 648 (water) | 0.45 s | 0.75 s | 0.57 s | 1.08 s |
-| 1410 | 2.0 s | 7.3 s | 2.3 s | 8.5 s |
-| 2910 | 5.9 s | 40.6 s | 10.9 s | 82.7 s |
+| 648 (water) | 0.39 s | 0.75 s | 0.45 s | 1.08 s |
+| 1410 | 1.8 s | 7.3 s | 1.6 s | 8.5 s |
+| 2910 | 4.9 s | 40.6 s | 7.4 s | 82.7 s |
 
 ## Eigensolver
 
@@ -71,6 +71,12 @@ its energy-weighted density from a rebuilt Fock matrix (about 0.5 to 0.9 s more)
 
 Checked with the switch forced on for the 112 structures. This found a defect of the shared CUDA code, corrected here: with a gap between
 30 kT and about 55 kT the gradient took the LUMO as occupied (CsI, Cl2 with gfn1, up to 0.27 Eh/A). ROCm was not affected.
+
+In FP32 the same kind of step now replaces the full solves of iterations 1 and 2 as well: from 1000 basis functions on, up to max|dq| = 1.5
+(`-scf_pseudo_diag_max_dq`, 0.3 on the other backends), if the gap is above 0.05 Eh and all rotation angles are below 0.05. One full solve
+is left at the start; the iteration counts of the timed systems do not change. 2910 atoms: gfn1 10.9 to 7.4 s, gfn2 5.9 to 4.9 s. Tested for
+all sizes on the 112 structures: same energies, iterations +1 % in sum, one case 13 to 20. Without the two extra conditions
+`na2cl2-isolated-ions` (gap below 0.01 Eh, 147 iterations anyway) did not converge. An explicit limit is used without the extra conditions.
 
 ## Two cards
 
