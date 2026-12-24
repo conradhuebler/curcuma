@@ -144,6 +144,10 @@ Why the hydrogen bonds stay on the first card: the timeline at 41472 atoms shows
 second before the EEQ solve. Moving more work there would lengthen the step. A small part of D4 on the first card
 (`dev_disp_share` 0.8 to 0.92) changed the step by no more than the scatter (1 to 2 ms, n = 1-2).
 
+Tried and removed (Dec 24, 2026): launching the next EEQ direction and product while the residual norm travels to the host. Same
+charges, 25 of 15672 products launched in vain, but slower: 7.3-7.5 instead of 6.9-7.1 ms at 7320 atoms, 39.3 instead of 36.0 at
+20736 (polling pinned memory; waiting for an event 9.3-9.9 at 7320). Cause not found.
+
 What limits now at 41472 atoms (kernel times, one card, per step): Coulomb 31, EEQ products 24 + 9, D4 18, hydrogen bonds 8,
 repulsion 6 ms.
 
