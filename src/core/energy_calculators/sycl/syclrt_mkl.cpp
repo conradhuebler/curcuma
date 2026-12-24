@@ -269,7 +269,7 @@ template <class T> cusolverStatus_t syevd(cusolverDnHandle_t h, cusolverEigMode_
                     q.memcpy(W, w.data(), sizeof(T) * w.size()).wait_and_throw();
                     return;
                 }
-            } else if (syclrt::eig::solve<T>(q, n, ncol, A, lda, W, [](int k, T* d, T* e, T* Z) { return curcuma::hostlapack::stedc(k, d, e, Z, hostThreads()); }))
+            } else if (syclrt::eig::solve<T>(q, n, ncol, A, lda, W, [](int k, T* d, T* e, T* Z) { return curcuma::hostlapack::stedc(k, d, e, Z, hostThreads()); }, hostThreads()))
                 return;
         }
         const auto job = m == CUSOLVER_EIG_MODE_VECTOR ? mkl::job::vec : mkl::job::novec;

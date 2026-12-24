@@ -42,7 +42,7 @@ Single point with gradient, SCF time, one card (8 host threads, last of 3 runs) 
 | 231 | 0.32 s | 0.63 s | 0.23 s | 0.43 s |
 | 648 (water) | 0.40 s | 0.75 s | 0.39 s | 1.08 s |
 | 1410 | 1.6 s | 7.3 s | 1.3 s | 8.5 s |
-| 2910 | 4.0 s | 40.6 s | 5.2 s | 82.7 s |
+| 2910 | 4.0 s | 40.6 s | 5.1 s | 82.7 s |
 
 ## Eigensolver
 
@@ -69,10 +69,19 @@ Measured, not built (FP32, 8 host threads, best band width 64, Dec 24, 2026):
 | Reduction / tridiagonal problem on the host / back-transformation | 647 / 385 / 57 | 1262 / 682 / 107 |
 | Two-stage reduction instead of the first number (sum of its parts, lower bound) | 689 | 1144 |
 | - of it band to tridiagonal on the host (MKL `ssytrd_sb2st`) / second back-transformation | 485 / 144 | 785 / 258 |
-| Tridiagonal problem: two halves on the host, last merge on the card (without deflation work) | about 150 | about 280 |
+| Tridiagonal problem with the last merge on the card (built, below) | 170 to 210 | 300 |
 
-The two-stage reduction does not pay on this machine. Moving the last merge of the divide and conquer to the card would save about 0.2 s
-(gfn2) and 0.4 s (gfn1) per full solve.
+The two-stage reduction does not pay on this machine and was not built.
+
+Last merge of the divide and conquer on the card (`sycl/syclrt_eig_dc.h`): LAPACK solves the two halves, deflation and secular equation
+run on the host (`-threads`), the matrix products on the card. Fewer than three remaining eigenvalues, no memory or an error: plain `stedc`.
+FP64 at n = 6222: 655 to 440 ms. Checked against LAPACK with 576 small cases (n = 8 to 1000: equal and nearly equal eigenvalues,
+decoupled halves, Wilkinson, low rank, norms 1e-30 to 1e30) and n up to 6222; FP64 orthogonality 5e-14 at n = 6222 (plain `stedc` 1e-14).
+In the SCF: 2910 atoms 0.12 s (gfn2) and 0.23 s (gfn1), as the first solve of a process costs 0.3 to 0.45 s more than later ones
+(n = 2990: 618 against 143 ms); 1410 atoms with full solves in every step (`-scf_pseudo_diag false`, 1e-9) 10.0 to 8.9 s and 12.5 to 11.0 s.
+
+The matrix is scaled by a power of two when its largest element is far from 1, and remainders far below the rounding error are dropped in the
+reduction: matrices of rank 1 gave vectors that were not orthogonal (up to 0.2 in FP32, now 3e-5).
 
 ## FP64 steps without a full solve
 

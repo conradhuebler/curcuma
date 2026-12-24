@@ -71,6 +71,8 @@ def main():
             for f, o in SP:
                 sp(os.path.basename(f), path(f), o)
             sp("216 waters (early pseudo-diagonalisation, n > 1000)", path("bulk/water216-box.sc-s1.xyz"), [])
+            # fewer than four threads: the solver of syclrt_eig.h, with its split divide and conquer, from n = 512 on
+            sp("216 waters, two threads (own eigensolver)", path("bulk/water216-box.sc-s1.xyz"), ["-threads", "2"])
         elif mode == "options":
             f = path("medium/caffeine.xyz")
             for o in (["-solvent_model", "alpb", "-solvent", "water"], ["-solvent_model", "gbsa", "-solvent", "water"],

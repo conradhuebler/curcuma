@@ -11,18 +11,21 @@
  *   1. T = Q^T A Q tridiagonal, blocked Householder reduction on the device (LAPACK dsytrd/dlatrd, lower triangle). One
  *      reflector per column, H = I - tau v v^T; w = tau (A v - V W^T v - W V^T v) - 1/2 tau (w^T v) v collects the update, which
  *      is applied to the trailing matrix once per panel: A <- A - V W^T - W V^T (one matrix product).
- *   2. T = S diag(w) S^T on the host (LAPACK divide and conquer, dstedc).
+ *   2. T = S diag(w) S^T on the host (LAPACK divide and conquer, dstedc), its last merge on the device (syclrt_eig_dc.h).
  *   3. Z = Q S on the device, NBT reflectors at a time: (I - V T V^T) Z (compact WY form, LAPACK dlarft/dlarfb).
  * Reason: oneMKL 2026.2 needs 21 s for n = 5800 on an Arc Pro B70 (docs/SQM_SYCL.md). A v uses the lower triangle
  * only while the trailing matrix is large (symvLower), else the full one.
  */
 #pragma once
 
+#include "syclrt_eig_dc.h"
+
 #include <sycl/sycl.hpp>
 #include <oneapi/mkl.hpp>
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <stdexcept>
@@ -139,6 +142,9 @@ template <class T> void mirrorLower(sycl::queue& q, int m, T* A, std::int64_t ld
 template <class T, int NB = 64>
 void reduce(sycl::queue& q, int n, T* A, std::int64_t lda, T* d, T* e, T* tau, T* U, T* Q, T* x, T* s, T* part)
 {
+    // A remainder far below the rounding error of the matrix (largest element of order 1, see solve) is dropped: its square
+    // loses digits near the smallest number and the reflector is then not orthogonal (rank 1: |Z^T Z - 1| up to 0.2 in FP32).
+    constexpr T kTiny = sizeof(T) == 4 ? T(1e-20) : T(1e-40);
     constexpr int kHalf = 2000;   // trailing matrices above this size: lower triangle only
     const std::int64_t ld = n;
     for (int j = 0; j < n; j += NB) {
@@ -162,7 +168,7 @@ void reduce(sycl::queue& q, int n, T* A, std::int64_t lda, T* d, T* e, T* tau, T
                 const T alpha = y[0];
                 const T xx = group_sum<T>(it, m, [=](int r) { return r ? y[r] * y[r] : T(0); });
                 T beta = alpha, t = 0, scale = 0;
-                if (xx > T(0)) {
+                if (xx > kTiny) {
                     beta = -sycl::copysign(sycl::sqrt(alpha * alpha + xx), alpha);
                     t = (beta - alpha) / beta;
                     scale = T(1) / (alpha - beta);
@@ -261,7 +267,7 @@ void backTransform(sycl::queue& q, int n, int ncol, const T* A, std::int64_t lda
 /// A holds the lower triangle on entry, the first ncol eigenvectors on exit; w: device, n eigenvalues.
 template <class T>
 bool solve(sycl::queue& q, int n, int ncol, T* A, std::int64_t lda, T* w, const std::function<bool(int, T*, T*, T*)>& host_stedc,
-           double* times = nullptr)
+           int threads = 1, double* times = nullptr, int split_min = 1000)
 {
     const auto now = [] { return std::chrono::steady_clock::now(); };
     auto t0 = now();
@@ -275,18 +281,41 @@ bool solve(sycl::queue& q, int n, int ncol, T* A, std::int64_t lda, T* w, const 
     if (!b.dev || !b.host) return false;
     T *d = b.dev, *e = d + n, *tau = e + n, *x = tau + n, *U = x + n, *Q = U + nn * 2 * NB, *s = Q + nn * 2 * NB;
     q.fill(U, T(0), nn * 4 * NB);
+    // largest element of the lower triangle; far from 1: scale by a power of two (exact)
+    T* amax = sycl::malloc_shared<T>(1, q);
+    if (!amax) return false;
+    q.parallel_for(sycl::range<2>(n, n), sycl::reduction(amax, sycl::maximum<T>(), sycl::property::reduction::initialize_to_identity {}),
+        [=](sycl::id<2> id, auto& r) { if (id[1] >= id[0]) r.combine(sycl::fabs(A[id[1] + id[0] * lda])); }).wait_and_throw();
+    const T big = *amax;
+    sycl::free(amax, q);
+    int ex = 0;
+    if (std::isfinite(big) && big > T(0) && (big < T(1e-2) || big > T(1e4))) std::frexp(big, &ex);
+    if (ex != 0) {
+        const T f1 = std::ldexp(T(1), -ex / 2), f2 = std::ldexp(T(1), -ex + ex / 2);   // two factors: 2^-ex alone may overflow
+        q.parallel_for(sycl::range<2>(n, n), [=](sycl::id<2> id) { A[id[1] + id[0] * lda] = A[id[1] + id[0] * lda] * f1 * f2; });
+    }
     mirrorLower(q, n, A, lda);
     reduce<T, NB>(q, n, A, lda, d, e, tau, U, Q, x, s, s + 2 * NB + 4);
     q.memcpy(b.host + nn * nn, d, sizeof(T) * 3 * nn).wait_and_throw();
     lap(0);
     T *hd = b.host + nn * nn, *he = hd + n;
     const std::vector<T> ht(he + n, he + 2 * nn);
-    if (!host_stedc(n, hd, he, b.host)) throw std::runtime_error("eigensolver: tridiagonal problem failed");
-    lap(1);
-    T* Z = sycl::malloc_device<T>(nn * ncol, q);
-    if (!Z) throw std::runtime_error("eigensolver: device memory");
+    T* Z = nullptr;
+    if (n >= split_min && n >= 8) {
+        std::vector<T> sd(hd, hd + n), se(he, he + n);
+        Z = stedcSplit<T>(q, n, ncol, sd.data(), se.data(), b.host, threads, host_stedc);
+        if (Z) std::copy(sd.begin(), sd.end(), hd);
+    }
+    if (!Z) {
+        if (!host_stedc(n, hd, he, b.host)) throw std::runtime_error("eigensolver: tridiagonal problem failed");
+        Z = sycl::malloc_device<T>(nn * ncol, q);
+        if (!Z) throw std::runtime_error("eigensolver: device memory");
+        q.memcpy(Z, b.host, sizeof(T) * nn * ncol);
+    }
+    if (ex != 0)
+        for (int i = 0; i < n; ++i) hd[i] = std::ldexp(hd[i], ex);
     q.memcpy(w, hd, sizeof(T) * nn);
-    q.memcpy(Z, b.host, sizeof(T) * nn * ncol);
+    lap(1);
     try {
         backTransform<T>(q, n, ncol, A, lda, ht, Z, n);
     } catch (...) {
