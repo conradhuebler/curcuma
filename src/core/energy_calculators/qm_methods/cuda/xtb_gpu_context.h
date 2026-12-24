@@ -764,6 +764,9 @@ private:
     bool densityPatternDistributed(int n, int ncol, bool for_weighted_density = false);
     // Storage-independent building blocks (dense or screened). Claude Generated (Sep 2026).
     bool buildFockIntoC(int n, bool multipole);
+#ifdef USE_SYCL
+    const double* fockTimesC(int n, int no, bool multipole);
+#endif
     bool populationsAndBand(int n, double* band_out);
     bool multipoleMomentsResident(int n, int nat);
     bool ensureDenseDensity(int n);

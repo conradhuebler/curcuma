@@ -109,8 +109,16 @@ reduction: matrices of rank 1 gave vectors that were not orthogonal (up to 0.2 i
 
 `-scf_pseudo_diag_fp64` (one rotation between occupied and virtual orbitals in FP64, started from the FP32 vectors) is on by default from
 2000 basis functions on; an explicit value holds for every size. 2910 atoms: gfn1 14.1 to 10.9 s, gfn2 7.9 to 5.9 s; the gradient then builds
-its energy-weighted density from a rebuilt Fock matrix (about 0.5 to 0.9 s more). 1410 atoms, default threshold, against the CPU at
+its energy-weighted density from the occupied block of the Fock matrix (next paragraph). 1410 atoms, default threshold, against the CPU at
 `-scf_threshold 1e-9`: 2.2e-7 (gfn1) and 3.5e-7 Eh/A (gfn2), with full solves 5.1e-6 and 7.0e-6.
+
+**Energy-weighted density, W = C_o (2 C_o^T F C_o) C_o^T** (Dec 24, 2026): the product F C_o of the FP64 step is kept. The rotation of the
+orbitals and the change of the potentials after the last iteration (max|dv| 4e-6 to 6e-5 Eh in the timed runs) are added with FP32
+products, F being linear in the potentials; from max|dv| = 1e-2 on, or without a stored product, F is rebuilt as before. C_o^T (F C_o) is
+symmetric, only its upper triangle is computed (`gemmt`, half the time). 2910 atoms: gfn1 557 to 145 ms, gfn2 378 to 110 ms; gradient against
+the rebuilt form within 4e-10 Eh/A. With the switch forced on, 75 (gfn2) and 73 (gfn1) of the 112 structures take this path, within
+1e-6 Eh/A of the CPU. A cell and COSMO do not take it in the tested cases (gradients bitwise as before). With `-scf_threshold` below
+1e-6 it is not used.
 
 Checked with the switch forced on for the 112 structures. This found a defect of the shared CUDA code, corrected here: with a gap between
 30 kT and about 55 kT the gradient took the LUMO as occupied (CsI, Cl2 with gfn1, up to 0.27 Eh/A). ROCm was not affected.

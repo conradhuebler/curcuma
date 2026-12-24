@@ -84,6 +84,8 @@ enum cusolverEigRange_t { CUSOLVER_EIG_RANGE_ALL, CUSOLVER_EIG_RANGE_I, CUSOLVER
     cusolverStatus_t cusolverDn##P##syevdx(cusolverDnHandle_t, cusolverEigMode_t, cusolverEigRange_t, cublasFillMode_t, int, T*, int, T, T, int, int, int*, T*, T*, int, int*);
 SYCLRT_XTB_DECL(D, double)
 SYCLRT_XTB_DECL(S, float)
+/// Upper triangle of the symmetric product C = A^T B (n x n), A and B k x n.
+cublasStatus_t syclrtDgemmtUpper(cublasHandle_t, int n, int k, const double* A, int lda, const double* B, int ldb, double* C, int ldc);
 cublasStatus_t cublasSaxpy(cublasHandle_t, int, const float*, const float*, int, float*, int);
 
 // ---- cuFFT: 3D real <-> half-complex, out of place, unnormalised ----------------------------------------------------
