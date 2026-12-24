@@ -217,6 +217,8 @@ the printed energies, also 50000 A from the origin, three identical runs, 2 ps N
 
 ## Candidates for CUDA and ROCm
 
+ROCm (Dec 24, 2026): ported and measured, [GFNFF_ROCM_SYCL_TECHNIQUES_2026-12.md](GFNFF_ROCM_SYCL_TECHNIQUES_2026-12.md); CUDA: not tried.
+
 What made the SYCL kernels faster and is not specific to Intel GPUs. **None of it has been tried on CUDA or ROCm**; the gains
 below are from one Arc Pro B70 at 7320 atoms. FP64 savings may count more on GeForce and Radeon cards with little FP64
 throughput. The code is in `sycl/gfnff_kernels_sycl.cu`, in CUDA syntax. "Same bits" = energies and forces do not change.

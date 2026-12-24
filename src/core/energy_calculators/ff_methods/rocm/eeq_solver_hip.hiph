@@ -25,6 +25,7 @@
 
 #include "src/core/energy_calculators/ff_methods/gfnff_dev_options.h"
 #include "eeq_solver_hip.h"
+#include "xe_pair_hip.h"
 #include <rocblas/rocblas.h>
 #include <rocsolver/rocsolver.h>
 #include "src/core/energy_calculators/qm_methods/rocm/rocm_solver_guard.h"   // Claude Generated (Dec 2, 2026): -gfnff.rocm_solver_lock
@@ -249,13 +250,17 @@ constexpr int kNmChunk = 16;
 /// row halves and the 8 column groups are added in a fixed order at the end. Only workgroup barriers, no wavefront-width
 /// assumption, no atomics. Partial sums go to P[b N + i] (b = the other tile index, one write per (b, i)), summed by
 /// k_eeq_nm_reduce in ascending b. The diagonal tile uses the strict lower triangle and adds diag64[i] x_i.
+template <bool PAIRS>
 __global__ __launch_bounds__(256)
 void k_eeq_nm_matvec_tiles(int N, const double4* __restrict__ p64, const double* __restrict__ diag64,
                            const double* __restrict__ x, double cutoff_sq, double* __restrict__ P)
 {
     __shared__ double4 scol[kNmTile];
+    __shared__ float2 sph[PAIRS ? 4 * kNmTile : 1];   // PAIRS: column x, y, z relative to the row tile and x_j as XePair
+    __shared__ float  saf[PAIRS ? kNmTile : 1];       // PAIRS: column alphas in FP32
     __shared__ double sxc[kNmTile];
-    __shared__ double sp[kNmChunk][kNmTile + 1];
+    __shared__ double sp[PAIRS ? 1 : kNmChunk][PAIRS ? 1 : kNmTile + 1];
+    __shared__ float2 spp[PAIRS ? kNmChunk : 1][PAIRS ? kNmTile + 1 : 1];   // PAIRS: a_ij x_i as XePair
     __shared__ double cpart[8][kNmTile];
     __shared__ double rs[2][kNmTile];
     const long long t = blockIdx.x;
@@ -271,35 +276,90 @@ void k_eeq_nm_matvec_tiles(int N, const double4* __restrict__ p64, const double*
     const bool row_in = i < N;
     const double4 pi = row_in ? p64[i] : make_double4(0.0, 0.0, 0.0, 1.0);
     const double xi = row_in ? x[i] : 0.0;
+    // PAIRS (cutoff_sq <= 0): the far entries (erf = 1) and their sums run in FP32 pairs, the decision near/far and the near
+    // entries in FP64 as before (the FP64 rate of gfx1200 is 1/32 of the FP32 rate). The origin is the first atom of the row
+    // tile, subtracted in FP64 before the split (xe_pair_hip.h).
+    XePair rx = { 0.f, 0.f }, ry = { 0.f, 0.f }, rz = { 0.f, 0.f }, xip = { 0.f, 0.f };
+    float ri_a = 0.f, x2f = 0.f;
+    double4 org = make_double4(0.0, 0.0, 0.0, 0.0);
+    if constexpr (PAIRS) {
+        org = p64[i0];
+        rx = xe_split(pi.x - org.x); ry = xe_split(pi.y - org.y); rz = xe_split(pi.z - org.z);
+        xip = xe_split(xi);
+        ri_a = static_cast<float>(pi.w);
+        x2f = static_cast<float>(d_cff_x2);
+    }
     if (tid < kNmTile) {
         const int j = j0 + tid;
         scol[tid] = (j < N) ? p64[j] : make_double4(0.0, 0.0, 0.0, 1.0);
         sxc[tid] = (j < N) ? x[j] : 0.0;
+        if constexpr (PAIRS) {
+            const double4 c = scol[tid];
+            const XePair cx_ = xe_split(c.x - org.x), cy_ = xe_split(c.y - org.y), cz_ = xe_split(c.z - org.z);
+            const XePair cxj = xe_split(sxc[tid]);
+            sph[tid] = make_float2(cx_.h, cx_.l);
+            sph[kNmTile + tid] = make_float2(cy_.h, cy_.l);
+            sph[2 * kNmTile + tid] = make_float2(cz_.h, cz_.l);
+            sph[3 * kNmTile + tid] = make_float2(cxj.h, cxj.l);
+            saf[tid] = static_cast<float>(c.w);
+        }
     }
     __syncthreads();
-    double racc = 0.0;
+    double racc = 0.0;                      // FP64 row sum (all entries without PAIRS, the near entries with it)
+    XePair racc_p = { 0.f, 0.f };           // PAIRS: row sum of the far entries
     const int cg_c = (tid - kNmTile) & (kNmChunk - 1), cg_g = (tid - kNmTile) >> 4;   // column-sum threads only
     for (int c0 = 0; c0 < kNmTile; c0 += kNmChunk) {
 #pragma unroll 2
         for (int c = h; c < kNmChunk; c += 2) {
             const int cl = c0 + c;
-            double a = 0.0;
-            if (row_in && j0 + cl < N && (!diag_tile || r > cl)) {
-                const double4 pj = scol[cl];
-                a = eeq_offdiag_nm_hip(pi.x - pj.x, pi.y - pj.y, pi.z - pj.z, pi.w + pj.w, cutoff_sq);
+            const bool el = row_in && j0 + cl < N && (!diag_tile || r > cl);
+            if constexpr (PAIRS) {
+                XePair cp = { 0.f, 0.f };
+                if (el) {
+                    const float2 qx = sph[cl], qy = sph[kNmTile + cl], qz = sph[2 * kNmTile + cl];
+                    const XePair dx = xe_diff(rx.h, rx.l, qx.x, qx.y), dy = xe_diff(ry.h, ry.l, qy.x, qy.y);
+                    const XePair dz = xe_diff(rz.h, rz.l, qz.x, qz.y);
+                    const XePair r2 = xe_norm2(dx, dy, dz);
+                    const float thr = (ri_a + saf[cl]) * x2f;   // far field of the FP64 test: r^2 >= x2 (alpha_i + alpha_j)
+                    if (r2.h > thr * 1.000004f) {               // margin of the FP32 rounding: the FP64 test is surely true
+                        const XePair a = xe_rsqrt_pair2(r2);
+                        const float2 xj = sph[3 * kNmTile + cl];
+                        xe_add(racc_p, xe_mul(a, XePair { xj.x, xj.y }));
+                        cp = xe_mul(a, xip);
+                    } else {
+                        const double4 pj = scol[cl];
+                        const double a = eeq_offdiag_nm_hip(pi.x - pj.x, pi.y - pj.y, pi.z - pj.z, pi.w + pj.w, cutoff_sq);
+                        racc = fma(a, sxc[cl], racc);
+                        cp = xe_split(a * xi);
+                    }
+                }
+                spp[c][r] = make_float2(cp.h, cp.l);
+            } else {
+                double a = 0.0;
+                if (el) {
+                    const double4 pj = scol[cl];
+                    a = eeq_offdiag_nm_hip(pi.x - pj.x, pi.y - pj.y, pi.z - pj.z, pi.w + pj.w, cutoff_sq);
+                }
+                racc = fma(a, sxc[cl], racc);
+                sp[c][r] = a * xi;
             }
-            racc = fma(a, sxc[cl], racc);
-            sp[c][r] = a * xi;
         }
         __syncthreads();
         if (tid >= kNmTile) {
-            double p = 0.0;
-            for (int rr = 0; rr < 16; ++rr) p += sp[cg_c][16 * cg_g + rr];
-            cpart[cg_g][c0 + cg_c] = p;
+            if constexpr (PAIRS) {
+                XePair p = { 0.f, 0.f };
+                for (int rr = 0; rr < 16; ++rr) { const float2 v = spp[cg_c][16 * cg_g + rr]; xe_add(p, XePair { v.x, v.y }); }
+                cpart[cg_g][c0 + cg_c] = xe_value(p);
+            } else {
+                double p = 0.0;
+                for (int rr = 0; rr < 16; ++rr) p += sp[cg_c][16 * cg_g + rr];
+                cpart[cg_g][c0 + cg_c] = p;
+            }
         }
         __syncthreads();
     }
-    rs[h][r] = racc;
+    if constexpr (PAIRS) rs[h][r] = racc + xe_value(racc_p);
+    else rs[h][r] = racc;
     __syncthreads();
     if (tid < kNmTile) {
         const int l = tid;
@@ -432,6 +492,7 @@ struct EEQSolverHipImpl {
     // Claude Generated (Dec 2026): -gfnff.rocm_eeq_no_matrix. The projected PCG keeps no N x N matrix: operator snapshot
     // d_nm_p64/d_nm_diag (O(N)), FP64 products by k_eeq_nm_matvec_tiles into d_nm_P (ceil(N/128) x N doubles), the FP32
     // CG product by the K9 kernels, the local-inverse blocks by k_li_blocks_nm_hip. Dense paths allocate d_A on first use.
+    bool                m_nm_pairs = true;       ///< -gfnff.dev_rocm_nm_pairs 0: far entries of the no-matrix product in FP64
     bool                m_nomatrix = false;      ///< switch, copied from RocmGfnffOptions at construction
     double              m_nm_cut_sq = 0.0;       ///< cutoff_sq of the last snapshot (<= 0: none)
     bool                m_nm_split_warned = false;
@@ -737,9 +798,12 @@ static void ensureHResultHip(EEQSolverHipImpl& impl, int needed) {
     impl.h_result_size = needed;
 }
 
-EEQSolverHip::EEQSolverHip(int max_natoms, bool fp32_matrix)
+EEQSolverHip::EEQSolverHip(int max_natoms, bool fp32_matrix, bool packed)
     : m_max_natoms(max_natoms)
 {
+    // Claude Generated (Dec 2026): packed lower-triangle matrix (SYCL, Backend::eeq_packed_matrix) is not ported to ROCm.
+    if (packed)
+        throw std::runtime_error("EEQSolverHip: packed matrix storage is not implemented on ROCm");
     // Claude Generated (Dec 2026): the FP32 matrix mode (-gfnff.cuda_eeq_fp32) is not ported to ROCm yet; refuse
     // instead of silently running FP64, so a result is never labelled with a mode that did not run.
     if (fp32_matrix)
@@ -753,6 +817,7 @@ EEQSolverHip::EEQSolverHip(int max_natoms, bool fp32_matrix)
         const RocmGfnffOptions o = opt ? *opt : RocmGfnffOptions{};
         m_impl->m_dense_check = o.eeq_dense_check;
         m_impl->m_matfree = o.eeq_matfree;   // K9 (Dec 5, 2026)
+        {   const char* e = curcuma::gfnff::devopt("dev_rocm_nm_pairs"); m_impl->m_nm_pairs = !(e && std::string(e) == "0"); }
         m_impl->m_nomatrix = o.eeq_no_matrix;   // Claude Generated (Dec 2026): -gfnff.rocm_eeq_no_matrix
         curcuma_rocm::rocmRequestSolverLock(o.solver_lock);
     }
@@ -2222,7 +2287,11 @@ static bool eeqMatvecHip(EEQSolverHipImpl& impl, int N, const double* x, double*
     if (impl.m_nomatrix) {   // Claude Generated (Dec 2026): -gfnff.rocm_eeq_no_matrix, entries on the fly in FP64
         const int nT = (N + kNmTile - 1) / kNmTile;
         const long long ntiles = static_cast<long long>(nT) * (nT + 1) / 2;
-        k_eeq_nm_matvec_tiles<<<static_cast<unsigned>(ntiles), 256, 0, impl.stream>>>(
+        if (impl.m_nm_pairs && !(impl.m_nm_cut_sq > 0.0))
+            k_eeq_nm_matvec_tiles<true><<<static_cast<unsigned>(ntiles), 256, 0, impl.stream>>>(
+                N, impl.d_nm_p64.ptr, impl.d_nm_diag.ptr, x, impl.m_nm_cut_sq, impl.d_nm_P.ptr);
+        else
+        k_eeq_nm_matvec_tiles<false><<<static_cast<unsigned>(ntiles), 256, 0, impl.stream>>>(
             N, impl.d_nm_p64.ptr, impl.d_nm_diag.ptr, x, impl.m_nm_cut_sq, impl.d_nm_P.ptr);
         k_eeq_nm_reduce<<<(N + 255) / 256, 256, 0, impl.stream>>>(N, nT, impl.d_nm_P.ptr, y);
         return hipGetLastError() == hipSuccess;
