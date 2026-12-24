@@ -2732,6 +2732,9 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
             // Nov 2026 (ROCM_PARITY_SPL): the opt-in backend also reports its D4 split (CUDA output unchanged).
             std::string d;
             if constexpr (!Backend::has_multi_gpu_split) d = m_gpu_workspace->dispSplitStatus();
+            if constexpr (Backend::has_fp32_tile_split) {
+                if (d.empty()) d = m_gpu_workspace->compactDispSplitStatus();
+            }
             for (const std::string& st : { c, e, d }) {
                 if (st.rfind("unavailable", 0) == 0) {
                     CurcumaLogger::warn("GFN-FF multi-GPU: " + st);

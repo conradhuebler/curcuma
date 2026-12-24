@@ -13,7 +13,10 @@ PCG tolerance (absolute 1e-10 on the residual).
 
 Exit 0 = pass, 1 = fail, 77 = skipped (fewer than two CUDA devices or no CUDA plugin).
 
-Usage: check_gfnff_gpu_split.py <curcuma-binary> <polymer_2x.xyz>
+Usage: check_gfnff_gpu_split.py <curcuma-binary> <polymer_2x.xyz> [fp32]
+
+fp32 (Claude Generated, Dec 2026): both runs use -gfnff.cuda_eeq_fp32 true without a stored matrix; the split is then the
+FP32 tile split with the compact D4 list on the second device, and the output must say that both were used.
 """
 import json
 import os
@@ -44,18 +47,22 @@ def flat(x):
     return [x]
 
 
-def run(binary, xyz, workdir, extra):
+def run(binary, xyz, workdir, extra, marks=()):
     os.makedirs(workdir, exist_ok=True)
     shutil.copy(xyz, workdir)
     base = os.path.splitext(os.path.basename(xyz))[0]
     cmd = [binary, "-md", os.path.basename(xyz), "-method", "gfnff", "-gpu", "cuda",
-           "-gpu_strict", "true", "-no_bmt", "-verbosity", "1", "-maxtime", "4", "-dt", "1",
+           "-gpu_strict", "true", "-no_bmt", "-verbosity", "2" if marks else "1", "-maxtime", "4", "-dt", "1",
            "-thermostat", "none", "-seed", "7", "-md_diagnostics", "true", "-dump", "1",
            "-gpu_split_min_atoms", "0"] + extra
     r = subprocess.run(cmd, cwd=workdir, capture_output=True, text=True, timeout=600)
     if r.returncode != 0:
         print(f"run failed ({' '.join(extra)}): rc={r.returncode}\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}")
         return None
+    for m in marks:
+        if m not in r.stdout:
+            print(f"FAIL: '{m}' not reported, the split path did not run")
+            return None
     with open(os.path.join(workdir, base + ".diag.jsonl")) as f:
         return [json.loads(l) for l in f]
 
@@ -65,6 +72,9 @@ def main():
         print(__doc__)
         return 1
     binary, xyz = sys.argv[1], sys.argv[2]
+    fp32 = sys.argv[3:4] == ["fp32"]
+    flags = ["-gfnff.cuda_eeq_fp32", "true", "-gfnff.dev_eeq_gpu_free", "1", "-gfnff.dev_eeq_f32_acc", "1"] if fp32 else []
+    marks = ("FP32 EEQ tiles + PCG products on devices", "compact D4 list on devices") if fp32 else ()
     if visible_gpus() < 2:
         print("SKIP: fewer than two CUDA devices")
         return 77
@@ -74,8 +84,8 @@ def main():
         return 77
     tmp = tempfile.mkdtemp(prefix="gfnff_split_")
     try:
-        split = run(binary, xyz, os.path.join(tmp, "split"), ["-gpu_split_devices", "all"])
-        single = run(binary, xyz, os.path.join(tmp, "single"), ["-gpu_split_devices", "none"])
+        split = run(binary, xyz, os.path.join(tmp, "split"), ["-gpu_split_devices", "all"] + flags, marks)
+        single = run(binary, xyz, os.path.join(tmp, "single"), ["-gpu_split_devices", "none"] + flags)
         if split is None or single is None or len(split) != len(single) or not split:
             print("FAIL: missing diagnostics")
             return 1

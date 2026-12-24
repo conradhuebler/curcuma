@@ -153,7 +153,7 @@ struct EEQSolverGPUImpl {
     long split_matvecs = 0, split_builds = 0;
     // Claude Generated (Dec 2026): tile split of the FP32 matrix mode (cuda_eeq_fp32 with gpu_split_devices). Each device
     // multiplies a contiguous range of the 128 x 128 tiles of the lower triangle and stores it (2 N^2 / n_gpu bytes per
-    // device) unless free_mode is 1. Used only after setTileSplit(true) (SYCL backend; not run on CUDA). split_N stays 0: the solver
+    // device) unless free_mode is 1. Used only after setTileSplit(true) (SYCL and CUDA). split_N stays 0: the solver
     // sees the FP32 matrix mode, only the build, the products and the local-inverse blocks know about the parts.
     struct TilePart {
         int dev = -1;
@@ -3122,24 +3122,42 @@ static void tilesMatvec(EEQSolverGPUImpl& impl, int N, const double* x, double* 
         if (exact)
             k_eeq_matvec_free_tiles<<<n, 256, 0, P.stream>>>(N, nT, P.x.ptr, P.y.ptr, P.z.ptr, P.alpha.ptr, P.gam.ptr,
                                                              impl.free_cutoff_sq, P.p.ptr, P.P.ptr, P.t0);
+#ifndef USE_SYCL
+        else if (impl.free_mode == 1 && cudaEeqFreeRel())
+            (sh ? k_eeq_matvec_free_tiles_f32_cu<true> : k_eeq_matvec_free_tiles_f32_cu<false>)<<<n, 256, 0, P.stream>>>(
+                N, P.x.ptr, P.y.ptr, P.z.ptr, P.alpha.ptr, P.gam.ptr, impl.free_cutoff_sq, P.p.ptr, P.P.ptr, P.t0);
+#endif
         else if (impl.free_mode == 1)
             (sh ? k_eeq_matvec_free_tiles_f32<true> : k_eeq_matvec_free_tiles_f32<false>)<<<n, 256, 0, P.stream>>>(
                 N, P.x.ptr, P.y.ptr, P.z.ptr, P.alpha.ptr, P.gam.ptr, impl.free_cutoff_sq, P.p.ptr, P.P.ptr, P.t0);
         else
             (sh ? k_eeq_matvec_f32_tiles<true> : k_eeq_matvec_f32_tiles<false>)<<<n, 256, 0, P.stream>>>(N, P.A.ptr, P.p.ptr, P.P.ptr, P.t0);
+#ifndef USE_SYCL
+        cudaFreeReduce(P.stream, N, nT, P.P.ptr, P.out.ptr);
+#else
         k_eeq_free_reduce<<<(N + 255) / 256, 256, 0, P.stream>>>(N, nT, P.P.ptr, P.out.ptr);
+#endif
     }
     cudaSetDevice(impl.own_device);
     const unsigned n = static_cast<unsigned>(impl.tile_own);
     if (exact)
         k_eeq_matvec_free_tiles<<<n, 256, 0, impl.stream>>>(N, nT, impl.free_cx, impl.free_cy, impl.free_cz, impl.free_alpha,
                                                             impl.free_gam, impl.free_cutoff_sq, x, impl.d_free_P.ptr, 0LL);
+#ifndef USE_SYCL
+    else if (impl.free_mode == 1 && cudaEeqFreeRel())
+        (sh ? k_eeq_matvec_free_tiles_f32_cu<true> : k_eeq_matvec_free_tiles_f32_cu<false>)<<<n, 256, 0, impl.stream>>>(
+            N, impl.free_cx, impl.free_cy, impl.free_cz, impl.free_alpha, impl.free_gam, impl.free_cutoff_sq, x, impl.d_free_P.ptr, 0LL);
+#endif
     else if (impl.free_mode == 1)
         (sh ? k_eeq_matvec_free_tiles_f32<true> : k_eeq_matvec_free_tiles_f32<false>)<<<n, 256, 0, impl.stream>>>(
             N, impl.free_cx, impl.free_cy, impl.free_cz, impl.free_alpha, impl.free_gam, impl.free_cutoff_sq, x, impl.d_free_P.ptr, 0LL);
     else
         (sh ? k_eeq_matvec_f32_tiles<true> : k_eeq_matvec_f32_tiles<false>)<<<n, 256, 0, impl.stream>>>(N, impl.d_Af.ptr, x, impl.d_free_P.ptr, 0LL);
+#ifndef USE_SYCL
+    cudaFreeReduce(impl.stream, N, nT, impl.d_free_P.ptr, y);
+#else
     k_eeq_free_reduce<<<(N + 255) / 256, 256, 0, impl.stream>>>(N, nT, impl.d_free_P.ptr, y);
+#endif
     // After the launch on this device: with SYCL, submitting a copy between two GPUs blocks until the helper's kernels are done.
     int h = 0;
     for (auto& pp : impl.tile_parts) {

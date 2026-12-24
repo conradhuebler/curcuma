@@ -794,7 +794,6 @@ struct FFWorkspaceGPUImpl {
     CudaBuffer<unsigned long long> d_cu_disp_fj, d_cu_rep_fj;   ///< [3 N] fixed-point forces on j, x, y, z apart (CUDA, Dec 2026); zero between uses
 #endif
     std::string disp_compact_off;          ///< why the last build stayed full (diagnostics)
-#ifdef USE_SYCL
     // Dec 2026 (Claude Generated): split of the compact D4 list over helper devices, see launchDispCompactHelpers
     struct DispCompactPart {
         int dev = -1, n = 0;
@@ -809,6 +808,7 @@ struct FFWorkspaceGPUImpl {
     CudaBuffer<double> d_dcomp_grad, d_dcomp_dEdcn, d_dcomp_E;   ///< results of the helpers
     cudaEvent_t ev_dcomp = nullptr;
     int  dcomp_own_n = 0;                  ///< list entries of the own device
+    long dcomp_calls = 0;
     long dcomp_gen = -1;                   ///< disp_gen the helper lists belong to
     bool dcomp_failed = false, dcomp_pending = false;   ///< pending: helpers launched, results not added yet
     long disp_weights_gen = 0;             ///< bumped whenever d_gw / d_dgw change
@@ -829,7 +829,6 @@ struct FFWorkspaceGPUImpl {
         if (own_device >= 0) cudaSetDevice(own_device);
         dcomp_gen = -1; dcomp_own_n = 0; dcomp_pending = false;
     }
-#endif
 
     struct DispSplitPart {
         int dev = -1, p0 = 0, p1 = 0;
@@ -1671,10 +1670,8 @@ FFWorkspaceGPU::~FFWorkspaceGPU()
         if (m_impl->stream_threebody)cudaStreamSynchronize(m_impl->stream_threebody);
         // Claude Generated (Sep 2026): helper devices of the Coulomb split first (switches device).
         m_impl->releaseDispSplit();
-#ifdef USE_SYCL
         m_impl->releaseDispCompactSplit();
         if (m_impl->ev_dcomp) cudaEventDestroy(m_impl->ev_dcomp);
-#endif
         m_impl->releaseCoulSplit();
         if (m_impl->ev_coul) cudaEventDestroy(m_impl->ev_coul);
 
@@ -1855,10 +1852,8 @@ void FFWorkspaceGPU::setCoulombSplitDevices(const std::vector<int>& helper_devic
     // GA2 (Dec 2026): the dispersion split copies the full columns to the helpers, so with helper devices the D4 list
     // stays full; a compact list of the set-up build is expanded here (same values as the full build).
     impl.disp_split_wanted = split_dispersion;
-#ifdef USE_SYCL
     impl.releaseDispCompactSplit();
     impl.dcomp_failed = false;
-#endif
     if (split_dispersion && !impl.coul_split_devs.empty()) {
         impl.disp_compact_allowed = false;
         expandCompactDispersion(impl);
@@ -1965,11 +1960,26 @@ void FFWorkspaceGPU::launchCoulombSplit()
 #endif
         cudaMemsetAsync(P.grad.ptr, 0, 3 * b1, P.stream);
         cudaMemsetAsync(P.E.ptr, 0, sizeof(double), P.stream);
+#ifndef USE_SYCL
+        if (cudaCoulombXe())   // same opt-in on every device of the split
+            k_coulomb_tiles_xe_cu<<<P.t1 - P.t0, GFNFF_COUL_TILE, 0, P.stream>>>(
+                N, P.tiles.ptr, P.alp.ptr, impl.coulomb_rcut, P.x.ptr, P.y.ptr, P.z.ptr, P.q.ptr,
+                P.grad.ptr, P.E.ptr);
+        else
+#endif
         k_coulomb_tiles<<<P.t1 - P.t0, GFNFF_COUL_TILE, 0, P.stream>>>(
             N, P.tiles.ptr, P.alp.ptr, impl.coulomb_rcut, P.x.ptr, P.y.ptr, P.z.ptr, P.q.ptr,
             P.grad.ptr, P.E.ptr);
     }
     cudaSetDevice(impl.own_device);
+#ifndef USE_SYCL
+    if (impl.coul_own_tiles > 0 && cudaCoulombXe())
+        k_coulomb_tiles_xe_cu<<<impl.coul_own_tiles, GFNFF_COUL_TILE, 0, impl.stream_pairwise>>>(
+            N, impl.d_coul_tiles.ptr, impl.d_coul_alp.ptr, impl.coulomb_rcut,
+            impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            impl.d_charges.ptr, impl.d_grad.ptr, E_slot);
+    else
+#endif
     if (impl.coul_own_tiles > 0)
         k_coulomb_tiles<<<impl.coul_own_tiles, GFNFF_COUL_TILE, 0, impl.stream_pairwise>>>(
             N, impl.d_coul_tiles.ptr, impl.d_coul_alp.ptr, impl.coulomb_rcut,
@@ -2007,6 +2017,16 @@ void FFWorkspaceGPU::launchCoulombSplit()
 // private C6 slice, so energy-only calls (no dc6dcn) see the C6 of the last gradient step
 // exactly as on one device. Summation order differs from the one-device run (FP64 rounding).
 // ============================================================================
+std::string FFWorkspaceGPU::compactDispSplitStatus() const
+{
+    const auto& I = *m_impl;
+    if (I.dcomp_failed) return "unavailable: D4 list not split over the devices";
+    if (I.dcomp_parts.empty()) return {};
+    std::string list = std::to_string(I.own_device);
+    for (auto& pp : I.dcomp_parts) list += "," + std::to_string(pp->dev);
+    return "compact D4 list on devices [" + list + "], " + std::to_string(I.dcomp_calls) + " calls";
+}
+
 std::string FFWorkspaceGPU::dispSplitStatus() const
 {
     const auto& I = *m_impl;
@@ -3219,7 +3239,6 @@ struct DispPairKey {
     __host__ __device__ long long operator()(int a, int b) const { return static_cast<long long>(a) * N + b; }
 };
 
-#ifdef USE_SYCL
 // ============================================================================
 // Split of the compact D4 list over several devices (Claude Generated, Dec 2026)
 // By default the helpers take the whole list (-gfnff.dev_disp_share 1): repulsion and hydrogen bonds run on the own device
@@ -3344,15 +3363,22 @@ static void launchDispCompactHelpers(FFWorkspaceGPUImpl& impl, bool gradient, cu
         cudaMemsetAsync(P.grad.ptr, 0, 3 * b1, P.stream);
         cudaMemsetAsync(P.dEdcn.ptr, 0, b1, P.stream);
         cudaMemsetAsync(P.E.ptr, 0, sizeof(double), P.stream);
+        const double* W = P.W.ptr;
+#ifdef USE_SYCL   // W and dgw reordered, forces on j in P.soa (same integers as the CUDA kernel)
         k_disp_soa_sycl<<<(N + 255) / 256, 256, 0, P.stream>>>(N, nt, P.W.ptr, gradient ? P.dgw.ptr : nullptr, P.soa.ptr);
+        W = P.soa.ptr;
+#endif
         launch_dispersion_compact_rows(P.stream, N, P.row_off.ptr, false, gradient, P.n, nullptr, P.idx_j.ptr, P.atom_types.ptr,
-            P.atype_idx.ptr, nt, P.gw.ptr, P.dgw.ptr, P.A.ptr, P.soa.ptr, P.r4r2.ptr, P.r0sq.ptr, P.zeta.ptr, impl.disp_compact_rcut,
+            P.atype_idx.ptr, nt, P.gw.ptr, P.dgw.ptr, P.A.ptr, W, P.r4r2.ptr, P.r0sq.ptr, P.zeta.ptr, impl.disp_compact_rcut,
             P.x.ptr, P.y.ptr, P.z.ptr, P.dEdcn.ptr, P.grad.ptr, P.E.ptr);
+#ifdef USE_SYCL
         k_soa_force_add_sycl<<<(N + 255) / 256, 256, 0, P.stream>>>(N, P.soa.ptr + static_cast<size_t>((nt + 1) * D4_MAX_REF) * N, P.grad.ptr);
+#endif
         checkCuda(cudaGetLastError(), "disp split: helper launch");
     }
     cudaSetDevice(own);
     impl.dcomp_pending = true;
+    ++impl.dcomp_calls;
 }
 
 void FFWorkspaceGPU::launchDispersionHelpersEarly(bool gradient)
@@ -3389,7 +3415,6 @@ static void addDispCompactParts(FFWorkspaceGPUImpl& impl, cudaStream_t st)
         impl.d_grad.ptr, impl.d_dEdcn.ptr, &impl.d_energies.ptr[impl.E_DISP]);
     checkCuda(cudaGetLastError(), "disp split: add parts");
 }
-#endif
 
 /// GA2 (Dec 2026, Claude Generated): dispersion energy (and gradient) of the compact D4 list, see k_dispersion_compact.
 static void launchDispersionCompact(FFWorkspaceGPUImpl& impl, int grid, int block, bool gradient, cudaStream_t st)
@@ -3399,7 +3424,6 @@ static void launchDispersionCompact(FFWorkspaceGPUImpl& impl, int grid, int bloc
         const double* W = impl.dc6tab.W.ptr;
         const int* row_off = impl.d_disp_row_off.ptr;
         int n_own = impl.disp.n;
-#ifdef USE_SYCL
         // usually started by launchDispersionHelpersEarly() already
         const bool started = impl.dcomp_pending && impl.dcomp_gen == impl.disp_gen;
         if (started || prepareDispCompactSplit(impl)) {
@@ -3408,6 +3432,7 @@ static void launchDispersionCompact(FFWorkspaceGPUImpl& impl, int grid, int bloc
             n_own = impl.dcomp_own_n;
             if (n_own == 0) return;
         }
+#ifdef USE_SYCL
         // Dec 2026: the SYCL kernel reads W and dgw reordered (k_disp_soa_sycl)
         if (!impl.disp_pair_fp32) {
             const int N = impl.disp_compact_rows, nt = impl.dc6tab.nt;
@@ -4146,10 +4171,8 @@ void FFWorkspaceGPU::computeDC6DCNOnGPU(const std::vector<std::vector<double>>& 
     const int gw_size = N * D4_MAX_REF;
     impl.d_gw.upload(m_h_gw_flat.data(), gw_size);
     impl.d_dgw.upload(m_h_dgw_flat.data(), gw_size);
-#ifdef USE_SYCL
     ++impl.disp_weights_gen;
     impl.disp_weights_cn = nullptr;
-#endif
 
     // Oct 2026: this path refreshes C6/dc6dcn of the WHOLE list on the own device; the helper copies
     // of the dispersion split would be stale, so drop them (rebuilt from the fresh C6 on next use).
@@ -4207,9 +4230,7 @@ void FFWorkspaceGPU::uploadRefCN(const std::vector<std::vector<double>>& refcn)
 
     // Upload to constant memory (Phase 8: L1-broadcast instead of global memory load)
     upload_refcn_const(refcn_flat.data(), flat_size);
-#ifdef USE_SYCL
     m_impl->refcn_host = refcn_flat;
-#endif
 }
 
 // ============================================================================
@@ -4243,12 +4264,10 @@ void FFWorkspaceGPU::computeGaussianWeightsOnGPU(bool use_cn_final)
         impl.d_atom_types.ptr,
         impl.d_gw.ptr,
         impl.d_dgw.ptr);
-#ifdef USE_SYCL
     ++impl.disp_weights_gen;
     impl.disp_weights_cn = cn_buf;
     if (impl.dcomp_pending)   // started by launchDispersionHelpersEarly() with the same CN
         for (auto& pp : impl.dcomp_parts) pp->weights_gen = impl.disp_weights_gen;
-#endif
 
     // Oct 2026: the helpers of the dispersion split need coordinates + gw/dgw only; start them here,
     // before the own dc6dcn kernel, instead of after it (they used to wait ~4 ms for it).
@@ -5093,9 +5112,7 @@ double FFWorkspaceGPU::launchChargeDependentAndFinish(bool gradient)
             &impl.d_energies.ptr[impl.E_COUL]);
         checkCuda(cudaGetLastError(), "k_coulomb launch");
     }
-#ifdef USE_SYCL
     addDispCompactParts(impl, impl.stream_pairwise);
-#endif
     // Re-record pairwise event to include k_coulomb completion.
     // WP4: event_p2_pairwise — phase-2-dedicated, never aliased with phase-1 graph.
     cudaEventRecord(impl.event_p2_pairwise, impl.stream_pairwise);

@@ -270,7 +270,7 @@ atom tiles for D4 were slower here, but the B70 result says nothing about other 
 
 Other Intel GPUs, Windows, more than two GPUs, long MD (energy drift), NPT and the device virial,
 CUDA and ROCm after the changes of shared files.
-The changes in the shared `.cu` files (first-tile argument, packed matrix, tile split) were **not compiled with nvcc**.
+The tile split and the D4 split run on CUDA since Dec 24, 2026 ([GFNFF_CUDA_MULTIGPU_TILES_2026-12.md](GFNFF_CUDA_MULTIGPU_TILES_2026-12.md)); that change touched the shared `.cu` files and was not compiled with icpx.
 
 ## Not implemented
 
