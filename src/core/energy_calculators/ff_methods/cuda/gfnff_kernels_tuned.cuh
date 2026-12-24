@@ -566,6 +566,166 @@ __device__ __forceinline__ unsigned long long tw_fix(double v)
     return fix_incr(v, GFNFF_FIX_FORCE);
 }
 
+/// Opt-in (-gfnff.dev_cuda_d4_xe <mask>, Dec 2026): techniques of k_dispersion_compact_rows_sycl on the CUDA tables. Without
+/// a cell only. MODE 1 = the pairs within r_cut are collected per warp before the evaluation (the list reaches further);
+/// 2 = damping in FP32 pairs (changes the rounding); 4 = C6 = sum_ri g_i(ri) W_j(ti, ri), the row dC6/dCN_i reads anyway
+/// (changes the rounding). Every mode: no square root, energy rounded once per thread (changes the rounding).
+template <bool GRAD, int MODE>
+__global__ GFNFF_KERNEL_BOUNDS void k_dispersion_compact_rows_xe_cu(
+    int N, const int* __restrict__ row_off, int n, const int* __restrict__ idx_j,
+    const int* __restrict__ atom_types, const int* __restrict__ atype_idx, int nt,
+    const double* __restrict__ gw, const double* __restrict__ dgw, const double* __restrict__ A, const double* __restrict__ W,
+    const double* __restrict__ r4r2_tab, const double* __restrict__ r0sq_tab, const double* __restrict__ zeta_atom, double r_cut,
+    const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    double* dEdcn, double* grad, double* energy)
+{
+    __shared__ int queue[8][64];   // 256 threads: one queue per warp
+    int* q = queue[threadIdx.x >> 5];
+    double local_E = 0.0;
+    const int lane = threadIdx.x & 31;
+    const int warps = (gridDim.x * blockDim.x) >> 5;
+    const double rc2 = r_cut * r_cut;
+    for (int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5; i < N; i += warps) {
+        unsigned long long gi0 = 0, gi1 = 0, gi2 = 0, ci = 0;
+        const double xi = cx[i], yi = cy[i], zi = cz[i], zsi = zeta_atom[i];
+        const int ti = atype_idx[i];
+        const int nri = d_refn_const[atom_types[i] - 1];
+        const double* Ai = A + static_cast<size_t>(i) * nt * D4_MAX_REF;
+        double gi[D4_MAX_REF], dgi[D4_MAX_REF];
+        for (int r = 0; r < D4_MAX_REF; ++r) {
+            gi[r] = r < nri ? gw[i * D4_MAX_REF + r] : 0.0;
+            dgi[r] = (GRAD && r < nri) ? dgw[i * D4_MAX_REF + r] : 0.0;
+        }
+        const int row_end = i + 1 < N ? row_off[i + 1] : n;
+        int tid = row_off[i] + lane, queued = 0;
+        for (;;) {
+            int j = -1;
+            if (MODE & 1) {
+                while (queued < 32 && tid - lane < row_end) {
+                    bool in = false;
+                    int jt = -1;
+                    if (tid < row_end) {
+                        jt = idx_j[tid];
+                        const double dx = xi - cx[jt], dy = yi - cy[jt], dz = zi - cz[jt];
+                        const double r2 = dx * dx + dy * dy + dz * dz;
+                        in = r2 <= rc2 && r2 >= 1e-20;
+                    }
+                    const unsigned m = __ballot_sync(0xffffffffu, in);
+                    if (in) q[queued + __popc(m & ((1u << lane) - 1u))] = jt;
+                    queued += __popc(m);
+                    tid += 32;
+                    __syncwarp();
+                }
+                if (queued == 0) break;
+                j = lane < queued ? q[lane] : -1;
+                const int behind = q[32 + lane];
+                __syncwarp();
+                q[lane] = behind;
+                __syncwarp();
+                queued = queued > 32 ? queued - 32 : 0;
+                if (j < 0) continue;
+            } else {
+                if (tid >= row_end) break;
+                j = idx_j[tid];
+                tid += 32;
+            }
+            const double dx = xi - cx[j], dy = yi - cy[j], dz = zi - cz[j];
+            const double r2 = dx * dx + dy * dy + dz * dz;
+            if (!(MODE & 1) && !(r2 <= rc2 && r2 >= 1e-20)) continue;
+            const int tj = atype_idx[j];
+            const int nrj = d_refn_const[atom_types[j] - 1];
+            const double* Aij = Ai + tj * D4_MAX_REF;
+            const double* Wji = W + (static_cast<size_t>(j) * nt + ti) * D4_MAX_REF;
+            double c6 = 0.0, dji = 0.0, dij = 0.0;
+            if (MODE & 4) {
+                for (int r = 0; r < nri; ++r) {
+                    const double v = Wji[r];
+                    c6 += gi[r] * v;
+                    if (GRAD) dij += dgi[r] * v;
+                }
+                if (GRAD) for (int r = 0; r < nrj; ++r) dji += dgw[j * D4_MAX_REF + r] * Aij[r];
+            } else {
+                for (int r = 0; r < nrj; ++r) {
+                    c6 += gw[j * D4_MAX_REF + r] * Aij[r];
+                    if (GRAD) dji += dgw[j * D4_MAX_REF + r] * Aij[r];
+                }
+                if (GRAD) for (int r = 0; r < nri; ++r) dij += dgi[r] * Wji[r];
+            }
+            const int tp = ti * nt + tj;
+            const double zeta = zsi * zeta_atom[j];
+            double disp, fac;
+            if (MODE & 2) {
+                const TwPair R2 = tw_split(r2), R0 = tw_split(r0sq_tab[tp]), r42 = tw_split(2.0 * r4r2_tab[tp]);
+                const TwPair r4 = tw_mul(R2, R2), r6 = tw_mul(r4, R2), r06 = tw_mul(tw_mul(R0, R0), R0);
+                TwPair n6 = r6, n8 = tw_mul(r6, R2);
+                tw_add(n6, r06);
+                tw_add(n8, tw_mul(r06, R0));
+                const TwPair t6 = tw_rcp_pair(n6), t8 = tw_rcp_pair(n8), q8 = tw_mul(r42, t8);
+                TwPair dsum = t6, fsum = tw_scale(tw_mul(tw_mul(r4, t6), t6), 6.f);
+                tw_add(dsum, q8);
+                tw_add(fsum, tw_scale(tw_mul(tw_mul(r6, t8), q8), 8.f));
+                disp = tw_value(dsum) * zeta;
+                fac = c6 * zeta * tw_value(fsum);
+            } else {
+                const double r4 = r2 * r2, r6 = r4 * r2, r0s = r0sq_tab[tp], r06 = r0s * r0s * r0s, r42 = 2.0 * r4r2_tab[tp];
+                const double n6 = r6 + r06, n8 = r6 * r2 + r06 * r0s;
+                const double t = 1.0 / (n6 * n8), t6 = t * n8, t8 = t * n6;
+                disp = (t6 + r42 * t8) * zeta;
+                fac = c6 * zeta * (6.0 * r4 * t6 * t6 + 8.0 * r42 * r6 * t8 * t8);
+            }
+            local_E -= c6 * disp;
+            gi0 += tw_fix(fac * dx);
+            gi1 += tw_fix(fac * dy);
+            gi2 += tw_fix(fac * dz);
+            add_grad(grad, j, -fac * dx, -fac * dy, -fac * dz);
+            if (GRAD && dEdcn) {
+                ci += tw_fix(-dij * disp);
+                fix_add(&dEdcn[j], -dji * disp, GFNFF_FIX_FORCE);
+            }
+        }
+        for (int o = 16; o > 0; o >>= 1) {
+            gi0 += __shfl_down_sync(0xFFFFFFFFu, gi0, o);
+            gi1 += __shfl_down_sync(0xFFFFFFFFu, gi1, o);
+            gi2 += __shfl_down_sync(0xFFFFFFFFu, gi2, o);
+            if (GRAD) ci += __shfl_down_sync(0xFFFFFFFFu, ci, o);
+        }
+        if (lane == 0) {
+            atomicAdd(reinterpret_cast<unsigned long long*>(grad) + 3 * i, gi0);
+            atomicAdd(reinterpret_cast<unsigned long long*>(grad) + 3 * i + 1, gi1);
+            atomicAdd(reinterpret_cast<unsigned long long*>(grad) + 3 * i + 2, gi2);
+            if (GRAD && dEdcn) atomicAdd(reinterpret_cast<unsigned long long*>(dEdcn) + i, ci);
+        }
+    }
+    blockReduceAddEnergyFix(fix_round(local_E, GFNFF_FIX_ENERGY_DISP), energy);
+}
+
+template <int MODE>
+static void launchDispXe(cudaStream_t s, int N, const int* row_off, bool gradient, int n, const int* idx_j, const int* atom_types,
+    const int* atype_idx, int nt, const double* gw, const double* dgw, const double* A, const double* W, const double* r4r2_tab,
+    const double* r0sq_tab, const double* zeta_atom, double r_cut, const double* cx, const double* cy, const double* cz,
+    double* dEdcn, double* grad, double* energy)
+{
+    const int block = 256, grid = (N + 7) / 8;
+    if (gradient)
+        k_dispersion_compact_rows_xe_cu<true, MODE><<<grid, block, 0, s>>>(N, row_off, n, idx_j, atom_types, atype_idx, nt, gw, dgw,
+            A, W, r4r2_tab, r0sq_tab, zeta_atom, r_cut, cx, cy, cz, dEdcn, grad, energy);
+    else
+        k_dispersion_compact_rows_xe_cu<false, MODE><<<grid, block, 0, s>>>(N, row_off, n, idx_j, atom_types, atype_idx, nt, gw, dgw,
+            A, W, r4r2_tab, r0sq_tab, zeta_atom, r_cut, cx, cy, cz, dEdcn, grad, energy);
+}
+
+void launch_dispersion_compact_rows_xe_cu(int mode, cudaStream_t s, int N, const int* row_off, bool gradient, int n,
+    const int* idx_j, const int* atom_types, const int* atype_idx, int nt, const double* gw, const double* dgw, const double* A,
+    const double* W, const double* r4r2_tab, const double* r0sq_tab, const double* zeta_atom, double r_cut, const double* cx,
+    const double* cy, const double* cz, double* dEdcn, double* grad, double* energy)
+{
+    if (N <= 0 || n <= 0) return;
+#define D4XE(M) case M: launchDispXe<M>(s, N, row_off, gradient, n, idx_j, atom_types, atype_idx, nt, gw, dgw, A, W, r4r2_tab, \
+    r0sq_tab, zeta_atom, r_cut, cx, cy, cz, dEdcn, grad, energy); break;
+    switch (mode & 7) { D4XE(1) D4XE(2) D4XE(3) D4XE(4) D4XE(5) D4XE(6) D4XE(7) default: break; }
+#undef D4XE
+}
+
 /// Opt-in (-gfnff.dev_cuda_coulomb_xe 1, Dec 2026): port of k_coulomb_tiles_sycl. Without a cell the far pairs (erf = 1)
 /// run in FP32 pairs relative to the first atom of the row tile; the near pairs of each atom are marked and evaluated
 /// afterwards in FP64 (erf and exp on filled lanes); far forces on j are summed per warp in its own shared column in a

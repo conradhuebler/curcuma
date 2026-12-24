@@ -1743,6 +1743,13 @@ static const float4* listSpheres(FFWorkspaceGPUImpl& impl, int n, const int* lis
 /// the searches without a cell; -gfnff.dev_cuda_row_lists 0 restores the pair-per-thread kernels. Same sets.
 /// Dec 24, 2026 (Claude Generated): -gfnff.dev_cuda_soa_forces 0 = the former D4 and non-bonded repulsion kernels; empty =
 /// forces on j in three separate fixed-point arrays (k_*_soa_cu), the same integers, the same gradient bits.
+/// Claude Generated (Dec 2026): -gfnff.dev_cuda_d4_xe <mask 1..7>, see k_dispersion_compact_rows_xe_cu; 0 = off.
+static int cudaD4Xe()
+{
+    static const int mask = [] { const char* e = curcuma::gfnff::devopt("dev_cuda_d4_xe"); return e && *e ? std::atoi(e) & 7 : 0; }();
+    return mask;
+}
+
 /// Dec 24, 2026 (Claude Generated): -gfnff.dev_cuda_coulomb_xe 1 = k_coulomb_tiles_xe_cu (opt-in, rounding changes).
 static bool cudaCoulombXe()
 {
@@ -3368,6 +3375,13 @@ static void launchDispCompactHelpers(FFWorkspaceGPUImpl& impl, bool gradient, cu
         k_disp_soa_sycl<<<(N + 255) / 256, 256, 0, P.stream>>>(N, nt, P.W.ptr, gradient ? P.dgw.ptr : nullptr, P.soa.ptr);
         W = P.soa.ptr;
 #endif
+#ifndef USE_SYCL
+        if (cudaD4Xe() && !impl.pbc_active)
+            launch_dispersion_compact_rows_xe_cu(cudaD4Xe(), P.stream, N, P.row_off.ptr, gradient, P.n, P.idx_j.ptr, P.atom_types.ptr,
+                P.atype_idx.ptr, nt, P.gw.ptr, P.dgw.ptr, P.A.ptr, W, P.r4r2.ptr, P.r0sq.ptr, P.zeta.ptr, impl.disp_compact_rcut,
+                P.x.ptr, P.y.ptr, P.z.ptr, P.dEdcn.ptr, P.grad.ptr, P.E.ptr);
+        else
+#endif
         launch_dispersion_compact_rows(P.stream, N, P.row_off.ptr, false, gradient, P.n, nullptr, P.idx_j.ptr, P.atom_types.ptr,
             P.atype_idx.ptr, nt, P.gw.ptr, P.dgw.ptr, P.A.ptr, W, P.r4r2.ptr, P.r0sq.ptr, P.zeta.ptr, impl.disp_compact_rcut,
             P.x.ptr, P.y.ptr, P.z.ptr, P.dEdcn.ptr, P.grad.ptr, P.E.ptr);
@@ -3442,7 +3456,13 @@ static void launchDispersionCompact(FFWorkspaceGPUImpl& impl, int grid, int bloc
         }
 #endif
 #ifndef USE_SYCL
-        if (!impl.disp_pair_fp32 && cudaSoaForces())
+        if (!impl.disp_pair_fp32 && !impl.pbc_active && cudaD4Xe())
+            launch_dispersion_compact_rows_xe_cu(cudaD4Xe(), st, impl.disp_compact_rows, row_off, gradient, n_own, impl.disp.idx_j.ptr,
+                impl.d_atom_types.ptr, impl.dc6tab.atype_idx.ptr, impl.dc6tab.nt, impl.d_gw.ptr, impl.d_dgw.ptr, impl.dc6tab.A.ptr, W,
+                impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr, impl.d_disp_zeta_atom.ptr, impl.disp_compact_rcut,
+                impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, impl.d_dEdcn.ptr, impl.d_grad.ptr,
+                &impl.d_energies.ptr[impl.E_DISP]);
+        else if (!impl.disp_pair_fp32 && cudaSoaForces())
             launch_dispersion_compact_rows_soa_cu(st, impl.disp_compact_rows, row_off, gradient, n_own,
                 impl.disp.idx_i.ptr, impl.disp.idx_j.ptr, impl.d_atom_types.ptr, impl.dc6tab.atype_idx.ptr, impl.dc6tab.nt,
                 impl.d_gw.ptr, impl.d_dgw.ptr, impl.dc6tab.A.ptr, W, impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr,

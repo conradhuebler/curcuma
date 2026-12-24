@@ -50,3 +50,15 @@ __device__ __forceinline__ void tw_add(TwPair& a, TwPair b)
     a.h = s;
 }
 __device__ __forceinline__ double tw_value(TwPair a) { return static_cast<double>(a.h) + static_cast<double>(a.l); }
+/// a times a power of two or a small integer; the rounding error of h goes to l.
+__device__ __forceinline__ TwPair tw_scale(TwPair a, float f)
+{
+    const float p = __fmul_rn(a.h, f);
+    return { p, __fadd_rn(__fmaf_rn(a.h, f, -p), __fmul_rn(a.l, f)) };
+}
+/// 1/a for a in the FP32 range.
+__device__ __forceinline__ TwPair tw_rcp_pair(TwPair a)
+{
+    const float y = __frcp_rn(a.h), e = __fsub_rn(__fmaf_rn(-a.h, y, 1.f), __fmul_rn(a.l, y));
+    return { y, __fmul_rn(y, __fmaf_rn(e, e, e)) };
+}
