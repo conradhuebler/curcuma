@@ -334,6 +334,9 @@ public:
 
     // ---- Device nuclear gradient (Stage 4) --------------------------------
     bool supportsGradient() const override { return true; }
+#ifdef USE_SYCL
+    bool lazyHostWavefunction() const override { return true; }
+#endif
     // X-I1: the CUDA integral/SCF/gradient kernels handle d shells (cartesian->
     // spherical dtrafo in xtb_gpu_integrals_device.cuh). Claude Generated.
     bool supportsDshell() const override { return true; }

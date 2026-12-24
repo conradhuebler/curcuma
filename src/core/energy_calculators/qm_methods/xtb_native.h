@@ -915,6 +915,9 @@ struct GpuScfBackend {
     /// fallbacks) and no post-SCF host potential rebuild while S/H0 are still deferred (it only fed the debug Fock
     /// m_F; the gradient rebuilds or takes the device potentials). Default false (CUDA unchanged).
     virtual bool deferHostCopies() const { return false; }
+    /// Claude Generated (Dec 2026): true keeps the converged P and C on the device after every closed-shell resident SCF, not only
+    /// after large ones; the accessors download them on demand (XTB::ensureHostWavefunction).
+    virtual bool lazyHostWavefunction() const { return false; }
     /// Claude Generated (Oct 2026): GFN1 D3(BJ) dispersion on the device (see XtbGpuContext::d3DispersionDevice).
     virtual bool d3DispersionDevice(int nat, const int* Z, const double* xyz_ang, int nt, const int* atom_type,
                                     const double* c6tab, const double* r6tab, const int* nref_tab,
@@ -1133,11 +1136,11 @@ public:
                                 std::vector<double>& refcovcn, std::vector<double>& refq,
                                 std::vector<int>& nref) const;            // xtb_native.cpp
     Vector  getOrbitalEnergies() const { return m_wfn.eps; }
-    Matrix  getMOCoefficients() const { return m_wfn.C; }
-    Matrix  MolecularOrbitals() const { return m_mo; }
+    Matrix  getMOCoefficients() const { const_cast<XTB*>(this)->ensureHostWavefunction(); return m_wfn.C; }
+    Matrix  MolecularOrbitals() const { const_cast<XTB*>(this)->ensureHostWavefunction(); return m_mo; }
     Vector  Energies() const { return m_energies; }
     int     NumElectrons() const { return m_num_electrons; }
-    Matrix  getDensity() const { return m_wfn.P; }
+    Matrix  getDensity() const { const_cast<XTB*>(this)->ensureHostWavefunction(); return m_wfn.P; }
     // Converged per-iteration SCC energy components (Eh), cached from the last
     // SCF iteration. Reference for the device SCC-energy reductions (Stage 6,
     // S6.3). Claude Generated.

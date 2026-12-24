@@ -130,7 +130,8 @@
 //      factorise() and clampRowSums() (row-sum clamp of the local inverse); GFNFFGpuMethodImpl members for the clamp,
 //      EEQSolverGPU::setLocalInverseClamp, LocalInverseDeviceStats::clamps, Backend trait has_localinv_device_clamp.
 // 48 = Dec 20 2026: GFNFF::captureStaticCNFromDevice (new member function the GPU wrapper calls; static_cn on the device path).
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 48
+// 49 = Dec 24 2026: GpuScfBackend gained the virtual lazyHostWavefunction.
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 49
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

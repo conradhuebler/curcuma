@@ -2999,7 +2999,10 @@ double XTB::Calculation(bool gradient)
         // filled. The multipole integrals themselves are deferred for every size (see above), which does not
         // need P/C on the host.
         const bool big_wfn = 9.0 * static_cast<double>(m_basis.nao) * m_basis.nao * sizeof(double) > 2.0e9;
-        if (use_resident_loop && big_wfn && (m_mp_ints_deferred || gfn1_resident) && (!gradient || device_grad_will_run)
+        // The CPSCF charge response of the D4 term reads the host C.
+        const bool keep_wfn = big_wfn || (m_gpu_scf->lazyHostWavefunction() && !m_gpu_spin_loop && !m_pbc
+                                          && m_d4_charge_source != "cpscf");
+        if (use_resident_loop && keep_wfn && (m_mp_ints_deferred || gfn1_resident) && (!gradient || device_grad_will_run)
             && (m_wf_save.empty() || !m_wf_orbitals))   // the wavefunction file needs the host C
             m_wfn_on_device = true;
         else if (m_gpu_spin_loop) {
@@ -3477,6 +3480,7 @@ bool XTB::evaluateComponentsAtFixedDensity(
  * ------------------------------------------------------------------------- */
 void XTB::auditGfn2GradientTerms()
 {
+    ensureHostWavefunction();   // P and C may still be on the device
     ensureHostIntegrals(__func__);   // Claude Generated (Oct 2026): host copies of S/H0/L/gamma are lazy
     if (m_method != MethodType::GFN2 || !m_mp_initialized) {
         CurcumaLogger::warn("auditGfn2GradientTerms: needs a converged GFN2 + multipole state");

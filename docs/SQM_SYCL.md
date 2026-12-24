@@ -152,6 +152,32 @@ trajectories with and without reuse agree in all printed digits. 200 steps of 0.
 The energy-weighted density W is symmetric, only its lower triangle is computed: 30 to 15 ms (gfn2), 73 to 24 ms (gfn1) at 1410 atoms. W carries FP32
 corrections after the last SCF step, so the gradient changes by up to 1.8e-8 Eh/A (distance to the CPU unchanged, 3.8e-7 and 1.7e-7).
 
+## After the SCF
+
+- **D4 three-body term** (`k_atm32_triples`): it took 113 of the 122 ms of the dispersion at 1410 atoms. The triples are now FP32, the
+  sums over the first neighbour FP64, the pair data are stored per list entry, eight sub-groups work on one atom. Against the FP64 kernel
+  (`CURCUMA_GPU_ATM_FP64=1`): gradient within 4.5e-10 Eh/A, energy within 2e-8 Eh (2910 atoms, growing with the size). Only for alpha = 16.
+- **Density and orbitals stay on the card** for every size (before: from about 5300 basis functions on). Nothing in a single point, MD or
+  optimisation reads them on the host; `getDensity`, `getMOCoefficients` and `getMolecularOrbitals` download them on demand. Before, `getMolecularOrbitals`
+  returned an empty matrix for large systems, on every backend. The rebuild of the host potentials, needed only for the Fock matrix of debug
+  output, is gone with it; `getFock` is empty. CUDA and ROCm keep the old limit (`lazyHostWavefunction`, plugin ABI 49).
+
+| ms after the SCF, before / after | 231 atoms | 648 | 1410 | 2910 |
+|---|---|---|---|---|
+| gfn2 | 13 / 4 | 68 / 8 | 284 / 20 | 182 / 34 |
+| gfn1 | 9 / 6 | 35 / 11 | 125 / 20 | 35 / 35 |
+
+Single points, one run each. gfn1 gradients are bitwise unchanged. gfn2 against the CPU at `-scf_threshold 1e-9`: 4.6e-10 Eh/A (1410 atoms),
+1.2e-10 (s, p, d shells on nine atoms). Orbitals and density fetched after a gradient agree with the CPU (231 atoms, density within 7.3e-6 at the
+default threshold). Systems above 4000 atoms, where the pair data are freed after each call, were not run with this version.
+
+| MD, ms per step, before / after | 648 atoms | 1410 | 2910 |
+|---|---|---|---|
+| gfn2 | 278 / 227 | 952 / 714 | 2718 / 2623 |
+| gfn1 | 268 / 250 | 714 / 609 | 3972 / 3997 |
+
+(one run each, 6 to 25 steps, energies equal to 1e-6 Eh.)
+
 ## FP64 steps without a full solve
 
 `-scf_pseudo_diag_fp64` (one rotation between occupied and virtual orbitals in FP64, started from the FP32 vectors) is on by default from

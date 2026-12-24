@@ -723,6 +723,10 @@ struct XtbGpuContext::Impl {
     int carry_rotations = 0;  ///< rotations in the running step, 0 = the usual single one
     int scf_steps = 0;        ///< steps of the running SCF
     bool carryOrbitals(int n);
+    /// Claude Generated (Dec 2026): D4 three-body term with FP32 triples into dAtmEat, dAtmGrad, dAtmDcn (see k_atm32_triples).
+    CudaBuffer<float> dAtmV, dAtmC, dAtmSc6;
+    CudaBuffer<double> dAtmPart;
+    bool atmFP32(int nat, int total, double s9, double a1, double a2, double cut2);
     /// Start of an SCF: CURCUMA_GPU_CARRY = geometries without a full solve (default 20, 0 = off). An SCF that took clearly more
     /// steps than the one with the last full solve forces a full solve for the next geometry.
     void beginCarry()
@@ -10970,6 +10974,139 @@ bool XtbGpuContext::d4CovalentCnDevice(int nat, const int* Z, const double* xyz_
     return cudaStreamSynchronize(stream) == cudaSuccess;
 }
 
+#ifdef USE_SYCL
+/* ---------------------------------------------------------------------------------------------- *
+ *  D4 three-body term for Intel GPUs (Claude Generated, Dec 2026). Same sum as k_d4_atm_nl_w: every  *
+ *  atom a gathers over the pairs {x, y} of its neighbour list with r_xy in the cutoff. Differences:   *
+ *  - the triple term is FP32, the sums over y FP32, all sums over x FP64 (Arc Pro B70: FP64 is 16     *
+ *    times slower); against the FP64 kernel <= 4.5e-10 Eh/A and 2e-8 Eh in total (2910 atoms);        *
+ *  - v = r_x - r_a (formed in FP64), sqrt(C6_ax) and dln(C6_ax)/dCN_a are stored per list entry, and   *
+ *    r0_xy = a1 s_x s_y + a2 with s = sqrt(sqrt(3) r4r2), C9 = -s9 sqrt(C6_ax) sqrt(C6_ay) sqrt(C6_xy); *
+ *  - ATM_SPLIT sub-groups per atom, otherwise small systems do not fill the card.                     *
+ *  Only for alpha = 16, the D4 value.                                                               *
+ * ---------------------------------------------------------------------------------------------- */
+constexpr int ATM_SPLIT = 8;
+
+__global__ void k_atm32_sqrt_c6(size_t total, const double* __restrict__ c6, float* __restrict__ out)
+{
+    const size_t e = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x;
+    if (e < total) out[e] = static_cast<float>(sqrt(fabs(c6[e])));
+}
+
+__global__ void k_atm32_entries(int nat, const double* __restrict__ xyz, const double* __restrict__ r4r2,
+                                const double* __restrict__ c6, const double* __restrict__ dc6dcn,
+                                const int* __restrict__ nbptr, const int* __restrict__ nb,
+                                float* __restrict__ ev, float* __restrict__ ec)
+{
+    const int a = blockIdx.x;
+    if (a >= nat) return;
+    for (int i = nbptr[a] + threadIdx.x; i < nbptr[a + 1]; i += blockDim.x) {
+        const int x = nb[i];
+        const size_t ax = a * static_cast<size_t>(nat) + x, e = i;
+        for (int k = 0; k < 3; ++k) ev[4 * e + k] = static_cast<float>(xyz[3 * x + k] - xyz[3 * a + k]);
+        ev[4 * e + 3] = static_cast<float>(sqrt(1.7320508075688772 * r4r2[x]));
+        ec[2 * e] = static_cast<float>(sqrt(fabs(c6[ax])));
+        ec[2 * e + 1] = c6[ax] != 0.0 ? static_cast<float>(dc6dcn[ax] / c6[ax]) : 0.0f;
+    }
+}
+
+__global__ void k_atm32_triples(int nat, const double* __restrict__ r4r2, const int* __restrict__ nbptr,
+                                const int* __restrict__ nb, const float* __restrict__ ev, const float* __restrict__ ec,
+                                const float* __restrict__ sc6, float s9, float a1, float a2, float cut2,
+                                double* __restrict__ part)
+{
+    const long long w = (static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
+    const int a = static_cast<int>(w / ATM_SPLIT), lane = threadIdx.x & 31;
+    if (a >= nat) return;   // uniform per sub-group
+    const int i0 = nbptr[a], i1 = nbptr[a + 1];
+    const float sa = static_cast<float>(sqrt(1.7320508075688772 * r4r2[a]));
+    const float eps = 1.0e-12f;
+    double eacc = 0.0, gx = 0.0, gy = 0.0, gz = 0.0, cnacc = 0.0;
+    for (int ix = i0 + static_cast<int>(w % ATM_SPLIT) * 32 + lane; ix < i1; ix += 32 * ATM_SPLIT) {
+        const size_t ex = ix;
+        const float xx = ev[4 * ex], xy = ev[4 * ex + 1], xz = ev[4 * ex + 2], sx = ev[4 * ex + 3];
+        const float c6ax = ec[2 * ex], lx = ec[2 * ex + 1];
+        const float r2ax = xx * xx + xy * xy + xz * xz;
+        if (r2ax < eps) continue;
+        const float* sc6x = sc6 + nb[ix] * static_cast<size_t>(nat);
+        const float r0ax = a1 * sa * sx + a2, i2ax = 1.0f / r2ax;
+        float e = 0.0f, fxx = 0.0f, fx = 0.0f, fy = 0.0f, fz = 0.0f, cn = 0.0f;
+        for (int iy = i0; iy < ix; ++iy) {
+            const size_t ey = iy;
+            const float yx = ev[4 * ey], yy = ev[4 * ey + 1], yz = ev[4 * ey + 2], sy = ev[4 * ey + 3];
+            const float dx = yx - xx, dy = yy - xy, dz = yz - xz;
+            const float r2xy = dx * dx + dy * dy + dz * dz;
+            if (r2xy > cut2 || r2xy < eps) continue;
+            const float r2ay = yx * yx + yy * yy + yz * yz;
+            if (r2ay < eps) continue;
+            const float c9 = -s9 * c6ax * ec[2 * ey] * sc6x[nb[iy]];
+            const float r0 = r0ax * (a1 * sa * sy + a2) * (a1 * sx * sy + a2);
+            const float ir2 = i2ax / (r2ay * r2xy), ir1 = sqrtf(ir2), ir3 = ir2 * ir1, ir5 = ir3 * ir2;
+            const float q = r0 * ir1, q2 = q * q;
+            const float pw = q2 * q2 * q * cbrtf(q);
+            const float fdmp = 1.0f / (1.0f + 6.0f * pw);
+            const float ang = 0.375f * (r2ax + r2xy - r2ay) * (r2ax - r2xy + r2ay) * (-r2ax + r2xy + r2ay) * ir5 + ir3;
+            const float dE = ang * fdmp * c9;
+            const float dfd = ang * (-32.0f * pw * fdmp * fdmp);
+            const float m = r2xy - r2ay, n = r2xy - r2ax;
+            const float dang_ax = -0.375f * ir5 * (r2ax * r2ax * r2ax + r2ax * r2ax * (r2xy + r2ay)
+                + r2ax * (3.0f * r2xy * r2xy + 2.0f * r2xy * r2ay + 3.0f * r2ay * r2ay) - 5.0f * m * m * (r2xy + r2ay));
+            const float dang_ay = -0.375f * ir5 * (r2ay * r2ay * r2ay + r2ay * r2ay * (r2xy + r2ax)
+                + r2ay * (3.0f * r2xy * r2xy + 2.0f * r2xy * r2ax + 3.0f * r2ax * r2ax) - 5.0f * n * n * (r2xy + r2ax));
+            e -= dE;
+            fxx += c9 * (-dang_ax * fdmp + dfd);
+            const float gy_ = c9 * (-dang_ay * fdmp + dfd) / r2ay;
+            fx += gy_ * yx; fy += gy_ * yy; fz += gy_ * yz;
+            cn -= 0.5f * dE * (lx + ec[2 * ey + 1]);
+        }
+        fxx *= i2ax;
+        eacc += e; cnacc += cn;
+        gx -= static_cast<double>(fxx) * xx + fx;
+        gy -= static_cast<double>(fxx) * xy + fy;
+        gz -= static_cast<double>(fxx) * xz + fz;
+    }
+    eacc = d_warp_sum(eacc);
+    gx = d_warp_sum(gx); gy = d_warp_sum(gy); gz = d_warp_sum(gz);
+    cnacc = d_warp_sum(cnacc);
+    if (lane != 0) return;
+    double* p = part + 5 * static_cast<size_t>(w);
+    p[0] = eacc; p[1] = gx; p[2] = gy; p[3] = gz; p[4] = cnacc;
+}
+
+__global__ void k_atm32_collect(int nat, const double* __restrict__ part, double* __restrict__ e_atom,
+                                double* __restrict__ grad, double* __restrict__ dEdcn)
+{
+    const int a = blockIdx.x * blockDim.x + threadIdx.x;
+    if (a >= nat) return;
+    double s[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
+    for (int k = 0; k < ATM_SPLIT; ++k)
+        for (int c = 0; c < 5; ++c) s[c] += part[5 * (static_cast<size_t>(a) * ATM_SPLIT + k) + c];
+    e_atom[a] = s[0];
+    for (int c = 0; c < 3; ++c) grad[3 * a + c] = s[1 + c];
+    dEdcn[a] = s[4];
+}
+
+bool XtbGpuContext::Impl::atmFP32(int nat, int total, double s9, double a1, double a2, double cut2)
+{
+    const size_t nn = static_cast<size_t>(nat) * nat;
+    if (static_cast<size_t>(total) * 4 > static_cast<size_t>(INT_MAX) || nn > static_cast<size_t>(INT_MAX)) return false;
+    try {
+        dAtmV.ensure(4 * std::max(1, total)); dAtmC.ensure(2 * std::max(1, total));
+        dAtmSc6.ensure(static_cast<int>(nn)); dAtmPart.ensure(5 * ATM_SPLIT * nat);
+    } catch (...) { return false; }
+    const int b = 256, bw = 128;
+    k_atm32_sqrt_c6<<<static_cast<int>((nn + b - 1) / b), b, 0, stream>>>(nn, dD4AtmC6.ptr, dAtmSc6.ptr);
+    k_atm32_entries<<<nat, 64, 0, stream>>>(nat, dD4Xyz.ptr, dD4Sqrt.ptr, dD4AtmC6.ptr, dD4AtmDc6.ptr, dD4NbPtr.ptr, dD4Nb.ptr,
+                                            dAtmV.ptr, dAtmC.ptr);
+    const long long threads = 32LL * ATM_SPLIT * nat;
+    k_atm32_triples<<<static_cast<unsigned>((threads + bw - 1) / bw), bw, 0, stream>>>(
+        nat, dD4Sqrt.ptr, dD4NbPtr.ptr, dD4Nb.ptr, dAtmV.ptr, dAtmC.ptr, dAtmSc6.ptr, static_cast<float>(s9),
+        static_cast<float>(a1), static_cast<float>(a2), static_cast<float>(cut2), dAtmPart.ptr);
+    k_atm32_collect<<<(nat + bw - 1) / bw, bw, 0, stream>>>(nat, dAtmPart.ptr, dAtmEat.ptr, dAtmGrad.ptr, dAtmDcn.ptr);
+    return cudaGetLastError() == cudaSuccess;
+}
+#endif
+
 bool XtbGpuContext::d4PostScfDevice(int nat, const double* q_at, bool with_atm, double s9, double a1, double a2,
                                     double alp, double atm_cutoff, double cn_cutoff,
                                     const double* rad, const double* en, double kn, double k4, double k5,
@@ -11036,6 +11173,11 @@ bool XtbGpuContext::d4PostScfDevice(int nat, const double* q_at, bool with_atm, 
         if (cudaStreamSynchronize(stream) != cudaSuccess) return false;
         try { I.dD4Nb.ensure(std::max(1, total)); } catch (...) { return false; }
         k_d4_nb_fill<<<g, b, 0, stream>>>(nat, I.dD4Xyz.ptr, atm_cut2, I.dD4NbPtr.ptr, I.dD4Nb.ptr);
+#ifdef USE_SYCL
+        static const bool atm64 = std::getenv("CURCUMA_GPU_ATM_FP64") != nullptr;   // the FP64 kernel, for comparison
+        if (!atm64 && alp == 16.0 && I.atmFP32(nat, total, s9, a1, a2, atm_cut2)) {
+        } else
+#endif
         if (I.thread_per_atom) {
             const int bt = 64;
             k_d4_atm_nl<<<(nat + bt - 1) / bt, bt, 0, stream>>>(
@@ -11080,6 +11222,9 @@ bool XtbGpuContext::d4PostScfDevice(int nat, const double* q_at, bool with_atm, 
     *energy_out = E;
     I.dD4AtmC6.free();
     I.dD4AtmDc6.free();
+#ifdef USE_SYCL
+    if (nat > 4000) { I.dAtmSc6.free(); I.dAtmV.free(); I.dAtmC.free(); }   // about 300 MB at 7320 atoms
+#endif
     return true;
 }
 
