@@ -41,8 +41,8 @@ Single point with gradient, SCF time, one card (8 host threads) against 16 CPU t
 |---|---|---|---|---|
 | 231 | 0.26 s | 0.63 s | 0.23 s | 0.43 s |
 | 648 (water) | 0.44 s | 0.75 s | 0.54 s | 1.08 s |
-| 1410 | 2.5 s | 7.3 s | 3.3 s | 8.5 s |
-| 2910 | 8.8 s | 40.6 s | 17.0 s | 82.7 s |
+| 1410 | 2.4 s | 7.3 s | 3.1 s | 8.5 s |
+| 2910 | 8.3 s | 40.6 s | 15.6 s | 82.7 s |
 
 ## Eigensolver
 
@@ -60,6 +60,16 @@ oneMKL's `syevd` took 80 % of the 1410-atom run. Replacement, chosen by the numb
 | host, 8 threads | 54 / 27 | 345 / 177 | 5051 / 2237 |
 
 In the 2910-atom gfn2 run (n about 6200) one FP32 solve takes 1.2 s and one FP64 solve 2.8 s. The limit 2000 belongs to this host CPU.
+
+## Density
+
+- FP32 products while the eigenvectors are FP32 and the previous step had max|dq| > 3e-4 (`CURCUMA_GPU_DENSITY_FP32_DQ`). At 2910 atoms
+  the FP32 density changes max|dq| by about 1e-5; used up to the end it cost one more FP64 step. The last steps are FP64.
+- Screened storage: block products of which only the stored pairs are kept (`densityPatternBlocks`), in FP64 only above 20 % stored
+  pairs, else the kernel of the CUDA backend. Dense storage: `syrk` instead of `gemm`.
+- Density and populations of the whole SCF at 2910 atoms: gfn1 2.3 to 0.8 s, gfn2 1.1 to 0.5 s.
+- 2910 atoms against the CPU at the default SCF threshold: gradients within 2.3e-5 Eh/A (gfn1), 1.5e-5 (gfn2); 1410 atoms with
+  `-scf_threshold 1e-9`: 2.0e-9 and 1.8e-10.
 
 ## Reproducibility
 

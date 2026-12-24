@@ -639,6 +639,9 @@ struct XtbGpuContext::Impl {
     {
         dCprev32.free(); dPsT.free(); dPsGov.free(); dPsWork.free(); dPsG.free(); dPsStats.free(); dPsMax.free();
         dCprev64.free(); dPsT64.free(); dPsGov64.free(); dPsWork64.free();
+#ifdef USE_SYCL
+        dDbTf.free(); dDbCwf.free(); dDbCf.free();
+#endif
         cprev_valid = cprev64_valid = false;
         pseudo_consecutive = pseudo_consecutive64 = 0;
     }
@@ -649,6 +652,20 @@ struct XtbGpuContext::Impl {
     /// Claude Generated (Oct 2026, parity item C2): dense density P = Cs Cs^T with Cs(:,k) = sqrt(occ_k) C(:,k) by dsyrk on the
     /// occupied columns (half the flops of the GEMM), lower triangle mirrored. Opt-in: CURCUMA_GPU_DENSITY_SYRK=1.
     bool densitySyrk(int n, int ncol);
+#ifdef USE_SYCL
+    /// Claude Generated (Dec 2026): pattern density as block matrix products, see the definition.
+    bool densityPatternBlocks(int n, int ncol, double* Psp, bool fp32);
+    CudaBuffer<double> dDbT;
+    CudaBuffer<float>  dDbTf, dDbCwf, dDbCf;
+    bool step_fp32 = false;   ///< the eigenvectors of the running SCF step come from an FP32 solve
+    /// FP32 density: FP32 eigenvectors and the previous step far from convergence. Its rounding changes max|dq| by about 1e-5
+    /// (2910 atoms); used up to the end it cost one more FP64 step.
+    bool densityFP32() const
+    {
+        static const double lim = [] { const char* e = std::getenv("CURCUMA_GPU_DENSITY_FP32_DQ"); return e && *e ? std::atof(e) : 3e-4; }();
+        return step_fp32 && last_dq > lim;
+    }
+#endif
     // Claude Generated (Nov 2026, WP-PERIODIC-XTB E1): closed-shell density from the virtual complement,
     // P = 2 (S^-1 - C_v C_v^T), for the host-driven periodic loop (setHostLoopDensityComplement). S^-1 is built
     // once per Cholesky factor (dpotri, sinv_gen == l_generation); c_cols_valid = number of columns of dC that
@@ -661,7 +678,11 @@ struct XtbGpuContext::Impl {
     int  c_cols_valid = 0;
     long dens_compl_taken = 0;
     bool densityComplement(int n, int ncol);
+#ifdef USE_SYCL
+    static bool densitySyrkWanted() { return true; }   // half the time of the GEMM (Arc Pro B70)
+#else
     static bool densitySyrkWanted() { static const bool on = [] { const char* e = std::getenv("CURCUMA_GPU_DENSITY_SYRK"); return e && *e && *e != '0'; }(); return on; }
+#endif
     CudaBuffer<double> dLProbeV, dLProbeW, dLProbeU;   ///< probe vectors v, L L^T v, S v
     int  lprobe_fail_left = -2;                        ///< CURCUMA_GPU_FAIL_LPROBE=k: corrupt the factor k times (-2: not read yet)
     long lprobe_recomputes = 0;                        ///< factors recomputed after a failed probe
@@ -5874,6 +5895,21 @@ bool XtbGpuContext::Impl::densitySyrk(int n, int ncol)
     const dim3 grid((n + block.x - 1) / block.x, (ncol + block.y - 1) / block.y);
     k_scale_cols_sqrt<<<grid, block, 0, stream>>>(dCs.ptr, dC.ptr, dOcc.ptr, n, ncol);
     if (cudaGetLastError() != cudaSuccess) return false;
+#ifdef USE_SYCL
+    if (densityFP32()) {
+        const size_t nc = static_cast<size_t>(n) * ncol, nn = static_cast<size_t>(n) * n;
+        const int b = 256;
+        const float onef = 1.0f, zerof = 0.0f;
+        try { dDbCf.ensure(static_cast<int>(nc)); dDbTf.ensure(static_cast<int>(nn)); } catch (...) { return false; }
+        k_d2f<<<static_cast<int>((nc + b - 1) / b), b, 0, stream>>>(dCs.ptr, dDbCf.ptr, nc);
+        if (cublasSsyrk(cublas, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_N, n, ncol, &onef, dDbCf.ptr, n, &zerof, dDbTf.ptr, n)
+            != CUBLAS_STATUS_SUCCESS)
+            return false;
+        k_f2d<<<static_cast<int>((nn + b - 1) / b), b, 0, stream>>>(dDbTf.ptr, dP.ptr, nn);
+        k_mirror_lower<<<grid_for_square(n), dim3(16, 16), 0, stream>>>(dP.ptr, n);
+        return cudaGetLastError() == cudaSuccess;
+    }
+#endif
     const double one = 1.0, zero = 0.0;
     if (cublasDsyrk(cublas, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_N, n, ncol, &one, dCs.ptr, n, &zero, dP.ptr, n)
         != CUBLAS_STATUS_SUCCESS)
@@ -7102,6 +7138,66 @@ bool XtbGpuContext::densityPatternDistributed(int n, int ncol, bool for_weighted
     return true;
 }
 
+#ifdef USE_SYCL
+// Entries [e0, e0 + ne) of the pattern (columns j0 ..) from the block T = Cw(j0:n, :) C(j0:j0+w, :)^T, lower triangle mirrored.
+template <class R>
+__global__ void k_density_gather(int e0, int ne, int j0, int ldt, const int* __restrict__ row, const int* __restrict__ col,
+                                 const int* __restrict__ perm, const R* __restrict__ T, double* __restrict__ Psp)
+{
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= ne) return;
+    const int e = e0 + t, r = row[e], c = col[e];
+    if (r < c) return;
+    const double v = T[static_cast<size_t>(r - j0) + static_cast<size_t>(c - j0) * ldt];
+    Psp[e] = v;
+    Psp[perm[e]] = v;
+}
+
+/**
+ * Psp = Cw C^T on the screened pattern (Claude Generated, Dec 2026), Cw in dCw, C in dC. The lower triangle is computed in
+ * column blocks by matrix products and only the stored entries are kept: more operations than k_density_sp_sym, but at the rate
+ * of gemm (Arc Pro B70, FP32: 16 times FP64). fp32 = true only while the eigenvectors themselves are FP32; the
+ * last SCF step and the gradient are FP64.
+ */
+bool XtbGpuContext::Impl::densityPatternBlocks(int n, int ncol, double* Psp, bool fp32)
+{
+    const int nb = std::min(1024, n), b = 256;
+    const size_t nc = static_cast<size_t>(n) * ncol;
+    std::vector<int> cp(n + 1);
+    try {
+        if (fp32) { dDbTf.ensure(n * nb); dDbCwf.ensure(static_cast<int>(nc)); dDbCf.ensure(static_cast<int>(nc)); }
+        else dDbT.ensure(n * nb);
+        dSpColPtr.download(cp.data(), n + 1, stream);
+    } catch (...) { return false; }
+    if (cudaStreamSynchronize(stream) != cudaSuccess) return false;
+    if (fp32) {
+        const int g = static_cast<int>((nc + b - 1) / b);
+        k_d2f<<<g, b, 0, stream>>>(dCw.ptr, dDbCwf.ptr, nc);
+        k_d2f<<<g, b, 0, stream>>>(dC.ptr, dDbCf.ptr, nc);
+    }
+    for (int j = 0; j < n; j += nb) {
+        const int w = std::min(nb, n - j), m = n - j, ne = cp[j + w] - cp[j];
+        if (ne <= 0) continue;
+        if (fp32) {
+            const float one = 1.0f, zero = 0.0f;
+            if (cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_T, m, w, ncol, &one, dDbCwf.ptr + j, n, dDbCf.ptr + j, n, &zero,
+                            dDbTf.ptr, m) != CUBLAS_STATUS_SUCCESS)
+                return false;
+            k_density_gather<float><<<(ne + b - 1) / b, b, 0, stream>>>(cp[j], ne, j, m, dSpRow.ptr, dSpCol.ptr, dSpPerm.ptr,
+                                                                        dDbTf.ptr, Psp);
+        } else {
+            const double one = 1.0, zero = 0.0;
+            if (cublasDgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_T, m, w, ncol, &one, dCw.ptr + j, n, dC.ptr + j, n, &zero, dDbT.ptr,
+                            m) != CUBLAS_STATUS_SUCCESS)
+                return false;
+            k_density_gather<double><<<(ne + b - 1) / b, b, 0, stream>>>(cp[j], ne, j, m, dSpRow.ptr, dSpCol.ptr, dSpPerm.ptr,
+                                                                         dDbT.ptr, Psp);
+        }
+    }
+    return cudaGetLastError() == cudaSuccess;
+}
+#endif
+
 bool XtbGpuContext::residentDensityResident(int n, int ncol, double* band_out)
 {
     if (!ok() || n <= 0 || n != m_impl->resident_n || !band_out) return false;
@@ -7130,10 +7226,18 @@ bool XtbGpuContext::residentDensityResident(int n, int ncol, double* band_out)
         // (4.69 vs 0.60 s over 12 SCF steps) and dropped.
         try { I.dSpP.ensure(I.sp_nnz); } catch (...) { return false; }
         if (ncol > 0) {
+#ifdef USE_SYCL
+            // FP64: the products over all rows only pay when the pattern is dense enough (gfn1 22.8 %, gfn2 15.8 %)
+            const bool blocks = I.densityFP32() || I.sp_nnz > 0.2 * n * n;
+            if (blocks && !I.densityPatternBlocks(n, ncol, I.dSpP.ptr, I.densityFP32())) return false;
+            if (!blocks)
+#endif
+            {
             const int bs = 256;
             k_density_sp_sym<<<(I.sp_nup + bs - 1) / bs, bs, 0, stream>>>(
                 I.sp_nup, I.dSpUp.ptr, I.dSpRow.ptr, I.dSpCol.ptr, I.dSpPerm.ptr, I.dCw.ptr, I.dC.ptr, n, ncol, I.dSpP.ptr);
             if (cudaGetLastError() != cudaSuccess) return false;
+            }
         } else {
             I.dSpP.zero(I.sp_nnz, stream);
         }
@@ -11595,6 +11699,9 @@ bool XtbGpuContext::residentScfStep(bool fp32, double* dq_out, double* e_band,
     m_impl->profMark("scf: occupations");
 
     // 4. Density + Mulliken-AO over the occupied columns.
+#ifdef USE_SYCL
+    m_impl->step_fp32 = fp32;
+#endif
     if (!residentDensityResident(nao, ncol, e_band)) return fail("density / Mulliken populations failed");
     m_impl->profMark("scf: density P + populations");
 
@@ -12395,11 +12502,18 @@ bool XtbGpuContext::computeGradient(const double* P, const double* C, const doub
             const bool w_split = !w_from_goo
                 && densityPatternDistributed(nao, nocc_orbs, /*for_weighted_density=*/true);
             if (!w_split) {
+#ifdef USE_SYCL
+                const bool blocks = m_impl->sp_nnz > 0.2 * nao * nao;
+                if (blocks && !m_impl->densityPatternBlocks(nao, nocc_orbs, m_impl->dSpW.ptr, false)) return false;
+                if (!blocks)
+#endif
+                {
                 const int bs = 256;
                 k_density_sp_sym<<<(m_impl->sp_nup + bs - 1) / bs, bs, 0, stream>>>(
                     m_impl->sp_nup, m_impl->dSpUp.ptr, m_impl->dSpRow.ptr, m_impl->dSpCol.ptr,
                     m_impl->dSpPerm.ptr, m_impl->dCw.ptr, m_impl->dC.ptr, nao, nocc_orbs, m_impl->dSpW.ptr);
                 if (cudaGetLastError() != cudaSuccess) return false;
+                }
             }
         } else if (cublasDgemm(m_impl->cublas, CUBLAS_OP_N, CUBLAS_OP_T, nao, nao, nocc_orbs,
                         &one, m_impl->dCw.ptr, nao, m_impl->dC.ptr, nao,
