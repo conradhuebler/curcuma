@@ -62,6 +62,18 @@ oneMKL's `syevd` took 80 % of the 1410-atom run. Replacement, chosen by the numb
 The reduction multiplies the trailing matrix with one vector per column, which is most of its time. Above 2000 rows `symvLower` reads only
 the lower triangle (n = 5800: FP32 160 us, gemv 239; FP64 370, gemv 467). The limit 2000 belongs to this host CPU.
 
+Measured, not built (FP32, 8 host threads, best band width 64, Dec 24, 2026):
+
+| Time in ms | n = 6222 (gfn2) | 8028 (gfn1) |
+|---|---|---|
+| Reduction / tridiagonal problem on the host / back-transformation | 647 / 385 / 57 | 1262 / 682 / 107 |
+| Two-stage reduction instead of the first number (sum of its parts, lower bound) | 689 | 1144 |
+| - of it band to tridiagonal on the host (MKL `ssytrd_sb2st`) / second back-transformation | 485 / 144 | 785 / 258 |
+| Tridiagonal problem: two halves on the host, last merge on the card (without deflation work) | about 150 | about 280 |
+
+The two-stage reduction does not pay on this machine. Moving the last merge of the divide and conquer to the card would save about 0.2 s
+(gfn2) and 0.4 s (gfn1) per full solve.
+
 ## FP64 steps without a full solve
 
 `-scf_pseudo_diag_fp64` (one rotation between occupied and virtual orbitals in FP64, started from the FP32 vectors) is on by default from
