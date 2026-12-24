@@ -41,8 +41,8 @@ Single point with gradient, SCF time, one card (8 host threads, last of 3 runs) 
 |---|---|---|---|---|
 | 231 | 0.32 s | 0.63 s | 0.23 s | 0.43 s |
 | 648 (water) | 0.39 s | 0.75 s | 0.45 s | 1.08 s |
-| 1410 | 1.8 s | 7.3 s | 1.6 s | 8.5 s |
-| 2910 | 4.9 s | 40.6 s | 7.4 s | 82.7 s |
+| 1410 | 1.6 s | 7.3 s | 1.4 s | 8.5 s |
+| 2910 | 4.2 s | 40.6 s | 5.7 s | 82.7 s |
 
 ## Eigensolver
 
@@ -77,6 +77,12 @@ In FP32 the same kind of step now replaces the full solves of iterations 1 and 2
 is left at the start; the iteration counts of the timed systems do not change. 2910 atoms: gfn1 10.9 to 7.4 s, gfn2 5.9 to 4.9 s. Tested for
 all sizes on the 112 structures: same energies, iterations +1 % in sum, one case 13 to 20. Without the two extra conditions
 `na2cl2-isolated-ions` (gap below 0.01 Eh, 147 iterations anyway) did not converge. An explicit limit is used without the extra conditions.
+
+The FP64 step (`pseudoDiagStepOcc64`) treats only the occupied orbitals in FP64: the residual `F C_o - S C_o diag(g)` is small, so its product
+with the virtual orbitals and the rotation are FP32. `C_o` is orthonormalised by `1 - E/2 + 3/8 E^2` (E = C^T S C - 1, column sums below
+3e-3, else Cholesky). 2910 atoms: step 2.8 to 1.0 s (gfn1), 1.4 to 0.65 s (gfn2). Rotations above 1e-3 and the complement density of
+periodic cells use the step with all orbitals. 1410 atoms, `-scf_threshold 1e-9`, up to 20 such steps in a row: within 9.8e-10 (gfn1)
+and 9.3e-11 Eh/A (gfn2) of the CPU. The virtual orbitals handed back are FP32 (error about 1e-7).
 
 ## Two cards
 
