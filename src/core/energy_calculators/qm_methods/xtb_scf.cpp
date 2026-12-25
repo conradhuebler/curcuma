@@ -374,12 +374,13 @@ static void expand_potential(const BasisMap& basis,
  * ------------------------------------------------------------------ */
 Matrix XTB::buildFock(const Matrix& H0,
                        const Matrix& S,
-                       const Potential& pot) const
+                       const Potential& pot,
+                       Matrix space) const   // space: a matrix no longer needed, its storage is used (pair blocks only)
 {
     const int nao = m_basis.nao;
     Eigen::VectorXd v_ao;
     expand_potential(m_basis, pot, v_ao);
-    if (m_pair_blocks.valid && m_mp_initialized) return fockFromPairBlocks(H0, v_ao, pot);
+    if (m_pair_blocks.valid && (m_mp_initialized || !m_pair_blocks.integrals)) return fockFromPairBlocks(H0, v_ao, pot, std::move(space));
 
     Matrix F = H0;
     const bool gfn2_mp = (m_method == MethodType::GFN2 && m_mp_initialized);
@@ -1266,7 +1267,7 @@ Matrix XTB::applyLevelShift(const Matrix& F, const Matrix& S,
  * ------------------------------------------------------------------ */
 void XTB::updatePopulations(const Matrix& S)
 {
-    const bool blocks = m_pair_blocks.valid && m_mp_initialized;   // xtb_pair_blocks.cpp
+    const bool blocks = m_pair_blocks.valid && (m_mp_initialized || !m_pair_blocks.integrals);   // xtb_pair_blocks.cpp
     if (!blocks) ensureHostMultipoleIntegrals();
     const int nao = m_basis.nao;
     const int nsh = m_basis.nsh;

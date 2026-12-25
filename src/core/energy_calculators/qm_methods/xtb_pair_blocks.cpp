@@ -13,6 +13,7 @@
  * dR = B - A, u = 1.5 v_qp(A) - 0.5 tr v_qp(A) the Fock matrix of the pair, both operators at A and at B included, is
  *     F = H0 - 1/2 [ S (v_a + v_b + dR.v_dp(A) + dR u dR) + (v_dp(A) + v_dp(B) + 2 u dR).D + (v_qp(A) + v_qp(B)).Q ]
  * and the moments of A follow from the sums over P S, P D and P Q of the block (shift of the origin by dR).
+ * GFN1 has no multipoles and uses the list of pairs only, with the dense S and H0: both are zero outside the pairs.
  * Not with d shells, cells, a device SCF: those use the dense matrices.
  */
 
@@ -236,11 +237,12 @@ bool XTB::overlapH0Blocks(const Vector& se, Matrix& S, Matrix& H0) const
     return true;
 }
 
-/// Blocks of all atom pairs for buildFock and updatePopulations (GFN2). false = not possible, the dense integrals are needed.
+/// Blocks of all atom pairs for buildFock and updatePopulations (GFN1: list of pairs). false = not possible, the dense integrals are needed.
 bool XTB::buildPairBlocks()
 {
     m_pair_blocks.valid = false;
-    if (!shellpair::available() || m_fast_icut || m_pbc || m_gpu_scf || m_method != MethodType::GFN2 || openShell() || spinPolActive()) return false;
+    m_pair_blocks.fock = nullptr;
+    if (!shellpair::available() || m_fast_icut || m_pbc || m_gpu_scf || openShell() || spinPolActive()) return false;
     const int nsh = m_basis.nsh, nat = m_atomcount;
     if (std::any_of(m_basis.ang_sh.begin(), m_basis.ang_sh.end(), [](int l) { return l >= 2; })) return false;
     std::vector<CGTO::Shell> shells(nsh);
@@ -248,6 +250,7 @@ bool XTB::buildPairBlocks()
     shellpair::Kinds kinds;
     shellKinds(shells, kinds);
     PairBlocks& B = m_pair_blocks;
+    B.integrals = m_method == MethodType::GFN2;
     const int threads = effectiveIntraThreads(nsh);
     B.geometry = m_geometry * AA_TO_AU;
     B.first_ao.assign(nat, 0);
@@ -274,6 +277,7 @@ bool XTB::buildPairBlocks()
                 col.atom.push_back(iat);
                 len += 10 * static_cast<std::size_t>(B.n_ao[iat]) * nb;
             }
+            if (!B.integrals) continue;
             if (col.data.size() < len) col.data.resize(len + len / 8);
             double* block = col.data.data();
             for (const int iat : col.atom) {
@@ -313,16 +317,30 @@ inline void traceless(const double* q, double* u)
 }
 }
 
-/// F = H0 + potentials from the blocks, see the head of this file.
-Matrix XTB::fockFromPairBlocks(const Matrix& H0, const Eigen::VectorXd& v_ao, const Potential& pot) const
+/// F = H0 + potentials from the blocks, see the head of this file. H0 is zero outside the pairs (same cutoff in overlapH0Blocks), and so
+/// is F: the zeros are written once per geometry. F: storage of an earlier matrix, as new pages and full copies cost more than the blocks.
+Matrix XTB::fockFromPairBlocks(const Matrix& H0, const Eigen::VectorXd& v_ao, const Potential& pot, Matrix F) const
 {
     const PairBlocks& B = m_pair_blocks;
     const int nat = m_atomcount, nao = m_basis.nao, threads = effectiveIntraThreads(nao);
     const Matrix& R = B.geometry;
-    Matrix F(nao, nao);
-    parallelStripes(threads, [&](int tid, int nth) {
-        for (int mu = tid; mu < nao; mu += nth) F.row(mu) = H0.row(mu);
-    });
+    if (F.rows() != nao || F.cols() != nao || F.data() != B.fock) {
+        F.resize(nao, nao);
+        parallelStripes(threads, [&](int tid, int nth) {
+            for (int mu = tid; mu < nao; mu += nth) F.row(mu).setZero();
+        });
+        B.fock = F.data();
+    }
+    if (!B.integrals) {
+        parallelStripes(threads, [&](int tid, int nth) {
+            for (int jat = tid; jat < nat; jat += nth)
+                for (const int iat : B.columns[jat].atom)
+                    for (int mu = B.first_ao[iat]; mu < B.first_ao[iat] + B.n_ao[iat]; ++mu)
+                        for (int nu = B.first_ao[jat]; nu < B.first_ao[jat] + B.n_ao[jat]; ++nu)
+                            F(mu, nu) = F(nu, mu) = H0(mu, nu) - 0.5 * m_S(mu, nu) * (v_ao(mu) + v_ao(nu));
+        });
+        return F;
+    }
     parallelStripes(threads, [&](int tid, int nth) {
         double f[256];
         for (int jat = tid; jat < nat; jat += nth) {
@@ -344,15 +362,33 @@ Matrix XTB::fockFromPairBlocks(const Matrix& H0, const Eigen::VectorXd& v_ao, co
                 for (int a = 0; a < na; ++a)
                     for (int b = 0; b < nb; ++b) {
                         const int e = a * nb + b, mu = mu0 + a, nu = nu0 + b;
-                        const double d = 0.5 * (f[e] + block[e] * (v_ao(mu) + v_ao(nu)));
-                        F(mu, nu) -= d;
-                        if (iat != jat) F(nu, mu) -= d;
+                        const double v = H0(mu, nu) - 0.5 * (f[e] + block[e] * (v_ao(mu) + v_ao(nu)));
+                        F(mu, nu) = v;
+                        if (iat != jat) F(nu, mu) = v;
                     }
                 block += 10 * ne;
             }
         }
     });
     return F;
+}
+
+/// Tr(P H0), sums per atom added in the order of the atoms (independent of the thread count).
+double XTB::bandEnergyFromPairBlocks() const
+{
+    const PairBlocks& B = m_pair_blocks;
+    const int nat = m_atomcount;
+    Eigen::VectorXd e(nat);
+    parallelStripes(effectiveIntraThreads(m_basis.nao), [&](int tid, int nth) {
+        for (int jat = tid; jat < nat; jat += nth) {
+            double off = 0.0, on = 0.0;
+            for (const int iat : B.columns[jat].atom)
+                for (int mu = B.first_ao[iat]; mu < B.first_ao[iat] + B.n_ao[iat]; ++mu)
+                    for (int nu = B.first_ao[jat]; nu < B.first_ao[jat] + B.n_ao[jat]; ++nu) (iat == jat ? on : off) += m_wfn.P(mu, nu) * m_H0(mu, nu);
+            e(jat) = on + 2.0 * off;
+        }
+    });
+    return e.sum();
 }
 
 /// Shell populations and atomic moments (tblite convention, negative as valence deviations) of the density m_wfn.P.
@@ -366,6 +402,17 @@ void XTB::populationsFromPairBlocks(Vector& n_sh)
     parallelStripes(threads, [&](int tid, int nth) {
         Part& t = parts[tid];
         t.n = Eigen::VectorXd::Zero(nao);
+        if (!B.integrals) {
+            for (int jat = tid; jat < nat; jat += nth)
+                for (const int iat : B.columns[jat].atom)
+                    for (int mu = B.first_ao[iat]; mu < B.first_ao[iat] + B.n_ao[iat]; ++mu)
+                        for (int nu = B.first_ao[jat]; nu < B.first_ao[jat] + B.n_ao[jat]; ++nu) {
+                            const double ps = m_wfn.P(mu, nu) * m_S(mu, nu);
+                            t.n(mu) += ps;
+                            if (iat != jat) t.n(nu) += ps;
+                        }
+            return;
+        }
         t.d = Eigen::MatrixXd::Zero(3, nat);
         t.q = Eigen::MatrixXd::Zero(6, nat);
         double p[256], s[10];
@@ -407,11 +454,13 @@ void XTB::populationsFromPairBlocks(Vector& n_sh)
     for (int t = 1; t < threads; ++t) {
         if (parts[t].n.size() == 0) continue;
         parts[0].n += parts[t].n;
+        if (!B.integrals) continue;
         parts[0].d += parts[t].d;
         parts[0].q += parts[t].q;
     }
     n_sh = Vector::Zero(m_basis.nsh);
     for (int mu = 0; mu < nao; ++mu) n_sh(m_basis.ao2sh[mu]) += parts[0].n(mu);
+    if (!B.integrals) return;
     m_wfn.dp_at = std::move(parts[0].d);
     m_wfn.qp_at = std::move(parts[0].q);
 }

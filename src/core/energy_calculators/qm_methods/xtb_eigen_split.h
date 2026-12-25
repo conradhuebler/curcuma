@@ -25,6 +25,7 @@ struct EigenSplit {
         avx512::Packed<T> inv, inv_t;   // L^-1 and L^-T, S = L L^T
         bool ready = false;
         Mat<T> A, Z, C;                 // Householder vectors; workspace n x n; the occupied orbitals
+        Mat<T> Y, W, HW;                // workspace, kept: new pages in every iteration cost time
         std::vector<T> tau, d, e;       // tridiagonal matrix
         std::vector<std::array<avx512::Packed<T>, 3>> blocks;   // applyQ: V^T, H, V of every block of Householder vectors
     };

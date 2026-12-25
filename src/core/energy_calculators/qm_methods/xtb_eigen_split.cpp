@@ -104,7 +104,9 @@ template <class T> bool applyQ(EigenSplit::Part<T>& p, T* Z, int m)
         }
     });
     if (!ok) return false;
-    Mat<T> W(nb, m), HW(nb, m);
+    Mat<T>&W = p.W, &HW = p.HW;
+    W.resize(nb, m);
+    HW.resize(nb, m);
     for (int q = count - 1; q >= 0; --q) {
         auto& [vt, h, vn] = p.blocks[q];
         T* z = Z + q * nb + 1;
@@ -115,10 +117,13 @@ template <class T> bool applyQ(EigenSplit::Part<T>& p, T* Z, int m)
 }
 
 /// Upper triangle of C diag(w) C^T for the first m columns, both triangles to out.
-template <class T, class Out> bool weightedSquare(const Mat<T>& C, int m, const Eigen::VectorXd& w, Out& out)
+template <class T, class Out> bool weightedSquare(EigenSplit::Part<T>& part, int m, const Eigen::VectorXd& w, Out& out)
 {
+    const Mat<T>& C = part.C;
     const int n = static_cast<int>(C.rows());
-    Mat<T> Cw(n, m), U(n, n);
+    Mat<T>&Cw = part.Y, &U = part.Z;
+    if (Cw.rows() != n || Cw.cols() < m) Cw.resize(n, m);
+    U.resize(n, n);
     onThreads([&](int tid, int nth) { for (int j = tid; j < m; j += nth) Cw.col(j) = static_cast<T>(w(j)) * C.col(j); });
     Packed<T> p;
     if (!p.set(Cw.data(), n, false, n, m, run) || !p.multiply(C.data(), n, true, n, U.data(), n, run, true)) return false;
@@ -195,7 +200,7 @@ template <typename T> bool XTB::splitEigensolveT(const Matrix& F, const std::fun
     if (!reduced) return false;
     // how many orbitals have electrons is known with the eigenvalues only: a guess with margin, all of them if it does not suffice
     static thread_local avx512::DivideConquer<T> dc;
-    Mat<T> Y;
+    Mat<T>& Y = p.Y;
     Vector eps(n);
     Eigen::VectorXd occ;
     int m = 0;
@@ -214,7 +219,7 @@ template <typename T> bool XTB::splitEigensolveT(const Matrix& F, const std::fun
     if (!applyQ(p, Y.data(), m) || !p.inv_t.multiply(Y.data(), n, false, m, p.C.data(), n, run, false, T(1), false, Shape::Upper)) return false;
     m_t_back += since(t);
 
-    if (!weightedSquare(p.C, m, occ, m_wfn.P)) return false;
+    if (!weightedSquare(p, m, occ, m_wfn.P)) return false;
     m_wfn.eps = eps;
     m_wfn.focc = occ;
     m_wfn.C.resize(0, 0);
@@ -239,7 +244,7 @@ bool XTB::splitWeightedDensity(Matrix& W) const
 {
     if (!m_split || !m_split->valid || m_split->pending_f) return false;
     MklThreadScope threads(effectiveIntraThreads(m_atomcount));
-    return weightedSquare(m_split->d.C, m_split->ncol, Eigen::VectorXd(m_wfn.focc.cwiseProduct(m_wfn.eps)), W);
+    return weightedSquare(m_split->d, m_split->ncol, Eigen::VectorXd(m_wfn.focc.cwiseProduct(m_wfn.eps)), W);
 }
 
 /// All orbitals of the last split eigensolve to m_wfn.C and m_mo.
@@ -262,14 +267,14 @@ void XTB::completeOrbitals()
     m_mo = m_wfn.C;
 }
 
-void XTB::splitNewOverlap() { m_split.reset(); }
+void XTB::splitNewOverlap() { m_split.reset(); m_pair_blocks.valid = false; }
 void XTB::splitDrop() { if (m_split) m_split->pending = m_split->valid = false; }
 #else
 bool XTB::splitEigensolveAllowed() const { return false; }
 bool XTB::splitEigensolve(const Matrix&, const std::function<void(const std::function<void()>&)>&) { return false; }
 bool XTB::splitWeightedDensity(Matrix&) const { return false; }
 void XTB::completeOrbitals() {}
-void XTB::splitNewOverlap() {}
+void XTB::splitNewOverlap() { m_pair_blocks.valid = false; }
 void XTB::splitDrop() {}
 #endif
 

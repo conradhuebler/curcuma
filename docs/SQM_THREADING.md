@@ -525,6 +525,9 @@ Everything else keeps the dense matrices.
 - S and H0 with the shell-pair tables of the gradient, every atom pair once (`xtb_pair_blocks.cpp`, formulas in its head).
 - gfn2: S, dipole and quadrupole integrals of an atom pair next to each other in one block instead of ten dense matrices; Fock matrix and
   populations read each block once. Pairs with every primitive pair below 1e-20 have no block. The dense matrices are made on demand.
+- gfn1: the list of pairs with the dense S and H0. Both methods: H0 is exactly zero outside the pairs, so Fock matrix and band energy touch
+  the pairs only; the storage of the Fock matrix is kept, its zeros are written once per geometry.
+- gfn2: potential and energy of the multipoles from one routine (`multipoleSweep`) that reads half of the 15 symmetric or antisymmetric matrices.
 
 | ms, 1410 atoms, 8 threads, former / new | gfn2 | gfn1 |
 |---|---|---|
@@ -533,7 +536,18 @@ Everything else keeps the dense matrices.
 | MD step, eigensolves | 6039 / 5485 | 7874 / 7464 |
 | MD step, `-scf_carry_orbitals true` | 2651 / 2175 | 2652 / 2469 |
 
-(mean of 5 steps of 1 fs, one run each; a long chain, dense systems have more blocks.)
+(mean of 5 steps of 1 fs, one run each; a long chain, dense systems have more blocks.) Later the same day, against `444c03df`:
+
+| ms, 1410 atoms, 8 threads, before / after | gfn2 | gfn1 |
+|---|---|---|
+| Fock matrix, per iteration | 6.3 / 2.9 | 26.9 / 3.6 |
+| band energy, per iteration | 2.7 / 0.8 | 4.6 / 1.3 |
+| multipole energy, per iteration | 4.9 / 3.5 | - |
+| MD step (two runs each) | 2456 / 2411 | 2809 / 2703 |
+
+These parts wait for the memory, more threads do not help, less data does. Compact or small molecules hardly change: 216 water molecules 3 to 4 %
+less per iteration, 72, 231 and 309 atoms within the scatter of 5 %. Same 107 structures: gradient within 1e-11 Eh/A of `444c03df`, energies equal;
+40 MD steps (231 atoms) with identical trajectories.
 
 Against the former code (`CURCUMA_GRAD_SHELLPAIR=0` switches both off), 112 structures, `-scf_threshold 1e-10`: gradient within
 2.3e-11 Eh/A, energies equal to the 8 printed digits. At the default threshold the gradients differ by up to 1.2e-6 Eh/A with the same number of
@@ -567,7 +581,7 @@ iterations: the FP32 eigensolves of the first iterations amplify the last digits
 2175 and 2469 before; 2023 and 2272 before the last change of the products, one run each.)
 
 Scaling from 1 to 8 threads, one gfn2 gradient of the same molecule: total 5.3 (17.8 to 3.4 s), eigensolve and density 5.9; the
-three-body D4 term, which hardly touches the memory, reaches 7.3. Poor: Fock matrix 2.1 and energies 2.0, about 165 ms together, bound by
+three-body D4 term, which hardly touches the memory, reaches 7.3. Poor: energies and populations about 2 to 3, about 100 ms together, bound by
 memory bandwidth (other settings for the allocation of memory: 1 to 3 % of the total). Small matrices use one thread per 64 basis functions at most.
 
 Against the former path, 112 structures, own path forced for every size: gradient within 2.1e-10 Eh/A at `-scf_threshold 1e-10`. At the

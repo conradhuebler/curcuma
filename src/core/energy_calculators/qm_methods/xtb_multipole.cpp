@@ -431,82 +431,70 @@ void XTB::addMultipolePotential(Potential& pot,
                                  const Eigen::MatrixXd& qp_at) const
 {
     if (!m_mp_initialized) return;
-    ensureHostMultipoleMatrices();
     const int nat = m_atomcount;
-
-    // --- vdp(k, iat) = Σ_jat amat_sd[k](iat,jat)·q_at(jat)
-    //                 + Σ_a   amat_dd[k][a](iat,jat)·dpat(a,jat)
-    //                 + 2·dkernel·dpat(k,iat)
-    // --- vqp(k, iat) = Σ_jat amat_sq[k](iat,jat)·q_at(jat)
-    //                 + 2·qkernel·qpat(k,iat)·mpscale_q[k]
-    // --- vat_extra(iat) = Σ_jat Σ_k amat_sd[k](jat,iat)·dpat(k,jat)
-    //                    + Σ_jat Σ_k amat_sq[k](jat,iat)·qpat(k,jat)
-    //
-    // Claude Generated (Oct 2026): one fused pass over contiguous columns. The interaction
-    // matrices are column-major nat x nat; the former loops read amat(i, j) with j innermost,
-    // i.e. with a stride of nat doubles, in three separate sweeps over 18 matrices. setupMultipole()
-    // builds every pair (i, j) and (j, i) from the same difference vector with its sign flipped,
-    // so amat_sd is exactly antisymmetric, amat_dd and amat_sq are exactly symmetric, and
-    // amat_dd[a][b] == amat_dd[b][a] bit for bit (IEEE negation and commutative products are
-    // exact). Hence amat_sd[k](i,j) == -amat_sd[k](j,i), amat_dd[a][b](i,j) == amat_dd[a][b](j,i)
-    // and amat_sq[k](i,j) == amat_sq[k](j,i), and every term can be read from column i (contiguous
-    // in j). Each accumulator keeps its former summation order over j, but the results are not
-    // bit-identical to the strided loops: last-bit differences in v_qp only (v_dp, v_at stay bit
-    // identical). Cause (GCC 16, -O3 -mavx2 -mfma, 10 geometries): the former strided v_qp loop was
-    // auto-vectorized, so its products were rounded without FMA except a scalar FMA tail of nat%4
-    // iterations, and its kernel term was fma(round(2*qk*qp), mpscale, v); the contiguous loops
-    // contract every j and unroll k. With -ffp-contract=off old and new agree bit for bit. Converged energies of caffeine, water1002 and peo201 agree to 1e-10 Eh.
-    // Threaded over the target atom i as before (disjoint output columns).
-    const int mp_threads = effectiveIntraThreads(nat);
+    static const double mpscale_q[6] = {1.0, 2.0, 1.0, 2.0, 2.0, 1.0};
+    Eigen::MatrixXd V;
+    multipoleSweep(q_at, dp_at, qp_at, V);
     pot.v_dp.resize(3, nat);
     pot.v_qp.resize(6, nat);
-    pot.v_at.resize(nat);
-    pot.v_at.setZero();
-    Eigen::MatrixXd& vdp = pot.v_dp;
-    Eigen::MatrixXd& vqp = pot.v_qp;
-    static const double mpscale_q[6] = {1.0, 2.0, 1.0, 2.0, 2.0, 1.0};
-    parallelStripes(mp_threads, [&](int tid, int nth) {
-    for (int i = tid; i < nat; i += nth) {
-        const Eigen::Index off = static_cast<Eigen::Index>(i) * nat;   // column i
-        const double* sd0 = m_mp_amat_sd[0].data() + off;   // = -amat_sd[0](i, j)
-        const double* sd1 = m_mp_amat_sd[1].data() + off;
-        const double* sd2 = m_mp_amat_sd[2].data() + off;
-        const double* d00 = m_mp_amat_dd[0][0].data() + off;
-        const double* d01 = m_mp_amat_dd[0][1].data() + off;   // also amat_dd[1][0]
-        const double* d02 = m_mp_amat_dd[0][2].data() + off;   // also amat_dd[2][0]
-        const double* d11 = m_mp_amat_dd[1][1].data() + off;
-        const double* d12 = m_mp_amat_dd[1][2].data() + off;   // also amat_dd[2][1]
-        const double* d22 = m_mp_amat_dd[2][2].data() + off;
-        const double* sq[6];
-        for (int k = 0; k < 6; ++k) sq[k] = m_mp_amat_sq[k].data() + off;
-
-        double vd0 = 0.0, vd1 = 0.0, vd2 = 0.0;
-        double vq[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-        double acc = 0.0;
-        for (int j = 0; j < nat; ++j) {
-            const double qj = q_at(j);
-            const double p0 = dp_at(0, j), p1 = dp_at(1, j), p2 = dp_at(2, j);
-            // amat_sd[k](i,j) = -sd_k[j]; a + (-x)·y == a - x·y exactly.
-            vd0 -= sd0[j] * qj;
-            vd1 -= sd1[j] * qj;
-            vd2 -= sd2[j] * qj;
-            vd0 += d00[j] * p0 + d01[j] * p1 + d02[j] * p2;
-            vd1 += d01[j] * p0 + d11[j] * p1 + d12[j] * p2;
-            vd2 += d02[j] * p0 + d12[j] * p1 + d22[j] * p2;
-            for (int k = 0; k < 6; ++k)
-                vq[k] += sq[k][j] * qj;
-            acc += sd0[j] * p0 + sd1[j] * p1 + sd2[j] * p2;
-            for (int k = 0; k < 6; ++k)
-                acc += sq[k][j] * qp_at(k, j);
-        }
-        vdp(0, i) = vd0 + 2.0 * m_mp_dkernel[i] * dp_at(0, i);
-        vdp(1, i) = vd1 + 2.0 * m_mp_dkernel[i] * dp_at(1, i);
-        vdp(2, i) = vd2 + 2.0 * m_mp_dkernel[i] * dp_at(2, i);
-        for (int k = 0; k < 6; ++k)
-            vqp(k, i) = vq[k] + 2.0 * m_mp_qkernel[i] * qp_at(k, i) * mpscale_q[k];
-        pot.v_at(i) += acc;
+    pot.v_at = V.col(0);
+    for (int i = 0; i < nat; ++i) {
+        for (int k = 0; k < 3; ++k) pot.v_dp(k, i) = V(i, 1 + k) + 2.0 * m_mp_dkernel[i] * dp_at(k, i);
+        for (int k = 0; k < 6; ++k) pot.v_qp(k, i) = V(i, 4 + k) + 2.0 * m_mp_qkernel[i] * qp_at(k, i) * mpscale_q[k];
     }
+}
+
+/// Interaction matrices times charges and moments, without the on-site terms. V: nat x 10, columns v_at, v_dp (3), v_qp (6):
+///   v_dp(k, i) = sum_j amat_sd[k](i, j) q(j) + sum_a amat_dd[k][a](i, j) d(a, j)
+///   v_qp(k, i) = sum_j amat_sq[k](i, j) q(j)
+///   v_at(i)    = sum_j,k amat_sd[k](j, i) d(k, j) + amat_sq[k](j, i) Q(k, j)
+/// setupMultipole() builds (i, j) and (j, i) from the same difference vector with its sign flipped: amat_sd is antisymmetric, amat_dd and
+/// amat_sq are symmetric. Column i above the diagonal therefore serves both atoms, and half of the 15 matrices is read; the time is bound
+/// by reading them. Sums over threads in the order of the threads (bit-identical at a fixed thread count). Claude Generated (Dec 2026).
+void XTB::multipoleSweep(const Vector& q_at, const Eigen::MatrixXd& dp_at, const Eigen::MatrixXd& qp_at, Eigen::MatrixXd& V) const
+{
+    ensureHostMultipoleMatrices();
+    const int nat = m_atomcount, threads = effectiveIntraThreads(nat);
+    Eigen::MatrixXd X(nat, 10);
+    X.col(0) = q_at;
+    X.middleCols(1, 3) = dp_at.transpose();
+    X.rightCols(6) = qp_at.transpose();
+    std::vector<Eigen::MatrixXd> parts(threads);
+    parallelStripes(threads, [&](int tid, int nth) {
+        Eigen::MatrixXd& Y = parts[tid];
+        Y = Eigen::MatrixXd::Zero(nat, 10);
+        for (int i = tid; i < nat; i += nth) {
+            const auto q = X.col(0).head(i);
+            for (int k = 0; k < 3; ++k) {
+                const auto sd = m_mp_amat_sd[k].col(i).head(i);   // = -amat_sd[k](i, j)
+                const double self = m_mp_amat_sd[k](i, i);
+                Y(i, 1 + k) -= sd.dot(q) + self * X(i, 0);
+                Y(i, 0) += sd.dot(X.col(1 + k).head(i)) + self * X(i, 1 + k);
+                Y.col(0).head(i) -= X(i, 1 + k) * sd;
+                Y.col(1 + k).head(i) += X(i, 0) * sd;
+                for (int a = k; a < 3; ++a) {
+                    const auto dd = m_mp_amat_dd[k][a].col(i).head(i);
+                    const double on = m_mp_amat_dd[k][a](i, i);
+                    Y(i, 1 + k) += dd.dot(X.col(1 + a).head(i)) + on * X(i, 1 + a);
+                    Y.col(1 + k).head(i) += X(i, 1 + a) * dd;
+                    if (a == k) continue;
+                    Y(i, 1 + a) += dd.dot(X.col(1 + k).head(i)) + on * X(i, 1 + k);
+                    Y.col(1 + a).head(i) += X(i, 1 + k) * dd;
+                }
+            }
+            for (int k = 0; k < 6; ++k) {
+                const auto sq = m_mp_amat_sq[k].col(i).head(i);
+                const double self = m_mp_amat_sq[k](i, i);
+                Y(i, 4 + k) += sq.dot(q) + self * X(i, 0);
+                Y(i, 0) += sq.dot(X.col(4 + k).head(i)) + self * X(i, 4 + k);
+                Y.col(0).head(i) += X(i, 4 + k) * sq;
+                Y.col(4 + k).head(i) += X(i, 0) * sq;
+            }
+        }
     });
+    V = std::move(parts[0]);
+    for (int t = 1; t < threads; ++t)
+        if (parts[t].size() > 0) V += parts[t];
 }
 
 void XTB::addMultipolePotential(Potential& pot) const
@@ -529,61 +517,20 @@ void XTB::addMultipolePotential(Potential& pot) const
 double XTB::energyMultipole() const
 {
     if (!m_mp_initialized) return 0.0;
-    ensureHostMultipoleMatrices();
-    const int nat = m_atomcount;
-    double e = 0.0;
-
     static const double mpscale_q[6] = {1.0, 2.0, 1.0, 2.0, 2.0, 1.0};
-
-    // Claude Generated (Sep 2026): threaded over i with per-thread partial sums, added in a fixed
-    // thread order afterwards. Same memory-bound 18-matrix sweep as addMultipolePotential; at
-    // nat = 1410 this was 158 of the 174 ms/it of the "energy/mix" phase, 44 ms/it after.
-    // NOT bit-identical: the outer sum over i is reassociated (the inner j sums are unchanged).
-    // Measured over polymer: the total energy agrees to 12 decimals and the gradient to 1e-14.
-    const int e_threads = effectiveIntraThreads(nat);
-    std::vector<double> e_part(e_threads > 1 ? e_threads : 0, 0.0);
-    // Claude Generated (Oct 2026): column-i reads via the exact (anti)symmetry of the
-    // interaction matrices (see addMultipolePotential), same summation order over j; last-bit
-    // differences from the former strided loop are possible (see addMultipolePotential).
-    parallelStripes(e_threads, [&](int tid, int nth) {
-    double e_loc = 0.0;
-    for (int i = tid; i < nat; i += nth) {
-        double& e = e_loc;
-        const Eigen::Index off = static_cast<Eigen::Index>(i) * nat;   // column i
-        const double* sd[3];
-        for (int k = 0; k < 3; ++k) sd[k] = m_mp_amat_sd[k].data() + off;   // = -amat_sd[k](i, j)
-        const double* dd[3][3];
-        for (int a = 0; a < 3; ++a)
-            for (int b = 0; b < 3; ++b)   // amat_dd[a][b] == amat_dd[b][a]: 6 distinct columns
-                dd[a][b] = m_mp_amat_dd[std::min(a, b)][std::max(a, b)].data() + off;
-        const double* sq[6];
-        for (int k = 0; k < 6; ++k) sq[k] = m_mp_amat_sq[k].data() + off;
-        for (int j = 0; j < nat; ++j) {
-            // SD: dpat(k,i) · amat_sd[k](i,j) · qat(j); (x·(-s))·y == -((x·s)·y) exactly
-            for (int k = 0; k < 3; ++k)
-                e -= m_wfn.dp_at(k, i) * sd[k][j] * m_wfn.q_at(j);
-
-            // DD: 0.5 · dpat(a,i) · amat_dd[a][b](i,j) · dpat(b,j)
-            for (int a = 0; a < 3; ++a)
-                for (int b = 0; b < 3; ++b)
-                    e += 0.5 * m_wfn.dp_at(a, i) * dd[a][b][j] * m_wfn.dp_at(b, j);
-
-            // SQ: qpat(k,i) · amat_sq[k](i,j) · qat(j)
-            for (int k = 0; k < 6; ++k)
-                e += m_wfn.qp_at(k, i) * sq[k][j] * m_wfn.q_at(j);
-        }
-        // On-site dipole XC: dkernel · dpat(k,i)²
-        for (int k = 0; k < 3; ++k)
-            e += m_mp_dkernel[i] * m_wfn.dp_at(k, i) * m_wfn.dp_at(k, i);
-
-        // On-site quadrupole XC: qkernel · qpat(k,i)² · mpscale_q[k]
-        for (int k = 0; k < 6; ++k)
-            e += m_mp_qkernel[i] * m_wfn.qp_at(k, i) * m_wfn.qp_at(k, i) * mpscale_q[k];
+    // bilinear in charges and moments: half of sum x v (Claude Generated, Dec 2026)
+    Eigen::MatrixXd V;
+    multipoleSweep(m_wfn.q_at, m_wfn.dp_at, m_wfn.qp_at, V);
+    double e = 0.0;
+    for (int i = 0; i < m_atomcount; ++i) {
+        double pair = m_wfn.q_at(i) * V(i, 0);
+        for (int k = 0; k < 3; ++k) pair += m_wfn.dp_at(k, i) * V(i, 1 + k);
+        for (int k = 0; k < 6; ++k) pair += m_wfn.qp_at(k, i) * V(i, 4 + k);
+        e += 0.5 * pair;
+        // on-site exchange-correlation kernels
+        for (int k = 0; k < 3; ++k) e += m_mp_dkernel[i] * m_wfn.dp_at(k, i) * m_wfn.dp_at(k, i);
+        for (int k = 0; k < 6; ++k) e += m_mp_qkernel[i] * m_wfn.qp_at(k, i) * m_wfn.qp_at(k, i) * mpscale_q[k];
     }
-    if (nth > 1) e_part[tid] = e_loc;
-    else         e = e_loc;
-    });
-    for (double v : e_part) e += v;
     return e;
 }
 

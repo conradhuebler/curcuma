@@ -1666,7 +1666,7 @@ private:
     void   shellKinds(const std::vector<CGTO::Shell>& shells, shellpair::Kinds& out) const;
     bool   overlapH0Blocks(const Vector& se, Matrix& S, Matrix& H0) const;
     bool   buildPairBlocks();
-    Matrix fockFromPairBlocks(const Matrix& H0, const Eigen::VectorXd& v_ao, const Potential& pot) const;
+    Matrix fockFromPairBlocks(const Matrix& H0, const Eigen::VectorXd& v_ao, const Potential& pot, Matrix F) const;
     void   populationsFromPairBlocks(Vector& n_sh);
     /// Download the converged density P and MO coefficients C from the device if a large
     /// GPU single point skipped that (Claude Generated, Sep 2026).
@@ -1727,7 +1727,9 @@ private:
                                const Vector& q_at,
                                const Eigen::MatrixXd& dp_at,
                                const Eigen::MatrixXd& qp_at) const;
+    double bandEnergyFromPairBlocks() const;                             // Tr(P H0), xtb_pair_blocks.cpp
     double energyMultipole() const;                                      // xtb_multipole.cpp
+    void multipoleSweep(const Vector& q_at, const Eigen::MatrixXd& dp_at, const Eigen::MatrixXd& qp_at, Eigen::MatrixXd& V) const;   // xtb_multipole.cpp
     // Electronic free-energy (Mermin/Fermi entropy) term g = -T*S from the
     // fractional occupations m_wfn.focc (xtb fermismear, scc_core.f90). Claude Generated.
     double electronicFreeEnergy() const;                                 // xtb_scf.cpp
@@ -1745,7 +1747,8 @@ private:
     // GFN2:      adds dp_int·vdp + qp_int·vqp via tblite add_vmp_to_h1.
     Matrix buildFock(const Matrix& H0,
                      const Matrix& S,
-                     const Potential& pot) const;                        // xtb_scf.cpp
+                     const Potential& pot,
+                     Matrix space = Matrix()) const;                        // xtb_scf.cpp
 
     // Build the Löwdin orthonormalizer m_X = S^{-1/2} from m_S. Called once per
     // geometry so solveEigen() can reduce the generalized problem to a standard
@@ -2044,9 +2047,11 @@ private:
             std::vector<double> data;   // per pair: S, D (3), Q (6), each n_ao(A) x n_ao(B), row by row
         };
         bool valid = false;
+        bool integrals = false;         // Column::data is filled (GFN2); GFN1 needs the list of pairs only
         Matrix geometry;                // Bohr
         std::vector<int> first_ao, n_ao;
         std::vector<Column> columns;
+        mutable const double* fock = nullptr;   // storage of the last Fock matrix of this geometry: zero outside the pairs
     } m_pair_blocks;
     std::array<Eigen::MatrixXd, 3> m_dp_int;   // dipole integrals (GFN2), each nao×nao
     std::array<Eigen::MatrixXd, 6> m_qp_int;   // quadrupole integrals (GFN2), each nao×nao

@@ -1027,7 +1027,8 @@ double XTB::Calculation(bool gradient)
         if (defer && verb >= 2)
             CurcumaLogger::info(fmt::format("SCF: host GFN2 multipole integrals deferred ({:.1f} GB; "
                                             "the device-resident loop builds its own)", mp_bytes / 1.0e9));
-    }
+    } else
+        m_pair_blocks.valid = buildPairBlocks();
 
     // Implicit solvation: refresh the geometry-dependent state (Born radii, SASA,
     // Born matrix, CM5) once per geometry, before the SCF loop. m_geometry is in
@@ -2469,7 +2470,8 @@ double XTB::Calculation(bool gradient)
             t_mull = clock::now();
         } else {
             // Expand to AO potential and build Fock
-            Matrix F = buildFock(m_H0, m_S, m_pot);
+            fock_is_last = false;
+            Matrix F = buildFock(m_H0, m_S, m_pot, std::move(m_F));
             // Spin polarisation: alpha/beta Fock matrices F +- 1/2 S (u_mu + u_nu), u = W m from the SCC
             // input magnetisation (m_wfn.m_sh, as q_sh feeds the charge potential). Claude Generated (Nov 2026).
             Matrix F_alpha, F_beta;
@@ -2633,6 +2635,7 @@ double XTB::Calculation(bool gradient)
         // (P is not on the host during the loop); CPU path sums P⊙H0 directly.
         if (use_gpu_resident) pbc_last_gpu_band = gpu_band;   // G1b
         m_E_electronic = use_gpu_resident ? gpu_band
+                                          : m_pair_blocks.valid ? bandEnergyFromPairBlocks()
                                           : (m_wfn.P.cwiseProduct(m_H0)).sum();
 
         const auto t_e4 = clock::now();
