@@ -14,6 +14,7 @@
 #include "avx512_product.h"
 
 #include <Eigen/Dense>
+#include <array>
 #include <vector>
 
 namespace curcuma::xtb {
@@ -25,6 +26,7 @@ struct EigenSplit {
         bool ready = false;
         Mat<T> A, Z, C;                 // Householder vectors; workspace n x n; the occupied orbitals
         std::vector<T> tau, d, e;       // tridiagonal matrix
+        std::vector<std::array<avx512::Packed<T>, 3>> blocks;   // applyQ: V^T, H, V of every block of Householder vectors
     };
     Part<double> d;
     Part<float> f;

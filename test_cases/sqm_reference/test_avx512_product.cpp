@@ -23,12 +23,13 @@ template <class K> int check(const char* name, double limit)
     if (!available<K>()) { std::printf("%s: not available on this processor\n", name); return 0; }
     std::mt19937 gen(7);
     std::uniform_real_distribution<double> u(0.1, 1.0);   // one sign: no cancellation, the relative error of an element is meaningful
-    const int sizes[][3] = { { 1, 1, 1 }, { 47, 3, 9 }, { 48, 2, 8 }, { 49, 257, 7 }, { 97, 513, 1 }, { 150, 1025, 33 }, { 130, 70, 130 }, { 400, 33, 90 }, { 130, 130, 70 }, { 1100, 1100, 9 } };
+    const int sizes[][3] = { { 1, 1, 1 }, { 47, 3, 9 }, { 48, 2, 8 }, { 49, 257, 7 }, { 97, 513, 1 }, { 150, 1025, 33 }, { 130, 70, 130 }, { 400, 33, 90 }, { 130, 130, 70 }, { 1100, 1100, 9 }, { 60, 300, 300 }, { 300, 300, 300 } };
     int failed = 0, done = 0;
     double worst = 0.0;
     for (const auto& s : sizes)
-        for (int mode = 0; mode < (s[0] == s[1] ? 96 : 32); ++mode) {   // from 32 on op(A) triangular
-            const Shape shape = mode < 32 ? Shape::Full : mode < 64 ? Shape::Upper : Shape::Lower;
+        for (int mode = 0; mode < 288; ++mode) {   // op(A) triangular from 32 on, op(B) from 96 on, only if square
+            const Shape shapes[] = { Shape::Full, Shape::Upper, Shape::Lower }, shape = shapes[mode / 32 % 3], shapeB = shapes[mode / 96];
+            if ((shape != Shape::Full && s[0] != s[1]) || (shapeB != Shape::Full && s[1] != s[2])) continue;
             const bool ta = mode & 1, tb = mode & 2, upper = mode & 4, add = mode & 8;
             const int threads = mode & 16 ? 4 : 1, m = s[0], k = s[1], n = s[2], lda = (ta ? k : m) + 3, ldb = (tb ? n : k) + 5, ldc = m + 2;
             const R alpha = add ? R(0.5) : R(1);
@@ -44,14 +45,17 @@ template <class K> int check(const char* name, double limit)
             for (int i = 0; i < m && shape != Shape::Full; ++i)
                 for (int l = 0; l < k; ++l)
                     if (shape == Shape::Upper ? l < i : l > i) A[ta ? l + i * lda : i + l * lda] = R(0);
+            for (int l = 0; l < k && shapeB != Shape::Full; ++l)
+                for (int j = 0; j < n; ++j)
+                    if (shapeB == Shape::Upper ? j < l : j > l) B[tb ? j + l * ldb : l + j * ldb] = R(0);
             Packed<K> p;
-            bool ok = p.set(A.data(), lda, ta, m, k, run) && p.multiply(B.data(), ldb, tb, n, C.data(), ldc, run, upper, alpha, add, shape);
+            bool ok = p.set(A.data(), lda, ta, m, k, run) && p.multiply(B.data(), ldb, tb, n, C.data(), ldc, run, upper, alpha, add, shape, shapeB);
             for (int j = 0; j < n && ok; ++j) {
                 for (int i = 0; i < m; ++i) {
                     if (upper && i > j) continue;
                     double sum = 0.0;
                     for (int l = 0; l < k; ++l) sum += static_cast<double>(ta ? A[l + i * lda] : A[i + l * lda]) * static_cast<double>(tb ? B[j + l * ldb] : B[l + j * ldb]);
-                    const double want = alpha * sum + (add ? 2.0 : 0.0), e = std::fabs(C[i + j * ldc] - want) / want;
+                    const double want = alpha * sum + (add ? 2.0 : 0.0), e = want == 0.0 ? std::fabs(C[i + j * ldc]) : std::fabs(C[i + j * ldc] - want) / want;
                     worst = std::max(worst, e);
                     ok = ok && e < limit;
                 }

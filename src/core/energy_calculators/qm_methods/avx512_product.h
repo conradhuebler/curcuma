@@ -138,7 +138,7 @@ CURCUMA_KERNEL(kernel, CURCUMA_AVX512_BF16, BF16, float, __m512, 16, __mmask16, 
 #undef CURCUMA_KERNEL
 #endif
 
-/// Zeros of op(A) that multiply() skips: Upper = elements right of and on the diagonal, Lower = left of and on it.
+/// Nonzero part of a factor, multiply() skips the rest: Upper = right of and on the diagonal, Lower = left of and on it.
 enum class Shape { Full, Upper, Lower };
 
 /// op(A), m x k, packed once for several products. run(f) calls f(tid, nth) on every thread.
@@ -162,40 +162,56 @@ public:
     }
 
     /// C = alpha op(A) op(B), op(B): k x n; add: C += ..; upper: only the elements r <= c (some below as well) are computed, the others are
-    /// zero (add: unchanged). shape: op(A) is square and triangular.
-    template <class Run> bool multiply(const Real* B, std::int64_t ldb, bool transB, int n, Real* C, std::int64_t ldc, Run&& run, bool upper = false, Real alpha = Real(1), bool add = false, Shape shape = Shape::Full)
+    /// zero (add: unchanged). shape: op(A) is square and triangular; shapeB: the same for op(B), its other elements must be zero.
+    template <class Run> bool multiply(const Real* B, std::int64_t ldb, bool transB, int n, Real* C, std::int64_t ldc, Run&& run, bool upper = false, Real alpha = Real(1), bool add = false, Shape shape = Shape::Full, Shape shapeB = Shape::Full)
     {
         const int m = m_rows, k = m_cols, groups = (n + NR - 1) / NR;
+        // the columns of a full product cost the same: one part per thread; else small parts, the next one to the thread that is free
+        const bool equal = !upper && shapeB == Shape::Full;
         std::atomic<bool> ok { true };
+        std::atomic<int> next { 0 };
         run([&](int tid, int nth) {
-            const auto limit = [&](int t) { return upper ? static_cast<int>(std::lround(groups * std::sqrt(static_cast<double>(t) / nth))) : share(groups, t, nth); };
-            const int g0 = limit(tid), g1 = limit(tid + 1);
-            if (g0 == g1) return;
-            for (int j = g0 * NR; !add && j < std::min(n, g1 * NR); ++j) std::memset(C + j * ldc, 0, sizeof(Real) * m);
             static thread_local Buffer mine;
-            K* pb = static_cast<K*>(mine.get(sizeof(K) * static_cast<std::size_t>(g1 - g0) * NR * KC));
-            if (!pb) { ok = false; return; }
-            for (int k0 = 0; k0 < k; k0 += KC) {
-                const int kc = std::min(KC, k - k0);
-                const auto part = [&](int g) { return pb + static_cast<std::size_t>(g - g0) * NR * KC; };
-                for (int g = g0; g < g1; ++g) {   // rows of op(B)^T
-                    const std::int64_t c0 = static_cast<std::int64_t>(g) * NR;
-                    pack<K, NR>(transB ? B + c0 + k0 * ldb : B + k0 + c0 * ldb, ldb, !transB, n - g * NR, kc, part(g));
-                }
-                const int top = std::min(upper ? std::min(m, g1 * NR) : m, shape == Shape::Upper ? k0 + kc : m);
-                for (int i0 = shape == Shape::Lower ? k0 / MR * MR : 0; i0 < top; i0 += MC)
-                    for (int g = g0; g < g1; ++g) {
-                        const int end = std::min({ i0 + MC, top, upper ? (g + 1) * NR : m });
-                        for (int i = i0; i < end; i += MR)
-                            kernel(kc, panel(i / MR) + static_cast<std::size_t>(k0) * MR, part(g), C + i + static_cast<std::int64_t>(g) * NR * ldc, ldc,
-                                   std::min(MR, m - i), std::min(NR, n - g * NR), alpha);
-                    }
+            const int parts = equal || nth == 1 ? nth : std::min(std::max(1, groups), PARTS * nth);
+            for (int part = equal ? tid : next++; part < parts; part = equal ? parts : next++) {
+                const int g0 = share(groups, part, parts), g1 = share(groups, part + 1, parts);
+                if (g0 == g1) continue;
+                K* pb = static_cast<K*>(mine.get(sizeof(K) * static_cast<std::size_t>(g1 - g0) * NR * KC));
+                if (!pb) { ok = false; return; }
+                columns(B, ldb, transB, n, C, ldc, g0, g1, pb, upper, alpha, add, shape, shapeB);
             }
         });
         return ok;
     }
 
 private:
+    static constexpr int PARTS = 6;
+
+    /// Columns NR g0 .. NR g1 of the product, pb: space for their part of op(B).
+    void columns(const Real* B, std::int64_t ldb, bool transB, int n, Real* C, std::int64_t ldc, int g0, int g1, K* pb, bool upper, Real alpha, bool add, Shape shape, Shape shapeB)
+    {
+        const int m = m_rows, k = m_cols;
+        for (int j = g0 * NR; !add && j < std::min(n, g1 * NR); ++j) std::memset(C + j * ldc, 0, sizeof(Real) * m);
+        for (int k0 = 0; k0 < k; k0 += KC) {
+            const int kc = std::min(KC, k - k0);
+            const int ga = shapeB == Shape::Upper ? std::max(g0, k0 / NR) : g0, gb = shapeB == Shape::Lower ? std::min(g1, (k0 + kc + NR - 1) / NR) : g1;
+            if (ga >= gb) continue;
+            const auto part = [&](int g) { return pb + static_cast<std::size_t>(g - g0) * NR * KC; };
+            for (int g = ga; g < gb; ++g) {   // rows of op(B)^T
+                const std::int64_t c0 = static_cast<std::int64_t>(g) * NR;
+                pack<K, NR>(transB ? B + c0 + k0 * ldb : B + k0 + c0 * ldb, ldb, !transB, n - g * NR, kc, part(g));
+            }
+            const int top = std::min(upper ? std::min(m, g1 * NR) : m, shape == Shape::Upper ? k0 + kc : m);
+            for (int i0 = shape == Shape::Lower ? k0 / MR * MR : 0; i0 < top; i0 += MC)
+                for (int g = ga; g < gb; ++g) {
+                    const int end = std::min({ i0 + MC, top, upper ? (g + 1) * NR : m });
+                    for (int i = i0; i < end; i += MR)
+                        kernel(kc, panel(i / MR) + static_cast<std::size_t>(k0) * MR, part(g), C + i + static_cast<std::int64_t>(g) * NR * ldc, ldc,
+                               std::min(MR, m - i), std::min(NR, n - g * NR), alpha);
+                }
+        }
+    }
+
     int m_rows = 0, m_cols = 0;
     Buffer m_buf;
     std::size_t width() const { return (static_cast<std::size_t>(m_cols) + 1) / 2 * 2; }
@@ -204,7 +220,7 @@ private:
 #else
     using Real = std::conditional_t<std::is_same_v<K, BF16>, float, K>;
     template <class Run> bool set(const Real*, std::int64_t, bool, int, int, Run&&) { return false; }
-    template <class Run> bool multiply(const Real*, std::int64_t, bool, int, Real*, std::int64_t, Run&&, bool = false, Real = Real(1), bool = false, Shape = Shape::Full) { return false; }
+    template <class Run> bool multiply(const Real*, std::int64_t, bool, int, Real*, std::int64_t, Run&&, bool = false, Real = Real(1), bool = false, Shape = Shape::Full, Shape = Shape::Full) { return false; }
 #endif
 };
 } // namespace curcuma::avx512

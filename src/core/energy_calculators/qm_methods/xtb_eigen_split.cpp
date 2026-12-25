@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <atomic>
 #include <cstring>
 #include <stdexcept>
 #include <type_traits>
@@ -76,27 +77,39 @@ template <class T, class Out> void mirrorUpper(const Mat<T>& U, Out& out)
 }
 
 /// Z <- Q Z on m columns of n rows, Q = H(0) H(1) .. of sytrd('L'): vector i starts with 1 in row i + 1, the rest is below the subdiagonal of A.
-template <class T> bool applyQ(const Mat<T>& A, const std::vector<T>& tau, T* Z, int m)
+/// Blocks Q = 1 - V H V^T: the factors first, one block per thread, then the products on all threads.
+template <class T> bool applyQ(EigenSplit::Part<T>& p, T* Z, int m)
 {
-    const int n = static_cast<int>(A.cols()), k = n - 1, nb = 128;
+    const int n = static_cast<int>(p.A.cols()), k = n - 1, nb = 96, count = (k + nb - 1) / nb;
     if (m <= 0) return true;
-    Mat<T> V(k, nb), H(nb, nb), W(nb, m), HW(nb, m);
-    Packed<T> pv, ph;
-    for (int i0 = (k - 1) / nb * nb; i0 >= 0; i0 -= nb) {
-        const int b = std::min(nb, k - i0), r = k - i0;
-        T* v = V.data();
-        for (int j = 0; j < b; ++j, v += r) {
-            std::fill(v, v + j, T(0));
-            v[j] = T(1);
-            if (r > j + 1) std::memcpy(v + j + 1, &A(i0 + j + 2, i0 + j), sizeof(T) * (r - j - 1));
+    p.blocks.resize(count);
+    std::atomic<int> next { 0 };
+    std::atomic<bool> ok { true };
+    const auto alone = [](auto&& f) { f(0, 1); };
+    onThreads([&](int, int) {
+        std::vector<T> V(static_cast<std::size_t>(k) * nb), H(nb * nb);
+        for (int q = next++; q < count; q = next++) {
+            const int i0 = q * nb, b = std::min(nb, k - i0), r = k - i0;
+            T* v = V.data();
+            for (int j = 0; j < b; ++j, v += r) {
+                std::fill(v, v + j, T(0));
+                v[j] = T(1);
+                if (r > j + 1) std::memcpy(v + j + 1, &p.A(i0 + j + 2, i0 + j), sizeof(T) * (r - j - 1));
+            }
+            std::fill(H.begin(), H.end(), T(0));
+            if constexpr (std::is_same_v<T, double>) dlarft_("F", "C", &r, &b, V.data(), &r, p.tau.data() + i0, H.data(), &nb);
+            else slarft_("F", "C", &r, &b, V.data(), &r, p.tau.data() + i0, H.data(), &nb);
+            auto& [vt, h, vn] = p.blocks[q];
+            if (!vt.set(V.data(), r, true, b, r, alone) || !h.set(H.data(), nb, false, b, b, alone) || !vn.set(V.data(), r, false, r, b, alone)) ok = false;
         }
-        H.setZero();
-        if constexpr (std::is_same_v<T, double>) dlarft_("F", "C", &r, &b, V.data(), &r, tau.data() + i0, H.data(), &nb);
-        else slarft_("F", "C", &r, &b, V.data(), &r, tau.data() + i0, H.data(), &nb);
-        T* z = Z + i0 + 1;
-        if (!pv.set(V.data(), r, true, b, r, run) || !pv.multiply(z, n, false, m, W.data(), nb, run)) return false;
-        if (!ph.set(H.data(), nb, false, b, b, run) || !ph.multiply(W.data(), nb, false, m, HW.data(), nb, run)) return false;
-        if (!pv.set(V.data(), r, false, r, b, run) || !pv.multiply(HW.data(), nb, false, m, z, n, run, false, T(-1), true)) return false;
+    });
+    if (!ok) return false;
+    Mat<T> W(nb, m), HW(nb, m);
+    for (int q = count - 1; q >= 0; --q) {
+        auto& [vt, h, vn] = p.blocks[q];
+        T* z = Z + q * nb + 1;
+        if (!vt.multiply(z, n, false, m, W.data(), nb, run) || !h.multiply(W.data(), nb, false, m, HW.data(), nb, run)
+            || !vn.multiply(HW.data(), nb, false, m, z, n, run, false, T(-1), true)) return false;
     }
     return true;
 }
@@ -151,20 +164,27 @@ template <typename T> bool XTB::splitEigensolveT(const Matrix& F, const std::fun
         if (!p.inv.set(inv.data(), n, false, n, n, run) || !p.inv_t.set(inv.data(), n, true, n, n, run)) { s.newOverlap(); return false; }
         p.ready = true;
     }
-    // A = L^-1 (L^-1 F)^T; F is symmetric, row-major = column-major
+    // F = T + T^T, T lower triangular with half the diagonal: A = Y + Y^T with Y = L^-1 (L^-1 T)^T, n^3 operations instead of 4/3 n^3
     const int lda = avx512::paddedRows<T>(n);
     p.A.resize(lda, n);
     p.Z.resize(n, n);
-    const T* f = nullptr;
-    int ldf = n;
-    if constexpr (std::is_same_v<T, double>) f = F.data();
-    else {
-        onThreads([&](int tid, int nth) { for (int j = tid; j < n; j += nth) for (int i = 0; i < n; ++i) p.A(i, j) = static_cast<float>(F(j, i)); });
-        f = p.A.data();
-        ldf = lda;
-    }
-    if (!p.inv.multiply(f, ldf, false, n, p.Z.data(), n, run, false, T(1), false, Shape::Lower)
-        || !p.inv.multiply(p.Z.data(), n, true, n, p.A.data(), lda, run, true, T(1), false, Shape::Lower)) return false;
+    onThreads([&](int tid, int nth) {
+        for (int j = tid; j < n; j += nth) {
+            const double* f = F.data() + static_cast<std::size_t>(j) * n;   // symmetric, row j = column j
+            std::fill_n(&p.A(0, j), j, T(0));
+            p.A(j, j) = static_cast<T>(0.5 * f[j]);
+            for (int i = j + 1; i < n; ++i) p.A(i, j) = static_cast<T>(f[i]);
+        }
+    });
+    if (!p.inv.multiply(p.A.data(), lda, false, n, p.Z.data(), n, run, false, T(1), false, Shape::Lower, Shape::Lower)
+        || !p.inv.multiply(p.Z.data(), n, true, n, p.A.data(), lda, run, false, T(1), false, Shape::Lower, Shape::Upper)) return false;
+    onThreads([&](int tid, int nth) {   // upper triangle of the sum; the lower one is only read
+        const int nb = 64, blocks = (n + nb - 1) / nb;
+        for (int bj = tid; bj < blocks; bj += nth)
+            for (int bi = 0; bi <= bj; ++bi)
+                for (int j = bj * nb; j < std::min(n, (bj + 1) * nb); ++j)
+                    for (int i = bi * nb; i < std::min(j + 1, (bi + 1) * nb); ++i) p.A(i, j) += p.A(j, i);
+    });
     m_t_xfx += since(t);
 
     p.d.assign(n, T(0));
@@ -191,7 +211,7 @@ template <typename T> bool XTB::splitEigensolveT(const Matrix& F, const std::fun
     m_t_diag += since(t);
     if (m <= 0) return false;
     p.C.resize(n, m);
-    if (!applyQ(p.A, p.tau, Y.data(), m) || !p.inv_t.multiply(Y.data(), n, false, m, p.C.data(), n, run, false, T(1), false, Shape::Upper)) return false;
+    if (!applyQ(p, Y.data(), m) || !p.inv_t.multiply(Y.data(), n, false, m, p.C.data(), n, run, false, T(1), false, Shape::Upper)) return false;
     m_t_back += since(t);
 
     if (!weightedSquare(p.C, m, occ, m_wfn.P)) return false;
@@ -234,7 +254,7 @@ void XTB::completeOrbitals()
         Mat<T> Y(n, n), C(n, n);   // every column from one solution: the occupied ones may differ from p.C within a degenerate level
         std::vector<T> d = p.d;
         avx512::DivideConquer<T> dc;
-        if (!dc.solve(n, d.data(), p.e.data(), n, p.Z.data(), Y.data()) || !applyQ(p.A, p.tau, Y.data(), n)
+        if (!dc.solve(n, d.data(), p.e.data(), n, p.Z.data(), Y.data()) || !applyQ(p, Y.data(), n)
             || !p.inv_t.multiply(Y.data(), n, false, n, C.data(), n, run, false, T(1), false, Shape::Upper)) throw std::runtime_error("orbitals of the last SCF iteration");
         m_wfn.C = C.template cast<double>();
     };
