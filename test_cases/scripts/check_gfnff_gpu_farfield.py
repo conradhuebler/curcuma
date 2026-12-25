@@ -8,7 +8,7 @@ shortcut on (default) and off. Checks: the off run prints the far-field warning 
 energy and gradient (erf is exactly 1 in FP64 where the shortcut applies): |dE| <= 1e-9 Eh, max |dG| <= 1e-9 Eh/A.
 The periodic hybrid does not use these kernels (Coulomb by Ewald sum), so the cluster is non-periodic on purpose.
 Exit 0 = pass, 1 = fail, 77 = skipped (no plugin or no device).
-Usage: check_gfnff_gpu_farfield.py <curcuma-binary> [cuda|rocm]
+Usage: check_gfnff_gpu_farfield.py <curcuma-binary> [cuda|rocm|sycl]
 """
 import os
 import re
@@ -47,7 +47,7 @@ def main():
         return 1
     binary = os.path.abspath(sys.argv[1])
     be = sys.argv[2] if len(sys.argv) > 2 else "cuda"
-    if be not in ("cuda", "rocm") or not os.path.exists(os.path.join(os.path.dirname(binary), f"libcurcuma_{be}.so")):
+    if be not in ("cuda", "rocm", "sycl") or not os.path.exists(os.path.join(os.path.dirname(binary), f"libcurcuma_{be}.so")):
         print("SKIP: no plugin of that backend next to the binary")
         return 77
     tmp = tempfile.mkdtemp(prefix="gfnff_farfield_")

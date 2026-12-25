@@ -1,0 +1,8 @@
+revgfnff.t1 # energy -818.392293183238280 Eh, gnorm 9.2514371562175466e+00 Eh/Angstrom
+revgfnff.t4p4 # energy -818.392293183223273 Eh, gnorm 9.2514371562175484e+00 Eh/Angstrom
+revgfnff.t4p1 # energy -818.392293183223842 Eh, gnorm 9.2514371562175466e+00 Eh/Angstrom
+revgfnff.t4p3 # energy -818.392293183224183 Eh, gnorm 9.2514371562175484e+00 Eh/Angstrom
+gfnff.t1 # energy -857.078228271950593 Eh, gnorm 8.9879115348541792e+00 Eh/Angstrom
+gfnff.t4p4 # energy -857.078228271935927 Eh, gnorm 8.9879115348541792e+00 Eh/Angstrom
+gfnff.t4p1 # energy -857.078228271936155 Eh, gnorm 8.9879115348541792e+00 Eh/Angstrom
+gfnff.t4p3 # energy -857.078228271936496 Eh, gnorm 8.9879115348541792e+00 Eh/Angstrom

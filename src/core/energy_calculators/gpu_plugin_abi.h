@@ -237,9 +237,13 @@
 //      core holds the union of both member sets (revgfnff 55 plus devel 49 CellGeometry members); the number is raised
 //      past both (Claude Generated).
 
+// 57 = Dec 25, 2026, merge of origin/devel/methods (12f09780, still ABI 49 there) into revgfnff (ABI 56): devel added
+//      FFWorkspace::m_num_parts (CPU partitions per thread, 505028e0) and changed FFWorkspaceGPU::setCoulombSplitDevices
+//      (third parameter) without raising its number; FFWorkspace is shared, so the number is raised here (Claude Generated, M7).
+
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 56
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 57
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

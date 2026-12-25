@@ -33,6 +33,7 @@
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cmath>
 
@@ -176,7 +177,21 @@ void FFWorkspace::setAtomTypes(const std::vector<int>& atoms)
 
 void FFWorkspace::partition()
 {
-    int T = m_num_threads;
+    // Claude Generated (Dec 2026): more partitions than threads for the GFN-FF terms (load balance on cores of different
+    // speed, dev_ws_parts_per_thread, default 4 per thread from 4000 atoms on, else 1). Not with the periodic Ewald path, which runs one
+    // partition per thread.
+    m_num_parts = m_num_threads;
+    if (m_num_threads > 1 && m_method_type == FFMethodType::GFN_FF && !m_coulomb_ewald) {
+        // Default: 4 partitions per thread from 4000 atoms on (water boxes, 10 threads on a 6P+4E CPU: -5 % step time at
+        // 5184 atoms, -3.8 % at 6591, neutral at 3000, +7 % at 1029 and +12 % at 309 atoms), else one per thread.
+        static const int user_k = [] {
+            const char* e = curcuma::gfnff::devopt("dev_ws_parts_per_thread");
+            return e ? std::max(1, std::min(16, std::atoi(e))) : 0;
+        }();
+        const int k = user_k > 0 ? user_k : (m_natoms >= 4000 ? 4 : 1);
+        m_num_parts = m_num_threads * k;
+    }
+    int T = m_num_parts;
     m_partitions.resize(T);
     m_accumulators.resize(T);
 
@@ -320,7 +335,7 @@ void FFWorkspace::updateHBonds(const std::vector<GFNFFHydrogenBond>& hbonds)
     if (m_record_hb_energies)
         m_hb_triple_energy.assign(m_hbonds.size(), 0.0);
     // Re-partition HB ranges only
-    int T = m_num_threads;
+    int T = m_num_parts;
     for (int t = 0; t < T; ++t) {
         m_partitions[t].hbonds = linearRange(m_hbonds.size(), t, T);
     }
@@ -330,7 +345,7 @@ void FFWorkspace::updateXBonds(const std::vector<GFNFFHalogenBond>& xbonds)
 {
     m_xbonds = xbonds;
     // Re-partition XB ranges only
-    int T = m_num_threads;
+    int T = m_num_parts;
     for (int t = 0; t < T; ++t) {
         m_partitions[t].xbonds = linearRange(m_xbonds.size(), t, T);
     }
@@ -342,7 +357,7 @@ void FFWorkspace::updateRepulsion(const std::vector<GFNFFRepulsion>& bonded_reps
     m_bonded_reps = bonded_reps;
     m_nonbonded_reps = nonbonded_reps;
     // Re-partition repulsion ranges only (same pattern as updateHBonds/updateXBonds)
-    int T = m_num_threads;
+    int T = m_num_parts;
     for (int t = 0; t < T; ++t) {
         m_partitions[t].bonded_reps = linearRange(m_bonded_reps.size(), t, T);
         m_partitions[t].nonbonded_reps = linearRange(m_nonbonded_reps.size(), t, T);
@@ -356,7 +371,7 @@ void FFWorkspace::updateD4Dispersions(std::vector<GFNFFDispersion>&& pairs)
     m_d4_is_compact = false;
     m_d4_compact_rejected = false;
     m_d4_dispersions = std::move(pairs);
-    int T = m_num_threads;
+    int T = m_num_parts;
     for (int t = 0; t < T; ++t)
         m_partitions[t].d4_dispersions = linearRange(m_d4_dispersions.size(), t, T);
 }
@@ -378,8 +393,8 @@ void FFWorkspace::installD4Compact(D4CompactPairList&& list)
 void FFWorkspace::updateD4CompactPairs(D4CompactPairList&& list)
 {
     installD4Compact(std::move(list));
-    for (int t = 0; t < m_num_threads; ++t)
-        m_partitions[t].d4_dispersions = linearRange(m_d4_compact.size(), t, m_num_threads);
+    for (int t = 0; t < m_num_parts; ++t)
+        m_partitions[t].d4_dispersions = linearRange(m_d4_compact.size(), t, m_num_parts);
 }
 
 std::vector<GFNFFDispersion> FFWorkspace::releaseD4DispersionStorage()
@@ -387,8 +402,8 @@ std::vector<GFNFFDispersion> FFWorkspace::releaseD4DispersionStorage()
     expandD4Pairs();                 // Dec 2026 (H11): hand out full storage
     std::vector<GFNFFDispersion> out;
     out.swap(m_d4_dispersions);
-    for (int t = 0; t < m_num_threads; ++t)
-        m_partitions[t].d4_dispersions = linearRange(0, t, m_num_threads);
+    for (int t = 0; t < m_num_parts; ++t)
+        m_partitions[t].d4_dispersions = linearRange(0, t, m_num_parts);
     return out;
 }
 
@@ -475,7 +490,7 @@ void FFWorkspace::updateCoulombPairs(std::vector<GFNFFCoulomb>&& pairs)
     // Claude Generated (Sep 2026): same swap + re-partition pattern as updateRepulsion().
     // The per-atom self-energy parameters (m_coul_*) are topology-only and stay untouched.
     m_coulombs = std::move(pairs);
-    int T = m_num_threads;
+    int T = m_num_parts;
     for (int t = 0; t < T; ++t)
         m_partitions[t].coulombs = linearRange(m_coulombs.size(), t, T);
 }
@@ -507,6 +522,7 @@ void FFWorkspace::setEwald(const curcuma::ewald::EwaldParameters& p)
         throw std::runtime_error("FFWorkspace::setEwald: no periodic cell set");
     m_ewald = std::make_unique<curcuma::ewald::EwaldSum>(m_cell_bohr, p);  // throws for r_cut > L_min/2 (w_min/2 of a skewed cell)
     m_coulomb_ewald = true;
+    if (m_num_parts != m_num_threads) partition();   // the Ewald path runs one partition per thread
 }
 
 // Claude Generated (Nov 2026, S2): the Ewald pair part alone, for the GPU hybrid (see ff_workspace.h)
@@ -803,20 +819,49 @@ double FFWorkspace::calculateSingle(bool gradient)
             m_result_grad_ionq2.swap(m_accumulators[0].grad_ionq2);
         }
     } else {
-        // T>1: Pool + barrier. Nov 15, 2026 (CPU thread scaling): each partition zeroes its own accumulator on its
-        // worker (up to 14 N x 3 matrices with the gradient components; this was a serial loop over all T before).
+        // T>1: Pool + barrier. Claude Generated (Dec 2026): the m_num_parts partitions (a multiple of the thread count
+        // for GFN-FF, see partition()) are taken from a counter in ascending order, so a slow core takes fewer of them;
+        // every partition has its own accumulator and reduce() adds them in index order (same sums for any schedule).
+        // Nov 15, 2026 (CPU thread scaling, revgfnff): each partition zeroes its own accumulator on the thread that takes it
+        // (up to 14 N x 3 matrices with the gradient components; a serial loop over all partitions before).
+        auto resetAndRun = [this, &executeMethod, gradient, want_pot, want_virial](int p) {
+            m_accumulators[p].reset(m_natoms, gradient, m_store_components, want_pot, want_virial);
+            executeMethod(p);
+        };
+
+        const bool want_balance = do_timing && CurcumaLogger::get_verbosity() >= 3;
+        std::vector<double> busy_ms(m_num_threads, 0.0);
+        std::atomic<int> next_part(0);
+        auto worker = [this, &resetAndRun, &next_part, &busy_ms, want_balance](int t) {
+            for (int p = next_part.fetch_add(1); p < m_num_parts; p = next_part.fetch_add(1)) {
+                if (want_balance) {
+                    const auto tb = std::chrono::high_resolution_clock::now();
+                    resetAndRun(p);
+                    busy_ms[t] += std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - tb).count();
+                } else
+                    resetAndRun(p);
+            }
+        };
         std::vector<std::future<void>> futures;
         futures.reserve(m_num_threads - 1);
         for (int t = 1; t < m_num_threads; ++t)
-            futures.push_back(m_pool->enqueue([this, t, &executeMethod, gradient, want_pot, want_virial]() {
-                m_accumulators[t].reset(m_natoms, gradient, m_store_components, want_pot, want_virial);
-                executeMethod(t);
-            }));
-        m_accumulators[0].reset(m_natoms, gradient, m_store_components, want_pot, want_virial);
-        executeMethod(0);  // Main thread works on partition 0
+            futures.push_back(m_pool->enqueue([&worker, t]() { worker(t); }));
+        worker(0);  // Main thread takes partitions too
         for (auto& f : futures)
             f.get();
 
+        // Load balance (verbosity >= 3): busy time per thread; the largest value sets the execute time.
+        if (want_balance) {
+            std::string per_thread;
+            double mx = 0.0, sum = 0.0;
+            for (int t = 0; t < m_num_threads; ++t) {
+                mx = std::max(mx, busy_ms[t]);
+                sum += busy_ms[t];
+                per_thread += fmt::format(" {:.1f}", busy_ms[t]);
+            }
+            CurcumaLogger::info(fmt::format("FFWS thread balance ({} partitions): max {:.2f} ms, mean {:.2f} ms, per thread (ms):{}",
+                                            m_num_parts, mx, sum / m_num_threads, per_thread));
+        }
         // Nov 2026: the reduce has its own stamp (t_reduce was taken before t_execute existed, i.e. it held both)
         const auto t_join = do_timing ? std::chrono::high_resolution_clock::now() : t0;
         reduce();
@@ -1015,7 +1060,7 @@ void FFWorkspace::reduce()
     const bool virial = m_want_virial && m_do_gradient && m_method_type == FFMethodType::GFN_FF;  // N1
     if (virial)
         m_result_virial = m_accumulators[0].virial;
-    for (int t = 1; t < m_num_threads; ++t) {
+    for (int t = 1; t < m_num_parts; ++t) {
         m_result_energy += m_accumulators[t].energy;
         m_result_timings += m_accumulators[t].timings;  // Claude Generated (May 2026): CPU-sum
         m_ewald_terms.real += m_accumulators[t].ewald_real;
@@ -1099,7 +1144,7 @@ void FFWorkspace::reduce()
                 continue;
             auto out = mats[k].first->middleRows(b, n);
             out = (a0.*(mats[k].second)).middleRows(b, n);
-            for (int t = 1; t < m_num_threads; ++t) {
+            for (int t = 1; t < m_num_parts; ++t) {
                 const GeoGradMatrix& m = m_accumulators[t].*(mats[k].second);
                 if (m.rows() == N)
                     out += m.middleRows(b, n);
@@ -1110,7 +1155,7 @@ void FFWorkspace::reduce()
                 continue;
             auto out = vecs[k].first->segment(b, n);
             out = (a0.*(vecs[k].second)).segment(b, n);
-            for (int t = 1; t < m_num_threads; ++t) {
+            for (int t = 1; t < m_num_parts; ++t) {
                 const Vector& v = m_accumulators[t].*(vecs[k].second);
                 if (v.size() == N)
                     out += v.segment(b, n);

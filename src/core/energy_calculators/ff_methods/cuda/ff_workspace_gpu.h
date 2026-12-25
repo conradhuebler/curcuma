@@ -107,7 +107,7 @@ public:
      * @param helper_devices other devices (not this one); empty = off
      * @param min_atoms      use it only from this many atoms on
      */
-    void setCoulombSplitDevices(const std::vector<int>& helper_devices, int min_atoms);
+    void setCoulombSplitDevices(const std::vector<int>& helper_devices, int min_atoms, bool split_dispersion = true);
     std::string coulombSplitStatus() const;
     bool prepareCoulombSplit();
     void launchCoulombSplit();
@@ -123,6 +123,11 @@ public:
     bool prepareDispSplit();
     void launchDispSplitHelpers(bool gradient);
     void appendDispSplitParts(void* stream);
+#ifdef USE_SYCL
+    /// Dec 2026 (Claude Generated): start the helper devices on their part of the compact D4 list. Call after computeCN() and
+    /// before prepareAndLaunchChargeIndependent(): their input copies would wait for the kernels launched there.
+    void launchDispersionHelpersEarly(bool gradient);
+#endif
     std::string dispSplitStatus() const;
 
     /// WP5-A: D2D path — charges already on GPU after GPU Schur complement.

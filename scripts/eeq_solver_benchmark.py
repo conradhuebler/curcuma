@@ -19,10 +19,10 @@ For every structure, solver variant and device (cpu/cuda) it runs, each in a FRE
 
 Solver variants (flag spelling matters, see below):
   default        no solver flag (= auto: ppcg for N >= 500 atoms, else cholesky)
-  auto, cholesky, ppcg, pcg, lu, ldlt, sytrf, batched   -eeq_solver.solve_method <name>; an explicit name
+  auto, cholesky, ppcg, pcg, lu, ldlt, sytrf   -eeq_solver.solve_method <name>; an explicit name
                  is never overridden by the size threshold (cholesky is dense at any size).
                  sytrf (Nov 2026) is the solve of the Fortran reference (dsytrf + dsytrs on the augmented matrix).
-  `batched` DROPS cross-fragment Coulomb: energies are not comparable, it is flagged in the table.
+  `batched` is disabled since Dec 23, 2026 (dropped the cross-fragment Coulomb).
 (-gfnff.solve X is an equivalent alias since Oct 2026; the benchmark uses the eeq_solver spelling.)
 
 Usage:
@@ -56,9 +56,7 @@ VARIANTS = {
     "lu": ["-eeq_solver.solve_method", "lu"],
     "sytrf": ["-eeq_solver.solve_method", "sytrf"],   # Claude Generated (Nov 2026)
     "pcg": ["-eeq_solver.solve_method", "pcg"],
-    "batched": ["-eeq_solver.solve_method", "batched"],
 }
-INEXACT = {"batched"}
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
@@ -204,7 +202,7 @@ def main():
                     d = fresh_dir(a.out, f"{tag}__{mode}_{solver}_{dev}", xyz, tag)
                     rc, t = run(cmd, d, env, a.timeout, d / "out.log")
                     r = dict(mol=tag, meta=meta, mode=mode, prog="curcuma", solver=solver, device=dev, rc=rc,
-                             wall_s=t, inexact=solver in INEXACT, cmd=" ".join(cmd))
+                             wall_s=t, cmd=" ".join(cmd))
                     if mode == "sp":
                         r["epot"] = parse_sp(d / "out.log")
                     else:
@@ -227,7 +225,7 @@ def main():
             print("| program | solver | device | wall / s | E / Eh | dE vs xtb / Eh |\n|---|---|---|---:|---:|---:|")
             for r in sp:
                 de = f"{r['epot'] - ref:+.2e}" if ref is not None and not math.isnan(r["epot"]) else "-"
-                note = " (inexact)" if r.get("inexact") else ""
+                note = ""
                 print(f"| {r['prog']} | {r['solver']}{note} | {r['device']} | {r['wall_s']:.1f} | "
                       f"{r['epot']:.8f} | {de} |")
         md = [r for r in results if r["mol"] == tag and r["mode"] == "md"]
@@ -236,7 +234,7 @@ def main():
             print("| solver | device | fs | n | step | EEQ | FF | Epot_end / Eh | rc |\n|---|---|---:|---:|---:|---:|---:|---:|---|")
             for r in md:
                 s = r.get("stats")
-                note = " (inexact)" if r.get("inexact") else ""
+                note = ""
                 if s:
                     f = lambda k: f"{s[k]['median']:.1f} [{s[k]['min']:.0f}-{s[k]['max']:.0f}]"
                     print(f"| {r['solver']}{note} | {r['device']} | {r['md_fs']:g} | {s['steps']} | "

@@ -1,0 +1,15 @@
+{
+ "n_structures": 975,
+ "arms": {
+  "revgfnff": {
+   "equal": 975,
+   "differ": [],
+   "failed": []
+  },
+  "gfnff": {
+   "equal": 975,
+   "differ": [],
+   "failed": []
+  }
+ }
+}

@@ -250,7 +250,7 @@ bool EnergyCalculator::createMethod(const std::string& method_name, const json& 
         {
             std::string gpu_req = config.value("gpu", "none");
             std::transform(gpu_req.begin(), gpu_req.end(), gpu_req.begin(), ::tolower);
-            const bool explicit_gpu = (gpu_req == "cuda" || gpu_req == "rocm" || gpu_req == "vulkan");
+            const bool explicit_gpu = (gpu_req == "cuda" || gpu_req == "rocm" || gpu_req == "vulkan" || gpu_req == "sycl");
             // Sep 2026: every GPU backend is a dlopen plugin (libcurcuma_<backend>.so next to
             // the executable), so availability is a runtime probe, not a compile-time macro.
             const bool have_backend = explicit_gpu && gpu_plugin::available(gpu_req);

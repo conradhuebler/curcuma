@@ -798,7 +798,7 @@ bool available(const std::string& backend)
 
 const std::vector<std::string>& knownBackends()
 {
-    static const std::vector<std::string> backends = { "cuda", "rocm", "vulkan" };
+    static const std::vector<std::string> backends = { "cuda", "rocm", "vulkan", "sycl" };
     return backends;
 }
 

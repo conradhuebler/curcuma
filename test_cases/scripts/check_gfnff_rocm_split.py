@@ -39,6 +39,10 @@ TOL_E = 1e-9      # Eh, per energy term
 TOL_G = 1e-8      # gradient norm
 
 
+# Dec 2026: the split helpers form the Coulomb and D4 far pairs in FP64; the single-device run does so with the FP32 pair
+# kernels switched off (the pair kernels equal them to rounding only, docs/GFNFF_ROCM_SYCL_TECHNIQUES_2026-12.md).
+PAIR_OFF = ["-gfnff.dev_rocm_coul_pairs", "0", "-gfnff.dev_rocm_d4_pairs", "0"]
+
 def flat(x):
     if isinstance(x, list):
         o = []
@@ -61,7 +65,7 @@ def run(binary, xyz, workdir, extra, env_extra=None, expect_rc=0):
     cmd = [binary, "-md", os.path.basename(xyz), "-method", "gfnff", "-gpu", "rocm",
            "-gpu_strict", "true", "-no_bmt", "-verbosity", "2", "-maxtime", "4", "-dt", "1",
            "-thermostat", "none", "-seed", "7", "-md_diagnostics", "true", "-dump", "1",
-           "-gpu_split_min_atoms", "0", "-gfnff.rocm_disp_half", "false"] + extra + hook_args(env_extra)
+           "-gpu_split_min_atoms", "0", "-gfnff.rocm_disp_half", "false"] + PAIR_OFF + extra + hook_args(env_extra)
     env = dict(os.environ)
     r = subprocess.run(cmd, cwd=workdir, capture_output=True, text=True, timeout=900, env=env)
     if r.returncode != expect_rc:
@@ -79,7 +83,7 @@ def run_sp(binary, xyz, workdir, extra, env_extra=None):
     shutil.copy(xyz, workdir)
     cmd = [binary, "-sp", os.path.basename(xyz), "-method", "gfnff", "-gpu", "rocm", "-gpu_strict", "true",
            "-no_bmt", "-verbosity", "2", "-dump_gradient", "grad.txt", "-gpu_split_min_atoms", "0",
-           "-gfnff.rocm_disp_half", "false"] + extra + hook_args(env_extra)
+           "-gfnff.rocm_disp_half", "false"] + PAIR_OFF + extra + hook_args(env_extra)
     env = dict(os.environ)
     r = subprocess.run(cmd, cwd=workdir, capture_output=True, text=True, timeout=900, env=env)
     if r.returncode != 0:

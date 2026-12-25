@@ -90,6 +90,10 @@ GfnffMemoryModel gfnffMemoryModel(int natoms, bool fp32_eeq = false)
         // B6 (Dec 2026): -gfnff.dev_eeq_gpu_free=1|2 stores no matrix
         const char* e_free = curcuma::gfnff::devopt("dev_eeq_gpu_free");
         if (e_free && (std::atoi(e_free) == 1 || std::atoi(e_free) == 2)) matrix32 = 0.0;
+#ifdef USE_SYCL
+        // Dec 2026: the default there; one molecule split over several GPUs still stores its tiles (allocation is checked)
+        if (!(e_free && *e_free)) matrix32 = 0.0;
+#endif
         const double dense32 = matrix32 + 8.0 * N * nT;
         m.steady = static_cast<size_t>(8.0 * npairs + dense32 + 14336.0 * N + 200.0 * 1048576.0);
         m.transient = 0;

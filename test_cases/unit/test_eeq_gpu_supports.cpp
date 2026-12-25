@@ -10,6 +10,7 @@
 #include "src/core/energy_calculators/ff_methods/eeq_solver.h"
 
 #include <cstdio>
+#include <stdexcept>
 #include <string>
 
 static int fails = 0;
@@ -21,7 +22,7 @@ static void check(bool ok, const std::string& what)
 
 int main()
 {
-    const char* all[] = { "auto", "cholesky", "ppcg", "pcg", "lu", "ldlt", "sytrf", "batched" };
+    const char* all[] = { "auto", "cholesky", "ppcg", "pcg", "lu", "ldlt", "sytrf" };
     for (const char* n : all) {
         const EEQSolveMethod m = EEQSolver::parseSolveMethod(n);
         check(std::string(EEQSolver::methodName(m)) == n, std::string("name round trip ") + n);
@@ -31,6 +32,9 @@ int main()
         check(EEQSolver::gpuSupports(m, "vulkan"), std::string("vulkan accepts ") + n);
         check(EEQSolver::gpuSupports(m, "rocm") == low, std::string("rocm ") + (low ? "accepts " : "rejects ") + n);
     }
+    bool refused = false;   // Dec 2026: batched is disabled on every backend (drops the inter-fragment Coulomb)
+    try { EEQSolver::parseSolveMethod("batched"); } catch (const std::invalid_argument&) { refused = true; }
+    check(refused, "batched is refused");
     check(EEQSolver::gpuMethodNames("rocm") == "auto, cholesky, ppcg, sytrf", "rocm names: " + EEQSolver::gpuMethodNames("rocm"));
     // Nov 2026: auto never resolves to sytrf, below or above the ppcg thresholds; an explicit sytrf is kept.
     check(EEQSolver::resolveMethod(EEQSolveMethod::Auto, 24, 1, 500, 1) == EEQSolveMethod::SchurCholesky, "auto, 24 atoms -> cholesky");

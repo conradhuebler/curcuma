@@ -1,0 +1,25 @@
+99% tests passed, 7 tests failed out of 723
+Total Test time (real) = 775.18 sec
+The following tests FAILED:
+	487 - structff_aluminium_trichloride_uff (Failed)       structinv uff
+	488 - structff_aluminium_trichloride_uff-d3 (Failed)    structinv uff-d3
+	489 - structff_aluminium_trichloride_qmdff (Failed)     qmdff structinv
+	641 - structff_plumbane_uff (Failed)                    structinv uff
+	642 - structff_plumbane_uff-d3 (Failed)                 structinv uff-d3
+	691 - eeq_sytrf_cpu (Failed)                            eeq gfnff
+	803 - cli_confsearch_05_seed_cold_bias (Failed)         confsearch gfnff seeding
+Errors while running CTest
+Skipped (GPU, no plugin): 13
+gfnff_gpu_pbc_terms
+gfnff_gpu_pbc_hybrid
+gfnff_gpu_pbc_virial
+gfnff_gpu_pbc_virial_pme
+gfnff_gpu_pbc_ewald
+gfnff_gpu_pbc_triclinic
+gfnff_gpu_pbc_triclinic_pme
+gfnff_gpu_pbc_triclinic_cells
+gfnff_gpu_pbc_triclinic_cells_pme
+gfnff_gpu_md_triclinic
+gfnff_gpu_md_triclinic_drift
+gfnff_gpu_eeq_localinv_clamp
+cli_gfnff_10_gpu_eeq_scope_flags
