@@ -1803,6 +1803,12 @@ static bool cudaCoulombXe()
     static const bool on = [] { const char* e = curcuma::gfnff::devopt("dev_cuda_coulomb_xe"); return e && *e && std::string(e) != "0"; }();
     return on;
 }
+/// Claude Generated (Dec 2026): -gfnff.dev_cuda_hb_xe 1 = k_hbonds_c12_cu for the cases 1 and 2 (rounding changes).
+static bool cudaHbXe()
+{
+    static const bool on = [] { const char* e = curcuma::gfnff::devopt("dev_cuda_hb_xe"); return e && *e && std::string(e) != "0"; }();
+    return on;
+}
 static bool cudaHbShared()
 {
     static const bool off = [] { const char* e = curcuma::gfnff::devopt("dev_cuda_hb_shared"); return e && std::string(e) == "0"; }();
@@ -5018,7 +5024,7 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
             ensureHBTripleEnergyBuffer(impl, *this);
 #ifndef USE_SYCL
         // Dec 24, 2026: forces on A and H summed in the warp (k_hbonds_sh_cu, same bits); -gfnff.dev_cuda_hb_shared 0 = former
-        (cudaHbShared() ? launch_k_hbonds_sh_cu : launch_k_hbonds)(impl.pbc_active, cfg.gridSize, cfg.blockSize, sC,
+        (cudaHbXe() ? launch_k_hbonds_xe_cu : cudaHbShared() ? launch_k_hbonds_sh_cu : launch_k_hbonds)(impl.pbc_active, cfg.gridSize, cfg.blockSize, sC,
 #else
         launch_k_hbonds(impl.pbc_active, cfg.gridSize, cfg.blockSize, sC,
 #endif
@@ -6235,7 +6241,7 @@ void FFWorkspaceGPU::launchListSplitHelpers(bool repulsion, bool hbonds)
         }
         if (hbonds && P.hn > 0) {
             LaunchConfig cfg = getLaunchConfig(P.hn, m_block_size);
-            (cudaHbShared() ? launch_k_hbonds_sh_cu : launch_k_hbonds)(false, cfg.gridSize, cfg.blockSize, P.stream, P.hn,
+            (cudaHbXe() ? launch_k_hbonds_xe_cu : cudaHbShared() ? launch_k_hbonds_sh_cu : launch_k_hbonds)(false, cfg.gridSize, cfg.blockSize, P.stream, P.hn,
                 P.hi.ptr, P.hj.ptr, P.hk.ptr, P.eA.ptr, P.eB.ptr, P.qH.ptr, P.qA.ptr, P.qB.ptr, P.basA.ptr, P.basB.ptr,
                 P.aciA.ptr, P.aciB.ptr, P.hcut.ptr, P.ct.ptr, P.obB.ptr, P.cnB.ptr, P.fB.ptr, P.par.ptr, P.obC.ptr, P.cnC.ptr,
                 P.fC.ptr, P.repz.ptr, P.x.ptr, P.y.ptr, P.z.ptr, P.grad.ptr, P.Ehb.ptr, nullptr, nullptr);

@@ -2745,7 +2745,7 @@ __device__ void add_grad_shared(double* grad, int a, double fx, double fy, doubl
 // through add_grad_shared_cu; SH = false instantiates the former statements.
 #ifndef USE_SYCL
 __device__ void add_grad_shared_cu(double* grad, int a, double fx, double fy, double fz);
-template <bool PBC, bool VIR, bool SH = false>
+template <bool PBC, bool VIR, bool SH = false, bool REST = false>   // REST: skip the entries of k_hbonds_c12_cu
 #else
 template <bool PBC, bool VIR>
 #endif
@@ -2795,11 +2795,15 @@ __device__ __forceinline__ void k_hbonds_body(
 #ifdef USE_SYCL
     int sA = -1, sB = -1, sH = -1;   // atoms and forces of this lane for the sums after the term
     double sF[9] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    if (tid < n) {
 #else
     [[maybe_unused]] int sA = -1, sH = -1;   // SH only
     [[maybe_unused]] double sF[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    bool mine = tid < n;
+    if constexpr (REST)
+        if (mine) mine = !(case_type[tid] <= 2 && (case_type[tid] < 2 || nb_B_count[tid] <= 4));
+    if (mine) {
 #endif
-    if (tid < n) {
 
     // Constants
     const double HB_SCUT_D = 22.0;

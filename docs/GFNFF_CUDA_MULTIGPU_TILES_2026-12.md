@@ -143,6 +143,29 @@ download 8, inputs 4. Changed, same bits:
 Repeat at 41472 (4 more runs): base 78.1, list + 0.9 75.3; over all 6 runs 77.8 against 75.2 ms. No gain at 20736, not made
 a default.
 
+## H-bond kernel: every root and exponential once (`dev_cuda_hb_xe 1`, opt-in)
+
+Port of the ROCm `k_hbonds_c12` / SYCL `k_hbonds_sycl`: cases 1 and 2 with up to 4 neighbours of B, without a cell, form
+every root, exponential and reciprocal once for energy and gradient (`k_hbonds_c12_cu`), the other entries stay in
+`k_hbonds_rest_cu`. 41472 atoms, first device, `nsys` median of 61 steps: 36.9 ms -> 14.5 + 0.5 ms. Rounding changes.
+MD step, 4 devices, without diagnostics (median of 3):
+
+| Atoms | off | `dev_cuda_hb_xe 1` | plus `dev_list_split 1 dev_disp_share 0.9` |
+|---|---|---|---|
+| 20736 | 31.5 | 28.1 | 29.6 |
+| 41472 | 77.8 | 73.3 | 76.4 |
+
+With the faster kernel the list split no longer gains. ctest `gfnff_gpu_split_optin_gradient` (7320 atoms, all opt-in
+kernels of this document against the default ones): |dE| 2e-13 Eh, max|dg| 4e-14 Eh/A; 6 gradient components against a
+central difference of the energy (h 0.002 A) are off by 4.4e-7 to 5.0e-7 Eh/A with and without the opt-ins.
+
+## D4 against the CG on the helpers (tried, removed)
+
+The D4 kernel of the helpers in 4 or 16 launches, so that the CG tiles start earlier: 20736 atoms 29.6 / 30.9 / 44.4 ms
+for 1 / 4 / 16 launches, 41472 atoms 75.9 / 77.6 / 84.1 ms (n = 3). A larger weight of the first device in the tile split
+(with `dev_cuda_hb_xe 1`), weight 1 / 1.5 / 2: 20736 atoms 27.8 / 29.2 / 31.1 ms, 41472 atoms 73.0 / 78.4 / 84.6 ms
+(n = 3). Both switches removed.
+
 ## Overflow flag of the helper devices
 
 The fixed-point range flag (`d_gfnff_fix_bad`) is a symbol per device and was read on the first one only: a non-finite
@@ -153,8 +176,7 @@ giving a NaN step. It is now read after the kernels of every helper. Not exercis
 
 - The neighbour search of the local-inverse build stays in FP64 on the first device (1.4 ms at 20736 atoms).
 - The pair lists and the H-bond search stay on the first device; repulsion and H bonds too unless `dev_list_split 1`.
-- `dev_cuda_d4_xe`, `dev_cuda_eeq_check_xe` and `dev_list_split` have no ctest of their own and no finite-difference gate of
-  the assembled gradient (compared by gradient norm against the former kernels only).
+- The opt-in kernels are tested together (`gfnff_gpu_split_optin_gradient`), not one by one; one system, no cell.
 - Only PCIe A4500, no NVLink, no other card. No periodic cell (the split is off there), no NPT, no long NVE, no
   per-component gradient comparison.
 - SYCL was not compiled after the change of the shared files; ROCm has its own copy and is not touched.

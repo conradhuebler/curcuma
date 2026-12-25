@@ -916,4 +916,142 @@ void launch_k_hbonds_sh_cu(bool pbc, dim3 grid, dim3 block, cudaStream_t stream,
     else     k_hbonds_sh_cu<false><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, elem_A, elem_B, q_H, q_A, q_B, basicity_A, basicity_B, acidity_A, acidity_B, r_cut, case_type, nb_B_offset, nb_B_count, nb_B_flat, acceptor_parent, nb_C_offset, nb_C_count, nb_C_flat, repz_B, cx, cy, cz, grad, energy, e_triple);
 }
 
+// ---- hydrogen bonds: cases 1 and 2 with every root once -----------------------------------------------------------
+/// Claude Generated (Dec 2026, port of the ROCm k_hbonds_c12 / SYCL k_hbonds_sycl): the cases 1 and 2 with up to 4
+/// neighbours of B, without a cell. Every root, exponential and reciprocal is formed once for energy and gradient; same
+/// terms as k_hbonds, equal to rounding. The other entries stay with k_hbonds_rest_cu (-gfnff.dev_cuda_hb_xe 1).
+__global__ GFNFF_KERNEL_BOUNDS void k_hbonds_c12_cu(
+    int n,
+    const int*    __restrict__ idx_i, const int* __restrict__ idx_j, const int* __restrict__ idx_k,
+    const int*    __restrict__ elem_A, const int* __restrict__ elem_B,
+    const double* __restrict__ q_H, const double* __restrict__ q_A, const double* __restrict__ q_B,
+    const double* __restrict__ basicity_A, const double* __restrict__ basicity_B,
+    const double* __restrict__ acidity_A, const double* __restrict__ acidity_B,
+    const double* __restrict__ r_cut, const int* __restrict__ case_type,
+    const int*    __restrict__ nb_B_offset, const int* __restrict__ nb_B_count, const int* __restrict__ nb_B_flat,
+    const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    double* grad, double* energy, double* __restrict__ e_triple)
+{
+    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    double local_E = 0.0;
+    int sA = -1, sH = -1;   // summed per warp after the term (add_grad_shared_cu)
+    double sF[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    if (tid < n) {
+        const int ct = case_type[tid];
+        const int nb_cnt = ct >= 2 ? nb_B_count[tid] : 0;
+        if (ct <= 2 && nb_cnt <= 4) {
+            const int a = idx_i[tid], h = idx_j[tid], b = idx_k[tid];
+            const double ax = cx[a], ay = cy[a], az = cz[a], bx = cx[b], by = cy[b], bz = cz[b];
+            const double hx = cx[h], hy = cy[h], hz = cz[h];
+            const double ab[3] = { ax - bx, ay - by, az - bz }, ah[3] = { ax - hx, ay - hy, az - hz }, bh[3] = { bx - hx, by - hy, bz - hz };
+            const double ab2 = ab[0]*ab[0] + ab[1]*ab[1] + ab[2]*ab[2], ah2 = ah[0]*ah[0] + ah[1]*ah[1] + ah[2]*ah[2],
+                         bh2 = bh[0]*bh[0] + bh[1]*bh[1] + bh[2]*bh[2];
+            const double r_AB = sqrt(ab2), r_AH = sqrt(ah2), r_HB = sqrt(bh2);
+            if (r_AB <= r_cut[tid] && r_AB >= 1e-10) {
+                const double abi = 1.0 / r_AB, ahi = 1.0 / r_AH, bhi = 1.0 / r_HB;
+                const double sum = r_AH + r_HB + 1e-12;
+                const int eA = elem_A[tid] - 1, eB = elem_B[tid] - 1;
+                const double r_vdw = ((eA >= 0 && eA < 100) ? d_cov_radii[eA] : 1.0) + ((eB >= 0 && eB < 100) ? d_cov_radii[eB] : 1.0);
+                const double vdwi = 1.0 / r_vdw, k1 = 49.0 * vdwi, expo = k1 * (sum * abi - 1.0);
+                if (expo <= 15.0) {
+                    const double ab2i = abi * abi, ab3i = ab2i * abi;
+                    const double xl = ab2 * (1.0 / 85.0), xs = 22.0 * r_vdw * ab2i;
+                    const double xl2 = xl * xl, xs2 = xs * xs;
+                    const double u_long = 1.0 / (1.0 + xl2 * xl2 * xl2), u_short = 1.0 / (1.0 + xs2 * xs2 * xs2);
+                    const double env = u_long * u_short, ddamp = 12.0 * (u_long - u_short);   // p / (1 + p) = 1 - u
+                    const double ex = exp(expo), t = 1.0 / (1.0 + ex), D = 2.0 * t;
+                    const double Q_H = d_charge_scaling(q_H[tid], 15.0, 1.0), Q_A = d_charge_scaling(-q_A[tid], 15.0, 1.0),
+                                 Q_B = d_charge_scaling(-q_B[tid], 15.0, 1.0);
+                    double ga[3] = { 0.0, 0.0, 0.0 }, gb[3] = { 0.0, 0.0, 0.0 }, gh[3];
+                    double f_ab, f_ah = 0.0, f_bh, aterm;   // forces along A-B, A-H, B-H; aterm = dE / d(damp_outl)
+                    double E;
+                    if (ct == 2) {
+                        const double S = acidity_A[tid] * basicity_B[tid] * 0.268 * Q_A * Q_B * Q_H;
+                        double ca[4], cb[4], da[4][3], db[4][3], g[4], outl[4], len[4];
+                        const double kn = (eB == 6 && nb_cnt == 1 ? 2.0 : 11.20) * vdwi;
+                        const int off = nb_B_offset[tid];
+                        double T = 1.0;
+                        for (int m = 0; m < nb_cnt; ++m) {
+                            const int nb = nb_B_flat[off + m];
+                            const double x = cx[nb], y = cy[nb], z = cz[nb];
+                            da[m][0] = ax - x; da[m][1] = ay - y; da[m][2] = az - z;
+                            db[m][0] = bx - x; db[m][1] = by - y; db[m][2] = bz - z;
+                            const double a2 = da[m][0]*da[m][0] + da[m][1]*da[m][1] + da[m][2]*da[m][2];
+                            const double b2 = db[m][0]*db[m][0] + db[m][1]*db[m][1] + db[m][2]*db[m][2];
+                            const double ra = sqrt(a2), rb = sqrt(b2);
+                            ca[m] = 1.0 / ra; cb[m] = 1.0 / rb;
+                            len[m] = ra + rb;
+                            const double e = exp(-kn * (len[m] * abi - 1.0)), tn = 1.0 / (1.0 + e);
+                            outl[m] = 2.0 * tn - 1.0;
+                            g[m] = e * tn * tn;
+                            T *= outl[m];
+                        }
+                        const double rbhd = env * 1.8 * bhi * bhi * bhi, rabd = -0.8 * env * ab3i, rdamp = rbhd + rabd;
+                        E = -S * rdamp * D * T;
+                        const double dterm = -S * D * T, nbterm = -S * rdamp * D;
+                        aterm = -S * rdamp * T;
+                        f_ab = (rdamp * ddamp - 3.0 * rabd) * ab2i * dterm;
+                        f_bh = -3.0 * rbhd * bhi * bhi * dterm;
+                        for (int m = 0; m < nb_cnt; ++m) {
+                            double others = 1.0;
+                            for (int o = 0; o < nb_cnt; ++o)
+                                if (o != m) others *= outl[o];
+                            const double w = 2.0 * nbterm * others * g[m] * kn * abi;
+                            f_ab -= w * len[m] * ab2i;
+                            double gs[3];
+                            for (int c = 0; c < 3; ++c) {
+                                const double fa = w * ca[m] * da[m][c], fb = w * cb[m] * db[m][c];
+                                ga[c] += fa; gb[c] += fb; gs[c] = -fa - fb;
+                            }
+                            add_grad(grad, nb_B_flat[off + m], gs[0], gs[1], gs[2]);
+                        }
+                    } else {
+                        const double ah4 = ah2 * ah2, bh4 = bh2 * bh2, den = 1.0 / (ah4 + bh4);
+                        const double caa = basicity_A[tid] * Q_A, cbb = basicity_B[tid] * Q_B;
+                        const double bas = (caa * ah4 + cbb * bh4) * den, aci = (acidity_B[tid] * ah4 + acidity_A[tid] * bh4) * den;
+                        const double rdamp = env * ab3i;
+                        aterm = -aci * bas * rdamp * Q_H;
+                        E = aterm * D;
+                        const double v = 4.0 * den * den * -rdamp * Q_H * D;
+                        const double w = v * ((caa - cbb) * aci + (acidity_B[tid] - acidity_A[tid]) * bas);
+                        f_ah = w * ah2 * bh4;
+                        f_bh = -w * bh2 * ah4;
+                        f_ab = (ddamp - 3.0) * ab2i * E;
+                    }
+                    const double tmp = -2.0 * aterm * ex * t * t * k1 * abi;
+                    f_ab -= tmp * sum * ab2i;
+                    f_ah += tmp * ahi;
+                    f_bh += tmp * bhi;
+                    for (int c = 0; c < 3; ++c) {
+                        const double x = f_ab * ab[c], y = f_ah * ah[c], z = f_bh * bh[c];
+                        ga[c] += x + y; gb[c] += z - x; gh[c] = -y - z;
+                    }
+                    sA = a; sH = h;
+                    for (int c = 0; c < 3; ++c) { sF[c] = ga[c]; sF[3 + c] = gh[c]; }
+                    add_grad(grad, b, gb[0], gb[1], gb[2]);
+                    local_E = E;
+                }
+            }
+            if (e_triple) e_triple[tid] = local_E;
+        }
+    }
+    add_grad_shared_cu(grad, sA, sF[0], sF[1], sF[2]);
+    add_grad_shared_cu(grad, sH, sF[3], sF[4], sF[5]);
+    blockReduceAddEnergy(local_E, energy);
+}
+
+__global__ GFNFF_KERNEL_BOUNDS void k_hbonds_rest_cu(int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* elem_A, const int* elem_B, const double* q_H, const double* q_A, const double* q_B, const double* basicity_A, const double* basicity_B, const double* acidity_A, const double* acidity_B, const double* r_cut, const int* case_type, const int* nb_B_offset, const int* nb_B_count, const int* nb_B_flat, const int* acceptor_parent, const int* nb_C_offset, const int* nb_C_count, const int* nb_C_flat, const double* repz_B, const double* cx, const double* cy, const double* cz, double* grad, double* energy, double* e_triple)
+{
+    k_hbonds_body<false, false, true, true>(n, idx_i, idx_j, idx_k, elem_A, elem_B, q_H, q_A, q_B, basicity_A, basicity_B, acidity_A, acidity_B, r_cut, case_type, nb_B_offset, nb_B_count, nb_B_flat, acceptor_parent, nb_C_offset, nb_C_count, nb_C_flat, repz_B, cx, cy, cz, grad, energy, e_triple, nullptr);
+}
+
+/// launch_k_hbonds with k_hbonds_c12_cu + k_hbonds_rest_cu; a cell or the virial take launch_k_hbonds_sh_cu.
+void launch_k_hbonds_xe_cu(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* elem_A, const int* elem_B, const double* q_H, const double* q_A, const double* q_B, const double* basicity_A, const double* basicity_B, const double* acidity_A, const double* acidity_B, const double* r_cut, const int* case_type, const int* nb_B_offset, const int* nb_B_count, const int* nb_B_flat, const int* acceptor_parent, const int* nb_C_offset, const int* nb_C_count, const int* nb_C_flat, const double* repz_B, const double* cx, const double* cy, const double* cz, double* grad, double* energy, double* e_triple, double* vir)
+{
+    if (pbc || vir) { launch_k_hbonds_sh_cu(pbc, grid, block, stream, n, idx_i, idx_j, idx_k, elem_A, elem_B, q_H, q_A, q_B, basicity_A, basicity_B, acidity_A, acidity_B, r_cut, case_type, nb_B_offset, nb_B_count, nb_B_flat, acceptor_parent, nb_C_offset, nb_C_count, nb_C_flat, repz_B, cx, cy, cz, grad, energy, e_triple, vir); return; }
+    k_hbonds_c12_cu<<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, elem_A, elem_B, q_H, q_A, q_B, basicity_A, basicity_B, acidity_A,
+        acidity_B, r_cut, case_type, nb_B_offset, nb_B_count, nb_B_flat, cx, cy, cz, grad, energy, e_triple);
+    k_hbonds_rest_cu<<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, elem_A, elem_B, q_H, q_A, q_B, basicity_A, basicity_B, acidity_A, acidity_B, r_cut, case_type, nb_B_offset, nb_B_count, nb_B_flat, acceptor_parent, nb_C_offset, nb_C_count, nb_C_flat, repz_B, cx, cy, cz, grad, energy, e_triple);
+}
+
 #endif // USE_SYCL

@@ -1629,6 +1629,15 @@ if(Python3_Interpreter_FOUND)
         set_tests_properties(gfnff_gpu_split_fp32_tiles
             PROPERTIES TIMEOUT 600 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu" SKIP_RETURN_CODE 77)
 
+        # Claude Generated (Dec 2026): the opt-in kernels of the multi-GPU split against the default ones and against FD
+        add_test(NAME gfnff_gpu_split_optin_gradient
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_gpu_optin.py
+                         $<TARGET_FILE:curcuma>
+                         ${CMAKE_CURRENT_BINARY_DIR}/molecules/larger/polymer_2x.xyz)
+        set_tests_properties(gfnff_gpu_split_optin_gradient
+            PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;gradient" SKIP_RETURN_CODE 77)
+
         # Claude Generated (Oct 2026): -gfnff.charge_groups (file/auto/ionpairs) and -gfnff.cn_zero_guard on the CUDA
         # path without CPU fallback (-gpu_strict true): gradient and MD charges against the CPU method. Skipped (77)
         # without a CUDA device or plugin.

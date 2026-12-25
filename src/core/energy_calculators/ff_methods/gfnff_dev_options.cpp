@@ -42,6 +42,7 @@ const char* const known_options[] = {
     "dev_dc6dcn_tables",
     "dev_cuda_d4_xe",
     "dev_cuda_eeq_check_xe",
+    "dev_cuda_hb_xe",
     "dev_disp_share",
     "dev_disp_split",
     "dev_eeq_cpu_share",
