@@ -175,6 +175,28 @@ Eh/A (gfn1), at the default 3.9e-7 and 1.7e-7, as before. Against the former bui
 F and S by blocks do not help: at 2910 atoms 22.8 % (gfn1) and 15.8 % (gfn2) of the entries are in the pattern, but with tiles of 256
 functions 87 % of the area is occupied even after sorting the atoms in space (computed from the geometry, not run).
 
+## Split products in the FP64 step and in W
+
+The last SCF step (FP64, occupied orbitals only, from 2000 functions) and the energy-weighted density W use FP32 products where the error
+does not enter in first order (Dec 25, 2026). Only at the default SCF threshold; a tighter one keeps FP64.
+
+- **F C_o and S C_o**: C_o comes from FP32 steps and is exact in FP32. diag(A) C_o in FP64, the rest in FP32 blocks of 1024 rows summed in
+  FP64. `CURCUMA_GPU_OCC_FP64=1` restores the FP64 products.
+- **C_o^T S C_o** comes from S C_o and theta^T theta, its **diagonal in FP64 from L^T C_o**. The norms enter the energy in first order: from
+  the split product the energy was 1.5e-6 Eh (gfn2) and 1.3e-6 Eh (gfn1) too low at 2910 atoms. Smaller blocks and the remainder S - FP32(S)
+  did not remove that; FP32 off-diagonal elements shifted it by up to 6e-7 Eh.
+- **W = C (2 G - s) C^T + (s/2) P** with s = twice the mean occupied orbital energy: the large part is the FP64 density, the rest FP32.
+  `CURCUMA_GPU_W_FP64=1` restores the FP64 products.
+
+| ms | gfn2, 1410 atoms | gfn1, 1410 | gfn2, 2910 | gfn1, 2910 |
+|---|---|---|---|---|
+| FP64 step before / after | 115 / 62 | 153 / 88 | 634 / 319 | 1023 / 499 |
+| W before / after | 37 / 13 | 47 / 15 | 201 / 54 | 349 / 74 |
+| MD step before / after | 617 / 548 | 484 / 420 | 2267 / 1857 | 3071 / 2312 |
+
+(one run each.) Energy of a single point against the FP64 products: 1e-8 Eh. Gradient against the CPU at 1410 atoms: 4.3e-7 (gfn2) and 3.4e-7 Eh/A
+(gfn1, 1.7e-7 before) at the default threshold, 4.6e-10 and 9.4e-10 at 1e-9. 40 MD steps without thermostat: total energy equal to 1e-6 Eh.
+
 ## After the SCF
 
 - **D4 three-body term** (`k_atm32_triples`): it took 113 of the 122 ms of the dispersion at 1410 atoms. The triples are now FP32, the
