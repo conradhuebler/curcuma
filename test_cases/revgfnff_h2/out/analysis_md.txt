@@ -1,0 +1,24 @@
+rc != 0: 0 of 360  md5: {'f4198c9625e23b3a93f683b740f364d7'}
+== P1 (bad, dt 0.25, all T)
+P1 bad: n=180 pairs, clusters=30; A0 1/180=0.0056  A1 1/180=0.0056  d=+0.0000  cluster95=[-0.0167,+0.0167]  pair95=[-0.0167,+0.0167]  discordant A1-only 1, A0-only 1
+P1' collapse(dt 0.25, all T) [descriptive]: n=180 pairs, clusters=30; A0 10/180=0.0556  A1 9/180=0.0500  d=-0.0056  cluster95=[-0.0444,+0.0222]  pair95=[-0.0278,+0.0167]  discordant A1-only 2, A0-only 3
+  bad  T=600: n=60 pairs, clusters=10; A0 0/60=0.0000  A1 0/60=0.0000  d=+0.0000  cluster95=[+0.0000,+0.0000]  pair95=[+0.0000,+0.0000]  discordant A1-only 0, A0-only 0
+  coll T=600: n=60 pairs, clusters=10; A0 6/60=0.1000  A1 6/60=0.1000  d=+0.0000  cluster95=[+0.0000,+0.0000]  pair95=[+0.0000,+0.0000]  discordant A1-only 0, A0-only 0
+  bad  T=1200: n=60 pairs, clusters=10; A0 0/60=0.0000  A1 0/60=0.0000  d=+0.0000  cluster95=[+0.0000,+0.0000]  pair95=[+0.0000,+0.0000]  discordant A1-only 0, A0-only 0
+  coll T=1200: n=60 pairs, clusters=10; A0 0/60=0.0000  A1 1/60=0.0167  d=+0.0167  cluster95=[+0.0000,+0.0500]  pair95=[+0.0000,+0.0500]  discordant A1-only 1, A0-only 0
+  bad  T=2000: n=60 pairs, clusters=10; A0 1/60=0.0167  A1 1/60=0.0167  d=+0.0000  cluster95=[-0.0500,+0.0500]  pair95=[-0.0500,+0.0500]  discordant A1-only 1, A0-only 1
+  coll T=2000: n=60 pairs, clusters=10; A0 4/60=0.0667  A1 2/60=0.0333  d=-0.0333  cluster95=[-0.1500,+0.0500]  pair95=[-0.1000,+0.0333]  discordant A1-only 1, A0-only 3
+== P2 (collapse, 2000 K, 3 dt)
+P2 collapse: n=180 pairs, clusters=10; A0 12/180=0.0667  A1 4/180=0.0222  d=-0.0444  cluster95=[-0.1000,-0.0056]  pair95=[-0.0833,-0.0111]  discordant A1-only 2, A0-only 10
+  P2 bad [descriptive]: n=180 pairs, clusters=10; A0 1/180=0.0056  A1 1/180=0.0056  d=+0.0000  cluster95=[-0.0167,+0.0167]  pair95=[-0.0167,+0.0167]  discordant A1-only 1, A0-only 1
+  coll dt=0.25: n=60 pairs, clusters=10; A0 4/60=0.0667  A1 2/60=0.0333  d=-0.0333  cluster95=[-0.1500,+0.0500]  pair95=[-0.1000,+0.0333]  discordant A1-only 1, A0-only 3
+  coll dt=0.125: n=60 pairs, clusters=10; A0 4/60=0.0667  A1 1/60=0.0167  d=-0.0500  cluster95=[-0.1333,+0.0000]  pair95=[-0.1000,+0.0000]  discordant A1-only 0, A0-only 3
+  coll dt=0.0625: n=60 pairs, clusters=10; A0 4/60=0.0667  A1 1/60=0.0167  d=-0.0500  cluster95=[-0.1167,+0.0000]  pair95=[-0.1333,+0.0167]  discordant A1-only 1, A0-only 4
+  A0 collapsed 12: acoh2_T2000 r2 dt0.25 nan=0 Tmax=4271 Emin=-373 t=0.08; acoh2_T2000 r1 dt0.25 nan=0 Tmax=4462 Emin=-498 t=0.124; acoh2_T2000 r4 dt0.25 nan=0 Tmax=4284 Emin=-460 t=0.1825; fa2_T2000 r1 dt0.25 nan=0 Tmax=4247 Emin=-165 t=0.073; acoh2_T2000 r0 dt0.125 nan=0 Tmax=4344 Emin=-445 t=0.2355; fa2_T2000 r3 dt0.125 nan=0 Tmax=5011 Emin=-191 t=0.237375; meoh2_T2000 r0 dt0.125 nan=0 Tmax=4626 Emin=-246 t=0.23075; fa2_T2000 r4 dt0.125 nan=0 Tmax=5449 Emin=-233 t=0.0835; acoh2_T2000 r0 dt0.0625 nan=0 Tmax=4232 Emin=-204 t=0.225625; acoh2_T2000 r3 dt0.0625 nan=0 Tmax=4495 Emin=-204 t=0.032063; fa2_T2000 r0 dt0.0625 nan=0 Tmax=5225 Emin=-264 t=0.2275; fa2_T2000 r5 dt0.0625 nan=0 Tmax=4620 Emin=-200 t=0.27725
+  A1 collapsed 4: fa2_T2000 r2 dt0.25 nan=0 Tmax=4969 Emin=-171 t=0.19; fa2_T2000 r1 dt0.25 nan=0 Tmax=4913 Emin=-233 t=0.073; acoh2_T2000 r0 dt0.125 nan=0 Tmax=4187 Emin=-246 t=0.2355; fa2_T2000 r1 dt0.0625 nan=0 Tmax=4696 Emin=-245 t=0.096312
+  A0 time to first T>1.5T/NaN among collapsed (n=12): median 0.204 ps
+  A1 time to first T>1.5T/NaN among collapsed (n=4): median 0.143 ps
+== NH3 at 2000 K (nh3_3, nh3_h2o)
+  A0: replicate set n=36 collapsed 0; extra seeds n=24 (12 seeds x 2 systems) collapsed 0; per system: nh3_3 0/12, nh3_h2o 0/12
+  A1: replicate set n=36 collapsed 0; extra seeds n=24 (12 seeds x 2 systems) collapsed 0; per system: nh3_3 0/12, nh3_h2o 0/12
+  rc != 0 in NH3 extra: 0
