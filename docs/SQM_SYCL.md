@@ -210,7 +210,15 @@ before, gfn1 had one geometry at 2.8e-5. The energy was never affected (3e-8 Eh)
 1917 / 1921 ms, gfn1 438 / 430 and 2464 / 2508 ms (1410 and 2910 atoms). A full solve every 6 instead of every 20 geometries costs up to 9 %
 (gfn2, 2910 atoms) and did not remove the outliers of gfn1 at 2910 atoms.
 
-Not tested: small gaps with carried orbitals (the FP32 steps still use the diagonals), more than 2910 atoms, NVE runs longer than 40 steps.
+Small gaps, polyene C400H402 with three bond alternations, 20 geometries: at 0.87 and 1.34 eV the results with and without carried orbitals are
+equal in all printed digits (the longest series of the first cut off at 14 and 17 geometries); at 0.87 eV the gradient at the default threshold is off by up to 6.6e-6 Eh/A
+either way. With 1.33/1.53 A (gap not printed, larger) the largest deviation is 6.8e-7 against 3.5e-7 (gfn2), 1.9e-7 against 1.7e-7 (gfn1).
+
+NVE, 1410 atoms, 0.5 fs, 0.4 ps (gfn2) and 0.5 ps (gfn1), run in blocks of 80 and 100 steps that each start with a cold SCF, one run each: slope of the total energy
+3.27e-3 with and 3.13e-3 Eh/ps without carried orbitals (gfn2), 1.08e-3 and 1.05e-3 (gfn1). The common part comes from the unrelaxed start
+(300 to about 500 K) and the time step, not from the orbitals.
+
+Not tested: more than 2910 atoms, NVE beyond 0.5 ps or without the restarts.
 Test: ctest `xtb_sycl_series_gfn2`, `_gfn1` (one calculator over 16 geometries against fresh ones, energy and gradient).
 
 ## Split products in the FP64 step and in W
