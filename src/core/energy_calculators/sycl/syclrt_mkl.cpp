@@ -169,6 +169,53 @@ template <class F> cufftResult fft(cufftHandle h, F f)
 }
 } // namespace
 
+/**
+ * Dot product with fixed groups, so that the result is the same in every run (Claude Generated, Dec 2026).
+ *
+ * oneMKL 2026 on the Arc Pro B70 reads behind the end of long vectors (dot and nrm2, n rounded up to whole blocks). The values
+ * there are old data when the buffer is larger than n: the band energy Tr(P H0) of gfn2 at 1410 atoms was 0.16 to 0.42 Eh too
+ * low in some MD steps. At most 1024 groups of 256 items, each item sums every (groups x 256)-th element; both sums
+ * have a fixed order.
+ */
+template <class T> void dotSum(cublasHandle_t h, sycl::queue& q, size_t n, const T* x, std::ptrdiff_t ix, const T* y, std::ptrdiff_t iy, T* r, bool root)
+{
+    constexpr size_t wg = 256, kGroups = 1024;
+    if (!h->reduce) {
+        void* p = sycl::malloc_host<double>(kGroups, q);
+        if (!p) throw std::runtime_error("no memory for the partial sums of dot");
+        h->reduce = std::shared_ptr<void>(p, [ctx = q.get_context()](void* m) { sycl::free(m, ctx); });
+    }
+    T* part = static_cast<T*>(h->reduce.get());
+    const size_t groups = std::min(kGroups, std::max<size_t>(1, (n + wg - 1) / wg)), step = groups * wg;
+    q.submit([&](sycl::handler& cg) {
+      sycl::local_accessor<T, 1> t(wg, cg);
+      cg.parallel_for(sycl::nd_range<1>(step, wg), [=](sycl::nd_item<1> it) {
+        T a = 0;
+        for (size_t e = it.get_global_id(0); e < n; e += step)
+            a += x[static_cast<std::ptrdiff_t>(e) * ix] * y[static_cast<std::ptrdiff_t>(e) * iy];
+        const size_t l = it.get_local_id(0);
+        t[l] = a;
+        for (size_t s = wg / 2; s > 0; s /= 2) {
+            sycl::group_barrier(it.get_group());
+            if (l < s) t[l] += t[l + s];
+        }
+        if (l == 0) part[it.get_group(0)] = t[0];
+      });
+    });
+    if (h->device_ptr) {
+        q.single_task([=] {
+            T a = 0;
+            for (size_t g = 0; g < groups; ++g) a += part[g];
+            *r = root ? sycl::sqrt(a) : a;
+        });
+        return;
+    }
+    q.wait_and_throw();
+    T a = 0;
+    for (size_t g = 0; g < groups; ++g) a += part[g];
+    *r = root ? std::sqrt(a) : a;
+}
+
 cublasStatus_t cublasDaxpy(cublasHandle_t h, int n, const double* a, const double* x, int ix, double* y, int iy)
 {
     return blas(h, [&](sycl::queue& q) { bl::axpy(q, n, scalar(h, q, a), x, ix, y, iy); });
@@ -179,16 +226,7 @@ cublasStatus_t cublasDcopy(cublasHandle_t h, int n, const double* x, int ix, dou
 }
 cublasStatus_t cublasDdot(cublasHandle_t h, int n, const double* x, int ix, const double* y, int iy, double* r)
 {
-    return blas(h, [&](sycl::queue& q) {
-        if (h->device_ptr) {
-            bl::dot(q, n, x, ix, y, iy, r);
-            return;
-        }
-        double* t = sycl::malloc_host<double>(1, q);
-        bl::dot(q, n, x, ix, y, iy, t).wait_and_throw();
-        *r = *t;
-        sycl::free(t, q);
-    });
+    return blas(h, [&](sycl::queue& q) { dotSum(h, q, static_cast<size_t>(std::max(n, 0)), x, ix, y, iy, r, false); });
 }
 cublasStatus_t cublasDsymv_64(cublasHandle_t h, cublasFillMode_t u, std::int64_t n, const double* a, const double* A, std::int64_t lda, const double* x, std::int64_t ix, const double* b, double* y, std::int64_t iy)
 {
@@ -261,20 +299,10 @@ namespace {
 mkl::transpose tr(cublasOperation_t t) { return t == CUBLAS_OP_N ? mkl::transpose::nontrans : mkl::transpose::trans; }
 mkl::side sd(cublasSideMode_t s) { return s == CUBLAS_SIDE_LEFT ? mkl::side::left : mkl::side::right; }
 mkl::diag dg(cublasDiagType_t d) { return d == CUBLAS_DIAG_UNIT ? mkl::diag::unit : mkl::diag::nonunit; }
-/// sqrt(x x): oneMKL's nrm2 changes its last bits from run to run, dot does not. No scaling against overflow.
+/// sqrt(x x), see dotSum. No scaling against overflow.
 template <class T> cublasStatus_t nrm2(cublasHandle_t h, int n, const T* x, int ix, T* r)
 {
-    return blas(h, [&](sycl::queue& q) {
-        if (h->device_ptr) {
-            bl::dot(q, n, x, ix, x, ix, r);
-            q.single_task([=] { *r = sycl::sqrt(*r); });
-            return;
-        }
-        T* t = sycl::malloc_host<T>(1, q);
-        bl::dot(q, n, x, ix, x, ix, t).wait_and_throw();
-        *r = std::sqrt(*t);
-        sycl::free(t, q);
-    });
+    return blas(h, [&](sycl::queue& q) { dotSum(h, q, static_cast<size_t>(std::max(n, 0)), x, ix, x, ix, r, true); });
 }
 /// Eigenvectors 1..ncol. Lower triangle and vectors: small matrices on the host, larger ones with syclrt_eig.h; oneMKL is the
 /// fallback without a host LAPACK (n = 5800, Arc Pro B70: 2.2 s against 21 s).

@@ -175,6 +175,22 @@ Eh/A (gfn1), at the default 3.9e-7 and 1.7e-7, as before. Against the former bui
 F and S by blocks do not help: at 2910 atoms 22.8 % (gfn1) and 15.8 % (gfn2) of the entries are in the pattern, but with tiles of 256
 functions 87 % of the area is occupied even after sorting the atoms in space (computed from the geometry, not run).
 
+## Wrong band energy in MD until Dec 25, 2026 (oneMKL `dot`)
+
+**gfn1/gfn2 energies of MD and optimisation runs with `-gpu sycl` from before this date can be wrong**; gradients were not affected at the
+geometries checked. oneMKL's `dot` (2026.2, Arc Pro B70) reads behind the end of long vectors: 240 of 789 lengths in a test without curcuma,
+the first at 1.68 million elements, none of 2677 lengths up to 260000. The band energy Tr(P H0) is such a sum over the pair pattern.
+A single point has buffers of the exact size; in a series they are larger and hold old values behind the end. gfn2 at 1410 atoms:
+0.16 to 0.42 Eh too low in 4 of the first 12 geometries, 231 and 648 atoms without a deviation in 20. No existing test compared a
+series with fresh calculations.
+
+`dot` and the norm are now own sums with a fixed order (`dotSum`, `syclrt_mkl.cpp`). 20 geometries, 1410 atoms, series against fresh
+calculators: 2.3e-8 Eh (gfn1 and gfn2). `axpy`, `scal`, `copy`, `gemv`, `symv` showed no error in 246 calls. GFN-FF uses `dot` with one element
+per atom, far below the lengths that failed.
+
+**Gradient along a series** (same test, against a fresh SCF at `-scf_threshold 1e-9`): the largest deviation grows from 4e-7 to 2.3e-6 Eh/A
+within 20 geometries, with `CURCUMA_GPU_CARRY=0` it stays at 4 to 6e-7. The orbitals carried over cause it, not the FP32 products; open.
+
 ## Split products in the FP64 step and in W
 
 The last SCF step (FP64, occupied orbitals only, from 2000 functions) and the energy-weighted density W use FP32 products where the error

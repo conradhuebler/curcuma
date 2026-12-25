@@ -13,6 +13,7 @@
  */
 #pragma once
 #include "syclrt.h"
+#include <memory>
 
 enum cublasStatus_t { CUBLAS_STATUS_SUCCESS = 0, CUBLAS_STATUS_EXECUTION_FAILED = 9 };
 enum cusolverStatus_t { CUSOLVER_STATUS_SUCCESS = 0, CUSOLVER_STATUS_EXECUTION_FAILED = 6, CUSOLVER_STATUS_NOT_SUPPORTED = 9 };
@@ -25,6 +26,7 @@ enum cudaDataType { CUDA_R_32F, CUDA_R_64F };
 struct SyclrtLib {
     cudaStream_t stream = nullptr;
     bool device_ptr = false;
+    std::shared_ptr<void> reduce;   ///< partial sums of dot and nrm2 (host USM), see syclrt_mkl.cpp
     bool host_potrf = false;   // small Cholesky factorisations by the host LAPACK (gfn1/gfn2 only)
 };
 using cublasHandle_t = SyclrtLib*;

@@ -99,7 +99,7 @@ shows `SCF initial guess: aspc extrapolation over N steps`.
   smooth GFN1+GFN2 trajectory and asserts equal final energy **and** that
   aspc/gauss never cost more iterations than `none`.
 - **Same loose-SCF gradient caveat as the warm-start**: at a loose
-  `scf_threshold` (default 1e-5) the converged point sits anywhere in the
+  `scf_threshold` (default 2e-5) the converged point sits anywhere in the
   convergence ball, so the gradient can shift at the ~1e-5 level. Tighten
   `-scf_threshold` for high-precision forces — independent of extrapolation.
 - **MD vs opt**: the win is largest in MD (uniform timestep → ASPC is exact to
