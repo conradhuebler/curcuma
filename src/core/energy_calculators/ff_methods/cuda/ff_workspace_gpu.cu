@@ -933,6 +933,11 @@ struct FFWorkspaceGPUImpl {
     int*               h_dc6dcn_skip = nullptr; ///< Pinned host buffer for async D2H
     int*               h_fix_bad = nullptr;     ///< pinned read-back of d_gfnff_fix_bad (parity item 12)
     long               fix_bad_steps = 0;       ///< steps with a non-finite / out-of-range fixed-point contribution
+    /// Claude Generated (Dec 2026): the flag is a symbol per device. h_fix_bad[0] is this device, [1 + 8 kind + h] helper h of
+    /// split `kind` (0 Coulomb, 1 dispersion, 2 compact dispersion, 3 repulsion/H bonds); one slot per stream, so no read
+    /// taken before another stream's kernel overwrites its bit. Call with the helper's device current, after its kernels.
+    static constexpr int FIX_SLOTS = 1 + 4 * 8;
+    void readHelperFixBad(int kind, int h, cudaStream_t st) { if (h_fix_bad && h < 8) gfnffFixBadReadAsync(h_fix_bad + 1 + 8 * kind + h, st); }
 
     // Per-term energy accumulators — consolidated into single contiguous buffer
     // Claude Generated (March 2026): Reduces 14 individual cudaMemcpy to 1
@@ -1590,8 +1595,8 @@ FFWorkspaceGPU::FFWorkspaceGPU(const GFNFFParameterSet& params,
     m_impl->d_dc6dcn_block_max.alloc(32);
     m_impl->d_dc6dcn_skip.alloc(1);
     cudaHostAlloc(&m_impl->h_dc6dcn_skip, sizeof(int), cudaHostAllocDefault);
-    if (cudaHostAlloc(&m_impl->h_fix_bad, sizeof(int), cudaHostAllocDefault) == cudaSuccess) {
-        *m_impl->h_fix_bad = 0;
+    if (cudaHostAlloc(&m_impl->h_fix_bad, FFWorkspaceGPUImpl::FIX_SLOTS * sizeof(int), cudaHostAllocDefault) == cudaSuccess) {
+        std::fill_n(m_impl->h_fix_bad, FFWorkspaceGPUImpl::FIX_SLOTS, 0);
         gfnffFixBadReset();
     } else {
         m_impl->h_fix_bad = nullptr;
@@ -2045,6 +2050,7 @@ void FFWorkspaceGPU::launchCoulombSplit()
                             P.grad.ptr, P.dev, 3 * b1, P.stream);
         cudaMemcpyPeerAsync(impl.d_coul_part_E.ptr + h, impl.own_device, P.E.ptr, P.dev,
                             sizeof(double), P.stream);
+        impl.readHelperFixBad(0, h, P.stream);
         cudaEventRecord(P.done, P.stream);
         ++h;
     }
@@ -2250,6 +2256,7 @@ void FFWorkspaceGPU::launchDispSplitHelpers(bool gradient)
                             P.dEdcn.ptr, P.dev, b1, P.stream);
         cudaMemcpyPeerAsync(impl.d_disp_part_E.ptr + h, impl.own_device, P.E.ptr, P.dev,
                             sizeof(double), P.stream);
+        impl.readHelperFixBad(1, h, P.stream);
         cudaEventRecord(P.done, P.stream);
         ++h;
     }
@@ -2746,7 +2753,7 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         checkCuda(cudaStreamSynchronize(impl.stream), "hnb count sync");
         const int total = last[0] + last[1];
         checkCuda(cudaMemcpyAsync(D.hnb_off.ptr + N, &total, sizeof(int), cudaMemcpyHostToDevice, impl.stream), "hnb end");
-        D.hnb_idx.ensure(std::max(total, 1));
+        if (D.hnb_idx.n < std::max(total, 1)) D.hnb_idx.ensure(std::max(total + total / 8, 1));
         if (hnb_cells && hb_skew)
             k_hb_hnb_cells_skew<<<(N + 127) / 128, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
                 D.fx.ptr, D.fy.ptr, D.fz.ptr, D.ab_ok.ptr, skf, nc, impl.hb_cell_start.ptr, impl.hb_atom.ptr, nullptr, D.hnb_off.ptr, D.hnb_idx.ptr);
@@ -2823,7 +2830,7 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     if (n == 0) { soa.total_nb_B = 0; soa.total_nb_C = 0; return 0; }
 
     // deterministic order: sort by (A, H, B)
-    D.perm.ensure(n);
+    if (D.perm.n < n) D.perm.ensure(n + n / 8);
     thrust::device_ptr<int> pp(D.perm.ptr);
     thrust::device_ptr<long long> pk(D.key.ptr);
     thrust::sequence(pol, pp, pp + n);
@@ -2835,8 +2842,10 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
                                  &soa.nb_C_count };
     CudaBuffer<double>* dcols[] = { &soa.q_H, &soa.q_A, &soa.q_B, &soa.basicity_A, &soa.basicity_B,
                                     &soa.acidity_A, &soa.acidity_B, &soa.r_cut, &soa.repz_B };
-    for (auto* b : icols) b->ensure(n);
-    for (auto* b : dcols) b->ensure(n);
+    // with a margin (Dec 2026): a list that grows by a few triples freed and allocated 20 buffers, and every cudaFree waits
+    // for the kernels of the device (18 instead of 2 ms for the fill at 41472 atoms)
+    for (auto* b : icols) if (b->n < n) b->ensure(n + n / 8);
+    for (auto* b : dcols) if (b->n < n) b->ensure(n + n / 8);
     {
         auto cfg = getLaunchConfigLight(n, m_block_size);   // the two fill kernels are __launch_bounds__(256, 4)
         k_hb_fill_columns<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
@@ -2859,8 +2868,8 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         checkCuda(cudaStreamSynchronize(impl.stream), "hb fill sync");
         soa.total_nb_B = lastB[0] + lastB[1];
         soa.total_nb_C = lastC[0] + lastC[1];
-        if (soa.total_nb_B > 0) soa.nb_B_flat.ensure(soa.total_nb_B);
-        if (soa.total_nb_C > 0) soa.nb_C_flat.ensure(soa.total_nb_C);
+        if (soa.total_nb_B > soa.nb_B_flat.n) soa.nb_B_flat.ensure(soa.total_nb_B + soa.total_nb_B / 8);
+        if (soa.total_nb_C > soa.nb_C_flat.n) soa.nb_C_flat.ensure(soa.total_nb_C + soa.total_nb_C / 8);
         k_hb_fill_neighbors<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
             n, soa.idx_k.ptr, soa.case_type.ptr, soa.acceptor_parent.ptr, D.nbr_off.ptr, D.nbr_idx.ptr,
             soa.nb_B_offset.ptr, soa.nb_C_offset.ptr, soa.nb_B_flat.ptr, soa.nb_C_flat.ptr);
@@ -3468,6 +3477,7 @@ static void addDispCompactParts(FFWorkspaceGPUImpl& impl, cudaStream_t st)
         cudaMemcpyPeerAsync(impl.d_dcomp_grad.ptr + static_cast<size_t>(h) * 3 * N, own, P.grad.ptr, P.dev, 3 * b1, P.stream);
         cudaMemcpyPeerAsync(impl.d_dcomp_dEdcn.ptr + static_cast<size_t>(h) * N, own, P.dEdcn.ptr, P.dev, b1, P.stream);
         cudaMemcpyPeerAsync(impl.d_dcomp_E.ptr + h, own, P.E.ptr, P.dev, sizeof(double), P.stream);
+        impl.readHelperFixBad(2, h, P.stream);
         cudaEventRecord(P.done, P.stream);
     }
     cudaSetDevice(own);
@@ -4571,7 +4581,7 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
     // Claude Generated (May 2026): m_record_kernel_timings disables graph replay so
     // per-stream events get recorded each step (graph-replay events don't update times).
     if (impl.m_graph_phase1_valid && !need_snapshots && !force_single_stream
-        && !m_record_kernel_timings && !m_want_virial) {
+        && !m_record_kernel_timings && !m_want_virial && !impl.list_pending) {
         cudaGraphLaunch(impl.m_graph_exec_phase1, stream);
         return;  // GPU executes the graph asynchronously; CPU proceeds to EEQ
     }
@@ -5615,9 +5625,14 @@ double FFWorkspaceGPU::launchChargeDependentAndFinish(bool gradient)
     // number. The flag is sticky on the device and reset here. (Only this workspace's device; the kernels of the
     // multi-GPU helper devices keep their own flag, which is not read.)
     bool fix_bad = false;
-    if (impl.h_fix_bad && *impl.h_fix_bad != 0) {
+    if (impl.h_fix_bad && std::any_of(impl.h_fix_bad, impl.h_fix_bad + FFWorkspaceGPUImpl::FIX_SLOTS, [](int v) { return v != 0; })) {
         fix_bad = true;
-        *impl.h_fix_bad = 0;
+        std::fill_n(impl.h_fix_bad, FFWorkspaceGPUImpl::FIX_SLOTS, 0);
+        for (int d : impl.coul_split_devs) {
+            cudaSetDevice(d);
+            gfnffFixBadReset();
+        }
+        if (!impl.coul_split_devs.empty()) cudaSetDevice(impl.own_device);
         gfnffFixBadReset();
         if (impl.fix_bad_steps++ == 0)
             CurcumaLogger::warn("CUDA GFN-FF: a force, energy or CN contribution was not finite or outside the "
@@ -6196,7 +6211,9 @@ void FFWorkspaceGPU::launchListSplitHelpers(bool repulsion, bool hbonds)
 #ifndef USE_SYCL
     auto& impl = *m_impl;
     impl.list_pending = impl.list_rep_used = impl.list_hb_used = false;
-    if (!prepareListSplit(impl, !m_want_virial && !m_record_hb_energies)) return;
+    // dev_gpu_resident_hbq rewrites the H-bond charges on this device only, the helpers would keep those of the last copy
+    static const bool resident_hbq = curcuma::gfnff::devflag("dev_gpu_resident_hbq");
+    if (!prepareListSplit(impl, !m_want_virial && !m_record_hb_energies && !resident_hbq)) return;
     const int N = impl.coul_split_natoms, own = impl.own_device;
     const size_t b1 = sizeof(double) * static_cast<size_t>(N);
     cudaEventRecord(impl.ev_list, impl.stream);   // coordinates of this step are final on the main stream
@@ -6248,6 +6265,7 @@ static void addListSplitParts(FFWorkspaceGPUImpl& impl, cudaStream_t st)
         cudaMemcpyPeerAsync(impl.d_lpart_grad.ptr + static_cast<size_t>(h) * 3 * N, own, P.grad.ptr, P.dev, 3 * b1, P.stream);
         cudaMemcpyPeerAsync(impl.d_lpart_Erep.ptr + h, own, P.Erep.ptr, P.dev, sizeof(double), P.stream);
         cudaMemcpyPeerAsync(impl.d_lpart_Ehb.ptr + h, own, P.Ehb.ptr, P.dev, sizeof(double), P.stream);
+        impl.readHelperFixBad(3, h, P.stream);
         cudaEventRecord(P.done, P.stream);
     }
     cudaSetDevice(own);

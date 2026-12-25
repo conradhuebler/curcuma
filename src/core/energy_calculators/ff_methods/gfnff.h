@@ -1525,8 +1525,11 @@ public:
      */
     /// Same as above from plain (A, H, B) arrays (device detection, which keeps no host struct list)
     /// Shared body of the two rebuilds: n entries, get(m, A, H, B) returns entry m
+    /// The (A, H, B) arrays of a list sorted by (A, H), Claude Generated (Dec 2026)
+    struct BondHBTriples { const std::vector<int> *A, *H, *B; };
     BondHBRebuildResult rebuildBondHBDataCore(size_t n, const std::function<void(size_t, int&, int&, int&)>& get,
-                                              const std::vector<Bond>& bonds) const;
+                                              const std::vector<Bond>& bonds,
+        const BondHBTriples* sorted = nullptr) const;
     BondHBRebuildResult rebuildBondHBDataFromTriples(const std::vector<int>& hb_i, const std::vector<int>& hb_j,
                                                      const std::vector<int>& hb_k,
                                                      const std::vector<Bond>& bonds) const;

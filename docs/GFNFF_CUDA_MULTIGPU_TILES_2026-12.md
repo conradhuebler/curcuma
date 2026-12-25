@@ -16,6 +16,11 @@ Without `cuda_eeq_fp32` (default) the split is the former one.
 
 ## Measured
 
+**Absolute times:** unless stated otherwise the A/B runs below have `md_diagnostics` on in the long run only, which adds
+about 4 ms per step at 20736 atoms and 8 ms at 41472; the differences hold, the absolute values do not compare across
+sections. Without it, MD step at the end of this work: 30.6 ms at 20736 and 77.8 ms at 41472 atoms (4 devices, settings
+below plus `check_xe 1`, `d4_xe 7`; n = 3 / 2).
+
 Water boxes without a cell (generated, not equilibrated), `-md`, dt 0.25 fs, `-threads 16`, time per step from two run
 lengths. "mf" = `cuda_eeq_fp32 true dev_eeq_gpu_free 1 dev_eeq_f32_acc 1`. Before = the binary of `12f09780`.
 
@@ -59,7 +64,7 @@ the rounding, so it is off by default. Not measured on one device, another card,
 
 Mask 1 = queue of the pairs within the cutoff, 2 = damping in FP32 pairs, 4 = C6 from the dC6/dCN row. 4 devices,
 20736 atoms, mask 7 against 0: kernel 16.2 -> 8.7 ms per helper (nsys), MD step 42.6 -> 39.7 ms (n = 3); 41472 atoms
-101.8 -> 93.6 ms (n = 2). Against mask 0: |dq| <= 9e-12 e, |dE| <= 7e-12 Eh.
+101.8 -> 93.6 ms (n = 2 with a spread of up to 7 ms: the gain there lies between 2.5 and 14 ms). Against mask 0: |dq| <= 9e-12 e, |dE| <= 7e-12 Eh.
 
 ## Priority of the helper tile streams (on by default)
 
@@ -114,13 +119,42 @@ Split only: 27 ms, FP32 only: 28 ms (20736, 4 devices, without the buffer margin
 part of the old time was a wait for kernels that run anyway. nsys, 41472 atoms, 4 devices: a step with a build 156 ->
 77 ms (2 of 58 steps), mean step 84.6 -> 82.0 ms.
 
-Open: in the same profile the steps with an H-bond re-detection (7 of 58) take about 175 ms against 66-70: about 30 ms
-of search kernels on the first device and more than 70 ms in which no device computes (host).
+In the same profile the steps with an H-bond re-detection (7 of 58) took about 175 ms against 66-70. The re-detection
+runs on a fixed period (`hb_update_force_every`, 10 here; with the recommended 1 for NVE it is in every step).
+
+## H-bond re-detection (41472 atoms, `dev_stepphase`, 7 per 60 steps)
+
+About 105 ms each before: search kernels 37, `rebuildBondHBData` 31, filling the list 2 or 18, `updateHBAlphaPairs` 8,
+download 8, inputs 4. Changed, same bits:
+- the device buffers of the list get a margin (fill 18 -> 2 ms when the list grew),
+- `rebuildBondHBDataFromTriples` looks each X-H bond up by binary search when the list is sorted by (A, H), which the CUDA
+  list is (checked per call; ROCm groups by case type and keeps the scan): 29 -> 7 ms, result equal in 7 of 7 calls
+  (27648 entries, 1.95M B atoms).
+
+## Everyone some of everything (measured, not adopted)
+
+`dev_list_split 1`, `dev_disp_share`, MD step without diagnostics:
+
+| Atoms | base | list | share 0.75 | list + 0.75 | list + 0.9 | n |
+|---|---|---|---|---|---|---|
+| 20736 | 30.6 | 30.6 | 36.4 | 30.6 | 30.6 | 3 |
+| 41472 | 77.8 | 77.5 | 92.8 | 76.0 | 74.8 | 2 |
+
+Repeat at 41472 (4 more runs): base 78.1, list + 0.9 75.3; over all 6 runs 77.8 against 75.2 ms. No gain at 20736, not made
+a default.
+
+## Overflow flag of the helper devices
+
+The fixed-point range flag (`d_gfnff_fix_bad`) is a symbol per device and was read on the first one only: a non-finite
+contribution on a helper (Coulomb tiles before, the compact D4 list and the list split new) was added as 0 instead of
+giving a NaN step. It is now read after the kernels of every helper. Not exercised with an injected fault.
 
 ## Not done, not tested
 
 - The neighbour search of the local-inverse build stays in FP64 on the first device (1.4 ms at 20736 atoms).
 - The pair lists and the H-bond search stay on the first device; repulsion and H bonds too unless `dev_list_split 1`.
+- `dev_cuda_d4_xe`, `dev_cuda_eeq_check_xe` and `dev_list_split` have no ctest of their own and no finite-difference gate of
+  the assembled gradient (compared by gradient norm against the former kernels only).
 - Only PCIe A4500, no NVLink, no other card. No periodic cell (the split is off there), no NPT, no long NVE, no
   per-component gradient comparison.
 - SYCL was not compiled after the change of the shared files; ROCm has its own copy and is not touched.

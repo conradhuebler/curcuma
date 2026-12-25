@@ -185,6 +185,7 @@ Stand.
 
 ## 2. Leistung
 
+- **GFN-FF CUDA Multi-GPU**: `dev_list_split` INACTIVE (kein sicherer Gewinn); offen: D4 gegen CG-Kacheln auf den Helfern, `k_hbonds` Wurzeln/Exponentiale einmal, EEQ-Startwert; neue Gradientenwege ohne FD-Gate. [docs/GFNFF_CUDA_MULTIGPU_TILES_2026-12.md](docs/GFNFF_CUDA_MULTIGPU_TILES_2026-12.md)
 - **SYCL/GFN-FF**: compile the shared `.cu` changes (tile argument, packed matrix) with nvcc and rerun the CUDA GFN-FF tests before a merge; then check `eeq_packed_matrix` on CUDA. [docs/GFNFF_SYCL.md](docs/GFNFF_SYCL.md)
 - **SYCL/GFN-FF, weiter beschleunigen**: 41472 Atome, zwei Karten: 72 ms je Schritt. Nur auf der ersten Karte: H-Brücken (8 ms), Abstoßung (6 ms), Listen, `k_hb_detect_pbc` (8 ms je Neubau), `k_hb_alpha_chainrule` (2,5 ms). gfn1/gfn2 und QM auf SYCL offen.
 - **GFN-FF, H-Brücken-Liste kürzen (alle Backends)**: 20736 Atome Wasser: 1,96 Mio. Einträge (rund 116 Byte), 0,61 Mio. über 1e-7 Eh, Summe auf 0,1 kJ/mol gleich. Gebundene Einträge werden bisher nicht nach Stärke gefiltert (`hb_min_pair_energy_eh` nur Fall 1). Näherung: braucht Reserve und Neubau nach größter Verschiebung (Auslöser #33).
