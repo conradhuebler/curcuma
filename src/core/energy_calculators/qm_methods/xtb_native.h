@@ -2301,7 +2301,7 @@ private:
     // predict the new-geometry SCC vector from a history of the last few converged
     // steps. m_scf_history holds the packed SCC vectors (packSccState()), most-recent
     // at front(); a poor prediction only costs iterations (guess mode keeps full SCF).
-    //   m_scf_extrapolation: "none" (default, 1-step) | "aspc" | "gauss"
+    //   m_scf_extrapolation: "none" (default, 1-step) | "aspc" | "gauss" | "local"
     //   m_scf_extrap_order : ASPC order k (history k+2) / Gauss polynomial degree
     //   m_scf_extrap_apply : "guess" (full SCF) | "xlbomd" (corrector-only, experimental)
     //   m_scf_xlbomd_correctors: corrector SCF maps per step in xlbomd mode
@@ -2310,6 +2310,8 @@ private:
     std::string m_scf_extrap_apply    = "guess";
     int         m_scf_xlbomd_correctors = 1;
     bool        m_xlbomd_warned       = false; ///< one-shot "xlbomd experimental" notice
+    Eigen::MatrixXd m_scf_geometry;                      ///< geometry of the last SCF (mode "local")
+    std::deque<Eigen::MatrixXd> m_scf_history_geometry;  ///< geometries of m_scf_history (mode "local")
     std::deque<Eigen::VectorXd> m_scf_history; ///< packed converged SCC vectors, front=newest
     // XL-BOMD (apply=xlbomd): the time-reversibly propagated auxiliary SCC trajectory
     // (NOT converged densities — the dynamical variable of the extended Lagrangian).

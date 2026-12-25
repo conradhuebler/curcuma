@@ -6449,6 +6449,26 @@ int XtbGpuContext::Impl::pseudoRotateOrthonormalise(int n, int no, const R* F, c
     // the SCF of separated ions (Na2Cl2, gap below 0.01 Eh) no longer converged.
     if (I.last_dq >= I.pseudo_max_dq && !(stats[1] - stats[0] > 0.05 && max_theta < 0.05f)) return 0;
     mark("gap/theta check");
+#ifdef USE_SYCL
+    // Orbitals of the previous geometry: angles of the coupled orbitals (solveAngles). F C is complete in Tb here; F (= M) is
+    // no longer needed and takes G_oo, r and p.
+    if constexpr (std::is_same_v<R, float>) {
+        static const bool carry_coupled = [] { const char* e = std::getenv("CURCUMA_GPU_CARRY_CORR"); return !(e && *e == '0'); }();
+        if (carry_coupled && I.carry_rotations > 0 && nt == n && M == F) {
+            bool room = true;
+            try { I.dOccCg.ensure(static_cast<int>(static_cast<size_t>(nv) * n)); } catch (...) { room = false; }
+            if (room) {
+                float *Goo = M, *r = M + static_cast<size_t>(no) * no, *p = r + static_cast<size_t>(nv) * no;
+                if (pb::gemm(I.cublas, CUBLAS_OP_T, CUBLAS_OP_N, nv, nv, n, &one, Cv, n, Tb + static_cast<size_t>(no) * n, n, &zero, I.dOccCg.ptr, nv)
+                        != CUBLAS_STATUS_SUCCESS
+                    || pb::gemm(I.cublas, CUBLAS_OP_T, CUBLAS_OP_N, no, no, n, &one, C, n, Tb, n, &zero, Goo, no) != CUBLAS_STATUS_SUCCESS
+                    || !I.solveAngles(no, nv, Goo, Gov, r, p, Tb))
+                    return 0;
+                mark("coupled angles");
+            }
+        }
+    }
+#endif
 
     // 3. Rotate: keep the old C_v in Tb, then C_v -= C_o theta^T, C_o += C_v(old) theta.
     if (cudaMemcpyAsync(Tb, Cv, sizeof(R) * static_cast<size_t>(n) * nv, cudaMemcpyDeviceToDevice, stream)
@@ -6871,25 +6891,25 @@ bool XtbGpuContext::Impl::solveAngles(int no, int nv, const float* Goo, float* t
             && cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, nv, no, no, &mone, v, nv, Goo, no, &one, out, nv) == CUBLAS_STATUS_SUCCESS;
     };
     double rz = 0.0, pA = 0.0;
-    profMark("eig FP64 pseudo (occ): G_oo");
+    profMark("eig pseudo: coupled angles, G_oo");
     if (!apply(theta, A)) return false;
-    profMark("eig FP64 pseudo (occ): angles, first product");
+    profMark("eig pseudo: coupled angles, first product");
     k_angles_start<<<grid, b, 0, stream>>>(theta, A, dPsG.ptr, no, nv, r, z, p);
     if (syclrtDotF(cublas, len, r, z, &rz) != CUBLAS_STATUS_SUCCESS) return false;
     const double start = rz;
-    profMark("eig FP64 pseudo (occ): angles, start vectors");
+    profMark("eig pseudo: coupled angles, start vectors");
     static const bool trace = std::getenv("CURCUMA_PSEUDO_TRACE") != nullptr;
     int it = 0;
     for (; it < 12 && rz > 1.0e-4 * start && rz > 0.0; ++it) {
         if (!apply(p, A)) return false;
-        profMark("eig FP64 pseudo (occ): angles, products");
+        profMark("eig pseudo: coupled angles, products");
         if (syclrtDotF(cublas, len, p, A, &pA) != CUBLAS_STATUS_SUCCESS) return false;
         if (!(pA > 0.0)) break;   // no gap in this direction: keep what is there
         k_angles_step<<<grid, b, 0, stream>>>(theta, p, A, static_cast<float>(rz / pA), dPsG.ptr, no, nv, r, z);
         double next = 0.0;
         if (syclrtDotF(cublas, len, r, z, &next) != CUBLAS_STATUS_SUCCESS) return false;
         k_angles_dir<<<grid, b, 0, stream>>>(p, z, static_cast<float>(next / rz), len);
-        profMark("eig FP64 pseudo (occ): angles, vectors");
+        profMark("eig pseudo: coupled angles, vectors");
         rz = next;
     }
     if (trace) fprintf(stderr, "PSTRACE occ angles: %d steps, residual^2 %.3g -> %.3g\n", it, start, rz);
@@ -7818,7 +7838,8 @@ bool XtbGpuContext::eigensolveResidentFock(double* eps_out, bool fp32, int n_eig
         I.cprev_valid = true;
         I.last_dq = 1.0;   // the gates of an early step
         ++I.carry_age;
-        I.carry_rotations = 2;   // 1: up to 20 instead of 7 iterations, 3: no further gain (1410 atoms, MD)
+        static const int rotations = [] { const char* e = std::getenv("CURCUMA_GPU_CARRY_ROT"); return e && *e ? std::atoi(e) : 1; }();
+        I.carry_rotations = rotations;   // one, with coupled angles (CURCUMA_GPU_CARRY_CORR=0: diagonals only, then two are needed)
     }
 #endif
     const bool pseudo_ok = I.pseudo_enabled && step_ok && !partial && closed_shell

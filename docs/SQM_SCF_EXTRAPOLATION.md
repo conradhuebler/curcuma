@@ -29,7 +29,7 @@ default and the default of `-sp` and `-opt`. `-md` (SimpleMD, `simplemd.cpp`) sw
 
 | Flag | Default | Values | Meaning |
 |------|---------|--------|---------|
-| `-scf_extrapolation` | `none` | `none` \| `aspc` \| `gauss` | Predictor scheme |
+| `-scf_extrapolation` | `none` | `none` \| `aspc` \| `gauss` \| `local` | Predictor scheme |
 | `-scf_extrapolation_order` | `3` | integer ≥ 0 | ASPC order *k* (history *k+2*); Gauss polynomial degree |
 | `-scf_extrapolation_apply` | `guess` | `guess` \| `xlbomd` | How the prediction couples to the SCF |
 | `-scf_xlbomd_correctors` | `1` | integer ≥ 1 | Corrector SCF maps per step (`xlbomd` only) |
@@ -45,6 +45,11 @@ and `-md`.
   converged steps (k=0 → `[2, -1]`, the 2-point linear predictor; k=3 →
   `[5, -10, 10, -5, 1]`). Time-reversible for a fixed MD timestep — the
   recommended scheme for MD.
+- **`local`** (Dec 2026, 🤖, ⚙️, opt-in) — the new geometry is known before the SCF, so each atom gets its own weights: its
+  surroundings within 4 Å (`exp(-r/1 Å)` and the direction to every neighbour) are fitted by those of the last 8 geometries
+  (sum of the weights 1, ridge 1e-7, starting from `aspc` or the last step, whichever fits better), and the weights are applied to the charges and
+  multipoles of the atom. With a cell, spin polarisation or fewer than two steps `aspc` is used. Not time-reversible. Only
+  native gfn1/gfn2. Measurements below.
 - **`gauss`** — least-squares polynomial of degree `order` fit to the SCC-vector
   history and extrapolated to the next step. More robust than high-order ASPC for
   the *irregular* step lengths of a geometry optimisation, where ASPC can
@@ -124,6 +129,25 @@ Detrended Etot scatter 0.46 mEh in all rows; the slope scatter is about 0.2 mEh/
 difference between the first and last row is not clearly noise. No trajectory left the reference by 5 mEh within 2 ps.
 Wall time of the two 2e-5 rows: 1383 s (none) and 1212 s (aspc), five runs on one machine at the same time, only the
 ratio is meaningful. Test: `cli_sqm_17_md_default_aspc`.
+
+## Weights per atom, `local` (Dec 25, 2026)
+
+Error of the predicted shell charges, largest per geometry, median over an MD of 80 steps (1410 atoms, 1 fs, offline from stored charges):
+`aspc` 4.2e-3 (gfn1) and 4.6e-3 (gfn2), `local` 4.5e-4 and 3.9e-4. The fit takes about 5 ms per geometry (1410 atoms, one thread).
+SCF iterations and MD step time on an Intel GPU: [SQM_SYCL.md](SQM_SYCL.md#charge-prediction-per-atom); CPU, 231 atoms (`macrocycle-bgal`), 60 steps:
+gfn2 8.4 instead of 10.1 iterations per step (24.3 instead of 25.7 s), gfn1 6.5 instead of 7.6 (19.5 instead of 20.1 s), 3 threads, both runs at the same
+time, one run each. The test `scf_extrapolation_caffeine` covers `local` (same energy, no more iterations than `none`).
+
+NVE on the CPU, `macrocycle-bgal` (231 atoms), 0.5 fs, 2 ps from an unrelaxed start (about 1300 K), `-scf_threshold` default, slope of the total energy after the first
+0.2 ps in mEh/ps, one run each:
+
+| | none | aspc | local |
+|---|---|---|---|
+| gfn2 | -0.37 | -0.21 | 0.03 |
+| gfn1 | -0.77 | -0.24 | -0.09 |
+
+Scatter of the total energy 0.5 to 0.7 mEh in all six runs. `local` drifts no more than `aspc` here; one run each does not show that it drifts less.
+Not tested: `-opt`, longer NVE, bond breaking, charged and open-shell systems, CUDA/ROCm.
 
 ## What was tested / not tested
 

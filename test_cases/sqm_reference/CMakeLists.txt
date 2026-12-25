@@ -100,7 +100,7 @@ target_compile_features(diag_curcuma_atomic_c6 PRIVATE cxx_std_17)
 # === Multi-step SCC extrapolation (Claude Generated, June 2026) ===========
 # Self-contained (reads committed xyz, no tblite dumps): drives the native
 # GFN1/GFN2 SCF along a smooth interpolated trajectory and checks that the
-# opt-in aspc/gauss SCC extrapolation (a) lands on the same fixpoint as the
+# opt-in aspc/gauss/local SCC extrapolation (a) lands on the same fixpoint as the
 # 1-step warm-start and (b) does not cost more SCF iterations. Run via:
 #   ctest -L scf_extrapolation
 add_executable(test_xtb_scf_extrapolation test_xtb_scf_extrapolation.cpp)

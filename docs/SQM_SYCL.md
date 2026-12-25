@@ -134,8 +134,8 @@ to 1.2e-7 Eh/A at the default threshold (1410 atoms, gfn2; distance to the conve
 In MD and optimisation the first SCF step of every geometry was a full FP32 eigensolve, 190 ms (gfn2) and 290 ms (gfn1) at 1410 atoms, a
 quarter to a third of the time on the card. Since Dec 24, 2026 the converged FP32 orbitals stay on the card (n^2 floats), are made
 orthonormal for the new overlap matrix (Cholesky of C^T S C) and rotated twice with the new Fock matrix. The gates of an early
-rotation step decide (gap above 0.05 Eh, angle below 0.05), otherwise the full solve runs. One rotation instead of two cost up to 13 more SCF
-iterations, three gained nothing. A full solve is forced after 20 geometries and after an SCF with more than 4 extra steps.
+rotation step decide (gap above 0.05 Eh, angle below 0.05), otherwise the full solve runs. Since Dec 25, 2026 there is one rotation with coupled
+angles instead of two ([below](#coupled-angles-in-the-first-scf-step)). A full solve is forced after 20 geometries and after an SCF with more than 4 extra steps.
 `CURCUMA_GPU_CARRY=<n>` sets the 20, 0 switches it off.
 
 Used from 1000 basis functions on, closed shell, resident loop. Not used with a cell, spin polarisation or ALPB with gfn1 (other loop).
@@ -220,6 +220,28 @@ NVE, 1410 atoms, 0.5 fs, 0.4 ps (gfn2) and 0.5 ps (gfn1), run in blocks of 80 an
 
 Not tested: more than 2910 atoms, NVE beyond 0.5 ps or without the restarts.
 Test: ctest `xtb_sycl_series_gfn2`, `_gfn1` (one calculator over 16 geometries against fresh ones, energy and gradient).
+
+## Coupled angles in the first SCF step
+
+The rotation of the carried orbitals also took its angles from the diagonals, and some geometries then needed up to 23 SCF iterations (gfn1, 2910
+atoms). Since Dec 25, 2026 it uses `solveAngles` as well (`CURCUMA_GPU_CARRY_CORR=0`: diagonals) and one rotation suffices
+(`CURCUMA_GPU_CARRY_ROT`, before 2). MD, 1 fs, mean / largest number of iterations and ms per step, two seeds (40 steps at 1410 atoms, 20 at 2910):
+
+| | before | coupled angles | and `-scf_extrapolation local` |
+|---|---|---|---|
+| gfn2, 1410 | 9.9/13 496, 9.5/12 490 | 9.4/12 487, 9.3/12 487 | 7.7/12 454, 7.4/12 450 |
+| gfn1, 1410 | 8.2/12 423, 8.5/12 438 | 8.0/10 425, 7.7/10 414 | 6.9/10 410, 6.3/10 391 |
+| gfn2, 2910 | 9.6/12 1725, 9.9/12 1763 | 9.5/12 1699, 9.4/12 1679 | 8.0/12 1564, 8.5/12 1620 |
+| gfn1, 2910 | 9.5/23 3049, 9.7/22 3037 | 8.0/10 2410, 8.0/10 2427 | 7.0/10 2278, 7.0/10 2280 |
+
+## Charge prediction per atom
+
+`-scf_extrapolation local` ([SQM_SCF_EXTRAPOLATION.md](SQM_SCF_EXTRAPOLATION.md)), opt-in, last column above. Largest gradient deviation per
+geometry (1410 atoms, 40 geometries, against `-scf_threshold 1e-9`), median / largest in Eh/A: gfn2 3.6e-7 / 9.2e-7 with `aspc`, 3.5e-7 / 6.1e-7 with `local`; gfn1
+3.3e-7 / 5.2e-7 and 3.2e-7 / 6.9e-7.
+
+Not worth it: extrapolating the orbitals. With exact orbitals the first step starts from the same max|dq| (5e-3 to 1e-2), the
+start error is that of the charges.
 
 ## GFN2 atom-pair sums
 

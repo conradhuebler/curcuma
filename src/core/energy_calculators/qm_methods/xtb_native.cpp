@@ -1156,9 +1156,30 @@ double XTB::Calculation(bool gradient)
     //     the same fixpoint within scf_threshold. A poor prediction or too-short
     //     history simply falls through to the 1-step warm-start. Also runs during the
     //     XL-BOMD bootstrap steps (guess_set still false there). Claude Generated.
+    // Mode "local": weights per atom from its surroundings in the new geometry (charge_extrapolation.h). Not with a cell or
+    // spin polarisation; there, and whenever it is not possible, the ASPC predictor below takes over. Claude Generated.
+    const bool local_guess = m_scf_extrapolation == "local";
+    if (local_guess) m_scf_geometry = m_geometry;
+    if (!guess_set && m_warmstart && local_guess && !spinPolActive() && !m_pbc && m_scf_history.size() >= 2) {
+        const auto t_guess = std::chrono::steady_clock::now();
+        std::vector<int> owner(m_basis.sh2at.begin(), m_basis.sh2at.end());
+        if (packed_len == nsh + 9 * m_atomcount) {
+            for (int i = 0; i < 3 * m_atomcount; ++i) owner.push_back(i / 3);
+            for (int i = 0; i < 6 * m_atomcount; ++i) owner.push_back(i / 6);
+        }
+        const Eigen::VectorXd pred = curcuma::extrapolation::predictLocal(m_scf_history_geometry, m_scf_history, m_geometry, owner,
+                                                                          nsh, m_scf_extrap_order);
+        if (pred.size() == packed_len) {
+            unpackSccState(pred);
+            q_sh_old  = m_wfn.q_sh;
+            guess_set = true;
+            if (verb >= scf_min) CurcumaLogger::result(fmt::format("SCF initial guess: local extrapolation over {} steps ({:.1f} ms)",
+                m_scf_history.size(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_guess).count()));
+        }
+    }
     if (!guess_set && m_warmstart && m_scf_extrapolation != "none"
         && static_cast<int>(m_scf_history.size()) >= 2) {
-        Eigen::VectorXd w = extrapolationWeights(m_scf_extrapolation, m_scf_extrap_order,
+        Eigen::VectorXd w = extrapolationWeights(local_guess ? "aspc" : m_scf_extrapolation, m_scf_extrap_order,
                                                  static_cast<int>(m_scf_history.size()));
         if (w.size() >= 2) {
             Eigen::VectorXd pred = Eigen::VectorXd::Zero(packed_len);
@@ -1173,7 +1194,7 @@ double XTB::Calculation(bool gradient)
                 guess_set = true;
                 // Cite the extrapolation scheme actually used (deduplicated, so
                 // calling it every step is a no-op after the first). Claude Generated.
-                CurcumaLogger::citation(m_scf_extrapolation == "aspc"
+                CurcumaLogger::citation(m_scf_extrapolation == "aspc" || local_guess
                                             ? "aspc" : "density_extrapolation");
                 if (verb >= scf_min)
                     CurcumaLogger::result(fmt::format(
@@ -3950,7 +3971,12 @@ bool XTB::UpdateMolecule(const Matrix& geometry)
             if (!m_scf_history.empty() && m_scf_history.front().size() != state.size())
                 m_scf_history.clear(); // geometry/basis changed -> stale history
             m_scf_history.push_front(std::move(state));
-            const int maxlen = (m_scf_extrapolation == "aspc")
+            if (m_scf_extrapolation == "local") {
+                if (m_scf_history.size() == 1) m_scf_history_geometry.clear();
+                m_scf_history_geometry.push_front(m_scf_geometry);   // geometry of this state, m_geometry is already the next one
+                while (m_scf_history_geometry.size() > 8) m_scf_history_geometry.pop_back();
+            }
+            const int maxlen = m_scf_extrapolation == "local" ? 8 : (m_scf_extrapolation == "aspc")
                                    ? std::max(m_scf_extrap_order + 2, 2)
                                    : std::min(2 * m_scf_extrap_order + 2, 10);
             while (static_cast<int>(m_scf_history.size()) > maxlen)
