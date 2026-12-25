@@ -421,6 +421,7 @@ Stand.
 
 Code-gebundene Entscheidungen, die bei Ihnen liegen. Fachliche Fragen und Projektstatus stehen im Vault und sind nur verlinkt.
 
+- **`-scf_fp32_threshold` auf der CPU von 1e-3 auf 1e-4?** (2026-12-25): 13 bis 14 % weniger Zeit je MD-Schritt bei 1410 Atomen, Fehler im Mittel gleich, ein gfn1-Fall dreimal so groß; längere NVE-Läufe fehlen ([SQM_THREADING.md](docs/SQM_THREADING.md)).
 - GFN-FF Opt-ins als Standard? `eeq_matrix_free` (12k -35 % bei 8 Threads, bei 1 Thread +33 %; 100k RSS 51,5 -> 13,3 GB), `eeq_fp32` (V2m1), `cuda_eeq_fp32` (nur automatisch, wo FP64 abgelehnt würde, mit Logzeile?): erst nach NVE mit Thermostat und längerer MD: [docs/GFNFF_LARGE_SYSTEMS_2026-12.md](docs/GFNFF_LARGE_SYSTEMS_2026-12.md).
 - lgfnff, sieben Entwurfsentscheidungen: Fernfeldform (fsw 15/30 oder sfneu 30), Schwellen (|ΔΔE| <= 0,07 kcal/mol), netto geladene Fragmente (verweigern?), `coulomb_r_cut` und Auto-Cutoff entfernen oder behalten, periodische Zellen (Ewald behalten?), GPU-Priorität, LG3 als `gfnff`-Standard: [docs/LGFNFF_DESIGN_2026-12-16.md](docs/LGFNFF_DESIGN_2026-12-16.md).
 - GFN-FF CPU ppcg: Standard `eeq_localinv_radius_bohr` 8 -> 10 (= ext; 12k -12 %, polymer_2x -10 % je Schritt, Klasse B) und/oder `eeq_extrapolation aspc` (Ordnung 2, -2 bis -4 %)? GPU-Pfade lesen denselben Radius (dort nicht gemessen): [docs/GFNFF_EEQ_WARMSTART_2026-12-16.md](docs/GFNFF_EEQ_WARMSTART_2026-12-16.md).

@@ -601,6 +601,21 @@ small a system, and the former one fails there in pure FP64.
 Tests: ctest `xtb_eigen_split_gfn1`, `_gfn2` (all orbitals, two geometries), `avx512_product` (products and tridiagonal matrix), `avx512_divide_conquer`.
 Not tested: more than 8 threads, two CCDs, more than 1410 atoms. Memory: about 5 n^2 numbers more during the SCF.
 
+### FP32 to FP64 switch on the CPU (Dec 25, 2026, measured, default unchanged)
+
+`-scf_fp32_threshold`, default 1e-3 on the CPU. One iteration at 1410 atoms: FP32 157 ms, FP64 292 ms (gfn2), 262 and 503 ms (gfn1).
+
+| threshold | MD step gfn2 / gfn1, ms (mean of two) | FP64 of all iterations gfn2 / gfn1 | gradient error, median, Eh/A | largest |
+|---|---|---|---|---|
+| 1e-3 | 2433 / 2752 | 358 of 1014 / 240 of 758 | 7.0e-7 / 5.3e-7 | 9.6e-6 / 7.2e-6 |
+| 3e-4 | 2269 / 2811 | 303 of 1024 / 199 of 770 | 5.8e-7 / 4.0e-7 | 9.6e-6 / 2.0e-5 |
+| 1e-4 | 2111 / 2372 | 235 of 1035 / 176 of 797 | 7.4e-7 / 3.6e-7 | 9.6e-6 / 2.0e-5 |
+| 3e-5 | 2067 / 2668 | 206 of 1089 / 165 of 828 | 4.1e-7 / 4.6e-7 | 1.4e-5 / 3.0e-5 |
+
+(iterations and errors: 103 / 104 small structures, own path forced, against `-scf_threshold 1e-10` in FP64.) 1e-4 saves 13 to 14 % per MD step.
+Against it: `urea-water-cluster197.unrelaxed` (gfn1) is off by 1.7e-5 instead of 5.2e-6 Eh/A, for each of 16 geometries moved by 1e-7 A, so no scatter.
+NVE, 231 and 197 atoms, 1e-3 against 1e-4: the same drift within its uncertainty, but only 0.13 to 0.23 ps at about 1250 K.
+
 ## The eigensolve — was the wall, now threads (WP1, fixed)
 
 Originally the per-iteration eigensolve did **not** thread (dsyevd unchanged t1→t8 at
