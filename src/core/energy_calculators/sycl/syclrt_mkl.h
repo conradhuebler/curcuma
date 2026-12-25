@@ -95,6 +95,22 @@ cublasStatus_t syclrtSsyr2kLower(cublasHandle_t, int n, int k, const float* A, i
 /// Triangles of the symmetric products C = A B^T (lower, A and B n x k) and C = A^T B (upper, A and B k x n), FP32.
 cublasStatus_t syclrtSgemmtLowerNT(cublasHandle_t, int n, int k, const float* A, int lda, const float* B, int ldb, float* C, int ldc);
 cublasStatus_t syclrtSgemmtUpperTN(cublasHandle_t, int n, int k, const float* A, int lda, const float* B, int ldb, float* C, int ldc);
+/**
+ * FP32 matrix products on the matrix units (XMX) of the card, Claude Generated (Dec 2026). oneMKL writes each factor as a sum of 1, 2 or 3
+ * bf16 numbers; n x n products of 6000 to 8000 on an Arc Pro B70: relative error 2e-3, 7e-6, 9e-7 at 88, 47, 26 TFLOP/s (FP32: 1.6e-6 at 21).
+ * The object sets the number of parts for the gemm, syrk, syr2k and gemmt calls of this thread until its end; 0 = plain FP32, needed
+ * where the rounding matters (sums that are exact on a grid). A device without matrix units computes in FP32.
+ */
+class SyclrtParts {
+public:
+    explicit SyclrtParts(int parts);
+    ~SyclrtParts();
+    SyclrtParts(const SyclrtParts&) = delete;
+    SyclrtParts& operator=(const SyclrtParts&) = delete;
+    void set(int parts);
+private:
+    int m_before;
+};
 /// x y for FP32 vectors, summed in FP64 (host result).
 cublasStatus_t syclrtDotF(cublasHandle_t, size_t n, const float* x, const float* y, double* r);
 cublasStatus_t cublasSaxpy(cublasHandle_t, int, const float*, const float*, int, float*, int);

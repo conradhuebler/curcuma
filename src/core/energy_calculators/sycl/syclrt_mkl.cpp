@@ -370,6 +370,19 @@ void gemv(sycl::queue& q, cublasOperation_t t, std::int64_t m, std::int64_t n, T
         });
     });
 }
+// Compute mode of the FP32 products of this thread (SyclrtParts), FP64 is not affected.
+thread_local int g_parts = 0;
+template <typename T>
+mkl::blas::compute_mode mode()
+{
+    using cm = mkl::blas::compute_mode;
+    if constexpr (std::is_same_v<T, float>) {
+        if (g_parts == 1) return cm::float_to_bf16 | cm::prefer_alternate;
+        if (g_parts == 2) return cm::float_to_bf16x2 | cm::prefer_alternate;
+        if (g_parts == 3) return cm::float_to_bf16x3 | cm::prefer_alternate;
+    }
+    return cm::standard;
+}
 #define SYCLRT_XTB_IMPL(P, T) \
     cublasStatus_t cublas##P##nrm2(cublasHandle_t h, int n, const T* x, int ix, T* r) { return nrm2(h, n, x, ix, r); } \
     cublasStatus_t cublas##P##scal(cublasHandle_t h, int n, const T* a, T* x, int ix) \
@@ -379,9 +392,9 @@ void gemv(sycl::queue& q, cublasOperation_t t, std::int64_t m, std::int64_t n, T
     cublasStatus_t cublas##P##trmv(cublasHandle_t h, cublasFillMode_t u, cublasOperation_t t, cublasDiagType_t d, int n, const T* A, int lda, T* x, int ix) \
     { return blas(h, [&](sycl::queue& q) { bl::trmv(q, up(u), tr(t), dg(d), n, A, lda, x, ix); }); } \
     cublasStatus_t cublas##P##gemm(cublasHandle_t h, cublasOperation_t ta, cublasOperation_t tb, int m, int n, int k, const T* a, const T* A, int lda, const T* B, int ldb, const T* b, T* C, int ldc) \
-    { return blas(h, [&](sycl::queue& q) { bl::gemm(q, tr(ta), tr(tb), m, n, k, scalar(h, q, a), A, lda, B, ldb, scalar(h, q, b), C, ldc); }); } \
+    { return blas(h, [&](sycl::queue& q) { bl::gemm(q, tr(ta), tr(tb), m, n, k, scalar(h, q, a), A, lda, B, ldb, scalar(h, q, b), C, ldc, mode<T>()); }); } \
     cublasStatus_t cublas##P##syrk(cublasHandle_t h, cublasFillMode_t u, cublasOperation_t t, int n, int k, const T* a, const T* A, int lda, const T* b, T* C, int ldc) \
-    { return blas(h, [&](sycl::queue& q) { bl::syrk(q, up(u), tr(t), n, k, scalar(h, q, a), A, lda, scalar(h, q, b), C, ldc); }); } \
+    { return blas(h, [&](sycl::queue& q) { bl::syrk(q, up(u), tr(t), n, k, scalar(h, q, a), A, lda, scalar(h, q, b), C, ldc, mode<T>()); }); } \
     cublasStatus_t cublas##P##trsm(cublasHandle_t h, cublasSideMode_t s, cublasFillMode_t u, cublasOperation_t t, cublasDiagType_t d, int m, int n, const T* a, const T* A, int lda, T* B, int ldb) \
     { return blas(h, [&](sycl::queue& q) { bl::trsm(q, sd(s), up(u), tr(t), dg(d), m, n, scalar(h, q, a), A, lda, B, ldb); }); } \
     cublasStatus_t cublas##P##trmm(cublasHandle_t h, cublasSideMode_t s, cublasFillMode_t u, cublasOperation_t t, cublasDiagType_t d, int m, int n, const T* a, const T* A, int lda, const T* B, int ldb, T* C, int ldc) \
@@ -460,20 +473,23 @@ cublasStatus_t syclrtDgemmtLowerNT(cublasHandle_t h, int n, int k, const double*
 cublasStatus_t syclrtSsyr2kLower(cublasHandle_t h, int n, int k, const float* A, int lda, const float* B, int ldb, float* C, int ldc)
 {
     return blas(h, [&](sycl::queue& q) {
-        bl::syr2k(q, mkl::uplo::lower, mkl::transpose::nontrans, n, k, 1.0f, A, lda, B, ldb, 0.0f, C, ldc);
+        bl::syr2k(q, mkl::uplo::lower, mkl::transpose::nontrans, n, k, 1.0f, A, lda, B, ldb, 0.0f, C, ldc, mode<float>());
     });
 }
 cublasStatus_t syclrtSgemmtLowerNT(cublasHandle_t h, int n, int k, const float* A, int lda, const float* B, int ldb, float* C, int ldc)
 {
     return blas(h, [&](sycl::queue& q) {
-        bl::gemmtr(q, mkl::uplo::lower, mkl::transpose::nontrans, mkl::transpose::trans, n, k, 1.0f, A, lda, B, ldb, 0.0f, C, ldc);
+        bl::gemmtr(q, mkl::uplo::lower, mkl::transpose::nontrans, mkl::transpose::trans, n, k, 1.0f, A, lda, B, ldb, 0.0f, C, ldc, mode<float>());
     });
 }
 cublasStatus_t syclrtSgemmtUpperTN(cublasHandle_t h, int n, int k, const float* A, int lda, const float* B, int ldb, float* C, int ldc)
 {
     return blas(h, [&](sycl::queue& q) {
-        bl::gemmtr(q, mkl::uplo::upper, mkl::transpose::trans, mkl::transpose::nontrans, n, k, 1.0f, A, lda, B, ldb, 0.0f, C, ldc);
+        bl::gemmtr(q, mkl::uplo::upper, mkl::transpose::trans, mkl::transpose::nontrans, n, k, 1.0f, A, lda, B, ldb, 0.0f, C, ldc, mode<float>());
     });
 }
+SyclrtParts::SyclrtParts(int parts) : m_before(g_parts) { g_parts = parts; }
+SyclrtParts::~SyclrtParts() { g_parts = m_before; }
+void SyclrtParts::set(int parts) { g_parts = parts; }
 void syclrtSetHostThreads(int n) { g_hostThreads.store(n); }
 int syclrtHostLimit() { return hostLimit(); }

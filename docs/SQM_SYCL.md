@@ -157,7 +157,7 @@ corrections after the last SCF step, so the gradient changes by up to 1.8e-8 Eh/
 Three products per SCF step are cut down once the rotation is small (Dec 24, 2026; `CURCUMA_GPU_STEP_SHORT` is a bit mask, default 7, 0 = off):
 
 - **1, F C in FP32**: only the occupied columns below max|dq| = 1e-2. The virtual Rayleigh quotients only divide in theta; those of an earlier
-  step are taken. The last FP64 step computes them again, so the printed LUMO is not affected.
+  step are taken. HOMO and LUMO are computed as eigenvalues in the last step.
 - **2, orthonormalisation**: after a rotation theta below 3e-3 the overlap of the occupied orbitals is 1 + theta^T theta, no product with L.
 - **4, density**: P changes by D S^T + S D^T with D = C - C_old, S = C + C_old. D is small, so FP32 is enough. One FP64 density per
   geometry is left (first step below max|dq| = 3e-4); a change above 1e-2 in a coefficient takes the full product.
@@ -254,8 +254,8 @@ Two products less since Dec 25, 2026:
   diagonal is applied, C_i (1 - t_i/2), which keeps the number of electrons; the rest is at most max t. Allowed while the sum of these rests stays below
   1e-4 max|dq| (`CURCUMA_GPU_ORTH_NORMS`, 0 = off), measured 1e-11 to 1e-6; the FP64 step removes it. With 1e-2 or 1e-3 the first SCF of a run took three
   more iterations.
-- **FP64 step**: takes G_vv = C_v^T F C_v from the first step of the same SCF (`CURCUMA_GPU_OCC_GVV=0`: new). F C is computed for the 32 lowest
-  virtual orbitals only, for the gap test and the printed LUMO. Works with carried orbitals; after a full solve G_vv is computed as before.
+- **FP64 step**: takes G_vv = C_v^T F C_v from the first step of the same SCF (`CURCUMA_GPU_OCC_GVV=0`: new). No product F C_v is left there.
+  Works with carried orbitals; after a full solve G_vv is computed as before.
 
 | MD, ms per step, `local`, before / after | 1410 atoms | 2910, seed 1 | 2910, seed 2 |
 |---|---|---|---|
@@ -267,6 +267,50 @@ Two products less since Dec 25, 2026:
 
 **Tried and dropped: G_vv of an earlier geometry in the first step.** Kept for one geometry the mean number of iterations rises from 7.2 to 8.2 (gfn1) and
 8.4 to 8.9 (gfn2), kept for four to 11.4 and 10.7; the MD step gets slower (gfn1 1574 to 1699 and 3181 ms).
+
+## FP32 products on the matrix units (XMX)
+
+Since Dec 25, 2026 oneMKL computes the FP32 products of the SCF with bf16 numbers on the matrix units of the card: each factor is written as a sum of 1, 2 or
+3 of them (`compute_mode`, class `SyclrtParts`). One Arc Pro B70, n x n times n x 3900, random matrices:
+
+| | 7700, ms | TFLOP/s | relative error (rms) |
+|---|---|---|---|
+| FP32 | 21.8 | 21 | 1.6e-6 |
+| 3 parts | 17.4 | 26 | 9e-7 |
+| 2 parts | 9.9 | 47 | 7e-6 |
+| 1 part | 5.2 | 89 | 2e-3 |
+
+Sums of terms of one sign show no larger systematic error than FP32 (2 and 3 parts). `CURCUMA_GPU_PARTS` has one digit per kind of product (order: `enum Product`), default
+`321233323223`, a single 0 = plain FP32 for all:
+
+- 3 parts: F C, overlaps, orthonormalisation series, density, W. With 2 parts for F C in the early steps, the series or the density the SCF takes 1 to 3 more iterations.
+- 2 parts: rotations, density changes, corrections of the FP64 step. With 1 part for the rotations and several others together the SCF needed up to 35 iterations.
+- 1 part: products of the coupled angles, which are solved to 1 % only.
+- Plain FP32: products that are exact on a power-of-two grid (whether they stay exact in parts was not established), the eigensolver, everything below 1000 basis functions.
+
+| MD, ms per step, `local`, before / after | 648 atoms | 1410 | 2910, seed 1 | 2910, seed 2 |
+|---|---|---|---|---|
+| gfn2 | 187 / 199 | 389 / 377 | 1170 / 1003 | 1231 / 1023 |
+| gfn1 | 232 / 219 | 309 / 286 | 1572 / 1234 | 1560 / 1243 |
+
+(one run each, 10 to 23 steps, mean iterations within 0.3; "after" contains the eigenvalues of the next section, a few percent.)
+
+Accuracy, 40 geometries of 1410 atoms against `-scf_threshold 1e-9`: the systematic part of the energy error falls from 1.4e-8 and 1.6e-8 to 3e-9 and -2e-9 Eh (gfn1, gfn2),
+the largest single deviation rises from 2.4e-8 to 1.2e-7 Eh; gradient median 2.7e-7 and 3.7e-7, largest 8.8e-7 and 8.1e-7 Eh/A. MD, 648 atoms, 25 steps, last energy against the run
+with 1e-9: 6.8e-6 instead of 6.8e-5 Eh (gfn1), 1.5e-6 instead of 7.9e-6 Eh (gfn2).
+
+Other hardware: bf16 against FP32 on one core of a Ryzen 9 9950X3D (`vdpbf16ps`) 2.0 times, so at most products with 1 part gain there. Not tried on NVIDIA or AMD cards.
+
+## HOMO, LUMO and gap with carried orbitals (wrong until Dec 25, 2026)
+
+From about 2000 basis functions on, the printed HOMO, LUMO and gap of MD and optimisation runs with `-gpu sycl` were wrong when orbitals were carried over from earlier geometries
+(Dec 24 and 25, 2026): the places of HOMO and LUMO held Rayleigh quotients of orbitals that mix among themselves. 1410 atoms after 15 geometries: gfn2 9.21
+instead of 7.04 eV, gfn1 4.97 instead of 4.31 eV. Energies and gradients do not use these values. The gap test before a rotation used the outermost
+quotients, which can only overestimate the gap.
+
+`edgeEigenvalue` now computes both as eigenvalues of C_o^T F C_o and C_v^T F C_v (block Krylov space, 32 columns, 6 and 9 blocks): within 1 meV of full solves;
+the same values with 5 blocks decide whether carried orbitals may be used. The other orbital energies are still quotients, so a list of all orbitals from
+such a run is not a list of eigenvalues.
 
 ## Charge prediction per atom
 
