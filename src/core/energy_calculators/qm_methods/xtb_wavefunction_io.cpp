@@ -94,6 +94,7 @@ bool XTB::writeWavefunction(int iterations, bool converged, const WfLoopState* l
                          { "f_last", toStd(mixer->F_last) }, { "df", dF }, { "u", u }, { "w", mixer->w } };
     }
 
+    if (converged && m_wf_orbitals) const_cast<XTB*>(this)->carryEigenvectors();
     // Orbitals only for a converged restricted SCF (the beta orbitals of a spin-polarised SCF are not kept).
     if (converged && m_wf_orbitals && !spinPolActive() && m_wfn.C.rows() == m_basis.nao
         && m_wfn.eps.size() == m_wfn.C.cols()) {

@@ -609,6 +609,16 @@ bool XTB::solveEigen(const Matrix& F, const Matrix& S)
     ensureHostIntegrals(__func__);   // Claude Generated (Oct 2026): host copies of S/H0/L/gamma are lazy
     const int nao = m_basis.nao;
     m_wfn.W_valid = false;            // only the purification path supplies W directly
+    m_carry_pending = false;
+    if (m_carry_active) {             // orbitals of the previous geometry (xtb_orbital_carry.cpp, Claude Generated, Dec 2026)
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool done = carryStep(F, S);
+        m_t_diag += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        if (done) return true;
+        m_carry_active = false;       // full solves for the rest of this SCF
+        m_carry_state = 0;
+    }
+    if (m_x_pending) { buildOrthonormalizer(); m_x_pending = false; }
 
     // Claude Generated (Sep 29, 2026): CURCUMA_DUMP_FS=<file> writes this call's F and S
     // (int nao, double nel, then F and S column-major) and overwrites it on every call, so

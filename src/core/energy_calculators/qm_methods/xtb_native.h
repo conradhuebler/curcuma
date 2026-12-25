@@ -1135,10 +1135,10 @@ public:
                                 std::vector<double>& zeff, std::vector<double>& refcn,
                                 std::vector<double>& refcovcn, std::vector<double>& refq,
                                 std::vector<int>& nref) const;            // xtb_native.cpp
-    Vector  getOrbitalEnergies() const { return m_wfn.eps; }
-    Matrix  getMOCoefficients() const { const_cast<XTB*>(this)->ensureHostWavefunction(); return m_wfn.C; }
-    Matrix  MolecularOrbitals() const { const_cast<XTB*>(this)->ensureHostWavefunction(); return m_mo; }
-    Vector  Energies() const { return m_energies; }
+    Vector  getOrbitalEnergies() const { const_cast<XTB*>(this)->carryEigenvectors(); return m_wfn.eps; }
+    Matrix  getMOCoefficients() const { const_cast<XTB*>(this)->ensureHostWavefunction(); const_cast<XTB*>(this)->carryEigenvectors(); return m_wfn.C; }
+    Matrix  MolecularOrbitals() const { const_cast<XTB*>(this)->ensureHostWavefunction(); const_cast<XTB*>(this)->carryEigenvectors(); return m_mo; }
+    Vector  Energies() const { const_cast<XTB*>(this)->carryEigenvectors(); return m_energies; }
     int     NumElectrons() const { return m_num_electrons; }
     Matrix  getDensity() const { const_cast<XTB*>(this)->ensureHostWavefunction(); return m_wfn.P; }
     // Converged per-iteration SCC energy components (Eh), cached from the last
@@ -1465,6 +1465,9 @@ public:
     // S-orthonormalisation (GEMMs only). See XTB::pseudoDiagStepCpu(). Default off.
     void setPseudoDiagCpu(bool on, double max_dq, int max_steps, int min_nao)
     { m_pseudo_cpu = on; if (max_dq > 0.0) m_pseudo_max_dq = max_dq; if (max_steps > 0) m_pseudo_max_steps = max_steps; if (min_nao >= 0) m_pseudo_min_nao = min_nao; }
+    void setCarryOrbitals(bool on) { m_carry_cpu = on; }   // -scf_carry_orbitals (Claude Generated, Dec 2026)
+    void setCarryMinNao(int n) { m_carry_min_nao = std::max(1, n); }
+    int  carrySteps() const { return m_carry_steps; }      // rotation steps of the last SCF
     int  pseudoDiagCpuCounts(int& rejected) const { rejected = m_pseudo_rejected; return m_pseudo_taken; }
     // Performance knobs, all with their measured defaults (see the PARAM help in
     // native_xtb_method.h). Claude Generated (Sep 2026).
@@ -1736,6 +1739,14 @@ private:
     // geometry so solveEigen() can reduce the generalized problem to a standard
     // one each SCF iteration. (xtb_scf.cpp)
     void buildOrthonormalizer();
+    // Orbitals of the previous geometry instead of eigensolves (xtb_orbital_carry.cpp)
+    bool carryWanted() const;
+    bool carryBegin();
+    bool carryStep(const Matrix& F, const Matrix& S);
+    template <typename Real> bool carryStepT(const Matrix& F, const Matrix& S);
+    template <typename Real> void carrySymmetric(const Eigen::Matrix<Real, Eigen::Dynamic, Eigen::Dynamic>& U, Matrix& out);
+    void carryEnd(bool converged);
+    void carryEigenvectors();
     // Diagonalise F in S metric, update wavefunction populations.
     bool solveEigen(const Matrix& F, const Matrix& S);                   // xtb_scf.cpp
 
@@ -2207,6 +2218,23 @@ private:
     bool        m_pseudo_c_valid = false;        // m_wfn.C holds this SCF's eigenvectors (full solve or pseudo step)
     int         m_pseudo_consecutive = 0;
     int         m_pseudo_taken = 0, m_pseudo_rejected = 0;
+    // Orbitals of the previous geometry on the CPU (xtb_orbital_carry.cpp, Claude Generated, Dec 2026)
+    bool        m_carry_cpu = false;             // -scf_carry_orbitals
+    int         m_carry_min_nao = 400;             // -scf_carry_min_nao
+    int         m_carry_max_age = 20;            // geometries in a row without a full solve
+    double      m_carry_cg_tol = 0.01;           // residual of the rotation angles relative to its start
+    int         m_carry_state = 0;               // 0 = no orbitals, 1 = of the previous geometry or this one
+    int         m_carry_age = 0;
+    int         m_carry_steps = 0;               // rotation steps of this SCF
+    bool        m_carry_active = false;          // inside an SCF that uses them
+    bool        m_carry_pending = false;         // m_wfn.C / eps are not eigenvectors yet (carryEigenvectors)
+    bool        m_x_pending = false;             // Cholesky factor of S not built, solveEigen does it when needed
+    bool        m_carry_used = false;            // this iteration was a rotation step
+    bool        m_carry_exact = false;           // its angles were small enough to accept convergence
+    Eigen::MatrixXd m_carry_co, m_carry_goo;     // occupied orbitals (nao x nocc), C_o^T F C_o
+    Eigen::MatrixXf m_carry_cv;                  // virtual orbitals
+    Eigen::MatrixXd m_carry_x;                   // S C_o between two late steps
+    Eigen::MatrixXf m_carry_sf, m_carry_gvv;     // S in FP32, C_v^T F C_v
     // Optional device-resident SCF backend (GPU port Stage 2); non-owning, set by
     // the GPU wrapper, default null → CPU SCF unchanged. Claude Generated.
     GpuScfBackend* m_gpu_scf = nullptr;
@@ -2458,6 +2486,8 @@ inline void applyXtbScfConfig(XTB& xtb, const json& cfg)
         lookup("scf_pseudo_diag_cpu_min_nao", [&](const json& v){ if (v.is_number()) pmin = static_cast<int>(std::lround(v.get<double>())); });
         xtb.setPseudoDiagCpu(pd, pdq, pst, pmin);
     }
+    lookup("scf_carry_orbitals", [&](const json& v){ if (v.is_boolean()) xtb.setCarryOrbitals(v.get<bool>()); });
+    lookup("scf_carry_min_nao",  [&](const json& v){ if (v.is_number()) xtb.setCarryMinNao(static_cast<int>(std::lround(v.get<double>()))); });
     // Performance knobs (Claude Generated, Sep 2026). Defaults are the measured ones;
     // these exist so a machine can be tuned without a rebuild (scripts/tuning_sweep.py).
     lookup("eigensolver_max_threads", [&](const json& v){ if (v.is_number()) xtb.setEigensolverMaxThreads(static_cast<int>(v.get<double>())); });

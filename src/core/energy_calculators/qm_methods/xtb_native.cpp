@@ -952,7 +952,10 @@ double XTB::Calculation(bool gradient)
         t_h0 = clock::now();
         // Orthonormalizer X = S^{-1/2}, built once here so every SCF iteration solves
         // the cheap standard eigenproblem instead of re-factorizing the constant S.
-        buildOrthonormalizer();
+        // With carried orbitals solveEigen() builds it, if an eigensolve is needed at all.
+        m_x_pending = carryWanted();
+        if (m_x_pending) m_X.resize(0, 0);
+        else buildOrthonormalizer();
         t_ortho = clock::now();
         buildGammaMatrix();   // Coulomb gamma (once per geometry)
         t_gamma = clock::now();
@@ -1989,6 +1992,12 @@ double XTB::Calculation(bool gradient)
     // G1b: the host-driven device loop with a cell reads no host S/H0/L (only its CPU branch, which a failure
     // reaches through the restart below, which ensures them).
     if (!use_resident_loop && !(m_pbc_sx_deferred && use_gpu_resident)) ensureHostIntegrals();   // the host-driven loops read m_S / m_H0 / m_X
+    bool fock_is_last = false;   // m_F holds the Fock matrix of the last iteration (CPU loop)
+    if (m_carry_cpu) {
+        MklThreadScope carry_scope(eig_threads);
+        if (scf_jac_active) m_carry_state = 0;
+        carryBegin();
+    }
     // Wavefunction I/O (Claude Generated): restore an unfinished SCF, and collect its state for saving. The
     // history of a preconditioned mixer depends on the hook, so it is neither saved nor restored then. The file
     // keeps the host packing (packSCC); the resident CUDA loop packs the GFN2 moments atom-major.
@@ -2569,6 +2578,8 @@ double XTB::Calculation(bool gradient)
                              + " (often a singular overlap, e.g. an unsupported basis shell)");
                 return m_E_total;
             }
+            fock_is_last = mode == ScfMode::Broyden;   // built from the m_pot that is still there after the loop
+            if (fock_is_last) m_F = std::move(F);
             t_solve = clock::now();
 
             // Density damping: P = damp·P_new + (1-damp)·P_old. Plain and LevelShift
@@ -2702,7 +2713,7 @@ double XTB::Calculation(bool gradient)
         // XL-BOMD corrector: optionally require a minimum number of corrector SCF
         // cycles (scf_xlbomd_correctors) before accepting convergence, polishing the
         // density beyond the loose threshold. Default 1 = no effect. Claude Generated.
-        if ((iter > 0 || wf_resumed) && !m_eig_fp32 && !m_pseudo_used
+        if ((iter > 0 || wf_resumed) && !m_eig_fp32 && !m_pseudo_used && (!m_carry_used || m_carry_exact)
             && (!xlbomd_corrector_step || iter + 1 >= m_scf_xlbomd_correctors)) {
             // dq is the full-SCC-vector residual computed above (shell charges for
             // GFN1, + atomic multipole moments for GFN2), matching what the mixer
@@ -2837,6 +2848,12 @@ double XTB::Calculation(bool gradient)
                     m_xlbomd_aux.pop_back();
             }
         }
+    }
+
+    if (m_carry_cpu) {
+        MklThreadScope carry_scope(eig_threads);
+        carryEnd(m_scf_converged);
+        if (verb >= 2) CurcumaLogger::info_fmt("SCF: {} of {} iterations with carried orbitals instead of an eigensolve", m_carry_steps, m_scf_iterations);
     }
 
     if (verb >= scf_min) {
@@ -3100,7 +3117,7 @@ double XTB::Calculation(bool gradient)
     // rebuild instead of forcing the 17 GB integral build just for it.
     if (m_mp_ints_deferred || m_wfn_on_device || m_host_ints_deferred || m_pbc_sx_deferred)
         m_F.resize(0, 0);
-    else
+    else if (!fock_is_last || m_F.rows() != m_basis.nao)
         m_F = buildFock(m_H0, m_S, m_pot);
     post_mark("host Fock matrix");
 
@@ -3502,6 +3519,7 @@ bool XTB::evaluateComponentsAtFixedDensity(
 void XTB::auditGfn2GradientTerms()
 {
     ensureHostWavefunction();   // P and C may still be on the device
+    carryEigenvectors();
     ensureHostIntegrals(__func__);   // Claude Generated (Oct 2026): host copies of S/H0/L/gamma are lazy
     if (m_method != MethodType::GFN2 || !m_mp_initialized) {
         CurcumaLogger::warn("auditGfn2GradientTerms: needs a converged GFN2 + multipole state");
@@ -3896,12 +3914,14 @@ void XTB::buildReferenceOccupations()
  * ------------------------------------------------------------------------- */
 double XTB::getHOMOEnergy() const
 {
+    const_cast<XTB*>(this)->carryEigenvectors();
     const int homo_idx = static_cast<int>(std::floor(m_wfn.nocc / 2.0)) - 1;
     if (homo_idx < 0 || homo_idx >= m_wfn.eps.size()) return 0.0;
     return m_wfn.eps(homo_idx);
 }
 double XTB::getLUMOEnergy() const
 {
+    const_cast<XTB*>(this)->carryEigenvectors();
     const int lumo_idx = static_cast<int>(std::floor(m_wfn.nocc / 2.0));
     if (lumo_idx < 0 || lumo_idx >= m_wfn.eps.size()) return 0.0;
     return m_wfn.eps(lumo_idx);

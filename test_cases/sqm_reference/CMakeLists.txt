@@ -118,6 +118,21 @@ add_test(
 )
 set_tests_properties(scf_extrapolation_caffeine PROPERTIES TIMEOUT 120 LABELS "scf_extrapolation")
 
+# -scf_carry_orbitals: carried orbitals against eigensolves over several geometries (Claude Generated, Dec 2026)
+add_executable(test_xtb_carry_orbitals test_xtb_carry_orbitals.cpp)
+target_link_libraries(test_xtb_carry_orbitals PRIVATE curcuma_core)
+target_include_directories(test_xtb_carry_orbitals PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/external)
+target_compile_features(test_xtb_carry_orbitals PRIVATE cxx_std_17)
+foreach(_carry_mol medium/caffeine clusters/jl22-bgal.xtb-gfn2-opt)
+    foreach(_carry_method gfn1 gfn2)
+        get_filename_component(_carry_name ${_carry_mol} NAME)
+        string(REGEX REPLACE "[.].*" "" _carry_name ${_carry_name})
+        add_test(NAME xtb_carry_orbitals_${_carry_name}_${_carry_method}
+            COMMAND test_xtb_carry_orbitals ${_carry_method} ${CMAKE_SOURCE_DIR}/test_cases/structures/${_carry_mol}.xyz)
+        set_tests_properties(xtb_carry_orbitals_${_carry_name}_${_carry_method} PROPERTIES TIMEOUT 300 LABELS "scf_extrapolation;${_carry_method}")
+    endforeach()
+endforeach()
+
 # Per-molecule ctest entries — track the GFN2 D4 SCF potential vs tblite. Each
 # tolerance is set just above the current state so the suite is green now, and
 # tightens as the D4 model gets fixed. Run via:  ctest -R "d4_diag"

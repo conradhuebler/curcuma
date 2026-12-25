@@ -436,6 +436,47 @@ is byte-identical to c671b7e5 (peo201 N = 1/8/16/32 `cmp`, bit3 36/36). Plugin A
   misses (3.2e-5). FP32 off: still 11; `-scf_guess h0`: 12. Under `-scf_criterion xtb` the |dE| < 1e-6 test costs the
   extra iterations: curcuma's iteration energy changes linearly with the residual, xtb's quadratically. Not changed.
 
+## Carried orbitals, `-scf_carry_orbitals true` (Dec 25, 2026, opt-in, AI-generated, machine-tested)
+
+MD and optimisation on the CPU: the SCF starts from the orbitals of the previous geometry and rotates them in every iteration;
+no eigensolve, no Cholesky factor of S. Same idea as on Intel GPUs ([SQM_SYCL.md](SQM_SYCL.md)), code `xtb_orbital_carry.cpp`:
+
+- occupied orbitals, residual `F C_o - S C_o G_oo` and density in FP64, virtual orbitals and rotation angles in FP32; while the
+  SCF is in its FP32 phase (`scf_fp32_threshold`) everything in FP32
+- angles from `G_vv theta - theta G_oo = -C_v^T R` by conjugate gradients (2 to 3 products)
+- `S C_o` is updated and `G_vv` kept once the SCF is in FP64
+- eigensolve every 20 geometries, when the gap is below 30 kT (0.78 eV at 300 K) and after a rejected step
+- orbital energies and orbitals (HOMO, LUMO, wavefunction file) are made on demand by two half-size diagonalisations
+- closed shell, molecules, `-scf_mode broyden`, `-eigensolver mkl`, at least `-scf_carry_min_nao` (400) basis functions
+
+Ryzen 9 9950X3D, 8 threads on one CCD, MD with 1 fs, wall time per step in ms (n = 1, repeats differ by up to 10 %; the machine
+was shared, 1410 atoms without output, the others from the SCF profile):
+
+| atoms | method | eigensolves | carried | carried + `-scf_extrapolation local` |
+|---|---|---:|---:|---:|
+| 1410 (peo201) | gfn2 | 7414 | 5078 | 4725 |
+| 1410 | gfn1 | 8351 | 5358 | - |
+| 648 (water) | gfn2 / gfn1 | 739 / 994 | 594 / 775 | - |
+| 325 (polystyrene) | gfn2 / gfn1 | 285 / 274 | 211 / 172 | - |
+| 231 (macrocycle) | gfn2 / gfn1 | 169 / 146 | 132 / 89 | - |
+| 108 (pdmaema, below the limit) | gfn2 / gfn1 | 78 / 88 | 85 / 78 | - |
+
+Checked: number of SCF iterations unchanged (one more per step for gfn1 water: 5.4 to 5.9); at `-scf_threshold 1e-9` energy
+within 5e-9 Eh, gradient 5e-10 Eh/A, occupied orbital energies and LUMO 3e-7 Eh of the eigensolver (ctest
+`xtb_carry_orbitals_*`, 24 and 173 atoms, five geometries); 1410 atoms, two MD steps: 1e-8 Eh. NVE, 66 atoms, 3 ps, 0.5 fs, one
+seed, drift eigensolver / carried: gfn1 0.002 / 0.003, gfn2 -0.043 / -0.048 mEh/ps. Optimisation of 66 atoms: gfn1 2e-7, gfn2
+1.5e-5 Eh apart, both converged. A 231-atom complex whose gap crosses the limit: 64 of 201 iterations carried, energy equal.
+Not checked: more than 1410 atoms, NVE of large systems, metals, other machines and BLAS libraries, builds without BLAS.
+Not implemented: cells, open shell, spin polarisation, finite temperature with a small gap. A swap of HOMO and LUMO between two
+eigensolves is only noticed through the gap of the diagonal elements.
+
+What was not taken from the GPU code: products summed exactly on a grid in FP32. The split replaces one FP64 product by three FP32
+products and pays only where FP32 is more than three times as fast. With vector units (SSE, AVX2, AVX-512, NEON, SVE) the factor is
+two (measured here 1.9). Matrix units with outer products (Apple M, SME) reach four in theory, at most 1.3 times faster; not measured.
+
+Also without the switch: the Fock matrix of the last SCF iteration is kept instead of built again after the SCF (34 ms at 1410
+atoms, same bits).
+
 ## The eigensolve — was the wall, now threads (WP1, fixed)
 
 Originally the per-iteration eigensolve did **not** thread (dsyevd unchanged t1→t8 at
