@@ -1,0 +1,4 @@
+IL16/230 N=19 q=0 head: max|ana-FD| 6.50e-04 Eh/A over 18 coordinates (max |g_head-g_fix| 6.7e-04)
+IL16/230 N=19 q=0 fix: max|ana-FD| 8.48e-09 Eh/A over 18 coordinates (max |g_head-g_fix| 6.7e-04)
+IL16/231 N=19 q=0 head: max|ana-FD| 7.14e-04 Eh/A over 18 coordinates (max |g_head-g_fix| 7.3e-04)
+IL16/231 N=19 q=0 fix: max|ana-FD| 9.53e-09 Eh/A over 18 coordinates (max |g_head-g_fix| 7.3e-04)

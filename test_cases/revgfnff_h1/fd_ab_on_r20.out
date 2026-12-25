@@ -1,0 +1,9 @@
+binary /home/conrad/src/curcuma_branches/revgfnff/curcuma/release_m4/curcuma; 30 coordinates; Eh/A; extra []
+react            r 2.00 h 1e-04 max|ana-FD| 2.65e-08  N1,C2 signed -1.17e-09 +1.44e-08 -1.14e-09 +5.53e-09 -1.47e-08 -9.67e-10
+static_rev       r 2.00 h 1e-04 max|ana-FD| 2.66e-08  N1,C2 signed -5.34e-10 +9.27e-09 -1.29e-09 +4.35e-09 -1.08e-08 -1.30e-09
+react+E          r 2.00 h 1e-04 max|ana-FD| 2.65e-08  N1,C2 signed -6.07e-10 +8.53e-09 -1.35e-09 +4.17e-09 -1.02e-08 -1.16e-09
+react+E+P        r 2.00 h 1e-04 max|ana-FD| 2.65e-08  N1,C2 signed -6.07e-10 +8.53e-09 -1.35e-09 +4.17e-09 -1.02e-08 -1.16e-09
+react+E+P+B0     r 2.00 h 1e-04 max|ana-FD| 2.65e-08  N1,C2 signed -6.07e-10 +8.53e-09 -1.35e-09 +4.17e-09 -1.02e-08 -1.16e-09
+react+E+P+B0+SW  r 2.00 h 1e-04 max|ana-FD| 2.65e-08  N1,C2 signed +2.82e-09 -3.05e-09 -3.90e-10 +5.10e-10 +2.42e-09 -2.26e-09
+react+B0         r 2.00 h 1e-04 max|ana-FD| 2.65e-08  N1,C2 signed -1.17e-09 +1.44e-08 -1.14e-09 +5.53e-09 -1.47e-08 -9.67e-10
+overall max 2.66e-08

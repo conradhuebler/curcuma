@@ -19332,9 +19332,22 @@ GFNFF::CornerEEQ GFNFF::captureCornerEEQ(bool corner_generation)
     CornerEEQ ce;
     const TopologyInfo& topo = getCachedTopology();
     ce.topology_charges = topo.topology_charges;
-    ce.hybridization = topo.hybridization;
+    // Claude Generated (Dec 2026, H1, docs/REV_GFNFF_H1_REACT_GRADIENT_2026-12-25.md): the Phase-2 EEQ inputs of a react
+    // slot/corner (and of every frag-ensemble variant, which runs through the same capture) are those of the set-up
+    // Phase 2, as M4 did for the plain per-call path: the hybridisation BEFORE the GEODEP sp2 -> sp3 promotion
+    // (TopologyInfo::rev_hyb_eeq) and the pre-Hueckel pi list. The workspace's Coulomb energy uses topo.dgam, built from
+    // exactly these inputs (Phase 1C); with the final array the per-call charges minimised another functional and the
+    // Hellmann-Feynman gradient missed dE/dq dq/dx (pyramidal CH3 of a stretched CH3-NH- bond: 9.7e-5 to 6.0e-4 Eh/A).
+    // rev SQE keeps the final array (its static path does too; not part of this fix).
+    const bool eeq_setup_inputs = !m_rev_sqe && static_cast<int>(topo.rev_hyb_eeq.size()) == m_atomcount;
+    ce.hybridization = eeq_setup_inputs ? topo.rev_hyb_eeq : topo.hybridization;
     ce.alpeeq = topo.alpeeq;
     EEQSolver::TopologyInput ti;
+    if (eeq_setup_inputs) {   // H1: same membership as the set-up eeq_topology_input.is_pi and the per-call m_eeq_topo_cache
+        ti.is_pi.assign(m_atomcount, 0);
+        for (int i = 0; i < m_atomcount && i < static_cast<int>(topo.pi_fragments.size()); ++i)
+            ti.is_pi[i] = (topo.pi_fragments[i] != 0) ? 1 : 0;
+    }
     ti.neighbor_lists = topo.neighbor_lists;
     ti.nfrag = topo.nfrag;
     ti.fraglist = topo.fraglist;

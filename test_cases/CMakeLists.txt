@@ -1848,6 +1848,14 @@ if(Python3_Interpreter_FOUND)
                      ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_eeq_second_call.py
                      $<TARGET_FILE:curcuma>)
     set_tests_properties(gfnff_eeq_second_call PROPERTIES TIMEOUT 600 LABELS "gfnff;eeq")
+    # Claude Generated (Dec 25, 2026, H1): FD gate of the revgfnff react surface (react and react + frag ensemble) at a
+    # stretched C-N bond of CH3NH- + 25 H2O; the slot/corner Phase-2 EEQ inputs must be the set-up (pre-GEODEP) ones,
+    # limit 1e-6 Eh/A; docs/REV_GFNFF_H1_REACT_GRADIENT_2026-12-25.md.
+    add_test(NAME gfnff_react_slot_eeq_fd
+             COMMAND ${Python3_EXECUTABLE}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_react_slot_eeq_fd.py
+                     $<TARGET_FILE:curcuma>)
+    set_tests_properties(gfnff_react_slot_eeq_fd PROPERTIES TIMEOUT 300 LABELS "gfnff;rev;react")
     # Claude Generated (Dec 2026): the same clamp on the CUDA device projected PCG (k_li_clamp_rowsums) and in the host build;
     # skipped (77) without a CUDA plugin next to the binary or without a device.
     add_test(NAME gfnff_gpu_eeq_localinv_clamp

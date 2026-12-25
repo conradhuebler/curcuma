@@ -1,0 +1,30 @@
+binary /home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/revgfnff_h1/bin/curcuma_head; 30 coordinates; Eh/A; extra []
+react            r 1.90 h 1e-04 max|ana-FD| 1.53e-04  N1,C2 signed +8.32e-05 -7.90e-05 -2.62e-05 -1.14e-04 +1.53e-04 +5.00e-05
+react            r 2.00 h 1e-04 max|ana-FD| 9.72e-05  N1,C2 signed +5.22e-05 -5.00e-05 -1.64e-05 -7.34e-05 +9.72e-05 +3.14e-05
+react            r 2.10 h 1e-04 max|ana-FD| 5.00e-05  N1,C2 signed +2.62e-05 -2.49e-05 -8.09e-06 -3.83e-05 +5.00e-05 +1.59e-05
+react            r 2.20 h 1e-04 max|ana-FD| 1.43e-05  N1,C2 signed +7.22e-06 -6.74e-06 -2.18e-06 -1.11e-05 +1.43e-05 +4.48e-06
+static_rev       r 1.90 h 1e-04 max|ana-FD| 2.65e-08  N1,C2 signed +2.78e-09 +2.58e-09 -1.14e-09 +1.40e-09 -3.58e-09 -1.01e-09
+static_rev       r 2.00 h 1e-04 max|ana-FD| 2.66e-08  N1,C2 signed -5.34e-10 +9.27e-09 -1.29e-09 +4.35e-09 -1.08e-08 -1.30e-09
+static_rev       r 2.10 h 1e-04 max|ana-FD| 2.66e-08  N1,C2 signed +1.60e-09 +2.89e-09 -2.83e-11 +2.77e-09 -2.59e-09 -2.64e-09
+static_rev       r 2.20 h 1e-04 max|ana-FD| 2.64e-08  N1,C2 signed +1.01e-08 -1.51e-08 -1.42e-09 -6.18e-09 +1.63e-08 -1.26e-09
+react+E          r 1.90 h 1e-04 max|ana-FD| 5.89e-04  N1,C2 signed -1.16e-04 +6.21e-05 +3.26e-05 -3.89e-04 +5.89e-04 +1.68e-04
+react+E          r 2.00 h 1e-04 max|ana-FD| 5.96e-04  N1,C2 signed -1.27e-04 +7.70e-05 +3.56e-05 -3.90e-04 +5.96e-04 +1.73e-04
+react+E          r 2.10 h 1e-04 max|ana-FD| 6.22e-04  N1,C2 signed -1.22e-04 +7.29e-05 +3.29e-05 -4.06e-04 +6.22e-04 +1.85e-04
+react+E          r 2.20 h 1e-04 max|ana-FD| 6.60e-04  N1,C2 signed -1.06e-04 +5.59e-05 +2.63e-05 -4.30e-04 +6.60e-04 +1.99e-04
+react+E+P        r 1.90 h 1e-04 max|ana-FD| 5.89e-04  N1,C2 signed -1.16e-04 +6.21e-05 +3.26e-05 -3.89e-04 +5.89e-04 +1.68e-04
+react+E+P        r 2.00 h 1e-04 max|ana-FD| 5.96e-04  N1,C2 signed -1.27e-04 +7.70e-05 +3.56e-05 -3.90e-04 +5.96e-04 +1.73e-04
+react+E+P        r 2.10 h 1e-04 max|ana-FD| 6.22e-04  N1,C2 signed -1.22e-04 +7.29e-05 +3.29e-05 -4.06e-04 +6.22e-04 +1.85e-04
+react+E+P        r 2.20 h 1e-04 max|ana-FD| 6.60e-04  N1,C2 signed -1.06e-04 +5.59e-05 +2.63e-05 -4.30e-04 +6.60e-04 +1.99e-04
+react+E+P+B0     r 1.90 h 1e-04 max|ana-FD| 5.89e-04  N1,C2 signed -1.16e-04 +6.21e-05 +3.26e-05 -3.89e-04 +5.89e-04 +1.68e-04
+react+E+P+B0     r 2.00 h 1e-04 max|ana-FD| 5.96e-04  N1,C2 signed -1.27e-04 +7.70e-05 +3.56e-05 -3.90e-04 +5.96e-04 +1.73e-04
+react+E+P+B0     r 2.10 h 1e-04 max|ana-FD| 6.22e-04  N1,C2 signed -1.22e-04 +7.29e-05 +3.29e-05 -4.06e-04 +6.22e-04 +1.85e-04
+react+E+P+B0     r 2.20 h 1e-04 max|ana-FD| 6.60e-04  N1,C2 signed -1.06e-04 +5.59e-05 +2.63e-05 -4.30e-04 +6.60e-04 +1.99e-04
+react+E+P+B0+SW  r 1.90 h 1e-04 max|ana-FD| 2.26e-05  N1,C2 signed -2.26e-05 +2.15e-05 +1.02e-05 +7.28e-06 -6.28e-06 -3.36e-06
+react+E+P+B0+SW  r 2.00 h 1e-04 max|ana-FD| 1.12e-04  N1,C2 signed -5.31e-05 +4.19e-05 +1.94e-05 -6.90e-05 +1.12e-04 +3.12e-05
+react+E+P+B0+SW  r 2.10 h 1e-04 max|ana-FD| 3.65e-04  N1,C2 signed -9.03e-05 +6.03e-05 +2.73e-05 -2.34e-04 +3.65e-04 +1.08e-04
+react+E+P+B0+SW  r 2.20 h 1e-04 max|ana-FD| 6.04e-04  N1,C2 signed -1.01e-04 +5.52e-05 +2.59e-05 -3.93e-04 +6.04e-04 +1.82e-04
+react+B0         r 1.90 h 1e-04 max|ana-FD| 1.53e-04  N1,C2 signed +8.32e-05 -7.90e-05 -2.62e-05 -1.14e-04 +1.53e-04 +5.00e-05
+react+B0         r 2.00 h 1e-04 max|ana-FD| 9.72e-05  N1,C2 signed +5.22e-05 -5.00e-05 -1.64e-05 -7.34e-05 +9.72e-05 +3.14e-05
+react+B0         r 2.10 h 1e-04 max|ana-FD| 5.00e-05  N1,C2 signed +2.62e-05 -2.49e-05 -8.09e-06 -3.83e-05 +5.00e-05 +1.59e-05
+react+B0         r 2.20 h 1e-04 max|ana-FD| 1.43e-05  N1,C2 signed +7.22e-06 -6.74e-06 -2.18e-06 -1.11e-05 +1.43e-05 +4.48e-06
+overall max 6.60e-04
