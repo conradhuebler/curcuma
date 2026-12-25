@@ -28,6 +28,7 @@ const char* const known_options[] = {
     "dev_cuda_hb_shared",
     "dev_cuda_row_lists",
     "dev_cuda_soa_forces",
+    "dev_cuda_sphere_margin",
     "dev_rep_cells",
     "dev_rocm_fail_schur",
     "dev_rocm_eeq_small",
