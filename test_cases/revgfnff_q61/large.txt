@@ -1,0 +1,5 @@
+arm                    n  acts     maxdE     maxdg  fb(gpu)  strict3  hyb fail
+PLAIN                  4     4  7.62e-12  3.31e-12        1        1    0 []
+B0                     4     0  7.62e-12  3.31e-12        1        1    3 []
+thin_soft              4     1  8.07e-12  9.40e-13        1        4    3 []
+thin_c14               4     3  6.76e-12  3.31e-12        1        4    3 []
