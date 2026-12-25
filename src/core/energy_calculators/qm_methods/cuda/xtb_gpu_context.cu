@@ -266,6 +266,14 @@ struct XtbGpuContext::Impl {
     int                mp_pbc_nat = 0;
     bool               pot_pbc = false;
     double             mp_dmp3 = 3.0, mp_dmp5 = 4.0;
+#ifdef USE_SYCL
+    /// Atom-pair kernels with fewer operations (k_*_short), CURCUMA_GPU_PAIR_SHORT=0: off.
+    static bool pairShort() { static const bool on = [] { const char* e = std::getenv("CURCUMA_GPU_PAIR_SHORT"); return !(e && *e == '0'); }(); return on; }
+    bool mpShort() const { return pairShort() && mp_otf && mp_dmp3 == 3.0 && mp_dmp5 == 4.0; }
+    int                d4_nslot = 0;           ///< elements present (0: more than D4_SLOTS or without references)
+    CudaBuffer<int>    dD4Slot, dD4SlotZ;
+    CudaBuffer<double> dD4SlotR;
+#endif
     CudaBuffer<double> dMpXyz;      // geometry (Bohr), 3·nat
     CudaBuffer<double> dMpRad;      // CN-dependent damping radii, nat
     CudaBuffer<double> dMpDkernel;  // on-site dipole XC kernel, nat
@@ -3645,6 +3653,159 @@ __global__ void k_energy_multipole_otf_w(int nat, const double* __restrict__ xyz
     }
 }
 
+#ifdef USE_SYCL
+/* ------------------------------------------------------------------------------------------------------------------ *
+ *  GFN2 atom-pair sums with fewer operations (Claude Generated, Dec 2026, Intel GPUs; docs/SQM_SYCL.md).               *
+ *  Same formulas in FP64 as k_multipole_potential_otf_w, k_energy_multipole_otf_w and k_d4_dedq:                       *
+ *    - the damping exponents of GFN2 are 3 and 4: products instead of pow;                                             *
+ *    - dd dp = dp g3 f5 - v (v dp) 3 g5 f5 and sq : qp = (v^T Q v) g5 f5, no stored tensors;                           *
+ *    - D4: C6 contracted with the weights of atom i once per element, per pair only the references of j are left.      *
+ *  One sub-group of 32 per atom, fixed summation order.                                                                *
+ * ------------------------------------------------------------------------------------------------------------------ */
+// a = g3 f3 (charge-dipole), b = g3 f5 (dipole-dipole, isotropic), c = g5 f5
+__device__ __forceinline__ void d_mp_radial(double r2, double rad_sum_half, double& a, double& b, double& c)
+{
+    const double g2 = 1.0 / r2, g1 = sqrt(g2), g3 = g1 * g2;
+    const double rr = rad_sum_half * g1, rr2 = rr * rr;
+    const double d3 = 1.0 + 6.0 * rr2 * rr, d5 = 1.0 + 6.0 * rr2 * rr2;
+    const double inv = 1.0 / (d3 * d5);     // one division for both
+    a = g3 * d5 * inv;
+    b = g3 * d3 * inv;
+    c = b * g2;
+}
+
+__global__ void k_multipole_potential_short(
+    int nat, const double* __restrict__ xyz, const double* __restrict__ mrad,
+    const double* __restrict__ dkernel, const double* __restrict__ qkernel,
+    const double* __restrict__ q_at, const double* __restrict__ dp_at, const double* __restrict__ qp_at,
+    double* __restrict__ v_dp, double* __restrict__ v_qp, double* __restrict__ v_at)
+{
+    const int i = static_cast<int>((static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x) >> 5);
+    const int lane = threadIdx.x & 31;
+    if (i >= nat) return;   // uniform per warp
+    const double xi = xyz[3*i], yi = xyz[3*i+1], zi = xyz[3*i+2], mi = mrad[i];
+    double d0 = 0.0, d1 = 0.0, d2 = 0.0, q0 = 0.0, q1 = 0.0, q2 = 0.0, q3 = 0.0, q4 = 0.0, q5 = 0.0, vat = 0.0;
+    for (int j = lane; j < nat; j += 32) {
+        if (j == i) continue;
+        const double x = xyz[3*j] - xi, y = xyz[3*j+1] - yi, z = xyz[3*j+2] - zi;
+        double a, b, c;
+        d_mp_radial(x * x + y * y + z * z, 0.5 * (mi + mrad[j]), a, b, c);
+        const double* p = dp_at + 3 * static_cast<size_t>(j);
+        const double* w = qp_at + 6 * static_cast<size_t>(j);
+        const double qj = q_at[j], vp = x * p[0] + y * p[1] + z * p[2];
+        const double f = a * qj - 3.0 * c * vp, h = c * qj;     // v_dp += v f + dp b
+        d0 += x * f + b * p[0]; d1 += y * f + b * p[1]; d2 += z * f + b * p[2];
+        q0 += x * x * h; q1 += x * y * h; q2 += y * y * h; q3 += x * z * h; q4 += y * z * h; q5 += z * z * h;
+        vat += c * (x * (x * w[0] + 2.0 * (y * w[1] + z * w[3])) + y * (y * w[2] + 2.0 * z * w[4]) + z * z * w[5]) - a * vp;
+    }
+    d0 = d_warp_sum(d0); d1 = d_warp_sum(d1); d2 = d_warp_sum(d2);
+    q0 = d_warp_sum(q0); q1 = d_warp_sum(q1); q2 = d_warp_sum(q2);
+    q3 = d_warp_sum(q3); q4 = d_warp_sum(q4); q5 = d_warp_sum(q5);
+    vat = d_warp_sum(vat);
+    if (lane != 0) return;
+    const double* p = dp_at + 3 * static_cast<size_t>(i);
+    const double* w = qp_at + 6 * static_cast<size_t>(i);
+    const double dk = 2.0 * dkernel[i], qk = 2.0 * qkernel[i];
+    v_dp[3*i] = d0 + dk * p[0]; v_dp[3*i+1] = d1 + dk * p[1]; v_dp[3*i+2] = d2 + dk * p[2];
+    v_qp[6*i]   = q0 + qk * w[0];         v_qp[6*i+1] = 2.0 * (q1 + qk * w[1]); v_qp[6*i+2] = q2 + qk * w[2];
+    v_qp[6*i+3] = 2.0 * (q3 + qk * w[3]); v_qp[6*i+4] = 2.0 * (q4 + qk * w[4]); v_qp[6*i+5] = q5 + qk * w[5];
+    v_at[i] = vat;
+}
+
+// Energy: e_part[i] = share of atom i (summed by k_sum_part in fixed order).
+__global__ void k_energy_multipole_short(int nat, const double* __restrict__ xyz, const double* __restrict__ mrad,
+                                         const double* __restrict__ dkernel, const double* __restrict__ qkernel,
+                                         const double* __restrict__ dp_at, const double* __restrict__ qp_at,
+                                         const double* __restrict__ q_at, double* __restrict__ e_part)
+{
+    const int i = static_cast<int>((static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x) >> 5);
+    const int lane = threadIdx.x & 31;
+    if (i >= nat) return;
+    const double xi = xyz[3*i], yi = xyz[3*i+1], zi = xyz[3*i+2], mi = mrad[i];
+    const double* p = dp_at + 3 * static_cast<size_t>(i);
+    const double* w = qp_at + 6 * static_cast<size_t>(i);
+    const double p0 = p[0], p1 = p[1], p2 = p[2], w0 = w[0], w1 = w[1], w2 = w[2], w3 = w[3], w4 = w[4], w5 = w[5];
+    double e = 0.0;
+    for (int j = lane; j < nat; j += 32) {
+        if (j == i) continue;
+        const double x = xyz[3*j] - xi, y = xyz[3*j+1] - yi, z = xyz[3*j+2] - zi;
+        double a, b, c;
+        d_mp_radial(x * x + y * y + z * z, 0.5 * (mi + mrad[j]), a, b, c);
+        const double* o = dp_at + 3 * static_cast<size_t>(j);
+        const double qj = q_at[j], vi = x * p0 + y * p1 + z * p2, vj = x * o[0] + y * o[1] + z * o[2];
+        const double vqv = x * (x * w0 + 2.0 * (y * w1 + z * w3)) + y * (y * w2 + 2.0 * z * w4) + z * z * w5;
+        e += qj * (a * vi + c * vqv) + 0.5 * (b * (p0 * o[0] + p1 * o[1] + p2 * o[2]) - 3.0 * c * vi * vj);
+    }
+    e = d_warp_sum(e);
+    if (lane != 0) return;
+    e_part[i] = e + dkernel[i] * (p0 * p0 + p1 * p1 + p2 * p2)
+              + qkernel[i] * (w0 * w0 + w2 * w2 + w5 * w5 + 2.0 * (w1 * w1 + w3 * w3 + w4 * w4));
+}
+
+// dE_D4/dq. slot[j] = number of the element of atom j among the nslot <= D4_SLOTS elements present, slotz = Z - 1 of a slot,
+// slotr = sqrtZr4r2 of a slot.
+constexpr int D4_SLOTS = 8;
+__global__ void k_d4_dedq_short(int nat, int nslot, const int* __restrict__ slot, const int* __restrict__ slotz,
+                                const double* __restrict__ slotr, const int* __restrict__ nref, const double* __restrict__ xyz,
+                                const double* __restrict__ c6_flat, const double* __restrict__ W, const double* __restrict__ dWq,
+                                double s6, double s8, double a1, double a2, double cut2, double* __restrict__ dEdq)
+{
+    constexpr int MR = 7, ELEM = 118;
+    const int i = static_cast<int>((static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x) >> 5);
+    const int lane = threadIdx.x & 31;
+    if (i >= nat) return;
+    double u[D4_SLOTS * MR], r06[D4_SLOTS], r08[D4_SLOTS], s8q[D4_SLOTS];
+    const int ei = slotz[slot[i]], nri = nref[i];
+    const double* dw = dWq + static_cast<size_t>(i) * MR;
+    for (int t = 0; t < nslot; ++t) {
+        const size_t base = (static_cast<size_t>(ei) * ELEM + slotz[t]) * MR * MR;
+        for (int b = 0; b < MR; ++b) {
+            double v = 0.0;
+            for (int a = 0; a < nri; ++a) v += dw[a] * c6_flat[base + static_cast<size_t>(a) * MR + b];
+            u[t * MR + b] = v;
+        }
+        const double rq = 3.0 * slotr[slot[i]] * slotr[t], r0 = a1 * sqrt(rq) + a2, r2 = r0 * r0;
+        r06[t] = r2 * r2 * r2; r08[t] = r06[t] * r2; s8q[t] = s8 * rq;
+    }
+    const double xi = xyz[3*i], yi = xyz[3*i+1], zi = xyz[3*i+2];
+    double acc = 0.0;
+    for (int j = lane; j < nat; j += 32) {
+        const double x = xi - xyz[3*j], y = yi - xyz[3*j+1], z = zi - xyz[3*j+2];
+        const double r2 = x * x + y * y + z * z;
+        if (j == i || r2 > cut2 || r2 < 1.0e-20) continue;
+        const int t = slot[j], nrj = nref[j];
+        const double r6 = r2 * r2 * r2, b6 = r6 + r06[t], b8 = r6 * r2 + r08[t];
+        const double* Wj = W + static_cast<size_t>(j) * MR;
+        double dc6 = 0.0;
+        for (int b = 0; b < nrj; ++b) dc6 += Wj[b] * u[t * MR + b];
+        acc -= dc6 * (s6 * b8 + s8q[t] * b6) / (b6 * b8);
+    }
+    acc = d_warp_sum(acc);
+    if (lane == 0) dEdq[i] = acc;
+}
+
+// Multipole moments from the density on the pattern: 32 lanes per AO, one pass over its entries (part: 9 per AO).
+__global__ void k_multipole_moments_short(const double* __restrict__ Psp, const double* __restrict__ dp_sp, const double* __restrict__ qp_sp,
+                                          const int* __restrict__ colptr, int n, int nnz, double* __restrict__ part)
+{
+    const int mu = static_cast<int>((static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x) >> 5);
+    const int lane = threadIdx.x & 31;
+    if (mu >= n) return;
+    const size_t ne = static_cast<size_t>(nnz);
+    double m[9];
+    for (int k = 0; k < 9; ++k) m[k] = 0.0;
+    for (int e = colptr[mu] + lane; e < colptr[mu + 1]; e += 32) {
+        const double p = Psp[e];
+        for (int k = 0; k < 3; ++k) m[k] += p * dp_sp[k * ne + e];
+        for (int k = 0; k < 6; ++k) m[3 + k] += p * qp_sp[k * ne + e];
+    }
+    for (int k = 0; k < 9; ++k) {
+        const double v = d_warp_sum(m[k]);
+        if (lane == 0) part[static_cast<size_t>(mu) * 9 + k] = v;
+    }
+}
+#endif
+
 // Warp-per-atom twin of k_d4_atm_nl (see the note at k_multipole_potential_otf_w): lanes stride
 // over the neighbour index ix, each keeps the inner y < x loop of the original.
 __global__ void k_d4_atm_nl_w(int nat, const double* __restrict__ xyz, const double* __restrict__ r4r2,
@@ -6710,19 +6871,25 @@ bool XtbGpuContext::Impl::solveAngles(int no, int nv, const float* Goo, float* t
             && cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, nv, no, no, &mone, v, nv, Goo, no, &one, out, nv) == CUBLAS_STATUS_SUCCESS;
     };
     double rz = 0.0, pA = 0.0;
+    profMark("eig FP64 pseudo (occ): G_oo");
     if (!apply(theta, A)) return false;
+    profMark("eig FP64 pseudo (occ): angles, first product");
     k_angles_start<<<grid, b, 0, stream>>>(theta, A, dPsG.ptr, no, nv, r, z, p);
     if (syclrtDotF(cublas, len, r, z, &rz) != CUBLAS_STATUS_SUCCESS) return false;
     const double start = rz;
+    profMark("eig FP64 pseudo (occ): angles, start vectors");
     static const bool trace = std::getenv("CURCUMA_PSEUDO_TRACE") != nullptr;
     int it = 0;
     for (; it < 12 && rz > 1.0e-4 * start && rz > 0.0; ++it) {
-        if (!apply(p, A) || syclrtDotF(cublas, len, p, A, &pA) != CUBLAS_STATUS_SUCCESS) return false;
+        if (!apply(p, A)) return false;
+        profMark("eig FP64 pseudo (occ): angles, products");
+        if (syclrtDotF(cublas, len, p, A, &pA) != CUBLAS_STATUS_SUCCESS) return false;
         if (!(pA > 0.0)) break;   // no gap in this direction: keep what is there
         k_angles_step<<<grid, b, 0, stream>>>(theta, p, A, static_cast<float>(rz / pA), dPsG.ptr, no, nv, r, z);
         double next = 0.0;
         if (syclrtDotF(cublas, len, r, z, &next) != CUBLAS_STATUS_SUCCESS) return false;
         k_angles_dir<<<grid, b, 0, stream>>>(p, z, static_cast<float>(next / rz), len);
+        profMark("eig FP64 pseudo (occ): angles, vectors");
         rz = next;
     }
     if (trace) fprintf(stderr, "PSTRACE occ angles: %d steps, residual^2 %.3g -> %.3g\n", it, start, rz);
@@ -6852,13 +7019,16 @@ int XtbGpuContext::Impl::pseudoDiagStepOcc64(int n)
                         Co, n, B, n) != CUBLAS_STATUS_SUCCESS)
             return -1;
         k_pseudo_coldot<double><<<no, b, b * sizeof(double), stream>>>(B, B, n, diag.ptr);
+        profMark("eig FP64 pseudo (occ): norms");
         if (syclrtDgemmtUpper(cublas, no, n, Co, n, X, n, B, no) != CUBLAS_STATUS_SUCCESS) return -1;
         k_set_diag<<<blocks(no), b, 0, stream>>>(diag.ptr, B, no);
+        profMark("eig FP64 pseudo (occ): C_o^T S C_o");
     }
     if (coupled) {
         // dLf: F C_o in FP32, then r, and G_oo; dPsT: A and p
         float *Tof = dLf.ptr, *Goo = dLf.ptr + nocc;
         k_d2f<<<blocks(nocc), b, 0, stream>>>(T, Tof, nocc);
+        profMark("eig FP64 pseudo (occ): F C_o in FP32");
         if (cublasSgemm(cublas, CUBLAS_OP_T, CUBLAS_OP_N, no, no, n, &onef, Cof, n, Tof, n, &zerof, Goo, no) != CUBLAS_STATUS_SUCCESS
             || !solveAngles(no, nv, Goo, dPsGov.ptr, Tof, dPsT.ptr + nocc, Tf))
             return -1;
@@ -9747,6 +9917,12 @@ bool XtbGpuContext::multipoleMomentsResident(int n, int nat)
         if (cudaMemsetAsync(I.dQpAt.ptr, 0, sizeof(double) * 6 * nat, stream) != cudaSuccess) return false;
     }
     const int b1 = 128;
+#ifdef USE_SYCL
+    if (I.pairShort() && part && I.sparse && !I.p_dense_valid) {
+        k_multipole_moments_short<<<static_cast<unsigned>((32LL * n + b1 - 1) / b1), b1, 0, stream>>>(
+            I.dSpP.ptr, I.dSpDp.ptr, I.dSpQp.ptr, I.dSpColPtr.ptr, n, I.sp_nnz, part);
+    } else
+#endif
     if (I.sparse && !I.p_dense_valid) {
         k_multipole_moments_spP<<<(n + b1 - 1) / b1, b1, 0, stream>>>(
             I.dDpAt.ptr, I.dQpAt.ptr, I.dSpP.ptr, I.dSpDp.ptr, I.dSpQp.ptr,
@@ -10130,6 +10306,27 @@ bool XtbGpuContext::beginDispersion(int nat, const int* Z, const double* sqrtZr4
     m_impl->dD4Sqrt.upload(sqrtZr4r2, nat, stream);
     m_impl->dD4Xyz.upload(xyz_bohr, 3 * nat, stream);
     m_impl->h_d4_xyz.assign(xyz_bohr, xyz_bohr + 3 * nat);
+#ifdef USE_SYCL
+    {
+        std::vector<int> number(119, -1), slot(nat), slotz;
+        std::vector<double> slotr;
+        bool usable = true;
+        for (int i = 0; i < nat && usable; ++i) {
+            usable = Z[i] >= 1 && Z[i] <= 118 && nref[i] > 0;
+            if (!usable) break;
+            if (number[Z[i]] < 0) { number[Z[i]] = static_cast<int>(slotz.size()); slotz.push_back(Z[i] - 1); slotr.push_back(sqrtZr4r2[i]); }
+            slot[i] = number[Z[i]];
+            usable = sqrtZr4r2[i] == slotr[slot[i]];
+        }
+        m_impl->d4_nslot = usable && slotz.size() <= 8 ? static_cast<int>(slotz.size()) : 0;   // D4_SLOTS
+        if (m_impl->d4_nslot > 0) {
+            m_impl->dD4Slot.upload(slot.data(), nat, stream);
+            m_impl->dD4SlotZ.upload(slotz.data(), m_impl->d4_nslot, stream);
+            m_impl->dD4SlotR.upload(slotr.data(), m_impl->d4_nslot, stream);
+            if (cudaStreamSynchronize(stream) != cudaSuccess) return false;   // the host vectors end here
+        }
+    }
+#endif
     // The reference C6 block is element data (geometry- AND molecule-independent):
     // upload it only once per process. ensure() keeps the allocation across steps.
     if (!m_impl->d4_c6_uploaded) {
@@ -12625,6 +12822,15 @@ bool XtbGpuContext::sccEnergy(int nat, int nsh, double* e_coulomb, double* e_thi
     }
     if (m_impl->loop_gfn1) {
         // no multipole terms in GFN1
+#ifdef USE_SYCL
+    } else if (m_impl->mpShort() && e_multipole) {
+        try { m_impl->dEPartM.ensure(nat); } catch (...) { return false; }
+        em_blocks = nat;
+        k_energy_multipole_short<<<static_cast<unsigned>((32LL * nat + 127) / 128), 128, 0, stream>>>(
+            nat, m_impl->dMpXyz.ptr, m_impl->dMpRad.ptr, m_impl->dMpDkernel.ptr, m_impl->dMpQkernel.ptr,
+            m_impl->dDpAt.ptr, m_impl->dQpAt.ptr, m_impl->dQat.ptr, m_impl->dEPartM.ptr);
+        if (cudaGetLastError() != cudaSuccess) return false;
+#endif
     } else if (m_impl->mp_otf && e_multipole) {
         if (m_impl->thread_per_atom) {
             const int grid = (nat + block - 1) / block;
@@ -13569,6 +13775,14 @@ bool XtbGpuContext::buildDevicePotentialOnly(int n)
                                                  m_impl->dD4C6Flat.ptr, m_impl->dD4W.ptr, m_impl->dD4dWq.ptr,
                                                  m_impl->dPbcD4D.ptr, m_impl->dD4Dedq.ptr);
         if (cudaGetLastError() != cudaSuccess) return false;
+#ifdef USE_SYCL
+    } else if (m_impl->pairShort() && m_impl->d4_nslot > 0) {
+        k_d4_dedq_short<<<static_cast<unsigned>((32LL * nat + b - 1) / b), b, 0, stream>>>(
+            nat, m_impl->d4_nslot, m_impl->dD4Slot.ptr, m_impl->dD4SlotZ.ptr, m_impl->dD4SlotR.ptr, m_impl->dD4Nref.ptr,
+            m_impl->dD4Xyz.ptr, m_impl->dD4C6Flat.ptr, m_impl->dD4W.ptr, m_impl->dD4dWq.ptr, m_impl->d4_s6, m_impl->d4_s8,
+            m_impl->d4_a1, m_impl->d4_a2, m_impl->d4_cut * m_impl->d4_cut, m_impl->dD4Dedq.ptr);
+        if (cudaGetLastError() != cudaSuccess) return false;
+#endif
     } else {
         const double cut2 = m_impl->d4_cut * m_impl->d4_cut;
         k_d4_dedq<<<(nat + b - 1) / b, b, 0, stream>>>(
@@ -13579,6 +13793,7 @@ bool XtbGpuContext::buildDevicePotentialOnly(int n)
             m_impl->dD4Dedq.ptr);
         if (cudaGetLastError() != cudaSuccess) return false;
     }
+    m_impl->profMark("scf: potential, D4 dE/dq");
     // q_at = Σ_{s∈A} q_sh(s) (input-derived, for the multipole potential).
     m_impl->launchQatFromQsh(m_impl->dPotQsh.ptr, m_impl->dQat.ptr, stream);
     if (cudaGetLastError() != cudaSuccess) return false;
@@ -13592,7 +13807,15 @@ bool XtbGpuContext::buildDevicePotentialOnly(int n)
                                                          m_impl->dGamma3.ptr, m_impl->dVsh.ptr);
         if (cudaGetLastError() != cudaSuccess) return false;
     }
+    m_impl->profMark("scf: potential, gamma q");
     // Multipole potential v_dp/v_qp + v_at scalar shift, then v_at += D4.
+#ifdef USE_SYCL
+    if (m_impl->mpShort()) {
+        k_multipole_potential_short<<<static_cast<unsigned>((32LL * nat + b - 1) / b), b, 0, stream>>>(
+            nat, m_impl->dMpXyz.ptr, m_impl->dMpRad.ptr, m_impl->dMpDkernel.ptr, m_impl->dMpQkernel.ptr, m_impl->dQat.ptr,
+            m_impl->dInDpAt.ptr, m_impl->dInQpAt.ptr, m_impl->dVdp.ptr, m_impl->dVqp.ptr, m_impl->dVat.ptr);
+    } else
+#endif
     if (m_impl->mp_otf && m_impl->thread_per_atom) {
         k_multipole_potential_otf<<<(nat + b - 1) / b, b, 0, stream>>>(
             nat, m_impl->dMpXyz.ptr, m_impl->dMpRad.ptr, m_impl->mp_dmp3, m_impl->mp_dmp5,
@@ -13645,7 +13868,7 @@ bool XtbGpuContext::buildDevicePotentialAndSolve(int n, bool fp32, int n_eig,
                                                  double* eps_out, bool download_eps)
 {
     if (!buildDevicePotentialOnly(n)) return false;
-    m_impl->profMark("scf: potential (D4 dE/dq, gamma, multipole)");
+    m_impl->profMark("scf: potential, multipole");
     // F = H0 − ½·S·(v_ao⊕v_ao) + GFN2 multipole; then eigensolve (shared path).
     if (!buildFockIntoC(n, /*multipole=*/true)) return false;
     m_impl->profMark("scf: Fock build");

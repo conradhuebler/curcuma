@@ -221,6 +221,22 @@ NVE, 1410 atoms, 0.5 fs, 0.4 ps (gfn2) and 0.5 ps (gfn1), run in blocks of 80 an
 Not tested: more than 2910 atoms, NVE beyond 0.5 ps or without the restarts.
 Test: ctest `xtb_sycl_series_gfn2`, `_gfn1` (one calculator over 16 geometries against fresh ones, energy and gradient).
 
+## GFN2 atom-pair sums
+
+Dec 25, 2026, FP64 as before, same formulas (`k_*_short`; `CURCUMA_GPU_PAIR_SHORT=0` = old kernels). One sub-group per atom instead of one thread
+(the old kernels started only as many threads as atoms), damping exponents 3 and 4 as products instead of `pow`, no stored tensors, the D4
+reference C6 contracted with the weights of atom i once per element (up to 8 elements), the moments in one pass over the pattern.
+
+| ms per SCF iteration, 2910 atoms | before | after |
+|---|---|---|
+| D4 dE/dq | 12.0 | 3.7 |
+| multipole potential | 7.3 | 1.9 |
+| multipole moments | 7.1 | 1.1 |
+| multipole energy | 5.7 | 2.0 |
+
+MD step gfn2: 600 to 501 ms (1410 atoms), 1925 to 1615 ms (2910), one run each, same number of iterations. Gradient against the CPU at 1410 atoms: 4.6e-10
+Eh/A at `-scf_threshold 1e-9`, 4.3e-7 at the default, both as before. Kernels are plain CUDA source behind `USE_SYCL`; not tried on CUDA or ROCm.
+
 ## Split products in the FP64 step and in W
 
 The last SCF step (FP64, occupied orbitals only, from 2000 functions) and the energy-weighted density W use FP32 products where the error
@@ -231,6 +247,8 @@ does not enter in first order (Dec 25, 2026). Only at the default SCF threshold;
 - **C_o^T S C_o** comes from S C_o and theta^T theta, its **diagonal in FP64 from L^T C_o**. The norms enter the energy in first order: from
   the split product the energy was 1.5e-6 Eh (gfn2) and 1.3e-6 Eh (gfn1) too low at 2910 atoms. Smaller blocks and the remainder S - FP32(S)
   did not remove that; FP32 off-diagonal elements shifted it by up to 6e-7 Eh.
+  L^T C_o costs 114 ms (gfn2) and 192 ms (gfn1) per geometry at 2910 atoms; the norms from S on its pattern (FP64, half of the matrix, rows of an
+  atom together) took 98 and 210 ms and were dropped.
 - **W = C (2 G - s) C^T + (s/2) P** with s = twice the mean occupied orbital energy: the large part is the FP64 density, the rest FP32.
   `CURCUMA_GPU_W_FP64=1` restores the FP64 products.
 
