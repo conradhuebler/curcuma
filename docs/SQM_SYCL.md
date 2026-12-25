@@ -234,6 +234,18 @@ atoms). Since Dec 25, 2026 it uses `solveAngles` as well (`CURCUMA_GPU_CARRY_COR
 | gfn2, 2910 | 9.6/12 1725, 9.9/12 1763 | 9.5/12 1699, 9.4/12 1679 | 8.0/12 1564, 8.5/12 1620 |
 | gfn1, 2910 | 9.5/23 3049, 9.7/22 3037 | 8.0/10 2410, 8.0/10 2427 | 7.0/10 2278, 7.0/10 2280 |
 
+## Cholesky factor of S on demand
+
+With carried orbitals no SCF step needs L (S = L L^T): `gramWithS` forms C^T S C from S itself. The factorisation (161 ms gfn1, 86 ms gfn2 at 2910
+atoms) runs only when a full solve or an FP64 step asks for it (`ensureFactor`), about every 20 geometries or after a rejected
+rotation. `CURCUMA_GPU_LAZY_CHOL=0` factorises every geometry. After the first rotation the overlap follows from the angles, 1 + theta^T theta
+(occupied) and 1 + theta theta^T (virtual), because the carried orbitals were made orthonormal just before (`CURCUMA_GPU_CARRY_GRAM=0`: product with S).
+Time on the card per geometry at 2910 atoms: gfn1 1719, 1606, 1536 ms, gfn2 1221, 1158, 1121 ms (before, on demand, with the angles); same iterations,
+40 geometries of 1410 atoms: energy within 2.3e-8 Eh, gradient median 3.4e-7 (gfn1), 3.2e-7 Eh/A (gfn2). An overlap matrix that is not positive
+definite is now reported by the solver step instead of the integrals when the factor was left out.
+Rejected rotations: polyene C400H402 (0.28 eV gap with gfn1), 9 geometries, 56 to 92 rejected steps, the factor is then computed for
+every geometry; energies and iteration counts equal in all printed digits with and without both changes.
+
 ## Charge prediction per atom
 
 `-scf_extrapolation local` ([SQM_SCF_EXTRAPOLATION.md](SQM_SCF_EXTRAPOLATION.md)), opt-in, last column above. Largest gradient deviation per
@@ -289,7 +301,7 @@ does not enter in first order (Dec 25, 2026). Only at the default SCF threshold;
 (gfn1, 1.7e-7 before) at the default threshold, 4.6e-10 and 9.4e-10 at 1e-9. 40 MD steps without thermostat: total energy equal to 1e-6 Eh.
 
 MD step since then, mean of two seeds (Dec 25, 2026), `aspc` (default) / `-scf_extrapolation local`: 1410 atoms gfn2 454 / 420 ms, gfn1 371 / 354;
-2910 atoms gfn2 1497 / 1399 ms, gfn1 2051 / 1916.
+2910 atoms gfn2 1497 / 1399 ms, gfn1 2051 / 1916. With the Cholesky factor on demand: 434 / 401, 345 / 329, 1405 / 1308, 1877 / 1742.
 
 ## After the SCF
 
