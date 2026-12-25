@@ -354,6 +354,25 @@ Estimate for gfn1 at 2910 atoms with full solves: 1.3 to 1.7 s of 13.9 s. A shar
 
 - FP32 products while the eigenvectors are FP32 and the previous step had max|dq| > 3e-4 (`CURCUMA_GPU_DENSITY_FP32_DQ`). At 2910 atoms
   the FP32 density changes max|dq| by about 1e-5; used up to the end it cost one more FP64 step. The last steps are FP64.
+- One FP64 product per geometry was left, the base of the later changes: 205 (gfn1) and 91 ms (gfn2) at 2910 atoms. Since Dec 25, 2026 it is
+  split (`densitySplit`): row i of C rounded to multiples of a power of two h_i >= 2^-12 |C_i| gives G, and **2 C C^T = 2 G G^T + D S^T + S D^T** with
+  D = C - G, S = C + G. FP32 adds the terms of G G^T without rounding (multiples of h_i h_j, sums below 2^24 h_i h_j), D is
+  small, the diagonal is computed in FP64: 47 and 32 ms. `CURCUMA_GPU_DENSITY_SPLIT=0` restores the FP64 product, which is also used
+  below max|dq| 1e-6.
+
+  | energy error, 40 geometries, 1410 atoms, Eh, mean / largest | gfn1 | gfn2 |
+  |---|---|---|
+  | FP64 product | -2e-9 / 2.4e-8 | 2e-9 / 2.3e-8 |
+  | split, grid per row | 1.2e-8 / 3.1e-8 | 1.6e-8 / 3.9e-8 |
+  | split, one grid 2^-11 | 5.8e-8 / 9.9e-8 | 5.3e-8 / 7.6e-8 |
+  | FP32 products over 128 orbitals, added in FP64 (rejected) | 3.9e-5 / 4.5e-5 | 2.4e-5 / 2.8e-5 |
+  | one FP32 product (rejected) | 5.5e-4 / 5.9e-4 | 3.6e-4 / 3.9e-4 |
+
+  MD step with `-scf_extrapolation local`, before / after, two seeds: 1410 atoms gfn2 453/441 and 452/435 ms, gfn1 408/392 and 389/374; 2910 atoms gfn2
+  1566/1500 and 1620/1566, gfn1 2278/2122 and 2282/2125.
+
+  The FP32 sum of squares always errs to the same side, so the energy shows it long before the gradient does (median 3.2e-7 Eh/A with
+  either product).
 - Screened storage: block products of which only the stored pairs are kept (`densityPatternBlocks`), in FP64 only above 20 % stored
   pairs, else the kernel of the CUDA backend. Dense storage: `syrk` instead of `gemm`.
 - Density and populations of the whole SCF at 2910 atoms: gfn1 2.3 to 0.8 s, gfn2 1.1 to 0.5 s.

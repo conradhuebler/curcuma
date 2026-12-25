@@ -681,7 +681,7 @@ struct XtbGpuContext::Impl {
     bool densityPatternBlocks(int n, int ncol, double* Psp, bool fp32, bool converted = false);   ///< converted: dDbCwf, dDbCf are set
     bool splitProduct(int n, int no, const float* O, const double* d, const double* C, const float* Cf, float* W, double* T);
     bool weightedDensityF(int n, int no, const double* C, const double* T, double s, bool pattern);
-    CudaBuffer<double> dDbT;
+    CudaBuffer<double> dDbT, dDbRow;
     CudaBuffer<float>  dDbTf, dDbCwf, dDbCf;
     bool step_fp32 = false;   ///< the eigenvectors of the running SCF step come from an FP32 solve
     /// FP32 density: FP32 eigenvectors and the previous step far from convergence. Its rounding changes max|dq| by about 1e-5
@@ -729,7 +729,11 @@ struct XtbGpuContext::Impl {
     CudaBuffer<float> dOccCg;    ///< G_vv and a work vector of solveAngles
     bool solveAngles(int no, int nv, const float* Goo, float* theta, float* r, float* p, float* A);
     int dens_base_ncol = 0;      ///< columns of dDensBase, 0 = none
+    bool dens_base_split = false;   ///< the stored density comes from densitySplit (FP32 products, small rounding left)
     int densityDelta(int n, int ncol);
+    int densitySplit(int n, int ncol);
+    /// CURCUMA_GPU_DENSITY_SPLIT=0: FP64 product instead of densitySplit.
+    static bool densitySplitWanted() { static const bool on = [] { const char* e = std::getenv("CURCUMA_GPU_DENSITY_SPLIT"); return !(e && *e == '0'); }(); return on; }
     bool densityKeepBase(int n, int ncol);
     bool pseudoOccupied(int ncol) const { return !c_exact_eigenvectors && loop_nao == resident_n && !loop_open && ncol == loop_nocc_pairs; }
     CudaBuffer<double> dPsB64;
@@ -8528,6 +8532,7 @@ bool XtbGpuContext::Impl::densityKeepBase(int n, int ncol)
  */
 int XtbGpuContext::Impl::densityDelta(int n, int ncol)
 {
+    if (dens_base_split && last_dq < 1.0e-6) return 0;   // tight threshold: the base has to be an FP64 product
     if (dens_base_ncol != ncol || ncol <= 0 || !dDensBase.ptr || !(stepShort() & 4) || !pseudoOccupied(ncol)) return 0;
     const size_t nc = static_cast<size_t>(n) * ncol;
     const int nb = std::min(1024, n), b = 256;
@@ -8568,6 +8573,103 @@ int XtbGpuContext::Impl::densityDelta(int n, int ncol)
 }
 #endif
 
+#ifdef USE_SYCL
+// Row sums Q[i] = sum_k C_ik^2 and the grid of row i, H[i] = 2^-12 times the next power of two above sqrt(Q[i]).
+__global__ void k_density_rows(const double* __restrict__ C, double* __restrict__ Q, double* __restrict__ H, int n, int ncol)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    double q = 0.0;
+    for (int k = 0; k < ncol; ++k) {
+        const double c = C[i + static_cast<size_t>(k) * n];
+        q += c * c;
+    }
+    Q[i] = q;
+    double h = 1.0 / 4096.0;
+    const double lim = 1.01 * sqrt(q) / 4096.0;
+    while (h < lim && h < 1.0e6) h *= 2.0;
+    while (0.5 * h >= lim && h > 1.0e-12) h *= 0.5;
+    H[i] = h;
+}
+
+// G = C rounded to multiples of H[row] (rest = 0), or D = C - G and S = C + G (rest = 1).
+__global__ void k_density_grid(const double* __restrict__ C, const double* __restrict__ H, float* __restrict__ GD, float* __restrict__ S,
+                               int rest, int n, size_t total)
+{
+    const size_t e = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x;
+    if (e >= total) return;
+    const double c = C[e], h = H[e % n], g = rint(c / h) * h;
+    if (rest) { GD[e] = static_cast<float>(c - g); S[e] = static_cast<float>(c + g); }
+    else GD[e] = static_cast<float>(g);
+}
+
+// P_ii = 2 Q[i]; colptr/row: pattern storage, nullptr = dense.
+__global__ void k_density_set_diag(const double* __restrict__ Q, double* __restrict__ P, const int* __restrict__ colptr,
+                                   const int* __restrict__ row, int n)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    if (!colptr) { P[static_cast<size_t>(i) * (static_cast<size_t>(n) + 1)] = 2.0 * Q[i]; return; }
+    for (int e = colptr[i]; e < colptr[i + 1]; ++e)
+        if (row[e] == i) { P[e] = 2.0 * Q[i]; break; }
+}
+
+/**
+ * Closed-shell density P = 2 C C^T from FP32 products (Claude Generated, Dec 2026). G = C with every row i rounded to multiples of
+ * a power of two h_i:
+ *     2 C C^T = 2 G G^T + D S^T + S D^T,   D = C - G,  S = C + G.
+ * The terms of (G G^T)_ij are multiples of h_i h_j and, by Cauchy-Schwarz, every partial sum is below 2^24 h_i h_j with
+ * h_i >= 2^-12 |C_i|: FP32 (24 bits) adds them without rounding, in any order. D is about 2^-13 |C_i| or smaller, so the rounding of its
+ * products is far below that of an FP32 product C C^T (which loses 1e-6 of every diagonal element, always to the same side: 4e-4 Eh for
+ * 1410 atoms). The diagonal is computed in FP64. Close to a tight threshold (max|dq| < 1e-6) the FP64 product is used.
+ * 1 = done, 0 = not applicable (density untouched), -1 = failed.
+ */
+int XtbGpuContext::Impl::densitySplit(int n, int ncol)
+{
+    const int nb = std::min(1024, n), b = 256;
+    if (!densitySplitWanted() || last_dq < 1.0e-6 || ncol <= 0 || !pseudoOccupied(ncol)) return 0;
+    const size_t nc = static_cast<size_t>(n) * ncol;
+    const int gc = static_cast<int>((nc + b - 1) / b);
+    std::vector<int> cp;
+    try {
+        dDbCf.ensure(static_cast<int>(nc)); dDbCwf.ensure(static_cast<int>(nc)); dDbRow.ensure(2 * n);
+        dDbTf.ensure(sparse ? n * nb : n * n);
+        if (sparse) { dSpP.ensure(sp_nnz); cp.resize(n + 1); dSpColPtr.download(cp.data(), n + 1, stream); }
+    } catch (...) { return 0; }
+    if (cudaStreamSynchronize(stream) != cudaSuccess) return -1;
+    const float one = 1.0f, two = 2.0f, zero = 0.0f, *G = dDbCf.ptr, *D = dDbCf.ptr, *S = dDbCwf.ptr;
+    if (!sparse && cudaMemsetAsync(dP.ptr, 0, sizeof(double) * static_cast<size_t>(n) * n, stream) != cudaSuccess) return -1;
+    k_density_rows<<<(n + b - 1) / b, b, 0, stream>>>(dC.ptr, dDbRow.ptr, dDbRow.ptr + n, n, ncol);
+    for (int rest = 0; rest < 2; ++rest) {
+        k_density_grid<<<gc, b, 0, stream>>>(dC.ptr, dDbRow.ptr + n, dDbCf.ptr, dDbCwf.ptr, rest, n, nc);
+        if (!sparse) {
+            if ((rest ? syclrtSsyr2kLower(cublas, n, ncol, D, n, S, n, dDbTf.ptr, n)
+                      : cublasSsyrk(cublas, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_N, n, ncol, &two, G, n, &zero, dDbTf.ptr, n)) != CUBLAS_STATUS_SUCCESS)
+                return -1;
+            k_density_add_lower<<<grid_for_square(n), dim3(16, 16), 0, stream>>>(dDbTf.ptr, dP.ptr, n);
+            continue;
+        }
+        for (int j = 0; j < n; j += nb) {
+            const int w = std::min(nb, n - j), m = n - j, ne = cp[j + w] - cp[j], g = (ne + b - 1) / b;
+            if (ne <= 0) continue;
+            if (rest) {
+                if (cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_T, m, w, ncol, &one, D + j, n, S + j, n, &zero, dDbTf.ptr, m) != CUBLAS_STATUS_SUCCESS
+                    || cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_T, m, w, ncol, &one, S + j, n, D + j, n, &one, dDbTf.ptr, m) != CUBLAS_STATUS_SUCCESS)
+                    return -1;
+                k_density_gather_add<<<g, b, 0, stream>>>(cp[j], ne, j, m, dSpRow.ptr, dSpCol.ptr, dSpPerm.ptr, dDbTf.ptr, dSpP.ptr);
+            } else {
+                if (cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_T, m, w, ncol, &two, G + j, n, G + j, n, &zero, dDbTf.ptr, m) != CUBLAS_STATUS_SUCCESS)
+                    return -1;
+                k_density_gather<float><<<g, b, 0, stream>>>(cp[j], ne, j, m, dSpRow.ptr, dSpCol.ptr, dSpPerm.ptr, dDbTf.ptr, dSpP.ptr);
+            }
+        }
+    }
+    k_density_set_diag<<<(n + b - 1) / b, b, 0, stream>>>(dDbRow.ptr, sparse ? dSpP.ptr : dP.ptr, sparse ? dSpColPtr.ptr : nullptr,
+                                                         sparse ? dSpRow.ptr : nullptr, n);
+    return cudaGetLastError() == cudaSuccess ? 1 : -1;
+}
+#endif
+
 bool XtbGpuContext::residentDensityResident(int n, int ncol, double* band_out)
 {
     if (!ok() || n <= 0 || n != m_impl->resident_n || !band_out) return false;
@@ -8579,8 +8681,17 @@ bool XtbGpuContext::residentDensityResident(int n, int ncol, double* band_out)
     if (const int rc = I.densityDelta(n, ncol)) {
         if (rc < 0) return false;
         I.p_dense_valid = !I.sparse;
+        I.profMark("scf: density, change in FP32");
         return populationsAndBand(n, band_out);
     }
+    if (const int rc = I.densityFP32() ? 0 : I.densitySplit(n, ncol)) {
+        if (rc < 0 || !I.densityKeepBase(n, ncol)) return false;
+        I.dens_base_split = true;
+        I.p_dense_valid = !I.sparse;
+        I.profMark("scf: density, split FP32");
+        return populationsAndBand(n, band_out);
+    }
+    I.dens_base_split = false;
 #endif
     if (ncol > 0) {
         try { I.dCw.ensure(n * ncol); } catch (...) { return false; }   // n x ncol
@@ -8638,6 +8749,7 @@ bool XtbGpuContext::residentDensityResident(int n, int ncol, double* band_out)
 #ifdef USE_SYCL
     if (I.densityFP32()) I.dens_base_ncol = 0;
     else if (!I.densityKeepBase(n, ncol)) return false;
+    I.profMark(I.densityFP32() ? "scf: density, FP32" : "scf: density, FP64");
 #endif
     return populationsAndBand(n, band_out);
 }
