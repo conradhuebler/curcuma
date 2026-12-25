@@ -1,0 +1,1010 @@
+[
+ {
+  "name": "R10_complex",
+  "t_opt": 0.08924221992492676,
+  "steps": 9,
+  "gnorm": 2.2e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -12.89352123,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -0.82820324,
+  "T": -0.82820324
+ },
+ {
+  "name": "R10_product",
+  "t_opt": 0.37952685356140137,
+  "steps": 72,
+  "gnorm": 7.8e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -13.9478436,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -0.84142487,
+  "T": -0.9896298
+ },
+ {
+  "name": "R11_complex",
+  "t_opt": 0.07027459144592285,
+  "steps": 9,
+  "gnorm": 2.2e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -12.89352123,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -0.82820324,
+  "T": -0.82820324
+ },
+ {
+  "name": "R11_product",
+  "t_opt": 0.8014011383056641,
+  "steps": 91,
+  "gnorm": 8.2e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -21.13409456,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -1.38336553,
+  "T": -1.53157046
+ },
+ {
+  "name": "R12_complex",
+  "t_opt": 0.5476880073547363,
+  "steps": 78,
+  "gnorm": 8.4e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -23.61855334,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -1.57410629,
+  "T": -1.57410629
+ },
+ {
+  "name": "R12_product",
+  "t_opt": 0.5068850517272949,
+  "steps": 63,
+  "gnorm": 3.3e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -24.67874883,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -1.51476733,
+  "T": -1.66297226
+ },
+ {
+  "name": "R13_complex",
+  "t_opt": 0.7314021587371826,
+  "steps": 78,
+  "gnorm": 7.5e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -22.53534876,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -1.23106182,
+  "T": -1.30516428
+ },
+ {
+  "name": "R13_product",
+  "t_opt": 0.9220905303955078,
+  "steps": 86,
+  "gnorm": 6e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -23.54944044,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -1.17577449,
+  "T": -1.39808189
+ },
+ {
+  "name": "R14_complex",
+  "t_opt": 0.601611852645874,
+  "steps": 78,
+  "gnorm": 8.4e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -23.61855334,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -1.57410629,
+  "T": -1.57410629
+ },
+ {
+  "name": "R14_product",
+  "t_opt": 1.4405500888824463,
+  "steps": 109,
+  "gnorm": 0.000102,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -31.88769805,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -2.04884064,
+  "T": -2.19704558
+ },
+ {
+  "name": "R15_complex",
+  "t_opt": 0.044396162033081055,
+  "steps": 11,
+  "gnorm": 2.7e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -13.66389794,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -1.21856563,
+  "T": -1.21856563
+ },
+ {
+  "name": "R15_product",
+  "t_opt": 0.5118148326873779,
+  "steps": 134,
+  "gnorm": 5.1e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -18.80562255,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -1.26290365,
+  "T": -1.41110859
+ },
+ {
+  "name": "R16_complex",
+  "t_opt": 0.0597379207611084,
+  "steps": 9,
+  "gnorm": 5e-06,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -12.65281133,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -0.84375527,
+  "T": -0.84375527
+ },
+ {
+  "name": "R16_product",
+  "t_opt": 0.2570197582244873,
+  "steps": 70,
+  "gnorm": 8.8e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -13.70732515,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -0.86534401,
+  "T": -1.01354895
+ },
+ {
+  "name": "R17_complex",
+  "t_opt": 0.07543802261352539,
+  "steps": 9,
+  "gnorm": 2.2e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -12.89352123,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -0.82820324,
+  "T": -0.82820324
+ },
+ {
+  "name": "R17_product",
+  "t_opt": 0.4500911235809326,
+  "steps": 52,
+  "gnorm": 4.4e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -22.07352581,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -0.88161765,
+  "T": -1.02982259
+ },
+ {
+  "name": "R18_complex",
+  "t_opt": 0.21640276908874512,
+  "steps": 53,
+  "gnorm": 5.5e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -27.95940539,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -1.50495431,
+  "T": -1.50495431
+ },
+ {
+  "name": "R18_product",
+  "t_opt": 0.43650007247924805,
+  "steps": 43,
+  "gnorm": 4.3e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -33.11407431,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -1.45396517,
+  "T": -1.6021701
+ },
+ {
+  "name": "R19_complex",
+  "t_opt": 0.6472518444061279,
+  "steps": 78,
+  "gnorm": 8.4e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -23.61855334,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -1.57410629,
+  "T": -1.57410629
+ },
+ {
+  "name": "R19_product",
+  "t_opt": 1.0710639953613281,
+  "steps": 94,
+  "gnorm": 6.7e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -28.75830954,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -1.5310167,
+  "T": -1.67922163
+ },
+ {
+  "name": "R1_complex",
+  "t_opt": 0.2756385803222656,
+  "steps": 57,
+  "gnorm": 7.1e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -23.72195086,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -1.66811661,
+  "T": -1.74221907
+ },
+ {
+  "name": "R1_product",
+  "t_opt": 0.43717098236083984,
+  "steps": 83,
+  "gnorm": 7.2e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -24.75419791,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -1.60456823,
+  "T": -1.82687563
+ },
+ {
+  "name": "R2_complex",
+  "t_opt": 0.32940173149108887,
+  "steps": 51,
+  "gnorm": 3.9e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -23.53092157,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -1.59868305,
+  "T": -1.67278552
+ },
+ {
+  "name": "R2_product",
+  "t_opt": 0.7241697311401367,
+  "steps": 61,
+  "gnorm": 5e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -31.73579304,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -2.10227058,
+  "T": -2.32457798
+ },
+ {
+  "name": "R3_complex",
+  "t_opt": 0.33839869499206543,
+  "steps": 51,
+  "gnorm": 3.9e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -23.53092157,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -1.59868305,
+  "T": -1.67278552
+ },
+ {
+  "name": "R3_product",
+  "t_opt": 0.4779698848724365,
+  "steps": 41,
+  "gnorm": 4.9e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -32.66926102,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -1.61194346,
+  "T": -1.83425086
+ },
+ {
+  "name": "R4_complex",
+  "t_opt": 0.05779576301574707,
+  "steps": 9,
+  "gnorm": 5e-06,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -12.65281133,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -0.84375527,
+  "T": -0.84375527
+ },
+ {
+  "name": "R4_product",
+  "t_opt": 0.6749160289764404,
+  "steps": 94,
+  "gnorm": 8.1e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -20.91665128,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -1.4171679,
+  "T": -1.56537284
+ },
+ {
+  "name": "R5_complex",
+  "t_opt": 0.08449006080627441,
+  "steps": 7,
+  "gnorm": 1.6e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -12.65683265,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -0.77981772,
+  "T": -0.77981772
+ },
+ {
+  "name": "R5_product",
+  "t_opt": 0.3260200023651123,
+  "steps": 68,
+  "gnorm": 4.3e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -13.70878131,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -0.80674183,
+  "T": -0.95494676
+ },
+ {
+  "name": "R6_complex",
+  "t_opt": 0.0832529067993164,
+  "steps": 7,
+  "gnorm": 1.6e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -12.65683265,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -0.77981772,
+  "T": -0.77981772
+ },
+ {
+  "name": "R6_product",
+  "t_opt": 0.5748050212860107,
+  "steps": 55,
+  "gnorm": 3.9e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -21.83222354,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -0.83770953,
+  "T": -0.98591447
+ },
+ {
+  "name": "R7_complex",
+  "t_opt": 0.2005634307861328,
+  "steps": 45,
+  "gnorm": 4.6e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -28.07378959,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -1.41838544,
+  "T": -1.41838544
+ },
+ {
+  "name": "R7_product",
+  "t_opt": 0.20579910278320312,
+  "steps": 33,
+  "gnorm": 5e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -29.14950635,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -1.42469856,
+  "T": -1.57290349
+ },
+ {
+  "name": "R8_complex",
+  "t_opt": 0.2518298625946045,
+  "steps": 53,
+  "gnorm": 5.5e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -27.95940539,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -1.50495431,
+  "T": -1.50495431
+ },
+ {
+  "name": "R8_product",
+  "t_opt": 0.7611992359161377,
+  "steps": 84,
+  "gnorm": 8.1e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -36.2310324,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -1.95281047,
+  "T": -2.1010154
+ },
+ {
+  "name": "R9_complex",
+  "t_opt": 0.04508781433105469,
+  "steps": 8,
+  "gnorm": 5.5e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -13.40772931,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -1.21849667,
+  "T": -1.21849667
+ },
+ {
+  "name": "R9_product",
+  "t_opt": 0.313704252243042,
+  "steps": 57,
+  "gnorm": 7.7e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -22.63144092,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -1.32426579,
+  "T": -1.47247072
+ },
+ {
+  "name": "sub_CH3Cl",
+  "t_opt": 0.05463361740112305,
+  "steps": 8,
+  "gnorm": 1.8e-05,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -8.21035276,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -0.56512377,
+  "T": -0.56512377
+ },
+ {
+  "name": "sub_Cl2",
+  "t_opt": 0.056448936462402344,
+  "steps": 3,
+  "gnorm": 0.0,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -9.07932935,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -0.04581207,
+  "T": -0.04581207
+ },
+ {
+  "name": "sub_H2",
+  "t_opt": 0.030118465423583984,
+  "steps": 4,
+  "gnorm": 1e-06,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -0.98268617,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -0.16577219,
+  "T": -0.16577219
+ },
+ {
+  "name": "sub_HCl",
+  "t_opt": 0.03021073341369629,
+  "steps": 3,
+  "gnorm": 2e-06,
+  "warn": [
+   "\u001b[38;2;255;165;000m[WARN]  -gfnff.cache_topology is not read by method gfn2 (read by: gfn2-in-gfnff, gfnff, revgfnff, xtb-gfnff); it has no effect in this run.",
+   "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+  ],
+  "gfn2": -5.05281351,
+  "sp_warn": {
+   "gfn2": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "B": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ],
+   "T": [
+    "\u001b[0m\u001b[38;2;000;128;000m          H\u00fcbler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and"
+   ]
+  },
+  "B": -0.09455301,
+  "T": -0.09455301
+ }
+]

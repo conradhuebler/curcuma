@@ -1,0 +1,26 @@
+id metal sub  GFN2   B   T   errB errT  notes
+R1   Rh H2       -31.1    143.9     50.9    175.0     82.0 
+R2   Ir CH3Cl      3.4     38.6    -54.4     35.2    -57.8 
+R3   Ir Cl2      -37.0     20.4    -72.6     57.5    -35.5 
+R4   Pd CH3Cl    -33.6     -5.2    -98.2     28.4    -64.6 
+R5   Pt H2       -43.5     87.1     -5.9    130.6     37.6 
+R6   Pt Cl2      -60.3     -7.6   -100.6     52.7    -40.3 
+R7   Os H2       -58.4    100.1      7.1    158.4     65.4 
+R8   Ru CH3Cl    -38.5     73.6    -19.4    112.0     19.0 
+R9   Pd Cl2      -90.6    -37.6   -130.6     53.0    -40.0 
+R10  Ni H2       -45.0     95.7      2.7    140.7     47.7 
+R11  Ni CH3Cl    -19.0      6.3    -86.7     25.2    -67.8 
+R12  Fe H2       -48.6    141.3     48.3    189.9     96.9 
+R13  Co H2       -19.7    138.7     45.7    158.4     65.4 
+R14  Fe CH3Cl    -36.9     56.7    -36.3     93.6      0.6 
+R15  Ni HCl      -55.8     31.5    -61.5     87.3     -5.7 
+R16  Pd H2       -45.1     90.5     -2.5    135.5     42.5 
+R17  Ni Cl2      -63.2     -4.8    -97.8     58.4    -34.6 
+R18  Ru HCl      -63.9     91.3     -1.7    155.2     62.2 
+R19  Fe HCl      -54.6     86.4     -6.6    140.9     47.9 
+primary all  n=15 MAD B   99.86 T   48.43 gain   0.51 | mean err B   99.86 T    6.86 | med|err| B 93.6 T 47.7 max|err| B 189.9 T 96.9 | dMAD  -51.43 [-76.79,-24.14]
+primary 3d   n= 6 MAD B  115.86 T   47.35 gain   0.59 | mean err B  115.86 T   22.86 | med|err| B 117.1 T 56.6 max|err| B 189.9 T 96.9 | dMAD  -68.51 [-93.00,-23.32]
+primary 4d5d n= 9 MAD B   89.19 T   49.16 gain   0.45 | mean err B   89.19 T   -3.81 | med|err| B 57.5 T 40.3 max|err| B 175.0 T 82.0 | dMAD  -40.04 [-72.25,-7.87]
+allSP all    n=19 MAD B  104.63 T   48.10 gain   0.54 | mean err B  104.63 T   11.63 | med|err| B 112.0 T 47.7 max|err| B 189.9 T 96.9 | dMAD  -56.54 [-77.98,-33.22]
+allSP 3d     n= 8 MAD B  111.81 T   45.83 gain   0.59 | mean err B  111.81 T   18.81 | med|err| B 117.1 T 47.8 max|err| B 189.9 T 96.9 | dMAD  -65.98 [-91.58,-32.09]
+allSP 4d5d   n=11 MAD B   99.41 T   49.74 gain   0.50 | mean err B   99.41 T    6.41 | med|err| B 112.0 T 42.5 max|err| B 175.0 T 82.0 | dMAD  -49.67 [-78.40,-18.95]

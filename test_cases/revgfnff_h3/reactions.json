@@ -1,0 +1,231 @@
+{
+ "R1": {
+  "metal": "Rh",
+  "ligands": [
+   "NH3",
+   "NH3",
+   "Cl",
+   "CO"
+  ],
+  "A": "H",
+  "B": "H",
+  "start": "sp",
+  "group": "4d5d"
+ },
+ "R2": {
+  "metal": "Ir",
+  "ligands": [
+   "NH3",
+   "NH3",
+   "Cl",
+   "CO"
+  ],
+  "A": "CH3",
+  "B": "Cl",
+  "start": "sp",
+  "group": "4d5d"
+ },
+ "R3": {
+  "metal": "Ir",
+  "ligands": [
+   "NH3",
+   "NH3",
+   "Cl",
+   "CO"
+  ],
+  "A": "Cl",
+  "B": "Cl",
+  "start": "sp",
+  "group": "4d5d"
+ },
+ "R4": {
+  "metal": "Pd",
+  "ligands": [
+   "PH3",
+   "PH3"
+  ],
+  "A": "CH3",
+  "B": "Cl",
+  "start": "l2",
+  "group": "4d5d"
+ },
+ "R5": {
+  "metal": "Pt",
+  "ligands": [
+   "PH3",
+   "PH3"
+  ],
+  "A": "H",
+  "B": "H",
+  "start": "l2",
+  "group": "4d5d"
+ },
+ "R6": {
+  "metal": "Pt",
+  "ligands": [
+   "PH3",
+   "PH3"
+  ],
+  "A": "Cl",
+  "B": "Cl",
+  "start": "l2",
+  "group": "4d5d"
+ },
+ "R7": {
+  "metal": "Os",
+  "ligands": [
+   "CO",
+   "CO",
+   "CO",
+   "CO"
+  ],
+  "A": "H",
+  "B": "H",
+  "start": "ss",
+  "group": "4d5d"
+ },
+ "R8": {
+  "metal": "Ru",
+  "ligands": [
+   "CO",
+   "CO",
+   "CO",
+   "CO"
+  ],
+  "A": "CH3",
+  "B": "Cl",
+  "start": "ss",
+  "group": "4d5d"
+ },
+ "R9": {
+  "metal": "Pd",
+  "ligands": [
+   "NH3",
+   "NH3"
+  ],
+  "A": "Cl",
+  "B": "Cl",
+  "start": "l2",
+  "group": "4d5d"
+ },
+ "R10": {
+  "metal": "Ni",
+  "ligands": [
+   "PH3",
+   "PH3"
+  ],
+  "A": "H",
+  "B": "H",
+  "start": "l2",
+  "group": "3d"
+ },
+ "R11": {
+  "metal": "Ni",
+  "ligands": [
+   "PH3",
+   "PH3"
+  ],
+  "A": "CH3",
+  "B": "Cl",
+  "start": "l2",
+  "group": "3d"
+ },
+ "R12": {
+  "metal": "Fe",
+  "ligands": [
+   "CO",
+   "CO",
+   "PH3",
+   "PH3"
+  ],
+  "A": "H",
+  "B": "H",
+  "start": "ss",
+  "group": "3d"
+ },
+ "R13": {
+  "metal": "Co",
+  "ligands": [
+   "PH3",
+   "PH3",
+   "Cl",
+   "CO"
+  ],
+  "A": "H",
+  "B": "H",
+  "start": "ss",
+  "group": "3d"
+ },
+ "R14": {
+  "metal": "Fe",
+  "ligands": [
+   "CO",
+   "CO",
+   "PH3",
+   "PH3"
+  ],
+  "A": "CH3",
+  "B": "Cl",
+  "start": "ss",
+  "group": "3d"
+ },
+ "R15": {
+  "metal": "Ni",
+  "ligands": [
+   "NH3",
+   "NH3"
+  ],
+  "A": "H",
+  "B": "Cl",
+  "start": "l2",
+  "group": "3d"
+ },
+ "R16": {
+  "metal": "Pd",
+  "ligands": [
+   "PH3",
+   "PH3"
+  ],
+  "A": "H",
+  "B": "H",
+  "start": "l2",
+  "group": "4d5d"
+ },
+ "R17": {
+  "metal": "Ni",
+  "ligands": [
+   "PH3",
+   "PH3"
+  ],
+  "A": "Cl",
+  "B": "Cl",
+  "start": "l2",
+  "group": "3d"
+ },
+ "R18": {
+  "metal": "Ru",
+  "ligands": [
+   "CO",
+   "CO",
+   "CO",
+   "CO"
+  ],
+  "A": "H",
+  "B": "Cl",
+  "start": "ss",
+  "group": "4d5d"
+ },
+ "R19": {
+  "metal": "Fe",
+  "ligands": [
+   "CO",
+   "CO",
+   "PH3",
+   "PH3"
+  ],
+  "A": "H",
+  "B": "Cl",
+  "start": "ss",
+  "group": "3d"
+ }
+}

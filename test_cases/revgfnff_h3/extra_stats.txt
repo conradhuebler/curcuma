@@ -1,0 +1,10 @@
+per substrate (primary, n; mean err B -> T; MAD B -> T)
+H2     n=6 mean   158.8 ->    65.8  MAD  158.8 ->   65.8  sd of errT 21.7
+CH3Cl  n=5 mean    58.9 ->   -34.1  MAD   58.9 ->   42.0  sd of errT 40.8
+Cl2    n=3 mean    54.4 ->   -38.6  MAD   54.4 ->   38.6  sd of errT 2.7
+HCl    n=1 mean    87.3 ->    -5.7  MAD   87.3 ->    5.7  sd of errT nan
+LOO ratio MAD_T/MAD_B: min 0.45 max 0.52
+all-valid ratio 0.485
+std of error: B 56.5 T 56.5 (spread unchanged by a constant shift)
+MAD of T after removing its own mean (what a perfect constant could reach): 48.8
+best constant shift = mean B error 99.9 = 1.07 D_X-pairs of 46.5
