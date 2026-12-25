@@ -663,7 +663,9 @@ struct XtbGpuContext::Impl {
 #ifdef USE_SYCL
         dDbTf.free(); dDbCwf.free(); dDbCf.free(); dPsB64.free(); dDensBase.free(); dOccCg.free();
         dens_base_ncol = 0;
-        ps_gv_valid = ps_orth_valid = false;
+        dLowC.free(); dLowT.free();
+        ps_gv_valid = ps_orth_valid = ps_gvv_valid = false;
+        ps_orth_rest = 0.0f;
         cprev64_occ_only = false;
 #endif
         cprev_valid = cprev64_valid = false;
@@ -728,6 +730,12 @@ struct XtbGpuContext::Impl {
     /// 1 = virtual Rayleigh quotients of an earlier step, 2 = overlap from theta^T theta, 4 = density by its change (densityDelta).
     static int stepShort() { static const int m = [] { const char* e = std::getenv("CURCUMA_GPU_STEP_SHORT"); return e && *e ? std::atoi(e) : 7; }(); return m; }
     bool ps_gv_valid = false;    ///< dPsG holds the virtual Rayleigh quotients of this SCF
+    /// Claude Generated (Dec 2026): dOccCg holds G_vv = C_v^T F C_v of the first step of this SCF; the FP64 step takes it instead of F C_v.
+    bool ps_gvv_valid = false;
+    float ps_orth_rest = 0.0f;   ///< bound of |C_o^T S C_o - 1| left by steps that only normalised the columns (see normaliseOccF)
+    int normaliseOccF(int n, int no, const float* theta, float* C, float* t, float max_theta);
+    CudaBuffer<float> dLowC, dLowT;
+    bool lowVirtualQuotients(int n, int no, const float* F, const float* Cv, double* g);
     bool ps_orth_valid = false;  ///< C_o was orthonormalised with the overlap matrix in this SCF
     /// P += D S^T + S D^T with D = C_o - C_base, S = C_o + C_base in FP32; C_base (FP64) belongs to the stored FP64 density.
     CudaBuffer<double> dDensBase;
@@ -780,7 +788,8 @@ struct XtbGpuContext::Impl {
         if (carry_age == 0) carry_steps_ref = scf_steps;
         else if (scf_steps > carry_steps_ref + 4) carry_age = carry_max;
         scf_steps = 0;
-        ps_gv_valid = ps_orth_valid = false;
+        ps_gv_valid = ps_orth_valid = ps_gvv_valid = false;
+        ps_orth_rest = 0.0f;
         dens_base_ncol = 0;
     }
     bool storePotentials(int n);
@@ -6414,6 +6423,95 @@ int XtbGpuContext::Impl::orthonormaliseOccF(int n, int no, const float* L, float
 }
 #endif
 
+#ifdef USE_SYCL
+// t_i = sum_a theta_ai^2, one block per column, and the largest t_i (bits as in k_pseudo_theta). Claude Generated (Dec 2026).
+__global__ void k_theta_colsq(const float* __restrict__ theta, float* __restrict__ t, int nv, unsigned int* __restrict__ maxbits)
+{
+    extern __shared__ float sred[];
+    const size_t off = static_cast<size_t>(blockIdx.x) * nv;
+    float acc = 0.0f;
+    for (int a = threadIdx.x; a < nv; a += blockDim.x) acc += theta[off + a] * theta[off + a];
+    sred[threadIdx.x] = acc;
+    __syncthreads();
+    for (int s = blockDim.x >> 1; s > 0; s >>= 1) {
+        if (threadIdx.x < s) sred[threadIdx.x] += sred[threadIdx.x + s];
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) {
+        t[blockIdx.x] = sred[0];
+        atomicMax(maxbits, __float_as_uint(sred[0]));
+    }
+}
+
+// C_i -= C_i t_i / 2 (Claude Generated, Dec 2026).
+__global__ void k_shrink_cols(float* __restrict__ C, const float* __restrict__ t, int n, size_t total)
+{
+    const size_t e = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x;
+    if (e < total) C[e] -= 0.5f * t[e / n] * C[e];
+}
+
+/**
+ * After a small rotation C_o + C_v theta of an orthonormal set, C_o^T S C_o = 1 + theta^T theta. This only restores the norms,
+ * C_i (1 - t_i/2) with t_i = (theta^T theta)_ii, so that the number of electrons stays right; the elements between different
+ * orbitals, |theta^T theta|_ij <= max t, stay. Allowed while their sum over the steps is below 1e-4 max|dq|: at 1e-2
+ * the first SCF of a series took three more iterations. The last step (FP64) measures C_o^T S C_o and removes the rest.
+ * 1 = done, 0 = rest too large (C untouched), -1 = failed. CURCUMA_GPU_ORTH_NORMS = the 1e-4, 0 = off.
+ * Claude Generated (Dec 2026).
+ */
+int XtbGpuContext::Impl::normaliseOccF(int n, int no, const float* theta, float* C, float* t, float max_theta)
+{
+    static const double limit = [] { const char* e = std::getenv("CURCUMA_GPU_ORTH_NORMS"); return e && *e ? std::atof(e) : 1.0e-4; }();
+    if (!(limit > 0.0) || !(max_theta * max_theta < limit * last_dq)) return 0;
+    const int b = 256;
+    const size_t nocc = static_cast<size_t>(n) * no;
+    dPsMax.zero(1, stream);
+    k_theta_colsq<<<no, b, b * sizeof(float), stream>>>(theta, t, n - no, dPsMax.ptr);
+    unsigned int maxbits = 0u;
+    dPsMax.download(&maxbits, 1, stream);
+    if (cudaGetLastError() != cudaSuccess || cudaStreamSynchronize(stream) != cudaSuccess) return -1;
+    float tmax = 0.0f;
+    std::memcpy(&tmax, &maxbits, sizeof(float));
+    const bool ok = ps_orth_rest + tmax < limit * last_dq;
+    static const bool trace = std::getenv("CURCUMA_PSEUDO_TRACE") != nullptr;
+    if (trace) fprintf(stderr, "PSTRACE norms: max|dq| %.3g largest t %.3g rest %.3g %s\n", last_dq, static_cast<double>(tmax),
+                       static_cast<double>(ps_orth_rest), ok ? "norms only" : "series");
+    if (!ok) return 0;
+    k_shrink_cols<<<static_cast<int>((nocc + b - 1) / b), b, 0, stream>>>(C, t, n, nocc);
+    ps_orth_rest += tmax;
+    return cudaGetLastError() == cudaSuccess ? 1 : -1;
+}
+
+/**
+ * Rayleigh quotients g_a of the 32 virtual orbitals that were lowest before (FP32 product F C), for the gap test and the
+ * printed LUMO; the other g_a stay from the first step of this SCF. Claude Generated (Dec 2026).
+ */
+bool XtbGpuContext::Impl::lowVirtualQuotients(int n, int no, const float* F, const float* Cv, double* g)
+{
+    const int nv = n - no, k = std::min(32, nv), b = 256;
+    const float one = 1.0f, zero = 0.0f;
+    std::vector<double> h(n);
+    if (cudaMemcpyAsync(h.data(), g, sizeof(double) * n, cudaMemcpyDeviceToHost, stream) != cudaSuccess) return false;
+    if (cudaStreamSynchronize(stream) != cudaSuccess) return false;
+    std::vector<int> order(nv);
+    for (int a = 0; a < nv; ++a) order[a] = a;
+    std::partial_sort(order.begin(), order.begin() + k, order.end(), [&](int x, int y) { return h[no + x] < h[no + y] || (h[no + x] == h[no + y] && x < y); });
+    try { dLowC.ensure(n * k); dLowT.ensure(n * k); } catch (...) { return false; }
+    for (int j = 0; j < k; ++j)
+        if (cudaMemcpyAsync(dLowC.ptr + static_cast<size_t>(j) * n, Cv + static_cast<size_t>(order[j]) * n, sizeof(float) * n,
+                            cudaMemcpyDeviceToDevice, stream) != cudaSuccess)
+            return false;
+    if (cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, k, n, &one, F, n, dLowC.ptr, n, &zero, dLowT.ptr, n) != CUBLAS_STATUS_SUCCESS) return false;
+    // the quotients into the first k places of the scratch column, then to their orbitals
+    CudaBuffer<double> q;
+    try { q.ensure(k); } catch (...) { return false; }
+    k_pseudo_coldot<float><<<k, b, b * sizeof(double), stream>>>(dLowC.ptr, dLowT.ptr, n, q.ptr);
+    if (cudaGetLastError() != cudaSuccess) return false;
+    for (int j = 0; j < k; ++j)
+        if (cudaMemcpyAsync(g + no + order[j], q.ptr + j, sizeof(double), cudaMemcpyDeviceToDevice, stream) != cudaSuccess) return false;
+    return cudaStreamSynchronize(stream) == cudaSuccess;   // q ends here
+}
+#endif
+
 /**
  * One pseudo-diagonalisation step in precision R (float or double), Claude Generated (Sep 29, 2026).
  * In:  F (n x n Fock, AO basis), L (lower Cholesky factor of S), C (previous eigenvectors, C^T S C = I,
@@ -6494,6 +6592,7 @@ int XtbGpuContext::Impl::pseudoRotateOrthonormalise(int n, int no, const R* F, c
                     || pb::gemm(I.cublas, CUBLAS_OP_T, CUBLAS_OP_N, no, no, n, &one, C, n, Tb, n, &zero, Goo, no) != CUBLAS_STATUS_SUCCESS
                     || !I.solveAngles(no, nv, Goo, Gov, r, p, Tb))
                     return 0;
+                I.ps_gvv_valid = true;
                 mark("coupled angles");
             }
         }
@@ -6513,6 +6612,12 @@ int XtbGpuContext::Impl::pseudoRotateOrthonormalise(int n, int no, const R* F, c
     if constexpr (std::is_same_v<R, float>) {
         if (max_theta < 1.0e-2f && !I.dens_compl) {
             const bool from_theta = I.ps_orth_valid && max_theta < 3.0e-3f && (Impl::stepShort() & 2);
+            if (from_theta) {
+                const int rn = I.normaliseOccF(n, no, Gov, C, M, max_theta);
+                if (rn < 0) return -1;
+                mark("orth (occupied, norms)");
+                if (rn == 1) return 1;
+            }
             const int rc = I.orthonormaliseOccF(n, no, L, C, Tb, M, from_theta ? Gov : nullptr);
             if (rc < 0) return -1;
             if (rc == 1) I.ps_orth_valid = true;
@@ -7257,18 +7362,24 @@ int XtbGpuContext::Impl::pseudoDiagStepOcc64(int n)
     }
 
     // 1. Rayleigh quotients (virtual ones in FP32, they only divide), residual and rotation angles.
+    static const bool use_angles = [] { const char* e = std::getenv("CURCUMA_GPU_OCC_CORR"); return !(e && *e == '0'); }();
+    // G_vv of the first step (ps_gvv_valid) differs by the change of F and the rotations of this SCF, about 1 %, as much as the
+    // angles are solved to; F C_v is then not needed. That of an earlier geometry is too far off (more SCF iterations, tried). CURCUMA_GPU_OCC_GVV=0: compute it.
+    static const bool reuse = [] { const char* e = std::getenv("CURCUMA_GPU_OCC_GVV"); return !(e && *e == '0'); }();
+    const bool kept = reuse && use_angles && split && ps_gvv_valid && nocc + static_cast<size_t>(no) * no <= nn
+        && dOccCg.n >= static_cast<int>(static_cast<size_t>(nv) * n);
     if ((!split && cublasDgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, no, n, &one, dC.ptr, n, Co, n, &zero, T, n) != CUBLAS_STATUS_SUCCESS)
-        || cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, nv, n, &onef, dCf.ptr, n, Cvf, n, &zerof, Tf, n)
-            != CUBLAS_STATUS_SUCCESS)
+        || (!kept && cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, nv, n, &onef, dCf.ptr, n, Cvf, n, &zerof, Tf, n)
+            != CUBLAS_STATUS_SUCCESS))
         return 0;
     k_pseudo_coldot<double><<<no, b, b * sizeof(double), stream>>>(Co, T, n, dPsG.ptr);
-    k_pseudo_coldot<float><<<nv, b, b * sizeof(double), stream>>>(Cvf, Tf, n, dPsG.ptr + no);
-    static const bool use_angles = [] { const char* e = std::getenv("CURCUMA_GPU_OCC_CORR"); return !(e && *e == '0'); }();
+    if (!kept) k_pseudo_coldot<float><<<nv, b, b * sizeof(double), stream>>>(Cvf, Tf, n, dPsG.ptr + no);
+    else if (!lowVirtualQuotients(n, no, dCf.ptr, Cvf, dPsG.ptr)) return 0;
     bool coupled = use_angles && split && nocc + static_cast<size_t>(no) * no <= nn;
-    if (coupled) {
+    if (coupled && !kept) {
         try { dOccCg.ensure(static_cast<int>(static_cast<size_t>(nv) * n)); } catch (...) { coupled = false; }   // G_vv, z
     }
-    if (coupled && cublasSgemm(cublas, CUBLAS_OP_T, CUBLAS_OP_N, nv, nv, n, &onef, Cvf, n, Tf, n, &zerof, dOccCg.ptr, nv) != CUBLAS_STATUS_SUCCESS)
+    if (coupled && !kept && cublasSgemm(cublas, CUBLAS_OP_T, CUBLAS_OP_N, nv, nv, n, &onef, Cvf, n, Tf, n, &zerof, dOccCg.ptr, nv) != CUBLAS_STATUS_SUCCESS)
         return 0;
     profMark("eig FP64 pseudo (occ): F*C, diag(G)");
     if (split) {   // S C_o; the FP32 buffer of L holds S here
@@ -8168,7 +8279,8 @@ bool XtbGpuContext::eigensolveResidentFock(double* eps_out, bool fp32, int n_eig
     }
 #ifdef USE_SYCL
     if (fp32) I.carry_age = 0;
-    I.ps_gv_valid = I.ps_orth_valid = false;   // new vectors
+    I.ps_gv_valid = I.ps_orth_valid = I.ps_gvv_valid = false;   // new vectors
+    I.ps_orth_rest = 0.0f;
 #endif
     const bool ok = eigensolveResidentFockFull(eps_out, fp32, n_eig, download_eps);
     if (ok) I.c_exact_eigenvectors = true;

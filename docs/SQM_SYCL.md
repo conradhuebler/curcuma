@@ -246,6 +246,28 @@ definite is now reported by the solver step instead of the integrals when the fa
 Rejected rotations: polyene C400H402 (0.28 eV gap with gfn1), 9 geometries, 56 to 92 rejected steps, the factor is then computed for
 every geometry; energies and iteration counts equal in all printed digits with and without both changes.
 
+## Norms only after small rotations, G_vv kept within an SCF
+
+Two products less since Dec 25, 2026:
+
+- **Orthonormalisation of FP32 steps** (`normaliseOccF`): after a rotation theta the overlap of the occupied orbitals is 1 + theta^T theta. Only its
+  diagonal is applied, C_i (1 - t_i/2), which keeps the number of electrons; the rest is at most max t. Allowed while the sum of these rests stays below
+  1e-4 max|dq| (`CURCUMA_GPU_ORTH_NORMS`, 0 = off), measured 1e-11 to 1e-6; the FP64 step removes it. With 1e-2 or 1e-3 the first SCF of a run took three
+  more iterations.
+- **FP64 step**: takes G_vv = C_v^T F C_v from the first step of the same SCF (`CURCUMA_GPU_OCC_GVV=0`: new). F C is computed for the 32 lowest
+  virtual orbitals only, for the gap test and the printed LUMO. Works with carried orbitals; after a full solve G_vv is computed as before.
+
+| MD, ms per step, `local`, before / after | 1410 atoms | 2910, seed 1 | 2910, seed 2 |
+|---|---|---|---|
+| gfn2 | 401 / 389 | 1254 / 1170 | 1299 / 1230 |
+| gfn1 | 326 / 309 | 1703 / 1574 | 1658 / 1564 |
+
+(one run each, 8 to 23 steps; seed 1 before and after over 8 and 10 steps; mean iterations equal within 0.1.) 40 geometries of 1410 atoms: gradient median 3.5e-7
+(gfn1) and 3.2e-7 Eh/A (gfn2), largest 7.2e-7 and 8.6e-7; before 3.4e-7, 3.2e-7, 7.3e-7, 7.3e-7. Polyenes C400H402 with a small gap: potential energy after 8 steps within 1e-6 Eh.
+
+**Tried and dropped: G_vv of an earlier geometry in the first step.** Kept for one geometry the mean number of iterations rises from 7.2 to 8.2 (gfn1) and
+8.4 to 8.9 (gfn2), kept for four to 11.4 and 10.7; the MD step gets slower (gfn1 1574 to 1699 and 3181 ms).
+
 ## Charge prediction per atom
 
 `-scf_extrapolation local` ([SQM_SCF_EXTRAPOLATION.md](SQM_SCF_EXTRAPOLATION.md)), opt-in, last column above. Largest gradient deviation per
