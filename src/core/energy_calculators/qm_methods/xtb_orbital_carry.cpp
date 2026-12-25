@@ -21,11 +21,12 @@
  * eigenvectors (G_oo is not diagonal), the energy-weighted density is therefore W = 2 C_o G_oo C_o^T. carryEigenvectors()
  * diagonalises G_oo and G_vv when somebody asks for orbitals or orbital energies.
  *
- * Without a gap (30 kT, tested on the diagonals), after a failed step and every m_carry_max_age geometries the eigensolver runs.
+ * Without a gap (30 kT, tested once per geometry with eigenvalues, then on the diagonals), after a failed step and every m_carry_max_age geometries the eigensolver runs.
  */
 
 #include "xtb_native.h"
 
+#include "avx512_product.h"
 #include "host_lapack.h"
 
 #include "src/core/units.h"
@@ -34,6 +35,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
+#include <new>
+#include <numeric>
 #include <type_traits>
 
 namespace curcuma::xtb {
@@ -54,17 +58,63 @@ struct LapClock {   // CURCUMA_CARRY_TRACE=1: time of each part of a step
     }
 };
 
-// Upper triangle of A^T B for a symmetric product, by block columns
-template <typename Mat>
-void upperProduct(const Mat& A, const Mat& B, Mat& out)
+constexpr bool TR = true, NT = false;   // transposed or not
+}
+
+// C = alpha op(A) op(B); add: C += ..; upper: C symmetric or triangular, only its upper triangle is needed. K = avx512::BF16 allows factors
+// with 8 bits. Own kernels where they beat MKL (avx512_product.h), else the BLAS behind Eigen.
+template <class K, class MA, class MB, class MC>
+void XTB::carryProduct(const MA& A, bool ta, const MB& B, bool tb, MC& C, bool upper, typename MC::Scalar alpha, bool add) const
 {
-    const int m = static_cast<int>(A.cols()), nb = 256;
-    out.resize(m, m);
-    for (int j = 0; j < m; j += nb) {
-        const int w = std::min(nb, m - j);
-        out.block(0, j, j + w, w).noalias() = A.leftCols(j + w).transpose() * B.middleCols(j, w);
+    const int m = static_cast<int>(ta ? A.cols() : A.rows()), n = static_cast<int>(tb ? B.rows() : B.cols()), k = static_cast<int>(ta ? A.rows() : A.cols());
+    if (!add) C.resize(m, n);
+    if (avx512::available<K>()) {
+        const auto run = [&](const std::function<void(int, int)>& f) { parallelStripes(effectiveIntraThreads(m_atomcount), f); };
+        avx512::Packed<K> p;
+        if (p.set(A.data(), A.outerStride(), ta, m, k, run) && p.multiply(B.data(), B.outerStride(), tb, n, C.data(), C.outerStride(), run, upper, alpha, add)) return;
+        if (add) throw std::bad_alloc();
+    }
+    if (!add && upper) C.setZero();
+    const int nb = upper ? 256 : n;
+    for (int j = 0; j < n; j += nb) {
+        const int w = std::min(nb, n - j), h = upper ? std::min(m, j + w) : m;
+        auto c = C.block(0, j, h, w);
+        const auto go = [&](const auto& a, const auto& b) { if (add) c.noalias() += alpha * a * b; else c.noalias() = alpha * a * b; };
+        if (ta && tb) go(A.leftCols(h).transpose(), B.middleRows(j, w).transpose());
+        else if (ta) go(A.leftCols(h).transpose(), B.middleCols(j, w));
+        else if (tb) go(A.topRows(h), B.middleRows(j, w).transpose());
+        else go(A.topRows(h), B.middleCols(j, w));
     }
 }
+
+// Largest (sign = 1) or smallest (-1) eigenvalue of the symmetric matrix G: block Krylov space of 32 columns, started from the unit
+// vectors at the outermost diagonal elements. G needs only the products with blocks of vectors; error below 1 meV with 6 blocks
+// for the highest and 9 for the lowest, measured on the GPU twin (edgeEigenvalue in cuda/xtb_gpu_context.cu).
+template <class Mat>
+double XTB::carryEdge(const Mat& G, int sign, int blocks) const
+{
+    const int m = static_cast<int>(G.rows()), k = std::min(32, m);
+    blocks = std::min(blocks, m / k);
+    std::vector<int> order(m);
+    std::iota(order.begin(), order.end(), 0);
+    std::partial_sort(order.begin(), order.begin() + k, order.end(), [&](int a, int b) { return sign * (G(a, a) - G(b, b)) > 0; });
+    const MatrixXf Gf = G.template cast<float>();
+    MatrixXf V = MatrixXf::Zero(m, k * blocks), W(m, k * blocks), Y;
+    for (int i = 0; i < k; ++i) V(order[i], i) = 1.0f;
+    for (int b = 0; b < blocks; ++b) {
+        if (b > 0) {
+            MatrixXf X = W.middleCols((b - 1) * k, k);
+            for (int pass = 0; pass < 2; ++pass) X -= V.leftCols(b * k) * (V.leftCols(b * k).transpose() * X).eval();
+            Eigen::HouseholderQR<MatrixXf> qr(X);
+            V.middleCols(b * k, k) = qr.householderQ() * MatrixXf::Identity(m, k);
+        }
+        const MatrixXf X = V.middleCols(b * k, k);
+        carryProduct<float>(Gf, NT, X, NT, Y);
+        W.middleCols(b * k, k) = Y;
+    }
+    const MatrixXd H = (V.transpose() * W).template cast<double>();
+    const Eigen::VectorXd e = Eigen::SelfAdjointEigenSolver<MatrixXd>(0.5 * (H + H.transpose()), Eigen::EigenvaluesOnly).eigenvalues();
+    return sign > 0 ? e(e.size() - 1) : e(0);
 }
 
 bool XTB::carryWanted() const
@@ -80,6 +130,7 @@ bool XTB::carryBegin()
     m_carry_used = m_carry_active = false;
     m_carry_steps = 0;
     m_carry_x.resize(0, 0);
+    m_carry_rest = 0.0;
     if (!carryWanted()) { m_carry_state = 0; return false; }
     const int n = m_basis.nao, no = static_cast<int>(m_carry_co.cols());
     LapClock clk;
@@ -88,8 +139,8 @@ bool XTB::carryBegin()
     C.leftCols(no) = m_carry_co.cast<float>();
     C.rightCols(n - no) = m_carry_cv;
     m_carry_sf = Eigen::Map<const MatrixXd>(m_S.data(), n, n).cast<float>();
-    SC.noalias() = m_carry_sf * C;
-    upperProduct(C, SC, M);
+    carryProduct<float>(m_carry_sf, NT, C, NT, SC);
+    carryProduct<float>(C, TR, SC, NT, M, true);
     Eigen::LLT<Eigen::Ref<MatrixXf>, Eigen::Upper> llt(M);
     if (llt.info() != Eigen::Success) { m_carry_state = 0; return false; }
     M.triangularView<Eigen::Upper>().solveInPlace<Eigen::OnTheRight>(C);
@@ -120,8 +171,8 @@ void XTB::carrySymmetric(const Eigen::Matrix<Real, Eigen::Dynamic, Eigen::Dynami
 }
 
 // Early iterations (Real = float): everything in FP32, never the last step. Late ones (Real = double): F C_o, G_oo, the residual
-// and the density in FP64; after the first late step S C_o is updated instead of computed and G_vv is kept, because both change
-// with theta and the change of F, which are small there.
+// and the density in FP64; after the first late step S C_o is updated instead of computed. G_vv = C_v^T F C_v of the first step
+// serves all of them: it only decides how fast the angles converge.
 template <typename Real>
 bool XTB::carryStepT(const Matrix& F, const Matrix& S)
 {
@@ -135,42 +186,50 @@ bool XTB::carryStepT(const Matrix& F, const Matrix& S)
     MatrixXf& Cv = m_carry_cv;
     const bool kept = late && m_carry_x.rows() == n;   // S C_o and G_vv of the previous late step
     if (!kept && m_carry_sf.rows() != n) m_carry_sf = Sm.cast<float>();
+    const bool new_gvv = m_carry_steps == 0;           // C_v^T F C_v of the first step serves the whole SCF
     MatrixXf Cof = Co.cast<float>(), Ff;
-    if (!kept) Ff = Fm.cast<float>();
+    if (!late || new_gvv) Ff = Fm.cast<float>();
     clk.lap("to FP32");
     Mat T(n, no), X, Goo(no, no), M;
-    if constexpr (late) T.noalias() = Fm * Co; else T.noalias() = Ff * Cof;
+    if constexpr (late) carryProduct<double>(Fm, NT, Co, NT, T); else carryProduct<float>(Ff, NT, Cof, NT, T);
     clk.lap("F C_o");
     if constexpr (late) {
         if (kept) X.swap(m_carry_x);
-        else X.noalias() = Sm * Co;
-        upperProduct(Co, T, Goo);
-        if (!kept) upperProduct(Co, X, M);
+        else carryProduct<double>(Sm, NT, Co, NT, X);
+        carryProduct<double>(Co, TR, T, NT, Goo, true);
+        if (!kept) carryProduct<double>(Co, TR, X, NT, M, true);
     } else {
-        X.noalias() = m_carry_sf * Cof;
-        upperProduct(Cof, T, Goo);
-        upperProduct(Cof, X, M);
+        carryProduct<float>(m_carry_sf, NT, Cof, NT, X);
+        carryProduct<float>(Cof, TR, T, NT, Goo, true);
+        carryProduct<float>(Cof, TR, X, NT, M, true);
     }
     Goo.template triangularView<Eigen::StrictlyLower>() = Goo.transpose();
     clk.lap("S C_o, G_oo");
-    if (!kept) {
+    if (new_gvv) {
         MatrixXf Tv(n, nv);
-        Tv.noalias() = Ff * Cv;
-        m_carry_gvv.resize(nv, nv);
-        m_carry_gvv.noalias() = Cv.transpose() * Tv;
+        carryProduct<float>(Ff, NT, Cv, NT, Tv);
+        carryProduct<float>(Cv, TR, Tv, NT, m_carry_gvv, true);
+        m_carry_gvv.triangularView<Eigen::StrictlyLower>() = m_carry_gvv.transpose();
         clk.lap("G_vv");
     }
     const MatrixXf& Gvv = m_carry_gvv;
     const Eigen::VectorXf go = Goo.diagonal().template cast<float>(), gv = Gvv.diagonal();
     const double kT = m_electronic_temp * CurcumaUnit::Constants::BOLTZMANN_HARTREE_K_XTB;
-    if (!(gv.minCoeff() - go.maxCoeff() > std::max(30.0 * kT, 1.0e-3))) return false;
-    T.noalias() -= X * Goo;
+    const double min_gap = std::max(30.0 * kT, 1.0e-3);
+    if (!(gv.minCoeff() - go.maxCoeff() > min_gap)) return false;
+    if (new_gvv) {   // the diagonal elements overestimate the gap: once per geometry the eigenvalues
+        const double homo = carryEdge(Goo, 1, 5), lumo = carryEdge(Gvv, -1, 5);
+        if (clk.on) std::fprintf(stderr, "CARRY gap %.5f Eh, from the diagonals %.5f\n", lumo - homo, static_cast<double>(gv.minCoeff() - go.maxCoeff()));
+        clk.lap("gap");
+        if (!(lumo - homo > min_gap)) return false;
+    }
+    carryProduct<Real>(X, NT, Goo, NT, T, false, Real(-1), true);
     MatrixXf A(nv, no);
     if constexpr (late) {
         const MatrixXf R = T.template cast<float>();
-        A.noalias() = Cv.transpose() * R;
+        carryProduct<float>(Cv, TR, R, NT, A);
     } else {
-        A.noalias() = Cv.transpose() * T;
+        carryProduct<float>(Cv, TR, T, NT, A);
     }
     clk.lap("residual");
 
@@ -184,7 +243,20 @@ bool XTB::carryStepT(const Matrix& F, const Matrix& S)
         th.col(i) = -(A.col(i).array() / d).matrix();
         start -= A.col(i).dot(th.col(i));
     }
-    const auto apply = [&](const MatrixXf& v) { Ap.noalias() = Gvv * v; Ap.noalias() -= v * Goof; };
+    // two digits are enough here: bf16 factors, G_vv packed once
+    using Half = avx512::BF16;
+    static const bool half_ok = [] { const char* e = std::getenv("CURCUMA_CARRY_BF16"); return avx512::available<Half>() && !(e && *e == '0'); }();
+    const auto run = [&](const std::function<void(int, int)>& f) { parallelStripes(effectiveIntraThreads(m_atomcount), f); };
+    avx512::Packed<Half> Gp;
+    const bool half = half_ok && Gp.set(Gvv.data(), nv, false, nv, nv, run);
+    const auto apply = [&](const MatrixXf& v) {
+        if (half && Gp.multiply(v.data(), nv, false, no, Ap.data(), nv, run)) {
+            carryProduct<Half>(v, NT, Goof, NT, Ap, false, -1.0f, true);
+            return;
+        }
+        carryProduct<float>(Gvv, NT, v, NT, Ap);
+        carryProduct<float>(v, NT, Goof, NT, Ap, false, -1.0f, true);
+    };
     apply(th);
     for (int i = 0; i < no; ++i) {
         const auto d = gv.array() - go(i);
@@ -216,14 +288,29 @@ bool XTB::carryStepT(const Matrix& F, const Matrix& S)
 
     // Rotation
     MatrixXf Dc(n, no);
-    Dc.noalias() = Cv * th;
-    Cv.noalias() -= Cof * th.transpose();
-    if (max_theta > 1.0e-3) Cv.noalias() -= (0.5f * Dc) * th.transpose();   // C_v theta theta^T / 2 with the old C_v
+    carryProduct<float>(Cv, NT, th, NT, Dc);
+    if (max_theta > 1.0e-3) {       // C_v theta theta^T / 2 with the old C_v
+        const MatrixXf B = Cof + 0.5f * Dc;
+        carryProduct<float>(B, NT, th, TR, Cv, false, -1.0f, true);
+    } else {
+        carryProduct<float>(Cof, NT, th, TR, Cv, false, -1.0f, true);
+    }
     clk.lap("rotation");
+    // Small rotation of orthonormal orbitals: C_o^T S C_o - 1 = theta^T theta. Restore the norms only, C_i (1 - t_i / 2); the elements
+    // between different orbitals are at most max t. Allowed while their sum over the steps is below 1e-4 max|dq|.
     MatrixXf E;                    // C_o^T S C_o - 1 after the rotation
-    if (!kept || norm2 > 1.0e-11) {
-        E = MatrixXf::Zero(no, no);
-        E.selfadjointView<Eigen::Upper>().rankUpdate(th.transpose());
+    bool norms_only = false;
+    if (kept && norm2 > 1.0e-11) {
+        const Eigen::VectorXf t = th.colwise().squaredNorm();
+        norms_only = m_carry_rest + t.maxCoeff() < 1.0e-4 * m_carry_dq;
+        if (clk.on) std::fprintf(stderr, "CARRY norms: max|dq| %.3g t %.3g rest %.3g %d\n", m_carry_dq, static_cast<double>(t.maxCoeff()), m_carry_rest, norms_only);
+        if (norms_only) {
+            m_carry_rest += t.maxCoeff();
+            for (int i = 0; i < no; ++i) Dc.col(i) -= 0.5f * t(i) * (Cof.col(i) + Dc.col(i));
+        }
+    }
+    if (!kept || (norm2 > 1.0e-11 && !norms_only)) {
+        carryProduct<float>(th, TR, th, NT, E, true);
         if (!kept) {
             M.diagonal().array() -= Real(1);
             E.triangularView<Eigen::Upper>() += M.template cast<float>();
@@ -236,12 +323,12 @@ bool XTB::carryStepT(const Matrix& F, const Matrix& S)
         if (clk.on) std::fprintf(stderr, "CARRY |E| <= %.3g\n", static_cast<double>(bound));
         if (bound < (late ? 1.0e-3f : 3.0e-2f)) {
             Q = 0.5f * E;
-            if (bound > 1.0e-5f) Q.noalias() -= (0.375f * E) * E;
+            if (bound > 1.0e-5f) carryProduct<float>(E, NT, E, NT, Q, false, -0.375f, true);
             Cof += Dc;
-            Dc.noalias() -= Cof * Q;
+            carryProduct<float>(Cof, NT, Q, NT, Dc, false, -1.0f, true);
             if (late && bound > 1.0e-9f) {
                 MatrixXf QG(no, no);
-                QG.noalias() = Q * Goof;
+                carryProduct<float>(Q, NT, Goof, NT, QG);
                 Goo -= (QG + QG.transpose()).template cast<Real>();
             }
         } else {
@@ -262,9 +349,9 @@ bool XTB::carryStepT(const Matrix& F, const Matrix& S)
     m_wfn.eps.tail(nv) = gv.cast<double>();
     m_wfn.focc = Eigen::VectorXd::Zero(n);
     m_wfn.focc.head(no).setConstant(2.0);
-    Mat P = Mat::Zero(n, n);
-    if constexpr (late) P.template selfadjointView<Eigen::Upper>().rankUpdate(Co, 2.0);
-    else { Cof = Co.cast<float>(); P.template selfadjointView<Eigen::Upper>().rankUpdate(Cof, 2.0f); }
+    Mat P(n, n);
+    if constexpr (late) carryProduct<double>(Co, NT, Co, TR, P, true, 2.0);
+    else { Cof = Co.cast<float>(); carryProduct<float>(Cof, NT, Cof, TR, P, true, 2.0f); }
     carrySymmetric(P, m_wfn.P);
     clk.lap("density");
     m_carry_exact = late && max_theta < 1.0e-3 && Dc.size() > 0;
@@ -272,7 +359,7 @@ bool XTB::carryStepT(const Matrix& F, const Matrix& S)
         m_carry_goo = std::move(Goo);
         if (Dc.size() > 0 && max_theta < 1.0e-3) {   // S C_o follows the change of C_o
             MatrixXf SD(n, no);
-            SD.noalias() = m_carry_sf * Dc;
+            carryProduct<float>(m_carry_sf, NT, Dc, NT, SD);
             X += SD.cast<double>();
             m_carry_x = std::move(X);
         } else {
@@ -306,10 +393,10 @@ void XTB::carryEnd(bool converged)
     if (!converged || n < m_carry_min_nao || openShell() || m_pbc || nel % 2 != 0) { m_carry_state = 0; return; }
     const int no = static_cast<int>(nel / 2);
     if (used) {
-        const MatrixXd CG = m_carry_co * m_carry_goo;
-        MatrixXd W(n, n);
-        W.noalias() = 2.0 * CG * m_carry_co.transpose();
-        m_wfn.W = W;
+        MatrixXd CG, W;
+        carryProduct<double>(m_carry_co, NT, m_carry_goo, NT, CG);
+        carryProduct<double>(CG, NT, m_carry_co, TR, W, true, 2.0);
+        carrySymmetric(W, m_wfn.W);
         m_wfn.W_valid = true;
         m_wfn.C.resize(0, 0);   // made on demand by carryEigenvectors()
         m_carry_pending = true;

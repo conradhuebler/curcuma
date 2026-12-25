@@ -118,6 +118,15 @@ add_test(
 )
 set_tests_properties(scf_extrapolation_caffeine PROPERTIES TIMEOUT 120 LABELS "scf_extrapolation")
 
+# Own AVX-512 matrix products (avx512_product.h) against plain loops (Claude Generated, Dec 2026)
+find_package(Threads REQUIRED)
+add_executable(test_avx512_product test_avx512_product.cpp)
+target_link_libraries(test_avx512_product PRIVATE Threads::Threads)
+target_include_directories(test_avx512_product PRIVATE ${CMAKE_SOURCE_DIR})
+target_compile_features(test_avx512_product PRIVATE cxx_std_17)
+add_test(NAME avx512_product COMMAND test_avx512_product)
+set_tests_properties(avx512_product PROPERTIES TIMEOUT 60 LABELS "scf_extrapolation")
+
 # -scf_carry_orbitals: carried orbitals against eigensolves over several geometries (Claude Generated, Dec 2026)
 add_executable(test_xtb_carry_orbitals test_xtb_carry_orbitals.cpp)
 target_link_libraries(test_xtb_carry_orbitals PRIVATE curcuma_core)

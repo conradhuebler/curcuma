@@ -135,7 +135,7 @@ In MD and optimisation the first SCF step of every geometry was a full FP32 eige
 quarter to a third of the time on the card. Since Dec 24, 2026 the converged FP32 orbitals stay on the card (n^2 floats), are made
 orthonormal for the new overlap matrix (Cholesky of C^T S C) and rotated twice with the new Fock matrix. The gates of an early
 rotation step decide (gap above 0.05 Eh, angle below 0.05), otherwise the full solve runs. Since Dec 25, 2026 there is one rotation with coupled
-angles instead of two ([below](#coupled-angles-in-the-first-scf-step)). A full solve is forced after 20 geometries and after an SCF with more than 4 extra steps.
+angles instead of two ([below](#coupled-angles-in-the-first-scf-step)). A full solve is forced after 200 geometries (20 until the true gap was tested in every geometry, see [below](#homo-lumo-and-gap-with-carried-orbitals-wrong-until-dec-25-2026)) and after an SCF with more than 4 extra steps.
 `CURCUMA_GPU_CARRY=<n>` sets the 20, 0 switches it off.
 
 Used from 1000 basis functions on, closed shell, resident loop. Not used with a cell, spin polarisation or ALPB with gfn1 (other loop).
@@ -237,7 +237,7 @@ atoms). Since Dec 25, 2026 it uses `solveAngles` as well (`CURCUMA_GPU_CARRY_COR
 ## Cholesky factor of S on demand
 
 With carried orbitals no SCF step needs L (S = L L^T): `gramWithS` forms C^T S C from S itself. The factorisation (161 ms gfn1, 86 ms gfn2 at 2910
-atoms) runs only when a full solve or an FP64 step asks for it (`ensureFactor`), about every 20 geometries or after a rejected
+atoms) runs only when a full solve or an FP64 step asks for it (`ensureFactor`), about every 200 geometries or after a rejected
 rotation. `CURCUMA_GPU_LAZY_CHOL=0` factorises every geometry. After the first rotation the overlap follows from the angles, 1 + theta^T theta
 (occupied) and 1 + theta theta^T (virtual), because the carried orbitals were made orthonormal just before (`CURCUMA_GPU_CARRY_GRAM=0`: product with S).
 Time on the card per geometry at 2910 atoms: gfn1 1719, 1606, 1536 ms, gfn2 1221, 1158, 1121 ms (before, on demand, with the angles); same iterations,
@@ -299,7 +299,7 @@ Accuracy, 40 geometries of 1410 atoms against `-scf_threshold 1e-9`: the systema
 the largest single deviation rises from 2.4e-8 to 1.2e-7 Eh; gradient median 2.7e-7 and 3.7e-7, largest 8.8e-7 and 8.1e-7 Eh/A. MD, 648 atoms, 25 steps, last energy against the run
 with 1e-9: 6.8e-6 instead of 6.8e-5 Eh (gfn1), 1.5e-6 instead of 7.9e-6 Eh (gfn2).
 
-Other hardware: bf16 against FP32 on one core of a Ryzen 9 9950X3D (`vdpbf16ps`) 2.0 times, so at most products with 1 part gain there. Not tried on NVIDIA or AMD cards.
+Other hardware: on a Ryzen 9 9950X3D bf16 products reach 1.9 times the rate of FP32 with own kernels ([SQM_THREADING.md](SQM_THREADING.md)). Not tried on NVIDIA or AMD cards.
 
 ## HOMO, LUMO and gap with carried orbitals (wrong until Dec 25, 2026)
 
@@ -309,7 +309,8 @@ instead of 7.04 eV, gfn1 4.97 instead of 4.31 eV. Energies and gradients do not 
 quotients, which can only overestimate the gap.
 
 `edgeEigenvalue` now computes both as eigenvalues of C_o^T F C_o and C_v^T F C_v (block Krylov space, 32 columns, 6 and 9 blocks): within 1 meV of full solves;
-the same values with 5 blocks decide whether carried orbitals may be used. The other orbital energies are still quotients, so a list of all orbitals from
+the same values with 5 blocks decide whether carried orbitals may be used. Since then a full solve is forced after 200 instead of 20 geometries
+(`CURCUMA_GPU_CARRY`): 1410 atoms, 90 MD steps gfn2 386 to 370 ms per step (7.3 to 6.9 iterations), gfn1 288 to 276 ms, last energies within 9e-7 Eh. The other orbital energies are still quotients, so a list of all orbitals from
 such a run is not a list of eigenvalues.
 
 ## Charge prediction per atom

@@ -444,12 +444,15 @@ no eigensolve, no Cholesky factor of S. Same idea as on Intel GPUs ([SQM_SYCL.md
 - occupied orbitals, residual `F C_o - S C_o G_oo` and density in FP64, virtual orbitals and rotation angles in FP32; while the
   SCF is in its FP32 phase (`scf_fp32_threshold`) everything in FP32
 - angles from `G_vv theta - theta G_oo = -C_v^T R` by conjugate gradients (2 to 3 products)
-- `S C_o` is updated and `G_vv` kept once the SCF is in FP64
-- eigensolve every 20 geometries, when the gap is below 30 kT (0.78 eV at 300 K) and after a rejected step
+- `S C_o` is updated once the SCF is in FP64; `G_vv` of the first step serves the whole SCF (same number of iterations)
+- after small rotations only the norms of the occupied orbitals are restored
+- eigensolve every 200 geometries, when the gap is below 30 kT (0.78 eV at 300 K) and after a rejected step. The gap is
+  tested once per geometry with eigenvalues (block Krylov space, 13 to 15 ms at 1410 atoms); the diagonal elements overestimate it
+- matrix products with own kernels, next section
 - orbital energies and orbitals (HOMO, LUMO, wavefunction file) are made on demand by two half-size diagonalisations
 - closed shell, molecules, `-scf_mode broyden`, `-eigensolver mkl`, at least `-scf_carry_min_nao` (400) basis functions
 
-Ryzen 9 9950X3D, 8 threads on one CCD, MD with 1 fs, wall time per step in ms (n = 1, repeats differ by up to 10 %; the machine
+First version, before the own products and the new gradient (below). Ryzen 9 9950X3D, 8 threads on one CCD, MD with 1 fs, wall time per step in ms (n = 1, repeats differ by up to 10 %; the machine
 was shared, 1410 atoms without output, the others from the SCF profile):
 
 | atoms | method | eigensolves | carried | carried + `-scf_extrapolation local` |
@@ -476,6 +479,43 @@ two (measured here 1.9). Matrix units with outer products (Apple M, SME) reach f
 
 Also without the switch: the Fock matrix of the last SCF iteration is kept instead of built again after the SCF (34 ms at 1410
 atoms, same bits).
+
+## Own matrix products with AVX-512 (Dec 25, 2026, AI-generated, machine-tested)
+
+MKL 2026.2 uses AVX2 on this AMD processor. `avx512_product.h` (packed panels as in BLIS) computes FP64, FP32 and, for quantities
+that need two digits, products with factors rounded to bf16 (`vdpbf16ps`). GFLOP/s, 2200 x 2200 times 2200 x 1100, Ryzen 9 9950X3D:
+
+| | MKL, 1 core | own, 1 core | MKL, 4 cores | own, 4 cores |
+|---|---:|---:|---:|---:|
+| FP64 | 80 | 150 | 302 | 565 |
+| FP32 | 142 | 305 | 420 | 1190 |
+| bf16 | 143 (falls back) | 589 | 422 | 2090 |
+
+If only the upper triangle is needed, half of that time is saved as well. Used by `-scf_carry_orbitals` only so far; bf16 only for the
+rotation angles. FP64 and FP32 only on AMD processors with AVX-512, bf16 on every processor that has it; else MKL.
+`CURCUMA_AVX512_PRODUCT=0`: always MKL. Test: ctest `avx512_product` (768 cases). Not measured: Zen 4 (AVX-512 in two halves,
+probably no gain in FP64 and FP32), Intel processors, more than one CCD.
+
+## H0/Pulay, Coulomb and multipole gradient (Dec 25, 2026, AI-generated, machine-tested)
+
+For every gfn1/gfn2 gradient on the CPU without a cell, with or without carried orbitals:
+
+- H0/Pulay by shell pairs (`xtb_gradient_shellpair.h`, formulas of the Intel GPU kernel): weights contracted first, tables per pair of
+  shell kinds, primitive pairs below 1e-20 skipped, eight at a time, AVX-512, AVX2 or baseline chosen at run time. d shells keep the former loop.
+- Coulomb: `(r^2 + gam^-2)^(-3/2)` instead of four `pow`, vectorised and threaded; before one thread
+- multipole pairs of gfn2: threaded; before one thread
+
+| ms, 1410 atoms, 8 threads, former / new | gfn2 | gfn1 |
+|---|---|---|
+| H0/Pulay | 897 / 7 | 348 / 10 |
+| Coulomb | 90 / 1 | 173 / 1 |
+| multipole pairs | 54 / 7 | - |
+| MD step, eigensolves | 7025 / 6051 | 8063 / 7548 |
+| MD step, `-scf_carry_orbitals true`, with the own products | 4326 / 2664 | 5298 / 3266 |
+
+(mean of 5 steps of 1 fs, one run each, no output. 7 ms include the pairs skipped: the molecule is a long chain, dense systems gain less.)
+
+Against the former loops (`CURCUMA_GRAD_SHELLPAIR=0`), 112 structures: largest difference 3.3e-13 Eh/A, energies equal.
 
 ## The eigensolve — was the wall, now threads (WP1, fixed)
 

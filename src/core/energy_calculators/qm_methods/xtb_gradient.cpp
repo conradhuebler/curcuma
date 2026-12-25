@@ -22,6 +22,7 @@
 #include "STO_CGTO.hpp"
 #include "xtb_ao_utils.hpp"
 #include "xtb_coulomb.hpp"
+#include "xtb_gradient_shellpair.h"
 #include "xtb_multipole_ints.hpp"
 
 #include "parameters/gfn1_params.hpp"
@@ -32,9 +33,56 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <string>
 #include <utility>
 #include <vector>
+
+namespace curcuma::xtb::shellpair {
+#ifdef CURCUMA_SHELLPAIR_KERNEL
+bool available()
+{
+    static const bool on = [] { const char* e = std::getenv("CURCUMA_GRAD_SHELLPAIR"); return !(e && *e == '0'); }();   // 0: former loop
+    return on;
+}
+CURCUMA_SHELLPAIR_CLONES void integrals(PairWork* work, int n, bool mp)
+{
+    for (int i = 0; i < n; ++i) {
+        PairWork& s = work[i];
+        switch (4 * mp + 2 * s.k->la + s.k->lb) {
+        case 0: integrals<0, 0, false>(s); break;
+        case 1: integrals<0, 1, false>(s); break;
+        case 2: integrals<1, 0, false>(s); break;
+        case 3: integrals<1, 1, false>(s); break;
+        case 4: integrals<0, 0, true>(s); break;
+        case 5: integrals<0, 1, true>(s); break;
+        case 6: integrals<1, 0, true>(s); break;
+        default: integrals<1, 1, true>(s); break;
+        }
+    }
+}
+/// t[j] = q_j / (r_ij^2 + 1/gam_ij^2)^(3/2) for all shells j, gam_ij^-1 = (gi + g_j) / 2 or its reciprocal: loops the compiler vectorises.
+CURCUMA_SHELLPAIR_CLONES __attribute__((optimize("O3", "no-math-errno")))
+void coulombRow(int n, const double* __restrict__ x, const double* __restrict__ y, const double* __restrict__ z, const double* __restrict__ q,
+    const double* __restrict__ g, double xi, double yi, double zi, double gi, bool harmonic, double* __restrict__ t)
+{
+    if (harmonic)
+        for (int j = 0; j < n; ++j) {
+            const double dx = xi - x[j], dy = yi - y[j], dz = zi - z[j], inv = 0.5 * (gi + g[j]), a = dx*dx + dy*dy + dz*dz + inv*inv;
+            t[j] = q[j] / (a * __builtin_sqrt(a));
+        }
+    else
+        for (int j = 0; j < n; ++j) {
+            const double dx = xi - x[j], dy = yi - y[j], dz = zi - z[j], inv = 2.0 / (gi + g[j]), a = dx*dx + dy*dy + dz*dz + inv*inv;
+            t[j] = q[j] / (a * __builtin_sqrt(a));
+        }
+}
+#else
+bool available() { return false; }
+void integrals(PairWork*, int, bool) {}
+void coulombRow(int, const double*, const double*, const double*, const double*, const double*, double, double, double, double, bool, double*) {}
+#endif
+}
 
 namespace curcuma::xtb {
 
@@ -280,6 +328,58 @@ void XTB::calculateGradient()
     std::vector<CGTO::Shell> shells(nsh);
     for (int ish = 0; ish < nsh; ++ish)
         shells[ish] = as_cgto_shell(m_basis.cgto[ish]);
+    // H0 scale of a shell pair without the shell polynomials
+    const auto h0Scale = [&](int ish_a, int ish_b) {
+        const int zi = m_basis.z[m_basis.sh2at[ish_a]], zj = m_basis.z[m_basis.sh2at[ish_b]];
+        if (m_method == MethodType::GFN1) {
+            const bool vi = valence[ish_a], vj = valence[ish_b];
+            const double den = std::pow(pauling_en[zi-1] - pauling_en[zj-1], 2);
+            if (vi && vj)
+                return gfn1::kpair(zi, zj)
+                     * gfn1::kshell(m_basis.ang_sh[ish_a], m_basis.ang_sh[ish_b])
+                     * (1.0 + gfn1::enscale * den);
+            if (vi && !vj)
+                return 0.5 * (gfn1::kshell(m_basis.ang_sh[ish_a], m_basis.ang_sh[ish_a]) + gfn1::kdiff);
+            if (!vi && vj)
+                return 0.5 * (gfn1::kshell(m_basis.ang_sh[ish_b], m_basis.ang_sh[ish_b]) + gfn1::kdiff);
+            return 1.0 * gfn1::kdiff;
+        }
+        const double zeta_a = m_basis.cgto[ish_a].slater_exp, zeta_b = m_basis.cgto[ish_b].slater_exp;
+        const double den = std::pow(pauling_en[zi-1] - pauling_en[zj-1], 2);
+        const double enp = 1.0 + gfn2::enscale * den;
+        const double km  = gfn2::kpair(zi, zj)
+                         * gfn2::kshell(m_basis.ang_sh[ish_a], m_basis.ang_sh[ish_b])
+                         * enp;
+        const double zij = std::pow(2.0 * std::sqrt(zeta_a * zeta_b)
+                                     / (zeta_a + zeta_b), gfn2::wexp);
+        return zij * km;
+    };
+
+    // Claude Generated (Dec 2026): s and p shells through xtb_gradient_shellpair.h, tables per pair of shell kinds.
+    // CURCUMA_GRAD_SHELLPAIR=0 selects the scalar loop below, which stays for d shells.
+    const bool mp_grad = m_method == MethodType::GFN2 && m_mp_initialized && !m_mp_grad_off;
+    std::vector<int> kind(nsh, -1), kind_shell;
+    std::vector<shellpair::KindPair> kinds;
+    if (shellpair::available()) {
+        for (int i = 0; i < nsh; ++i) {
+            if (m_basis.ang_sh[i] >= 2) continue;
+            const auto same = [&](int k) {
+                const int j = kind_shell[k];
+                return m_basis.z[m_basis.sh2at[i]] == m_basis.z[m_basis.sh2at[j]] && m_basis.ang_sh[i] == m_basis.ang_sh[j] && valence[i] == valence[j]
+                    && m_basis.cgto[i].slater_exp == m_basis.cgto[j].slater_exp && shells[i].nprim == shells[j].nprim
+                    && shells[i].alpha == shells[j].alpha && shells[i].coeff == shells[j].coeff;
+            };
+            int k = 0;
+            while (k < static_cast<int>(kind_shell.size()) && !same(k)) ++k;
+            if (k == static_cast<int>(kind_shell.size())) kind_shell.push_back(i);
+            kind[i] = k;
+        }
+        for (const int a : kind_shell)
+            for (const int b : kind_shell)
+                kinds.push_back(shellpair::makeKindPair(m_basis.ang_sh[a], shells[a].alpha, shells[a].coeff, shells[a].nprim,
+                    m_basis.ang_sh[b], shells[b].alpha, shells[b].coeff, shells[b].nprim, h0Scale(a, b)));
+    }
+    const int nkind = static_cast<int>(kind_shell.size());
     grad_lap("on-site dEdcn, shell setup");
 
     const int grad_threads = effectiveIntraThreads(nat);
@@ -307,13 +407,15 @@ void XTB::calculateGradient()
             // Loop over all shell pairs (ish_a on iat, ish_b on jat)
             const int nsh_iat = m_basis.nsh_at[iat];
             const int nsh_jat = m_basis.nsh_at[jat];
+            shellpair::PairWork work[16];
+            double sum_ps[16], shp[16];   // sum P S, factor of the shell polynomials
+            int nwork = 0;
 
             for (int ia = 0; ia < nsh_iat; ++ia) {
                 const int ish_a    = m_basis.ish_at[iat] + ia;
                 const int ia_start = m_basis.iao_sh[ish_a];
                 const int ia_nao   = m_basis.nao_sh[ish_a];
                 const double pi_a  = 1.0 + m_h0.shpoly[ish_a] * rr;
-                const double zeta_a = m_basis.cgto[ish_a].slater_exp;
                 const CGTO::Shell& sh_a = shells[ish_a];
 
                 for (int ib = 0; ib < nsh_jat; ++ib) {
@@ -321,8 +423,39 @@ void XTB::calculateGradient()
                     const int jb_start = m_basis.iao_sh[ish_b];
                     const int jb_nao   = m_basis.nao_sh[ish_b];
                     const double pi_b  = 1.0 + m_h0.shpoly[ish_b] * rr;
-                    const double zeta_b = m_basis.cgto[ish_b].slater_exp;
                     const CGTO::Shell& sh_b = shells[ish_b];
+
+                    if (kind[ish_a] >= 0 && kind[ish_b] >= 0 && nwork < 16) {
+                        const shellpair::KindPair& kp = kinds[kind[ish_a] * nkind + kind[ish_b]];
+                        if (kp.eta[0] * r2 > shellpair::kMaxExponent) continue;   // S < 1e-19
+                        const double h_factor = kp.hs * pi_a * pi_b, h_av = 0.5 * (se(ish_a) + se(ish_b)) * h_factor;
+                        const double v_ab = m_pot.v_sh(ish_a) + m_pot.v_at(iat) + m_pot.v_sh(ish_b) + m_pot.v_at(jat);
+                        const double u_ab = spin_grad ? (u_spin(ish_a) + u_spin(ish_b)) : 0.0;
+                        shellpair::PairWork& sw = work[nwork];
+                        double ps = 0.0, ph = 0.0;
+                        for (int i = 0; i < ia_nao; ++i) {
+                            const double *P = &m_wfn.P(ia_start + i, jb_start), *S = &m_S(ia_start + i, jb_start);
+                            const double *H = &m_H0(ia_start + i, jb_start), *Wr = &W(ia_start + i, jb_start);
+                            const int a = ia_nao == 1 ? 0 : ao_to_type(1, i) - 1;
+                            for (int j = 0; j < jb_nao; ++j) {
+                                const int at = a + ia_nao * (jb_nao == 1 ? 0 : ao_to_type(1, j) - 1);
+                                ps += P[j] * S[j];
+                                ph += P[j] * H[j];
+                                double ws = m_sval_h0_only ? 2.0 * P[j] * h_av : P[j] * (2.0 * h_av - v_ab) - 2.0 * Wr[j];
+                                if (spin_grad && !m_sval_h0_only) ws += m_wfn.Pm(ia_start + i, jb_start + j) * u_ab;
+                                sw.w[at] = ws;
+                                sw.p[at] = -P[j];
+                            }
+                        }
+                        sw.k = &kp;
+                        sw.r2 = r2;
+                        sw.dR[0] = -dx_ij; sw.dR[1] = -dy_ij; sw.dR[2] = -dz_ij;
+                        sum_ps[nwork] = ps;
+                        shp[nwork++] = -2.0 * ph * (m_h0.shpoly[ish_a] / pi_a + m_h0.shpoly[ish_b] / pi_b) * rr / (2.0 * r2);
+                        dEdcn_loc(iat) += (-m_h0.kcn[ish_a]) * h_factor * ps;
+                        dEdcn_loc(jat) += (-m_h0.kcn[ish_b]) * h_factor * ps;
+                        continue;
+                    }
 
                     // X-I1: d-touching shell pair uses the spherical-transform
                     // gradient blocks (computed once per shell pair); pure s/p
@@ -353,31 +486,7 @@ void XTB::calculateGradient()
                             xyz[3*iat+0], xyz[3*iat+1], xyz[3*iat+2],
                             xyz[3*jat+0], xyz[3*jat+1], xyz[3*jat+2], pp);
 
-                    // ── hscale hs ────────────────────────────────────────────
-                    double hs;
-                    if (m_method == MethodType::GFN1) {
-                        const bool vi = valence[ish_a], vj = valence[ish_b];
-                        const double den = std::pow(pauling_en[zi-1] - pauling_en[zj-1], 2);
-                        if (vi && vj)
-                            hs = gfn1::kpair(zi, zj)
-                               * gfn1::kshell(m_basis.ang_sh[ish_a], m_basis.ang_sh[ish_b])
-                               * (1.0 + gfn1::enscale * den);
-                        else if (vi && !vj)
-                            hs = 0.5 * (gfn1::kshell(m_basis.ang_sh[ish_a], m_basis.ang_sh[ish_a]) + gfn1::kdiff);
-                        else if (!vi && vj)
-                            hs = 0.5 * (gfn1::kshell(m_basis.ang_sh[ish_b], m_basis.ang_sh[ish_b]) + gfn1::kdiff);
-                        else
-                            hs = gfn1::kdiff;
-                    } else {
-                        const double den = std::pow(pauling_en[zi-1] - pauling_en[zj-1], 2);
-                        const double enp = 1.0 + gfn2::enscale * den;
-                        const double km  = gfn2::kpair(zi, zj)
-                                         * gfn2::kshell(m_basis.ang_sh[ish_a], m_basis.ang_sh[ish_b])
-                                         * enp;
-                        const double zij = std::pow(2.0 * std::sqrt(zeta_a * zeta_b)
-                                                     / (zeta_a + zeta_b), gfn2::wexp);
-                        hs = zij * km;
-                    }
+                    const double hs = h0Scale(ish_a, ish_b);
                     const double h_factor  = hs * (pi_a * pi_b);     // = H0_μν / (avg_eps · S_μν)
                     const double avg_eps   = 0.5 * (se(ish_a) + se(ish_b));
                     const double h_av      = avg_eps * h_factor;      // = H0_μν / S_μν
@@ -555,6 +664,43 @@ void XTB::calculateGradient()
                     dEdcn_loc(jat) += (-m_h0.kcn[ish_b]) * h_factor * cn_sum;
                 }
             }
+            if (nwork == 0) continue;
+            // potentials of the atom pair, quadrupole order xx, xy, yy, xz, yz, zz
+            const double dR[3] = { -dx_ij, -dy_ij, -dz_ij };
+            double u[6] = {}, di[3] = {};
+            if (mp_grad) {
+                double qi[6], qj[6], c[3], q[6];
+                for (int k = 0; k < 6; ++k) { qi[k] = m_pot.v_qp(k, iat); qj[k] = m_pot.v_qp(k, jat); }
+                for (int k = 0; k < 3; ++k) di[k] = m_pot.v_dp(k, iat);
+                const double ti = 0.5 * (qi[0] + qi[2] + qi[5]), tj = 0.5 * (qj[0] + qj[2] + qj[5]);
+                for (int k = 0; k < 6; ++k) {
+                    const bool diag = k == 0 || k == 2 || k == 5;
+                    u[k] = 1.5 * qi[k] - (diag ? ti : 0.0);
+                    q[k] = u[k] + 1.5 * qj[k] - (diag ? tj : 0.0);
+                }
+                const double ux = 2.0*u[0]*dR[0] + u[1]*dR[1] + u[3]*dR[2];
+                const double uy = u[1]*dR[0] + 2.0*u[2]*dR[1] + u[4]*dR[2];
+                const double uz = u[3]*dR[0] + u[4]*dR[1] + 2.0*u[5]*dR[2];
+                const double cS = dR[0]*di[0] + dR[1]*di[1] + dR[2]*di[2] + 0.5 * (dR[0]*ux + dR[1]*uy + dR[2]*uz);
+                c[0] = di[0] + m_pot.v_dp(0, jat) + ux; c[1] = di[1] + m_pot.v_dp(1, jat) + uy; c[2] = di[2] + m_pot.v_dp(2, jat) + uz;
+                for (int i = 0; i < nwork; ++i) {
+                    std::copy(c, c + 3, work[i].c);
+                    std::copy(q, q + 6, work[i].q);
+                    for (int k = 0; k < (2 * work[i].k->la + 1) * (2 * work[i].k->lb + 1); ++k) work[i].w[k] += work[i].p[k] * cS;
+                }
+            }
+            shellpair::integrals(work, nwork, mp_grad);
+            double G[3] = {};
+            for (int i = 0; i < nwork; ++i) {
+                for (int k = 0; k < 3; ++k) G[k] += work[i].G[k] + shp[i] * dR[k];
+                if (!mp_grad) continue;
+                const double ps = sum_ps[i], *D = work[i].D;   // the origin B of the moments moves against A
+                const double b0 = ps * dR[0] - D[0], b1 = ps * dR[1] - D[1], b2 = ps * dR[2] - D[2];
+                G[0] += ps * di[0] + 2.0*u[0]*b0 + u[1]*b1 + u[3]*b2;
+                G[1] += ps * di[1] + u[1]*b0 + 2.0*u[2]*b1 + u[4]*b2;
+                G[2] += ps * di[2] + u[3]*b0 + u[4]*b1 + 2.0*u[5]*b2;
+            }
+            for (int k = 0; k < 3; ++k) { g_loc(iat, k) += G[k]; g_loc(jat, k) -= G[k]; }
         }
     }
     });  // parallelStripes over iat
@@ -596,8 +742,37 @@ void XTB::calculateGradient()
             g_sh[is] = shell_hardness(coul_method, zs, ang);
         }
 
+        // Claude Generated (Dec 2026): for g = 2, r^(g-2) gamma^(g+1) = (r^2 + gam^-2)^(-3/2). Every atom sums over all shells, so threads
+        // write to rows of their own and the result does not depend on their number.
+        const bool rows = gexp == 2.0 && shellpair::available();
+        if (rows) {
+            const bool harmonic = m_method == MethodType::GFN1;
+            std::vector<double> x(nsh), y(nsh), z(nsh), q(nsh), g(nsh);
+            for (int s = 0; s < nsh; ++s) {
+                const int a = m_basis.sh2at[s];
+                x[s] = xyz[3*a]; y[s] = xyz[3*a+1]; z[s] = xyz[3*a+2];
+                q[s] = m_wfn.q_sh(s);
+                g[s] = harmonic ? 1.0 / g_sh[s] : g_sh[s];
+            }
+            parallelStripes(grad_threads, [&](int tid, int nth) {
+                std::vector<double> t(nsh);
+                for (int iat = tid; iat < nat; iat += nth) {
+                    double G[3] = {};
+                    for (int is = m_basis.ish_at[iat]; is < m_basis.ish_at[iat] + m_basis.nsh_at[iat]; ++is) {
+                        shellpair::coulombRow(nsh, x.data(), y.data(), z.data(), q.data(), g.data(), x[is], y[is], z[is], g[is], harmonic, t.data());
+                        const Eigen::Map<const Eigen::VectorXd> T(t.data(), nsh), X(x.data(), nsh), Y(y.data(), nsh), Z(z.data(), nsh);
+                        const double sum = T.sum();
+                        G[0] -= q[is] * (x[is] * sum - T.dot(X));
+                        G[1] -= q[is] * (y[is] * sum - T.dot(Y));
+                        G[2] -= q[is] * (z[is] * sum - T.dot(Z));
+                    }
+                    for (int k = 0; k < 3; ++k) m_gradient(iat, k) += G[k];
+                }
+            });
+        }
+
         // Loop over unique shell pairs on different atoms
-        for (int is = 0; is < nsh; ++is) {
+        for (int is = 0; is < nsh && !rows; ++is) {
             const int iat = m_basis.sh2at[is];
             for (int js = 0; js < is; ++js) {
                 const int jat = m_basis.sh2at[js];
@@ -673,7 +848,12 @@ void XTB::calculateGradient()
 
         Vector dEdr_mp = Vector::Zero(nat);
 
-        for (int iat = 0; iat < nat; ++iat) {
+        std::vector<Vector> dEdr_parts(grad_threads, Vector::Zero(nat));
+        for (auto& g : grad_parts) g.setZero();
+        parallelStripes(grad_threads, [&](int tid, int nth) {
+        Vector& dEdr_loc = dEdr_parts[tid];
+        Matrix& g_loc = grad_parts[tid];
+        for (int iat = tid; iat < nat; iat += nth) {
             for (int jat = 0; jat < iat; ++jat) {
                 // vec = R_jat - R_iat  (TBLite convention)
                 const double vx = xyz[3*jat+0] - xyz[3*iat+0];
@@ -714,8 +894,8 @@ void XTB::calculateGradient()
                 // fddr_SD: ∂E_SD/∂mrad (same value added to both iat and jat)
                 const double fddr_sd = 3.0 * diff_sd * mp_dmp3 * fdmp3 * g3
                                      * (fdmp3 / rr_dmp) * std::pow(rr_dmp * g1, mp_dmp3);
-                dEdr_mp(iat) += fddr_sd;
-                dEdr_mp(jat) += fddr_sd;
+                dEdr_loc(iat) += fddr_sd;
+                dEdr_loc(jat) += fddr_sd;
 
                 // ── DD (dipole-dipole) ────────────────────────────────────────────
                 const double dpidpj = m_wfn.dp_at(0,iat)*m_wfn.dp_at(0,jat)
@@ -737,8 +917,8 @@ void XTB::calculateGradient()
 
                 const double fddr_dd = 3.0 * edd * mp_dmp5 * fdmp5 * g5
                                      * (fdmp5 / rr_dmp) * std::pow(rr_dmp * g1, mp_dmp5);
-                dEdr_mp(iat) += fddr_dd;
-                dEdr_mp(jat) += fddr_dd;
+                dEdr_loc(iat) += fddr_dd;
+                dEdr_loc(jat) += fddr_dd;
 
                 // ── SQ (charge-quadrupole) ────────────────────────────────────────
                 // qp_at packing: (xx=0, xy=1, yy=2, xz=3, yz=4, zz=5)
@@ -770,14 +950,19 @@ void XTB::calculateGradient()
 
                 const double fddr_sq = eq * 3.0 * mp_dmp5 * fdmp5 * g5
                                      * (fdmp5 / rr_dmp) * std::pow(rr_dmp * g1, mp_dmp5);
-                dEdr_mp(iat) += fddr_sq;
-                dEdr_mp(jat) += fddr_sq;
+                dEdr_loc(iat) += fddr_sq;
+                dEdr_loc(jat) += fddr_sq;
 
                 // ── Apply forces (Newton's 3rd law) ───────────────────────────────
-                m_gradient(iat, 0) += gx;  m_gradient(jat, 0) -= gx;
-                m_gradient(iat, 1) += gy;  m_gradient(jat, 1) -= gy;
-                m_gradient(iat, 2) += gz;  m_gradient(jat, 2) -= gz;
+                g_loc(iat, 0) += gx;  g_loc(jat, 0) -= gx;
+                g_loc(iat, 1) += gy;  g_loc(jat, 1) -= gy;
+                g_loc(iat, 2) += gz;  g_loc(jat, 2) -= gz;
             }
+        }
+        });
+        for (int t = 0; t < grad_threads; ++t) {
+            m_gradient += grad_parts[t];
+            dEdr_mp    += dEdr_parts[t];
         }
 
         // mrad/CN chain rule:

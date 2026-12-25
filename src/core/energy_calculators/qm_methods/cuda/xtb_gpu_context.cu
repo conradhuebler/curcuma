@@ -782,11 +782,11 @@ struct XtbGpuContext::Impl {
     CudaBuffer<float> dAtmV, dAtmC, dAtmSc6;
     CudaBuffer<double> dAtmPart;
     bool atmFP32(int nat, int total, double s9, double a1, double a2, double cut2);
-    /// Start of an SCF: CURCUMA_GPU_CARRY = geometries without a full solve (default 20, 0 = off). An SCF that took clearly more
+    /// Start of an SCF: CURCUMA_GPU_CARRY = geometries without a full solve (default 200, 0 = off; the true gap is tested in every geometry). An SCF that took clearly more
     /// steps than the one with the last full solve forces a full solve for the next geometry.
     void beginCarry()
     {
-        static const int cm = [] { const char* e = std::getenv("CURCUMA_GPU_CARRY"); return e && *e ? std::atoi(e) : 20; }();
+        static const int cm = [] { const char* e = std::getenv("CURCUMA_GPU_CARRY"); return e && *e ? std::atoi(e) : 200; }();
         carry_max = cm;
         if (carry_age == 0) carry_steps_ref = scf_steps;
         else if (scf_steps > carry_steps_ref + 4) carry_age = carry_max;

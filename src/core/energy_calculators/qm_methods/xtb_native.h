@@ -1745,6 +1745,9 @@ private:
     bool carryStep(const Matrix& F, const Matrix& S);
     template <typename Real> bool carryStepT(const Matrix& F, const Matrix& S);
     template <typename Real> void carrySymmetric(const Eigen::Matrix<Real, Eigen::Dynamic, Eigen::Dynamic>& U, Matrix& out);
+    template <class K, class MA, class MB, class MC>
+    void carryProduct(const MA& A, bool ta, const MB& B, bool tb, MC& C, bool upper = false, typename MC::Scalar alpha = 1, bool add = false) const;
+    template <class Mat> double carryEdge(const Mat& G, int sign, int blocks) const;
     void carryEnd(bool converged);
     void carryEigenvectors();
     // Diagonalise F in S metric, update wavefunction populations.
@@ -2221,7 +2224,9 @@ private:
     // Orbitals of the previous geometry on the CPU (xtb_orbital_carry.cpp, Claude Generated, Dec 2026)
     bool        m_carry_cpu = false;             // -scf_carry_orbitals
     int         m_carry_min_nao = 400;             // -scf_carry_min_nao
-    int         m_carry_max_age = 20;            // geometries in a row without a full solve
+    double      m_carry_dq = 0.0;                // max|dq| of the previous iteration
+    double      m_carry_rest = 0.0;              // bound of |C_o^T S C_o - 1| left by steps that only restored the norms
+    int         m_carry_max_age = 200;           // geometries in a row without a full solve
     double      m_carry_cg_tol = 0.01;           // residual of the rotation angles relative to its start
     int         m_carry_state = 0;               // 0 = no orbitals, 1 = of the previous geometry or this one
     int         m_carry_age = 0;

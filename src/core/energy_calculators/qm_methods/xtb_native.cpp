@@ -2516,6 +2516,7 @@ double XTB::Calculation(bool gradient)
             // (previous max|dq| above the threshold; iter 0 starts in FP32 via dq_prev=1e30),
             // reverting to FP64 near convergence so the converged energy is FP64. Claude Generated.
             m_eig_fp32 = fp32_wanted(dq_prev);
+            m_carry_dq = std::max(dq_prev, 0.0);
             // Oct 2026 (opt-in -scf_pseudo_diag_cpu): a pseudo-diagonalisation step may replace the
             // eigensolve while the residual is below scf_pseudo_diag_max_dq and still above 10x the
             // convergence threshold, so the last iterations are full solves (exact eigenpairs for the gradient).
