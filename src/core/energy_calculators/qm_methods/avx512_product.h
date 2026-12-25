@@ -138,6 +138,9 @@ CURCUMA_KERNEL(kernel, CURCUMA_AVX512_BF16, BF16, float, __m512, 16, __mmask16, 
 #undef CURCUMA_KERNEL
 #endif
 
+/// Zeros of op(A) that multiply() skips: Upper = elements right of and on the diagonal, Lower = left of and on it.
+enum class Shape { Full, Upper, Lower };
+
 /// op(A), m x k, packed once for several products. run(f) calls f(tid, nth) on every thread.
 template <class K> class Packed {
 public:
@@ -159,8 +162,8 @@ public:
     }
 
     /// C = alpha op(A) op(B), op(B): k x n; add: C += ..; upper: only the elements r <= c (some below as well) are computed, the others are
-    /// zero (add: unchanged).
-    template <class Run> bool multiply(const Real* B, std::int64_t ldb, bool transB, int n, Real* C, std::int64_t ldc, Run&& run, bool upper = false, Real alpha = Real(1), bool add = false)
+    /// zero (add: unchanged). shape: op(A) is square and triangular.
+    template <class Run> bool multiply(const Real* B, std::int64_t ldb, bool transB, int n, Real* C, std::int64_t ldc, Run&& run, bool upper = false, Real alpha = Real(1), bool add = false, Shape shape = Shape::Full)
     {
         const int m = m_rows, k = m_cols, groups = (n + NR - 1) / NR;
         std::atomic<bool> ok { true };
@@ -179,10 +182,10 @@ public:
                     const std::int64_t c0 = static_cast<std::int64_t>(g) * NR;
                     pack<K, NR>(transB ? B + c0 + k0 * ldb : B + k0 + c0 * ldb, ldb, !transB, n - g * NR, kc, part(g));
                 }
-                const int top = upper ? std::min(m, g1 * NR) : m;
-                for (int i0 = 0; i0 < top; i0 += MC)
+                const int top = std::min(upper ? std::min(m, g1 * NR) : m, shape == Shape::Upper ? k0 + kc : m);
+                for (int i0 = shape == Shape::Lower ? k0 / MR * MR : 0; i0 < top; i0 += MC)
                     for (int g = g0; g < g1; ++g) {
-                        const int end = std::min(i0 + MC, upper ? std::min(m, (g + 1) * NR) : m);
+                        const int end = std::min({ i0 + MC, top, upper ? (g + 1) * NR : m });
                         for (int i = i0; i < end; i += MR)
                             kernel(kc, panel(i / MR) + static_cast<std::size_t>(k0) * MR, part(g), C + i + static_cast<std::int64_t>(g) * NR * ldc, ldc,
                                    std::min(MR, m - i), std::min(NR, n - g * NR), alpha);
@@ -201,7 +204,7 @@ private:
 #else
     using Real = std::conditional_t<std::is_same_v<K, BF16>, float, K>;
     template <class Run> bool set(const Real*, std::int64_t, bool, int, int, Run&&) { return false; }
-    template <class Run> bool multiply(const Real*, std::int64_t, bool, int, Real*, std::int64_t, Run&&, bool = false, Real = Real(1), bool = false) { return false; }
+    template <class Run> bool multiply(const Real*, std::int64_t, bool, int, Real*, std::int64_t, Run&&, bool = false, Real = Real(1), bool = false, Shape = Shape::Full) { return false; }
 #endif
 };
 } // namespace curcuma::avx512

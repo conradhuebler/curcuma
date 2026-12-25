@@ -127,6 +127,17 @@ target_compile_features(test_avx512_product PRIVATE cxx_std_17)
 add_test(NAME avx512_product COMMAND test_avx512_product)
 set_tests_properties(avx512_product PROPERTIES TIMEOUT 60 LABELS "scf_extrapolation")
 
+# Eigensolve in parts (xtb_eigen_split.cpp): all orbitals made on demand (Claude Generated, Dec 2026)
+add_executable(test_xtb_eigen_split test_xtb_eigen_split.cpp)
+target_link_libraries(test_xtb_eigen_split PRIVATE curcuma_core)
+target_include_directories(test_xtb_eigen_split PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/external)
+target_compile_features(test_xtb_eigen_split PRIVATE cxx_std_17)
+foreach(_split_method gfn1 gfn2)
+    add_test(NAME xtb_eigen_split_${_split_method}
+        COMMAND test_xtb_eigen_split ${_split_method} ${CMAKE_SOURCE_DIR}/test_cases/structures/clusters/jl22-bgal.xtb-gfn2-opt.xyz)
+    set_tests_properties(xtb_eigen_split_${_split_method} PROPERTIES TIMEOUT 120 LABELS "scf_extrapolation;${_split_method}")
+endforeach()
+
 # -scf_carry_orbitals: carried orbitals against eigensolves over several geometries (Claude Generated, Dec 2026)
 add_executable(test_xtb_carry_orbitals test_xtb_carry_orbitals.cpp)
 target_link_libraries(test_xtb_carry_orbitals PRIVATE curcuma_core)

@@ -491,9 +491,9 @@ that need two digits, products with factors rounded to bf16 (`vdpbf16ps`). GFLOP
 | FP32 | 142 | 305 | 420 | 1190 |
 | bf16 | 143 (falls back) | 589 | 422 | 2090 |
 
-If only the upper triangle is needed, half of that time is saved as well. Used by `-scf_carry_orbitals` only so far; bf16 only for the
-rotation angles. FP64 and FP32 only on AMD processors with AVX-512, bf16 on every processor that has it; else MKL.
-`CURCUMA_AVX512_PRODUCT=0`: always MKL. Test: ctest `avx512_product` (768 cases). Not measured: Zen 4 (AVX-512 in two halves,
+If only the upper triangle is needed, half of that time is saved as well. Used by `-scf_carry_orbitals` and by the eigensolve in parts below; bf16 only
+for the rotation angles. FP64 and FP32 only on AMD processors with AVX-512, bf16 on every processor that has it; else MKL.
+`CURCUMA_AVX512_PRODUCT=0`: always MKL. Test: ctest `avx512_product` (1152 cases). Not measured: Zen 4 (AVX-512 in two halves,
 probably no gain in FP64 and FP32), Intel processors, more than one CCD.
 
 ## H0/Pulay, Coulomb and multipole gradient (Dec 25, 2026, AI-generated, machine-tested)
@@ -538,6 +538,32 @@ Everything else keeps the dense matrices.
 Against the former code (`CURCUMA_GRAD_SHELLPAIR=0` switches both off), 112 structures, `-scf_threshold 1e-10`: gradient within
 2.3e-11 Eh/A, energies equal to the 8 printed digits. At the default threshold the gradients differ by up to 1.2e-6 Eh/A with the same number of
 iterations: the FP32 eigensolves of the first iterations amplify the last digits of S and H0 (5e-10 without them, seven structures).
+
+## Eigensolve in parts (Dec 25, 2026, AI-generated, machine-tested)
+
+`xtb_eigen_split.cpp`, default on AMD processors with AVX-512 from 100 basis functions, closed shell, no cell, `-eigensolver` not changed.
+`CURCUMA_AVX512_PRODUCT=0` restores the LAPACK path; other processors always use it.
+
+- L^-1 once per geometry; reduction and back transformation are triangular products with it
+- LAPACK for the tridiagonal matrix and its eigenvectors (sytrd, stedc), Householder vectors applied with the own products
+- only orbitals with electrons are formed; the others (wavefunction file, CPSCF, `-scf_carry_orbitals`) on demand
+- density and W: one triangle; iterations in FP32 are FP32 throughout, before only their eigensolve
+
+| ms, 1410 atoms, 8 threads, former / new | gfn2 | gfn1 |
+|---|---|---|
+| eigensolve and density, per iteration | 620 / 389 | - |
+| of which sytrd and stedc (gfn2) | - / 263 | - |
+| MD step | 5485 / 3689 | 7464 / 4662 |
+| MD step, `-scf_carry_orbitals true` | 2175 / 2106 | 2469 / 2214 |
+
+(mean of 5 steps of 1 fs, one run each.) Small molecules, gfn2, six of 58 to 231 atoms: 13 to 32 % less per iteration with one thread, 8 to 33 % with eight.
+
+Against the former path, 112 structures: gradient within 1.4e-10 Eh/A at `-scf_threshold 1e-10`. At the default threshold both are equally far from
+that result (104 structures, median 6.5e-7 against 8.0e-7 Eh/A gfn2, 4.7e-7 against 5.4e-7 gfn1); iterations equal within one except
+for two closed-shell O2 (+5, +6) and `na2cl2-isolated-ions` (112 and 141; at 1e-10 only the former path converges, and not in pure FP64).
+
+Tests: ctest `xtb_eigen_split_gfn1`, `_gfn2` (all orbitals, two geometries). Not tested: more than 8 threads, two CCDs, more than 1410 atoms.
+Memory: packed L^-1 and L^-T, about 2 n^2 numbers more during the SCF. Rest: sytrd is bound by memory bandwidth, a reduction in two stages is not tried.
 
 ## The eigensolve — was the wall, now threads (WP1, fixed)
 

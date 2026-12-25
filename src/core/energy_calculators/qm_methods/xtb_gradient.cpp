@@ -114,6 +114,7 @@ void XTB::calculateGradient()
     Matrix W;
     if (m_wfn.W_valid && m_wfn.W.rows() == nao && m_wfn.W.cols() == nao) {
         W = m_wfn.W;
+    } else if (splitWeightedDensity(W)) {   // xtb_eigen_split.cpp
     } else if (m_wfn.focc.size() == nao && m_wfn.C.cols() == nao) {
         // X-G3 (Claude Generated): occupation-consistent W = Σ_i f_i·ε_i·C_i·C_iᵀ using the
         // same per-MO occupations that built the density. At electronic_temperature > 0 these

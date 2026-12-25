@@ -66,6 +66,7 @@ class CxxThreadPool;
 
 namespace CGTO { struct Shell; }
 namespace curcuma::xtb::shellpair { struct Kinds; }   // xtb_gradient_shellpair.h
+namespace curcuma::xtb { struct EigenSplit; }         // xtb_eigen_split.h
 
 namespace curcuma::xtb {
 
@@ -1138,10 +1139,10 @@ public:
                                 std::vector<double>& zeff, std::vector<double>& refcn,
                                 std::vector<double>& refcovcn, std::vector<double>& refq,
                                 std::vector<int>& nref) const;            // xtb_native.cpp
-    Vector  getOrbitalEnergies() const { const_cast<XTB*>(this)->carryEigenvectors(); return m_wfn.eps; }
+    Vector  getOrbitalEnergies() const { if (m_carry_pending) const_cast<XTB*>(this)->carryEigenvectors(); return m_wfn.eps; }
     Matrix  getMOCoefficients() const { const_cast<XTB*>(this)->ensureHostWavefunction(); const_cast<XTB*>(this)->carryEigenvectors(); return m_wfn.C; }
     Matrix  MolecularOrbitals() const { const_cast<XTB*>(this)->ensureHostWavefunction(); const_cast<XTB*>(this)->carryEigenvectors(); return m_mo; }
-    Vector  Energies() const { const_cast<XTB*>(this)->carryEigenvectors(); return m_energies; }
+    Vector  Energies() const { if (m_carry_pending) const_cast<XTB*>(this)->carryEigenvectors(); return m_energies; }
     int     NumElectrons() const { return m_num_electrons; }
     Matrix  getDensity() const { const_cast<XTB*>(this)->ensureHostWavefunction(); return m_wfn.P; }
     // Converged per-iteration SCC energy components (Eh), cached from the last
@@ -1761,6 +1762,14 @@ private:
     template <class Mat> double carryEdge(const Mat& G, int sign, int blocks) const;
     void carryEnd(bool converged);
     void carryEigenvectors();
+    // Eigensolve in parts, occupied orbitals only (xtb_eigen_split.cpp, Claude Generated, Dec 2026)
+    bool splitEigensolveAllowed() const;
+    bool splitEigensolve(const Matrix& F, const std::function<void(const std::function<void()>&)>& placed);
+    template <typename T> bool splitEigensolveT(const Matrix& F, const std::function<void(const std::function<void()>&)>& placed);
+    bool splitWeightedDensity(Matrix& W) const;
+    void completeOrbitals();
+    void splitNewOverlap();
+    void splitDrop();   // the orbitals of the last split eigensolve are out of date
     // Diagonalise F in S metric, update wavefunction populations.
     bool solveEigen(const Matrix& F, const Matrix& S);                   // xtb_scf.cpp
 
@@ -2253,6 +2262,8 @@ private:
     int         m_carry_age = 0;
     int         m_carry_steps = 0;               // rotation steps of this SCF
     bool        m_carry_active = false;          // inside an SCF that uses them
+    std::shared_ptr<EigenSplit> m_split;         // state of splitEigensolve()
+    bool        m_split_ok = false;              // the caller of solveEigen() can do without m_wfn.C
     bool        m_carry_pending = false;         // m_wfn.C / eps are not eigenvectors yet (carryEigenvectors)
     bool        m_x_pending = false;             // Cholesky factor of S not built, solveEigen does it when needed
     bool        m_carry_used = false;            // this iteration was a rotation step

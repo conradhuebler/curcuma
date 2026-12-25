@@ -1,0 +1,40 @@
+/*
+ * <Native GFN1/GFN2: eigensolve of an SCF iteration in parts, occupied orbitals only, CPU>
+ * Copyright (C) 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * Claude Generated (Dec 2026). State of XTB::splitEigensolve(), see xtb_eigen_split.cpp.
+ */
+#pragma once
+
+#include "avx512_product.h"
+
+#include <Eigen/Dense>
+#include <vector>
+
+namespace curcuma::xtb {
+
+struct EigenSplit {
+    template <class T> using Mat = Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic>;
+    template <class T> struct Part {
+        avx512::Packed<T> inv, inv_t;   // L^-1 and L^-T, S = L L^T
+        bool ready = false;
+        Mat<T> A, Z, C;                 // Householder vectors; eigenvectors of the tridiagonal matrix; the occupied orbitals (leading columns)
+        std::vector<T> tau, work;
+    };
+    Part<double> d;
+    Part<float> f;
+    Eigen::MatrixXd inv;                // L^-1
+    std::vector<int> iwork;
+    int ncol = 0;                       // columns of C that are orbitals
+    bool pending = false;               // m_wfn.C is not formed yet (d.C or f.C and the other columns of Z)
+    bool valid = false;                 // C belongs to the current density
+    bool pending_f = false;             // the last step was FP32
+    void newOverlap() { *this = EigenSplit(); }
+};
+
+} // namespace curcuma::xtb

@@ -403,6 +403,7 @@ void XTB::carryEnd(bool converged)
         return;
     }
     m_carry_pending = false;
+    completeOrbitals();
     const double kT = m_electronic_temp * CurcumaUnit::Constants::BOLTZMANN_HARTREE_K_XTB;
     if (m_wfn.C.rows() != n || m_wfn.C.cols() != n || no <= 0 || no >= n
         || !(m_wfn.eps(no) - m_wfn.eps(no - 1) > std::max(30.0 * kT, 1.0e-3))) { m_carry_state = 0; return; }   // no gap: no attempt next time
@@ -414,6 +415,7 @@ void XTB::carryEnd(bool converged)
 
 void XTB::carryEigenvectors()
 {
+    completeOrbitals();
     if (!m_carry_pending) return;
     m_carry_pending = false;
     const int n = static_cast<int>(m_carry_co.rows()), no = static_cast<int>(m_carry_co.cols()), nv = n - no;

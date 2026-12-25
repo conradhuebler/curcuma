@@ -488,6 +488,7 @@ void XTB::reduceToStandardForm(Eigen::MatrixXd& A, int n, int threads, bool& ok)
  * ------------------------------------------------------------------ */
 void XTB::buildOrthonormalizer()
 {
+    splitNewOverlap();   // L^-1 of the former S
     ensureHostIntegrals(__func__);   // Claude Generated (Oct 2026): host copies of S/H0/L/gamma are lazy
     const int nao = m_basis.nao;
     if (nao == 0 || m_S.rows() != nao) { m_X.resize(0, 0); return; }
@@ -611,6 +612,7 @@ bool XTB::solveEigen(const Matrix& F, const Matrix& S)
     const int nao = m_basis.nao;
     m_wfn.W_valid = false;            // only the purification path supplies W directly
     m_carry_pending = false;
+    splitDrop();
     if (m_carry_active) {             // orbitals of the previous geometry (xtb_orbital_carry.cpp, Claude Generated, Dec 2026)
         const auto t0 = std::chrono::steady_clock::now();
         const bool done = carryStep(F, S);
@@ -729,6 +731,21 @@ bool XTB::solveEigen(const Matrix& F, const Matrix& S)
         // first; with eig the dsytrd split of fastEigensolve() re-pins its first threads inside this scope.
         if (m_fast_place && !eig_pin) pinEigensolveAllCpus(eig_pin);
 #endif
+        if (m_split_ok && splitEigensolveAllowed()) {   // AMD with AVX-512 (xtb_eigen_split.cpp, Claude Generated, Dec 2026)
+            const auto placed = [&](const std::function<void()>& f) {
+#ifdef CURCUMA_XTB_FAST_EIG
+                const std::vector<int>& dom = largestL3DomainCores();
+                const int nthr = omp_get_max_threads(), ndom = static_cast<int>(dom.size());
+                if (m_fast_eig && ndom >= 2 && nthr > ndom) { L3PinScope pin(ndom, dom, nthr); f(); return; }
+#endif
+                f();
+            };
+            if (splitEigensolve(F, placed)) {
+                ++(m_eig_fp32 ? m_eig_calls_fp32 : m_eig_calls_lapack);
+                m_pseudo_c_valid = false;
+                return true;
+            }
+        }
 #ifdef CURCUMA_XTB_HAVE_LAPACK_SYEVD
         // m_X holds the lower Cholesky factor L of S (S = L·Lᵀ). Reduce F to the
         // standard problem  Ftil = L⁻¹·F·L⁻ᵀ  (dsygst, itype=1, lower), solve it
