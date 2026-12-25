@@ -172,6 +172,8 @@ Three products per SCF step are cut down once the rotation is small (Dec 24, 202
 (one run each, 10 and 4 steps; numbers of iterations unchanged.) Gradient against the CPU, 1410 atoms: at `-scf_threshold 1e-9` 4.6e-10 (gfn2) and 9.4e-10
 Eh/A (gfn1), at the default 3.9e-7 and 1.7e-7, as before. Against the former build at 2910 atoms 2.7e-7 and 1.5e-7. Repeats are bitwise equal.
 
+Broyden history kept over geometries (1410 atoms, tried and dropped): gfn2 565 to 555 ms, gfn1 402 to 438 ms per MD step.
+
 F and S by blocks do not help: at 2910 atoms 22.8 % (gfn1) and 15.8 % (gfn2) of the entries are in the pattern, but with tiles of 256
 functions 87 % of the area is occupied even after sorting the atoms in space (computed from the geometry, not run).
 
@@ -188,8 +190,28 @@ series with fresh calculations.
 calculators: 2.3e-8 Eh (gfn1 and gfn2). `axpy`, `scal`, `copy`, `gemv`, `symv` showed no error in 246 calls. GFN-FF uses `dot` with one element
 per atom, far below the lengths that failed.
 
-**Gradient along a series** (same test, against a fresh SCF at `-scf_threshold 1e-9`): the largest deviation grows from 4e-7 to 2.3e-6 Eh/A
-within 20 geometries, with `CURCUMA_GPU_CARRY=0` it stays at 4 to 6e-7. The orbitals carried over cause it, not the FP32 products; open.
+## Gradient along a series: coupled angles in the last SCF step
+
+Orbitals carried over from earlier geometries mix among themselves. The last SCF step (FP64, occupied orbitals only) took the rotation
+angles from the diagonals of C^T F C alone, theta = -G_ov / (g_a - g_i), and the gradient lost accuracy with the age of the orbitals. Since
+Dec 25, 2026 the step solves **G_vv theta - theta G_oo = -G_ov** (`solveAngles`: conjugate gradients in FP32, preconditioned with the
+diagonal, 1 to 3 steps down to 1 % of the residual). `CURCUMA_GPU_OCC_CORR=0` restores the diagonals.
+
+Largest gradient deviation per geometry against a fresh SCF at `-scf_threshold 1e-9`, 1410 atoms, two series of 20 geometries, Eh/A:
+
+| | gfn2 median | gfn2 largest | gfn1 median | gfn1 largest |
+|---|---|---|---|---|
+| diagonals only (before) | 1.1e-6 | 7.1e-6 | 1.3e-6 | 5.2e-6 |
+| coupled angles | 3.0e-7 | 9.6e-7 | 3.0e-7 | 6.0e-7 |
+| coupled angles, full solve at every geometry | 4.0e-7 | 8.4e-7 | 3.4e-7 | 5.4e-7 |
+
+A third series (the ctest, 16 geometries): median 5.9e-7 (gfn2) and 3.6e-7 (gfn1), largest 1.4e-6 and 7.8e-7; before, gfn1 reached 4.3e-5. 2910 atoms, one series, 7 geometries (gfn2) and 7 (gfn1) checked: largest 9.8e-7 and 1.25e-6;
+before, gfn1 had one geometry at 2.8e-5. The energy was never affected (3e-8 Eh). MD step, before / after, one run each: gfn2 593 / 599 and
+1917 / 1921 ms, gfn1 438 / 430 and 2464 / 2508 ms (1410 and 2910 atoms). A full solve every 6 instead of every 20 geometries costs up to 9 %
+(gfn2, 2910 atoms) and did not remove the outliers of gfn1 at 2910 atoms.
+
+Not tested: small gaps with carried orbitals (the FP32 steps still use the diagonals), more than 2910 atoms, NVE runs longer than 40 steps.
+Test: ctest `xtb_sycl_series_gfn2`, `_gfn1` (one calculator over 16 geometries against fresh ones, energy and gradient).
 
 ## Split products in the FP64 step and in W
 

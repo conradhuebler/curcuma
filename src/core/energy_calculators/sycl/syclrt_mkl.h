@@ -95,6 +95,8 @@ cublasStatus_t syclrtSsyr2kLower(cublasHandle_t, int n, int k, const float* A, i
 /// Triangles of the symmetric products C = A B^T (lower, A and B n x k) and C = A^T B (upper, A and B k x n), FP32.
 cublasStatus_t syclrtSgemmtLowerNT(cublasHandle_t, int n, int k, const float* A, int lda, const float* B, int ldb, float* C, int ldc);
 cublasStatus_t syclrtSgemmtUpperTN(cublasHandle_t, int n, int k, const float* A, int lda, const float* B, int ldb, float* C, int ldc);
+/// x y for FP32 vectors, summed in FP64 (host result).
+cublasStatus_t syclrtDotF(cublasHandle_t, size_t n, const float* x, const float* y, double* r);
 cublasStatus_t cublasSaxpy(cublasHandle_t, int, const float*, const float*, int, float*, int);
 
 // ---- cuFFT: 3D real <-> half-complex, out of place, unnormalised ----------------------------------------------------

@@ -653,7 +653,7 @@ struct XtbGpuContext::Impl {
 #endif
         dCprev64.free(); dPsT64.free(); dPsGov64.free(); dPsWork64.free();
 #ifdef USE_SYCL
-        dDbTf.free(); dDbCwf.free(); dDbCf.free(); dPsB64.free(); dDensBase.free();
+        dDbTf.free(); dDbCwf.free(); dDbCf.free(); dPsB64.free(); dDensBase.free(); dOccCg.free();
         dens_base_ncol = 0;
         ps_gv_valid = ps_orth_valid = false;
         cprev64_occ_only = false;
@@ -718,6 +718,8 @@ struct XtbGpuContext::Impl {
     bool ps_orth_valid = false;  ///< C_o was orthonormalised with the overlap matrix in this SCF
     /// P += D S^T + S D^T with D = C_o - C_base, S = C_o + C_base in FP32; C_base (FP64) belongs to the stored FP64 density.
     CudaBuffer<double> dDensBase;
+    CudaBuffer<float> dOccCg;    ///< G_vv and a work vector of solveAngles
+    bool solveAngles(int no, int nv, const float* Goo, float* theta, float* r, float* p, float* A);
     int dens_base_ncol = 0;      ///< columns of dDensBase, 0 = none
     int densityDelta(int n, int ncol);
     bool densityKeepBase(int n, int ncol);
@@ -6658,6 +6660,75 @@ bool XtbGpuContext::Impl::splitProduct(int n, int no, const float* O, const doub
     return cudaGetLastError() == cudaSuccess;
 }
 
+// Vector kernels of solveAngles; D_ai = g_a - g_i > 0 (Claude Generated, Dec 2026).
+// r = D theta - A, z = r / D, p = z
+__global__ void k_angles_start(const float* __restrict__ theta, const float* __restrict__ A, const double* __restrict__ g, int no, int nv,
+                               float* __restrict__ r, float* __restrict__ z, float* __restrict__ p)
+{
+    const size_t e = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x;
+    if (e >= static_cast<size_t>(nv) * no) return;
+    const float d = static_cast<float>(g[no + e % nv] - g[e / nv]);
+    r[e] = d * theta[e] - A[e];
+    z[e] = r[e] / d;
+    p[e] = z[e];
+}
+
+// theta += alpha p, r -= alpha A, z = r / D
+__global__ void k_angles_step(float* __restrict__ theta, const float* __restrict__ p, const float* __restrict__ A, float alpha,
+                              const double* __restrict__ g, int no, int nv, float* __restrict__ r, float* __restrict__ z)
+{
+    const size_t e = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x;
+    if (e >= static_cast<size_t>(nv) * no) return;
+    theta[e] += alpha * p[e];
+    r[e] -= alpha * A[e];
+    z[e] = r[e] / static_cast<float>(g[no + e % nv] - g[e / nv]);
+}
+
+// p = z + beta p
+__global__ void k_angles_dir(float* __restrict__ p, const float* __restrict__ z, float beta, size_t total)
+{
+    const size_t e = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x;
+    if (e < total) p[e] = z[e] + beta * p[e];
+}
+
+/**
+ * Rotation angles for coupled orbitals (Claude Generated, Dec 2026):
+ *     G_vv theta - theta G_oo = -G_ov
+ * On entry theta = -G_ov / (g_a - g_i), the solution without the off-diagonal elements of G_oo and G_vv. Orbitals carried over from
+ * earlier geometries mix among themselves, and these elements reach the size of the gap. The operator is symmetric and, with a
+ * gap, positive definite: conjugate gradients with the diagonal as preconditioner, FP32, until the residual is 1 % of its start.
+ * r, p, A: work arrays of nv x no; dOccCg holds G_vv and z.
+ */
+bool XtbGpuContext::Impl::solveAngles(int no, int nv, const float* Goo, float* theta, float* r, float* p, float* A)
+{
+    const size_t len = static_cast<size_t>(nv) * no;
+    const int b = 256, grid = static_cast<int>((len + b - 1) / b);
+    const float one = 1.0f, zero = 0.0f, mone = -1.0f, *Gvv = dOccCg.ptr;
+    float* z = dOccCg.ptr + static_cast<size_t>(nv) * nv;
+    const auto apply = [&](const float* v, float* out) {
+        return cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, nv, no, nv, &one, Gvv, nv, v, nv, &zero, out, nv) == CUBLAS_STATUS_SUCCESS
+            && cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, nv, no, no, &mone, v, nv, Goo, no, &one, out, nv) == CUBLAS_STATUS_SUCCESS;
+    };
+    double rz = 0.0, pA = 0.0;
+    if (!apply(theta, A)) return false;
+    k_angles_start<<<grid, b, 0, stream>>>(theta, A, dPsG.ptr, no, nv, r, z, p);
+    if (syclrtDotF(cublas, len, r, z, &rz) != CUBLAS_STATUS_SUCCESS) return false;
+    const double start = rz;
+    static const bool trace = std::getenv("CURCUMA_PSEUDO_TRACE") != nullptr;
+    int it = 0;
+    for (; it < 12 && rz > 1.0e-4 * start && rz > 0.0; ++it) {
+        if (!apply(p, A) || syclrtDotF(cublas, len, p, A, &pA) != CUBLAS_STATUS_SUCCESS) return false;
+        if (!(pA > 0.0)) break;   // no gap in this direction: keep what is there
+        k_angles_step<<<grid, b, 0, stream>>>(theta, p, A, static_cast<float>(rz / pA), dPsG.ptr, no, nv, r, z);
+        double next = 0.0;
+        if (syclrtDotF(cublas, len, r, z, &next) != CUBLAS_STATUS_SUCCESS) return false;
+        k_angles_dir<<<grid, b, 0, stream>>>(p, z, static_cast<float>(next / rz), len);
+        rz = next;
+    }
+    if (trace) fprintf(stderr, "PSTRACE occ angles: %d steps, residual^2 %.3g -> %.3g\n", it, start, rz);
+    return cudaGetLastError() == cudaSuccess && std::isfinite(rz);
+}
+
 /**
  * FP64 pseudo-diagonalisation of the occupied orbitals only (Claude Generated, Dec 2026).
  *
@@ -6673,6 +6744,8 @@ bool XtbGpuContext::Impl::splitProduct(int n, int no, const float* O, const doub
  * shifts the fixed point by 2e-8 to 1e-7 in max|dq|. With -scf_threshold 1e-9 the SCF then took 33 instead of 22 iterations
  * (1410 atoms). A tight threshold therefore switches it off for the whole SCF (setPseudoOccupiedOnly): changing the step
  * on the way also costs iterations (27).
+ *
+ * The angles of coupled orbitals come from solveAngles (CURCUMA_GPU_OCC_CORR=0: diagonals only).
  *
  * The first such step of an SCF starts from FP32 orbitals. F C_o and S C_o are then split products (splitProduct), and
  * C_o^T S C_o comes from S C_o and theta^T theta, its diagonal from L^T C_o in FP64 (CURCUMA_GPU_OCC_FP64=1: all products FP64).
@@ -6725,6 +6798,13 @@ int XtbGpuContext::Impl::pseudoDiagStepOcc64(int n)
         return 0;
     k_pseudo_coldot<double><<<no, b, b * sizeof(double), stream>>>(Co, T, n, dPsG.ptr);
     k_pseudo_coldot<float><<<nv, b, b * sizeof(double), stream>>>(Cvf, Tf, n, dPsG.ptr + no);
+    static const bool use_angles = [] { const char* e = std::getenv("CURCUMA_GPU_OCC_CORR"); return !(e && *e == '0'); }();
+    bool coupled = use_angles && split && nocc + static_cast<size_t>(no) * no <= nn;
+    if (coupled) {
+        try { dOccCg.ensure(static_cast<int>(static_cast<size_t>(nv) * n)); } catch (...) { coupled = false; }   // G_vv, z
+    }
+    if (coupled && cublasSgemm(cublas, CUBLAS_OP_T, CUBLAS_OP_N, nv, nv, n, &onef, Cvf, n, Tf, n, &zerof, dOccCg.ptr, nv) != CUBLAS_STATUS_SUCCESS)
+        return 0;
     profMark("eig FP64 pseudo (occ): F*C, diag(G)");
     if (split) {   // S C_o; the FP32 buffer of L holds S here
         if (sparse) {
@@ -6774,6 +6854,15 @@ int XtbGpuContext::Impl::pseudoDiagStepOcc64(int n)
         k_pseudo_coldot<double><<<no, b, b * sizeof(double), stream>>>(B, B, n, diag.ptr);
         if (syclrtDgemmtUpper(cublas, no, n, Co, n, X, n, B, no) != CUBLAS_STATUS_SUCCESS) return -1;
         k_set_diag<<<blocks(no), b, 0, stream>>>(diag.ptr, B, no);
+    }
+    if (coupled) {
+        // dLf: F C_o in FP32, then r, and G_oo; dPsT: A and p
+        float *Tof = dLf.ptr, *Goo = dLf.ptr + nocc;
+        k_d2f<<<blocks(nocc), b, 0, stream>>>(T, Tof, nocc);
+        if (cublasSgemm(cublas, CUBLAS_OP_T, CUBLAS_OP_N, no, no, n, &onef, Cof, n, Tof, n, &zerof, Goo, no) != CUBLAS_STATUS_SUCCESS
+            || !solveAngles(no, nv, Goo, dPsGov.ptr, Tof, dPsT.ptr + nocc, Tf))
+            return -1;
+        profMark("eig FP64 pseudo (occ): coupled angles");
     }
     if (cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, no, nv, &onef, Cvf, n, dPsGov.ptr, nv, &zerof, Tf, n) != CUBLAS_STATUS_SUCCESS
         || cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, no, n, &onef, dCf.ptr, n, Tf, n, &zerof, Xf, n) != CUBLAS_STATUS_SUCCESS

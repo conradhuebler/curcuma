@@ -8,8 +8,9 @@ Modes:  sp        closed and open shells, d and heavy elements, charged systems,
         periodic  water box with a cell
         md        short MD, potential energy per step
         fd        gradient of the device against central differences of its own energy
+        series_gfn2, series_gfn1    one calculator over 16 geometries against fresh ones (test_xtb_gpu_series)
 
-Usage: check_xtb_sycl.py <curcuma-binary> <test_cases/structures> <mode>      exit 77 = skipped
+Usage: check_xtb_sycl.py <curcuma-binary> <test_cases/structures> <mode> [test_xtb_gpu_series]      exit 77 = skipped
 """
 import os
 import random
@@ -63,6 +64,8 @@ def main():
                       capture_output=True, cwd=tempfile.gettempdir()).returncode == 3:
         print("SKIP: no usable Intel GPU")
         return 77
+    if mode in ("series_gfn2", "series_gfn1"):
+        return subprocess.run([os.path.abspath(sys.argv[4]), "sycl", path("bulk/peo201-chain.xyz"), "16", mode[7:]]).returncode
     res = []
     for m in ("gfn2", "gfn1"):
         c.METHOD = m

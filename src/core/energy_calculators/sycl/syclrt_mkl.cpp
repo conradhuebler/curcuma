@@ -177,7 +177,7 @@ template <class F> cufftResult fft(cufftHandle h, F f)
  * low in some MD steps. At most 1024 groups of 256 items, each item sums every (groups x 256)-th element; both sums
  * have a fixed order.
  */
-template <class T> void dotSum(cublasHandle_t h, sycl::queue& q, size_t n, const T* x, std::ptrdiff_t ix, const T* y, std::ptrdiff_t iy, T* r, bool root)
+template <class T, class R> void dotSum(cublasHandle_t h, sycl::queue& q, size_t n, const T* x, std::ptrdiff_t ix, const T* y, std::ptrdiff_t iy, R* r, bool root)
 {
     constexpr size_t wg = 256, kGroups = 1024;
     if (!h->reduce) {
@@ -185,14 +185,14 @@ template <class T> void dotSum(cublasHandle_t h, sycl::queue& q, size_t n, const
         if (!p) throw std::runtime_error("no memory for the partial sums of dot");
         h->reduce = std::shared_ptr<void>(p, [ctx = q.get_context()](void* m) { sycl::free(m, ctx); });
     }
-    T* part = static_cast<T*>(h->reduce.get());
+    double* part = static_cast<double*>(h->reduce.get());
     const size_t groups = std::min(kGroups, std::max<size_t>(1, (n + wg - 1) / wg)), step = groups * wg;
     q.submit([&](sycl::handler& cg) {
-      sycl::local_accessor<T, 1> t(wg, cg);
+      sycl::local_accessor<double, 1> t(wg, cg);
       cg.parallel_for(sycl::nd_range<1>(step, wg), [=](sycl::nd_item<1> it) {
-        T a = 0;
+        double a = 0;
         for (size_t e = it.get_global_id(0); e < n; e += step)
-            a += x[static_cast<std::ptrdiff_t>(e) * ix] * y[static_cast<std::ptrdiff_t>(e) * iy];
+            a += static_cast<double>(x[static_cast<std::ptrdiff_t>(e) * ix]) * y[static_cast<std::ptrdiff_t>(e) * iy];
         const size_t l = it.get_local_id(0);
         t[l] = a;
         for (size_t s = wg / 2; s > 0; s /= 2) {
@@ -204,16 +204,21 @@ template <class T> void dotSum(cublasHandle_t h, sycl::queue& q, size_t n, const
     });
     if (h->device_ptr) {
         q.single_task([=] {
-            T a = 0;
+            double a = 0;
             for (size_t g = 0; g < groups; ++g) a += part[g];
-            *r = root ? sycl::sqrt(a) : a;
+            *r = static_cast<R>(root ? sycl::sqrt(a) : a);
         });
         return;
     }
     q.wait_and_throw();
-    T a = 0;
+    double a = 0;
     for (size_t g = 0; g < groups; ++g) a += part[g];
-    *r = root ? std::sqrt(a) : a;
+    *r = static_cast<R>(root ? std::sqrt(a) : a);
+}
+
+cublasStatus_t syclrtDotF(cublasHandle_t h, size_t n, const float* x, const float* y, double* r)
+{
+    return blas(h, [&](sycl::queue& q) { dotSum(h, q, n, x, 1, y, 1, r, false); });
 }
 
 cublasStatus_t cublasDaxpy(cublasHandle_t h, int n, const double* a, const double* x, int ix, double* y, int iy)
