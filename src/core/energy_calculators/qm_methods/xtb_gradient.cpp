@@ -38,52 +38,6 @@
 #include <utility>
 #include <vector>
 
-namespace curcuma::xtb::shellpair {
-#ifdef CURCUMA_SHELLPAIR_KERNEL
-bool available()
-{
-    static const bool on = [] { const char* e = std::getenv("CURCUMA_GRAD_SHELLPAIR"); return !(e && *e == '0'); }();   // 0: former loop
-    return on;
-}
-CURCUMA_SHELLPAIR_CLONES void integrals(PairWork* work, int n, bool mp)
-{
-    for (int i = 0; i < n; ++i) {
-        PairWork& s = work[i];
-        switch (4 * mp + 2 * s.k->la + s.k->lb) {
-        case 0: integrals<0, 0, false>(s); break;
-        case 1: integrals<0, 1, false>(s); break;
-        case 2: integrals<1, 0, false>(s); break;
-        case 3: integrals<1, 1, false>(s); break;
-        case 4: integrals<0, 0, true>(s); break;
-        case 5: integrals<0, 1, true>(s); break;
-        case 6: integrals<1, 0, true>(s); break;
-        default: integrals<1, 1, true>(s); break;
-        }
-    }
-}
-/// t[j] = q_j / (r_ij^2 + 1/gam_ij^2)^(3/2) for all shells j, gam_ij^-1 = (gi + g_j) / 2 or its reciprocal: loops the compiler vectorises.
-CURCUMA_SHELLPAIR_CLONES __attribute__((optimize("O3", "no-math-errno")))
-void coulombRow(int n, const double* __restrict__ x, const double* __restrict__ y, const double* __restrict__ z, const double* __restrict__ q,
-    const double* __restrict__ g, double xi, double yi, double zi, double gi, bool harmonic, double* __restrict__ t)
-{
-    if (harmonic)
-        for (int j = 0; j < n; ++j) {
-            const double dx = xi - x[j], dy = yi - y[j], dz = zi - z[j], inv = 0.5 * (gi + g[j]), a = dx*dx + dy*dy + dz*dz + inv*inv;
-            t[j] = q[j] / (a * __builtin_sqrt(a));
-        }
-    else
-        for (int j = 0; j < n; ++j) {
-            const double dx = xi - x[j], dy = yi - y[j], dz = zi - z[j], inv = 2.0 / (gi + g[j]), a = dx*dx + dy*dy + dz*dz + inv*inv;
-            t[j] = q[j] / (a * __builtin_sqrt(a));
-        }
-}
-#else
-bool available() { return false; }
-void integrals(PairWork*, int, bool) {}
-void coulombRow(int, const double*, const double*, const double*, const double*, const double*, double, double, double, double, bool, double*) {}
-#endif
-}
-
 namespace curcuma::xtb {
 
 /* as_cgto_shell() and ao_to_type() now live in xtb_ao_utils.hpp (X-I5). */
@@ -328,58 +282,12 @@ void XTB::calculateGradient()
     std::vector<CGTO::Shell> shells(nsh);
     for (int ish = 0; ish < nsh; ++ish)
         shells[ish] = as_cgto_shell(m_basis.cgto[ish]);
-    // H0 scale of a shell pair without the shell polynomials
-    const auto h0Scale = [&](int ish_a, int ish_b) {
-        const int zi = m_basis.z[m_basis.sh2at[ish_a]], zj = m_basis.z[m_basis.sh2at[ish_b]];
-        if (m_method == MethodType::GFN1) {
-            const bool vi = valence[ish_a], vj = valence[ish_b];
-            const double den = std::pow(pauling_en[zi-1] - pauling_en[zj-1], 2);
-            if (vi && vj)
-                return gfn1::kpair(zi, zj)
-                     * gfn1::kshell(m_basis.ang_sh[ish_a], m_basis.ang_sh[ish_b])
-                     * (1.0 + gfn1::enscale * den);
-            if (vi && !vj)
-                return 0.5 * (gfn1::kshell(m_basis.ang_sh[ish_a], m_basis.ang_sh[ish_a]) + gfn1::kdiff);
-            if (!vi && vj)
-                return 0.5 * (gfn1::kshell(m_basis.ang_sh[ish_b], m_basis.ang_sh[ish_b]) + gfn1::kdiff);
-            return 1.0 * gfn1::kdiff;
-        }
-        const double zeta_a = m_basis.cgto[ish_a].slater_exp, zeta_b = m_basis.cgto[ish_b].slater_exp;
-        const double den = std::pow(pauling_en[zi-1] - pauling_en[zj-1], 2);
-        const double enp = 1.0 + gfn2::enscale * den;
-        const double km  = gfn2::kpair(zi, zj)
-                         * gfn2::kshell(m_basis.ang_sh[ish_a], m_basis.ang_sh[ish_b])
-                         * enp;
-        const double zij = std::pow(2.0 * std::sqrt(zeta_a * zeta_b)
-                                     / (zeta_a + zeta_b), gfn2::wexp);
-        return zij * km;
-    };
-
     // Claude Generated (Dec 2026): s and p shells through xtb_gradient_shellpair.h, tables per pair of shell kinds.
     // CURCUMA_GRAD_SHELLPAIR=0 selects the scalar loop below, which stays for d shells.
     const bool mp_grad = m_method == MethodType::GFN2 && m_mp_initialized && !m_mp_grad_off;
-    std::vector<int> kind(nsh, -1), kind_shell;
-    std::vector<shellpair::KindPair> kinds;
-    if (shellpair::available()) {
-        for (int i = 0; i < nsh; ++i) {
-            if (m_basis.ang_sh[i] >= 2) continue;
-            const auto same = [&](int k) {
-                const int j = kind_shell[k];
-                return m_basis.z[m_basis.sh2at[i]] == m_basis.z[m_basis.sh2at[j]] && m_basis.ang_sh[i] == m_basis.ang_sh[j] && valence[i] == valence[j]
-                    && m_basis.cgto[i].slater_exp == m_basis.cgto[j].slater_exp && shells[i].nprim == shells[j].nprim
-                    && shells[i].alpha == shells[j].alpha && shells[i].coeff == shells[j].coeff;
-            };
-            int k = 0;
-            while (k < static_cast<int>(kind_shell.size()) && !same(k)) ++k;
-            if (k == static_cast<int>(kind_shell.size())) kind_shell.push_back(i);
-            kind[i] = k;
-        }
-        for (const int a : kind_shell)
-            for (const int b : kind_shell)
-                kinds.push_back(shellpair::makeKindPair(m_basis.ang_sh[a], shells[a].alpha, shells[a].coeff, shells[a].nprim,
-                    m_basis.ang_sh[b], shells[b].alpha, shells[b].coeff, shells[b].nprim, h0Scale(a, b)));
-    }
-    const int nkind = static_cast<int>(kind_shell.size());
+    shellpair::Kinds kinds;
+    if (shellpair::available()) shellKinds(shells, kinds);
+    else kinds.of.assign(nsh, -1);
     grad_lap("on-site dEdcn, shell setup");
 
     const int grad_threads = effectiveIntraThreads(nat);
@@ -425,8 +333,8 @@ void XTB::calculateGradient()
                     const double pi_b  = 1.0 + m_h0.shpoly[ish_b] * rr;
                     const CGTO::Shell& sh_b = shells[ish_b];
 
-                    if (kind[ish_a] >= 0 && kind[ish_b] >= 0 && nwork < 16) {
-                        const shellpair::KindPair& kp = kinds[kind[ish_a] * nkind + kind[ish_b]];
+                    if (kinds.of[ish_a] >= 0 && kinds.of[ish_b] >= 0 && nwork < 16) {
+                        const shellpair::KindPair& kp = kinds.at(ish_a, ish_b);
                         if (kp.eta[0] * r2 > shellpair::kMaxExponent) continue;   // S < 1e-19
                         const double h_factor = kp.hs * pi_a * pi_b, h_av = 0.5 * (se(ish_a) + se(ish_b)) * h_factor;
                         const double v_ab = m_pot.v_sh(ish_a) + m_pot.v_at(iat) + m_pot.v_sh(ish_b) + m_pot.v_at(jat);
@@ -486,7 +394,7 @@ void XTB::calculateGradient()
                             xyz[3*iat+0], xyz[3*iat+1], xyz[3*iat+2],
                             xyz[3*jat+0], xyz[3*jat+1], xyz[3*jat+2], pp);
 
-                    const double hs = h0Scale(ish_a, ish_b);
+                    const double hs = h0ShellScale(ish_a, ish_b);
                     const double h_factor  = hs * (pi_a * pi_b);     // = H0_μν / (avg_eps · S_μν)
                     const double avg_eps   = 0.5 * (se(ish_a) + se(ish_b));
                     const double h_av      = avg_eps * h_factor;      // = H0_μν / S_μν

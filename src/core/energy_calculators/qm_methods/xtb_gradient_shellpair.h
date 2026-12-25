@@ -1,5 +1,5 @@
 /*
- * <Native GFN1/GFN2: H0/Pulay gradient of one atom pair by shell pairs, s and p shells, CPU>
+ * <Native GFN1/GFN2: integrals and H0/Pulay gradient by shell pairs, s and p shells, CPU>
  * Copyright (C) 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
  *
  * This program is free software: you can redistribute it and/or modify
@@ -164,12 +164,77 @@ template <int LA, int LB, bool MP> CURCUMA_SHELLPAIR_INLINE void integrals(PairW
     s.G[0] = sum(G0); s.G[1] = sum(G1); s.G[2] = sum(G2);
     s.D[0] = sum(D0); s.D[1] = sum(D1); s.D[2] = sum(D2);
 }
+
+/// <a| 1, x, y, z, xx, xy, yy, xz, yz, zz |b> with the operator relative to atom B: out[op][a + na b], functions in the order x, y, z.
+/// MP false: overlap only.
+template <int LA, int LB, bool MP> CURCUMA_SHELLPAIR_INLINE void moments(const KindPair& k, double r2, const double* dR, double (*out)[9])
+{
+    constexpr int CA = 2 * LA + 1, CB = 2 * LB + 1, TB = LB + 1 + (MP ? 2 : 0), OPS = MP ? 10 : 1;
+    const V8 none = V8 {} * 0.0;
+    V8 sum[OPS][CA * CB];
+    for (auto& op : sum) for (auto& v : op) v = none;
+    for (int first = 0; first < k.n && k.eta[first] * r2 < kMaxExponent; first += 8) {
+        V8 eta, ai, aj, ig, pre, ex;
+        std::memcpy(&eta, &k.eta[first], 64); std::memcpy(&ai, &k.ai[first], 64); std::memcpy(&aj, &k.aj[first], 64);
+        std::memcpy(&ig, &k.ig[first], 64); std::memcpy(&pre, &k.pre[first], 64);
+        V8 x = -r2 * eta;
+        x = x < -600.0 ? none - 600.0 : x;
+        exp8(x, ex);
+        const V8 fac = pre * ex, h = 0.5 * ig;
+        V8 o[3][LA + 1][TB];
+        for (int xyz = 0; xyz < 3; ++xyz) {
+            const V8 PB = -ai * ig * dR[xyz];
+            auto& t = o[xyz];
+            t[0][0] = none + 1.0;
+            if constexpr (LA > 0) t[1][0] = aj * ig * dR[xyz];
+            for (int j = 0; j + 1 < TB; ++j)
+                for (int i = 0; i <= LA; ++i) {
+                    t[i][j + 1] = PB * t[i][j];
+                    if (i > 0) t[i][j + 1] += h * t[i - 1][j];
+                    if (j > 0) t[i][j + 1] += static_cast<double>(j) * h * t[i][j - 1];
+                }
+        }
+        for (int b = 0; b < CB; ++b)
+            for (int a = 0; a < CA; ++a) {
+                const V8 *X = &o[0][LA && a == 0][LB && b == 0], *Y = &o[1][LA && a == 1][LB && b == 1], *Z = &o[2][LA && a == 2][LB && b == 2];
+                const int e = a + CA * b;
+                const V8 x0 = fac * X[0], xy = x0 * Y[0];
+                sum[0][e] += xy * Z[0];
+                if constexpr (MP) {
+                    const V8 yz = Y[0] * Z[0], x1 = fac * X[1];
+                    sum[1][e] += x1 * yz;            sum[2][e] += x0 * Y[1] * Z[0];   sum[3][e] += xy * Z[1];
+                    sum[4][e] += fac * X[2] * yz;    sum[5][e] += x1 * Y[1] * Z[0];   sum[6][e] += x0 * Y[2] * Z[0];
+                    sum[7][e] += x1 * Y[0] * Z[1];   sum[8][e] += x0 * Y[1] * Z[1];   sum[9][e] += xy * Z[2];
+                }
+            }
+    }
+    for (int op = 0; op < OPS; ++op)
+        for (int e = 0; e < CA * CB; ++e) {
+            const V8& v = sum[op][e];
+            out[op][e] = ((v[0] + v[4]) + (v[1] + v[5])) + ((v[2] + v[6]) + (v[3] + v[7]));
+        }
+}
 #endif
 
+/// Shells sorted into kinds (-1: d shell) with the tables of all pairs of kinds.
+struct Kinds {
+    std::vector<int> of;
+    int n = 0;
+    bool all = false;             // no d shell
+    std::vector<KindPair> pairs;  // [kind_a * n + kind_b]
+    const KindPair& at(int sh_a, int sh_b) const { return pairs[of[sh_a] * n + of[sh_b]]; }
+};
+
+/// <a| 1, r, r r |b> of one shell pair, see the template. Defined in xtb_pair_blocks.cpp.
+void moments(const KindPair& k, double r2, const double* dR, double (*out)[9], bool mp);
+/// f[e] = sum_k w[k] block[k][e] and s[k] = sum_e p[e] block[k][e] (k > 0) for a block of ten integrals of ne function pairs.
+void contract(int ne, const double* w, const double* block, double* f);
+void sums(int ne, const double* p, const double* block, double* s);
+
 /// The integrals of n shell pairs, s and p shells only; mp: with the dipole and quadrupole operator. Compiled for x86-64-v4 (AVX-512),
-/// v3 (AVX2) and the baseline, chosen at run time. Defined in xtb_gradient.cpp.
+/// v3 (AVX2) and the baseline, chosen at run time. Defined in xtb_pair_blocks.cpp.
 void integrals(PairWork* work, int n, bool mp);
 bool available();
-/// One row of the Coulomb gradient, see xtb_gradient.cpp.
+/// One row of the Coulomb gradient, see xtb_pair_blocks.cpp.
 void coulombRow(int n, const double* x, const double* y, const double* z, const double* q, const double* g, double xi, double yi, double zi, double gi, bool harmonic, double* t);
 } // namespace curcuma::xtb::shellpair

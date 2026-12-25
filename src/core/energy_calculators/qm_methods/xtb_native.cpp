@@ -1019,8 +1019,11 @@ double XTB::Calculation(bool gradient)
             // ROCm parity G1B (Claude Generated, Nov 24, 2026): a backend without the resident periodic loop
             // needs the host matrices (ROCm has it since R25, Nov 24, 2026)
             && m_gpu_scf->periodicStageOnDevice("devpot");
-        setupMultipole(mp_on_device || defer || pbc_dev_ints, defer_amat);   // G1b: periodic AO ints on the device
-        m_mp_ints_deferred = defer || pbc_dev_ints;
+        // Claude Generated (Dec 2026): the CPU SCF reads blocks of atom pairs; the dense integrals are made when somebody asks for them
+        const bool blocks = !mp_on_device && !defer && !pbc_dev_ints && buildPairBlocks();
+        setupMultipole(mp_on_device || defer || pbc_dev_ints || blocks, defer_amat);   // G1b: periodic AO ints on the device
+        m_pair_blocks.valid = blocks;
+        m_mp_ints_deferred = defer || pbc_dev_ints || blocks;
         if (defer && verb >= 2)
             CurcumaLogger::info(fmt::format("SCF: host GFN2 multipole integrals deferred ({:.1f} GB; "
                                             "the device-resident loop builds its own)", mp_bytes / 1.0e9));
@@ -1853,7 +1856,7 @@ double XTB::Calculation(bool gradient)
     // Deferred host multipole integrals are needed as soon as any iteration runs on the host.
     // G1b: the host-driven device loop with a cell keeps its multipole integrals resident (solveMultipole uploads
     // only v_dp/v_qp, the moments come from the device); its CPU branch is unreachable (a failure is a hard error).
-    if (!use_resident_loop && !(pbc_dev_ints && use_gpu_resident && gpu_multipole))
+    if (!use_resident_loop && !m_pair_blocks.valid && !(pbc_dev_ints && use_gpu_resident && gpu_multipole))
         ensureHostMultipoleIntegrals();
 
     // Claude Generated (Oct 2026): Broyden seed preconditioner (xtb_precond.cpp). The scalar seed
@@ -3116,7 +3119,7 @@ double XTB::Calculation(bool gradient)
     // Claude Generated (Sep 2026): m_F is only read by debug dumps / consistency audits. With
     // deferred host multipole integrals (large system on the GPU) skip the O(nao^2) host
     // rebuild instead of forcing the 17 GB integral build just for it.
-    if (m_mp_ints_deferred || m_wfn_on_device || m_host_ints_deferred || m_pbc_sx_deferred)
+    if ((m_mp_ints_deferred && !m_pair_blocks.valid) || m_wfn_on_device || m_host_ints_deferred || m_pbc_sx_deferred)
         m_F.resize(0, 0);
     else if (!fock_is_last || m_F.rows() != m_basis.nao)
         m_F = buildFock(m_H0, m_S, m_pot);
@@ -3275,7 +3278,7 @@ double XTB::Calculation(bool gradient)
         }
         if (!gpu_grad) {
             ensureHostWavefunction();
-            if (!m_pbc) ensureHostMultipoleIntegrals();   // G1b: the periodic gradient reads no AO multipole integrals
+            if (!m_pbc && !m_pair_blocks.valid) ensureHostMultipoleIntegrals();   // G1b: the periodic gradient reads no AO multipole integrals
             if (m_gpu_spin_loop) spinHostEnergyWeightedDensity();   // W of both spins for the host gradient
             calculateGradient();   // fills m_gradient in Eh/Bohr
         }

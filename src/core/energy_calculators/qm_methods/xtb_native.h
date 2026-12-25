@@ -64,6 +64,9 @@ class CxxThreadPool;
 #include "broyden_mixer.h"
 #include "xtb_precond.h"
 
+namespace CGTO { struct Shell; }
+namespace curcuma::xtb::shellpair { struct Kinds; }   // xtb_gradient_shellpair.h
+
 namespace curcuma::xtb {
 
 /* ------------------------------------------------------------------------- *
@@ -1157,8 +1160,8 @@ public:
     // GFN2 dipole (3) / traceless quadrupole (6) AO integral matrices (nao×nao),
     // the reference for the Stage-3d GPU multipole-integral validation. Built by
     // setupMultipole. Claude Generated.
-    const std::array<Eigen::MatrixXd, 3>& getDipoleIntegrals() const { return m_dp_int; }
-    const std::array<Eigen::MatrixXd, 6>& getQuadrupoleIntegrals() const { return m_qp_int; }
+    const std::array<Eigen::MatrixXd, 3>& getDipoleIntegrals() const { const_cast<XTB*>(this)->ensureHostMultipoleIntegrals(); return m_dp_int; }
+    const std::array<Eigen::MatrixXd, 6>& getQuadrupoleIntegrals() const { const_cast<XTB*>(this)->ensureHostMultipoleIntegrals(); return m_qp_int; }
     const Matrix& getFock()    const { return m_F; }
     double  getHOMOEnergy() const;
     double  getLUMOEnergy() const;
@@ -1656,6 +1659,14 @@ private:
     /// because a large system runs the fully device-resident GPU SCF (Claude Generated,
     /// Sep 2026). Every host path that reads m_dp_int/m_qp_int calls this first.
     void ensureHostMultipoleIntegrals();
+    // Integrals by shell pairs, Fock matrix and populations from blocks of atom pairs (xtb_pair_blocks.cpp, Claude Generated, Dec 2026)
+    bool   isValenceShell(int ish) const;
+    double h0ShellScale(int ish_a, int ish_b) const;
+    void   shellKinds(const std::vector<CGTO::Shell>& shells, shellpair::Kinds& out) const;
+    bool   overlapH0Blocks(const Vector& se, Matrix& S, Matrix& H0) const;
+    bool   buildPairBlocks();
+    Matrix fockFromPairBlocks(const Matrix& H0, const Eigen::VectorXd& v_ao, const Potential& pot) const;
+    void   populationsFromPairBlocks(Vector& n_sh);
     /// Download the converged density P and MO coefficients C from the device if a large
     /// GPU single point skipped that (Claude Generated, Sep 2026).
     void ensureHostWavefunction();
@@ -2018,6 +2029,16 @@ private:
     // guess. Empty/size-mismatched → LOBPCG cold-starts. Claude Generated.
     Eigen::MatrixXd m_eig_seed;
     Eigen::MatrixXd m_gamma;    // shell-resolved Coulomb matrix (nsh × nsh)
+    struct PairBlocks {
+        struct Column {                 // atom B with all atoms A <= B in reach
+            std::vector<int> atom;
+            std::vector<double> data;   // per pair: S, D (3), Q (6), each n_ao(A) x n_ao(B), row by row
+        };
+        bool valid = false;
+        Matrix geometry;                // Bohr
+        std::vector<int> first_ao, n_ao;
+        std::vector<Column> columns;
+    } m_pair_blocks;
     std::array<Eigen::MatrixXd, 3> m_dp_int;   // dipole integrals (GFN2), each nao×nao
     std::array<Eigen::MatrixXd, 6> m_qp_int;   // quadrupole integrals (GFN2), each nao×nao
 

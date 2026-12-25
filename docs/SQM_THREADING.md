@@ -517,6 +517,28 @@ For every gfn1/gfn2 gradient on the CPU without a cell, with or without carried 
 
 Against the former loops (`CURCUMA_GRAD_SHELLPAIR=0`), 112 structures: largest difference 3.3e-13 Eh/A, energies equal.
 
+## Integrals, Fock matrix and populations by pairs (Dec 25, 2026, AI-generated, machine-tested)
+
+On the CPU, molecules with s and p shells only, no cell, no spin polarisation, no open shell (S and H0: also open shell and gfn1).
+Everything else keeps the dense matrices.
+
+- S and H0 with the shell-pair tables of the gradient, every atom pair once (`xtb_pair_blocks.cpp`, formulas in its head).
+- gfn2: S, dipole and quadrupole integrals of an atom pair next to each other in one block instead of ten dense matrices; Fock matrix and
+  populations read each block once. Pairs with every primitive pair below 1e-20 have no block. The dense matrices are made on demand.
+
+| ms, 1410 atoms, 8 threads, former / new | gfn2 | gfn1 |
+|---|---|---|
+| Fock matrix, per iteration | 34 / 6 | - |
+| populations, per iteration | 18 / 5 | - |
+| MD step, eigensolves | 6039 / 5485 | 7874 / 7464 |
+| MD step, `-scf_carry_orbitals true` | 2651 / 2175 | 2652 / 2469 |
+
+(mean of 5 steps of 1 fs, one run each; a long chain, dense systems have more blocks.)
+
+Against the former code (`CURCUMA_GRAD_SHELLPAIR=0` switches both off), 112 structures, `-scf_threshold 1e-10`: gradient within
+2.3e-11 Eh/A, energies equal to the 8 printed digits. At the default threshold the gradients differ by up to 1.2e-6 Eh/A with the same number of
+iterations: the FP32 eigensolves of the first iterations amplify the last digits of S and H0 (5e-10 without them, seven structures).
+
 ## The eigensolve — was the wall, now threads (WP1, fixed)
 
 Originally the per-iteration eigensolve did **not** thread (dsyevd unchanged t1→t8 at

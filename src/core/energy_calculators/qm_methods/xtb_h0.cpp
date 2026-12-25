@@ -209,6 +209,8 @@ void XTB::getHamiltonianH0(const Vector& se,
     S.resize(nao, nao);
     H0.resize(nao, nao);
 
+    if (overlapH0Blocks(se, S, H0)) return;   // s and p shells: xtb_pair_blocks.cpp (Claude Generated, Dec 2026)
+
     // Valence flags: first shell of each ℓ is "valence" (GFN1 rule)
     std::vector<bool> valence(nsh, false);
     if (m_method == MethodType::GFN1) {

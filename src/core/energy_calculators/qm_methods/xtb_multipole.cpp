@@ -142,6 +142,7 @@ void XTB::setupMultipole(bool integrals_on_device, bool defer_amat)
 {
     const int nat = m_atomcount;
     const int nao = m_basis.nao;
+    m_pair_blocks.valid = false;   // blocks of another geometry (xtb_pair_blocks.cpp)
 
     if (nat == 0 || nao == 0) return;
     if (m_pbc) { setupMultipolePeriodic(integrals_on_device); return; }   // G1b: true = AO ints on the device   // WP-PERIODIC-XTB P2b (xtb_periodic.cpp), CPU only
