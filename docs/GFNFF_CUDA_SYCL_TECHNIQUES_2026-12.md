@@ -130,6 +130,16 @@ takes 38.0 ms instead of 39.9 ms and repulsion 46.9 ms instead of 45.6 ms. The w
 there, but the n = 2 A/B runs gave 228.8 against 227.8 ms. They stay on because they are bitwise and cost nothing; this
 is within noise.
 
+## Review limits (Dec 25, 2026, independent review, one RTX 5090)
+
+An independent review (47 A/B runs, no arithmetic error found in the new code) narrows three statements of this page:
+
+- **The default-flag gain needs `-gfnff.hb_update_force_every 1`.** `bench.py` sets it; the parameter default is 10, where the H-bond search runs every tenth step. With the default the gain is 4 % at 20736 atoms (n = 2) and 5 % at 41472 atoms (n = 1), with `1` it is 13 % and 16 %.
+- **The 77760-atom times are not reliable.** The difference of two wall times assumes equal set-up time; three identical 5-step runs took 65.7, 64.9 and 85.2 s, against a signal of about 18 s. At 20736 atoms the same configuration varied between 38 and 79 ms with machine load. Treat the 77760 row as a rough size only; `-md.md_diagnostics_timing` would give per-step times from the process itself.
+- **The accuracy of the rounding-changing opt-ins is shown for small systems.** Charge deviation against the CPU in MD, matrix-free product (new / former): 2.6e-10 / 1.5e-10 e at urea-water 197 atoms, 2.1e-9 / 4.6e-10 e at 41472 atoms, 2.4e-9 / 4.6e-10 e at 77760 atoms (3 steps). The new product is 5 to 8 times less exact at large N and depends on the atom order (coordinates relative to the first atom of a tile); the energy stays within 1e-13 relative. The matrix-free speed-up was about 20 % on a slightly distorted 20736-atom lattice, not 33 %. No default change above about 7000 atoms is supported by this.
+
+Also open: no ctest covers the six new switches (task `feature/gfnff-cuda-tuned-tests`); `compute-sanitizer initcheck` still reports reads of `thrust::exclusive_scan` outputs (a tool artefact according to a stand-alone reproduction, not shown for every report); the negative control with margin -100 does not change the lists, so the sphere bound rests on the error estimate (re-done in an FP32 emulation: reserve factor 2.5 to 5), not on that control.
+
 ## Not done or no gain
 
 - **Fixed point with one addition** (`xe_fix_half`): not tried. `fix_add` is shared by every kernel, so the change would
