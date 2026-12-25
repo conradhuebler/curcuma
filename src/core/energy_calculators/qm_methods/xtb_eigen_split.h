@@ -23,15 +23,14 @@ struct EigenSplit {
     template <class T> struct Part {
         avx512::Packed<T> inv, inv_t;   // L^-1 and L^-T, S = L L^T
         bool ready = false;
-        Mat<T> A, Z, C;                 // Householder vectors; eigenvectors of the tridiagonal matrix; the occupied orbitals (leading columns)
-        std::vector<T> tau, work;
+        Mat<T> A, Z, C;                 // Householder vectors; workspace n x n; the occupied orbitals
+        std::vector<T> tau, d, e;       // tridiagonal matrix
     };
     Part<double> d;
     Part<float> f;
     Eigen::MatrixXd inv;                // L^-1
-    std::vector<int> iwork;
     int ncol = 0;                       // columns of C that are orbitals
-    bool pending = false;               // m_wfn.C is not formed yet (d.C or f.C and the other columns of Z)
+    bool pending = false;               // m_wfn.C is not formed yet (from A, tau and the tridiagonal matrix)
     bool valid = false;                 // C belongs to the current density
     bool pending_f = false;             // the last step was FP32
     void newOverlap() { *this = EigenSplit(); }

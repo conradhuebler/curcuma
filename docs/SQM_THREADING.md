@@ -541,29 +541,38 @@ iterations: the FP32 eigensolves of the first iterations amplify the last digits
 
 ## Eigensolve in parts (Dec 25, 2026, AI-generated, machine-tested)
 
-`xtb_eigen_split.cpp`, default on AMD processors with AVX-512 from 100 basis functions, closed shell, no cell, `-eigensolver` not changed.
+`xtb_eigen_split.cpp`, default on AMD processors with AVX-512 from 200 basis functions, closed shell, no cell, `-eigensolver` not changed.
 `CURCUMA_AVX512_PRODUCT=0` restores the LAPACK path; other processors always use it.
 
 - L^-1 once per geometry; reduction and back transformation are triangular products with it
-- LAPACK for the tridiagonal matrix and its eigenvectors (sytrd, stedc), Householder vectors applied with the own products
-- only orbitals with electrons are formed; the others (wavefunction file, CPSCF, `-scf_carry_orbitals`) on demand
+- tridiagonal matrix (`avx512_tridiagonal.h`): the method of LAPACK, but only the upper triangle is read, once per product for A and A^T
+- its eigenvectors (`avx512_divide_conquer.h`): divide and conquer with LAPACK's deflation and root finder, merges with the own products;
+  the last merge makes only the vectors of orbitals with electrons
+- the other orbitals (wavefunction file, CPSCF, `-scf_carry_orbitals`) on demand, from a second divide and conquer
 - density and W: one triangle; iterations in FP32 are FP32 throughout, before only their eigensolve
 
-| ms, 1410 atoms, 8 threads, former / new | gfn2 | gfn1 |
+| ms, 1410 atoms (3222 basis functions), 8 threads | LAPACK (MKL) | own |
 |---|---|---|
-| eigensolve and density, per iteration | 620 / 389 | - |
-| of which sytrd and stedc (gfn2) | - / 263 | - |
-| MD step | 5485 / 3689 | 7464 / 4662 |
-| MD step, `-scf_carry_orbitals true` | 2175 / 2106 | 2469 / 2214 |
+| tridiagonal matrix, FP64 / FP32 | 237 / 126 | 112 / 64 |
+| its eigenvectors, FP64 / FP32 | 101 / 56 | 43 / 18 |
+| eigensolve and density, gfn2, per iteration | 620 | 224 |
+| MD step gfn2 | 5485 | 2650 |
+| MD step gfn1 | 7464 | 3080 |
 
-(mean of 5 steps of 1 fs, one run each.) Small molecules, gfn2, six of 58 to 231 atoms: 13 to 32 % less per iteration with one thread, 8 to 33 % with eight.
+(MD: mean of 5 steps of 1 fs; own: three runs gfn2, two gfn1, spread below 2 %; former path one run. With `-scf_carry_orbitals true`
+2175 and 2469 before, 2023 and 2272 now, one run each.)
 
-Against the former path, 112 structures: gradient within 1.4e-10 Eh/A at `-scf_threshold 1e-10`. At the default threshold both are equally far from
-that result (104 structures, median 6.5e-7 against 8.0e-7 Eh/A gfn2, 4.7e-7 against 5.4e-7 gfn1); iterations equal within one except
-for two closed-shell O2 (+5, +6) and `na2cl2-isolated-ions` (112 and 141; at 1e-10 only the former path converges, and not in pure FP64).
+Scaling from 1 to 8 threads, one gfn2 gradient of the same molecule: total 5.5 (19.4 to 3.5 s), eigensolve and density 6.1; the
+three-body D4 term, which hardly touches the memory, reaches 7.3. Poor: Fock matrix 1.9 and mixing 1.8, about 170 ms together, bound by
+memory bandwidth (other settings for the allocation of memory: 1 to 3 % of the total). Small matrices use one thread per 64 basis functions at most.
 
-Tests: ctest `xtb_eigen_split_gfn1`, `_gfn2` (all orbitals, two geometries). Not tested: more than 8 threads, two CCDs, more than 1410 atoms.
-Memory: packed L^-1 and L^-T, about 2 n^2 numbers more during the SCF. Rest: sytrd is bound by memory bandwidth, a reduction in two stages is not tried.
+Against the former path, 112 structures, own path forced for every size: gradient within 2.1e-10 Eh/A at `-scf_threshold 1e-10`. At the
+default threshold both are equally far from that result (median 7.6e-7 against 8.0e-7 Eh/A gfn2, 5.2e-7 against 5.4e-7 gfn1), iterations
+equal within two. Exception: `na2cl2-isolated-ions` (gfn2) converges in 112 iterations on the former path only; the own path is not used for so
+small a system, and the former one fails there in pure FP64.
+
+Tests: ctest `xtb_eigen_split_gfn1`, `_gfn2` (all orbitals, two geometries), `avx512_product` (products and tridiagonal matrix), `avx512_divide_conquer`.
+Not tested: more than 8 threads, two CCDs, more than 1410 atoms. Memory: about 4 n^2 numbers more during the SCF.
 
 ## The eigensolve — was the wall, now threads (WP1, fixed)
 

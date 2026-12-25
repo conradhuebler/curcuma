@@ -9,32 +9,34 @@
  *
  * Claude Generated (Dec 2026). F C = S C eps with S = L L^T, for processors where avx512_product.h beats MKL (AMD with AVX-512):
  *   A = L^-1 F L^-T          two triangular products, L^-1 is made once per geometry
- *   A = Q T Q^T, T = Z e Z^T LAPACK sytrd, stedc
- *   C = L^-T Q Z             the columns with electrons only, Q as blocks I - V T V^T
+ *   A = Q T Q^T              avx512_tridiagonal.h
+ *   T = Z e Z^T              avx512_divide_conquer.h, columns with electrons only
+ *   C = L^-T Q Z             Q as blocks I - V T V^T
  *   P = C f C^T              upper triangle, mirrored
  * The other orbitals are made on demand (completeOrbitals), W by weightedDensity(). In FP32 iterations every step is FP32.
  */
 
 #include "xtb_native.h"
+#include "avx512_divide_conquer.h"
+#include "avx512_tridiagonal.h"
 #include "xtb_eigen_split.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 #include <type_traits>
 
 #ifdef _OPENMP
 #include <omp.h>
 #endif
 
-#if defined(EIGEN_USE_BLAS) || defined(USE_BLAS) || defined(USE_MKL)
+#if defined(CURCUMA_AVX512_KERNEL) && (defined(EIGEN_USE_BLAS) || defined(USE_BLAS) || defined(USE_MKL))
 #define CURCUMA_EIGEN_SPLIT 1
 extern "C" {
 void dtrtri_(const char* uplo, const char* diag, const int* n, double* a, const int* lda, int* info);
 #define CURCUMA_LAPACK(p, T) \
-    void p##sytrd_(const char* uplo, const int* n, T* a, const int* lda, T* d, T* e, T* tau, T* work, const int* lwork, int* info); \
-    void p##stedc_(const char* compz, const int* n, T* d, T* e, T* z, const int* ldz, T* work, const int* lwork, int* iwork, const int* liwork, int* info); \
     void p##larft_(const char* direct, const char* storev, const int* n, const int* k, const T* v, const int* ldv, const T* tau, T* t, const int* ldt);
 CURCUMA_LAPACK(d, double)
 CURCUMA_LAPACK(s, float)
@@ -73,10 +75,10 @@ template <class T, class Out> void mirrorUpper(const Mat<T>& U, Out& out)
     });
 }
 
-/// Z <- Q Z on m columns, Q = H(0) H(1) .. of sytrd('L'): vector i starts with 1 in row i + 1, the rest is below the subdiagonal of A.
+/// Z <- Q Z on m columns of n rows, Q = H(0) H(1) .. of sytrd('L'): vector i starts with 1 in row i + 1, the rest is below the subdiagonal of A.
 template <class T> bool applyQ(const Mat<T>& A, const std::vector<T>& tau, T* Z, int m)
 {
-    const int n = static_cast<int>(A.rows()), k = n - 1, nb = 128;
+    const int n = static_cast<int>(A.cols()), k = n - 1, nb = 128;
     if (m <= 0) return true;
     Mat<T> V(k, nb), H(nb, nb), W(nb, m), HW(nb, m);
     Packed<T> pv, ph;
@@ -123,7 +125,7 @@ double since(std::chrono::steady_clock::time_point& t)
 bool XTB::splitEigensolveAllowed() const
 {
     // smallest basis with a gain, docs/SQM_THREADING.md; CURCUMA_SPLIT_MIN_NAO: diagnostic
-    static const int min_nao = [] { const char* e = std::getenv("CURCUMA_SPLIT_MIN_NAO"); return e ? std::atoi(e) : 100; }();
+    static const int min_nao = [] { const char* e = std::getenv("CURCUMA_SPLIT_MIN_NAO"); return e ? std::atoi(e) : 200; }();
     return m_basis.nao >= std::max(2, min_nao) && avx512::available<double>() && !m_pbc && !openShell() && !m_pseudo_cpu
         && m_eigensolver != "native" && m_eigensolver != "dnc" && m_eigensolver != "lobpcg" && m_eigensolver != "purify"
         && m_X.rows() == m_basis.nao;
@@ -150,42 +152,46 @@ template <typename T> bool XTB::splitEigensolveT(const Matrix& F, const std::fun
         p.ready = true;
     }
     // A = L^-1 (L^-1 F)^T; F is symmetric, row-major = column-major
-    p.A.resize(n, n);
+    const int lda = avx512::paddedRows<T>(n);
+    p.A.resize(lda, n);
     p.Z.resize(n, n);
     const T* f = nullptr;
+    int ldf = n;
     if constexpr (std::is_same_v<T, double>) f = F.data();
     else {
         onThreads([&](int tid, int nth) { for (int j = tid; j < n; j += nth) for (int i = 0; i < n; ++i) p.A(i, j) = static_cast<float>(F(j, i)); });
         f = p.A.data();
+        ldf = lda;
     }
-    if (!p.inv.multiply(f, n, false, n, p.Z.data(), n, run, false, T(1), false, Shape::Lower)
-        || !p.inv.multiply(p.Z.data(), n, true, n, p.A.data(), n, run, true, T(1), false, Shape::Lower)) return false;
-    mirrorUpper(p.A, p.A);
+    if (!p.inv.multiply(f, ldf, false, n, p.Z.data(), n, run, false, T(1), false, Shape::Lower)
+        || !p.inv.multiply(p.Z.data(), n, true, n, p.A.data(), lda, run, true, T(1), false, Shape::Lower)) return false;
     m_t_xfx += since(t);
 
-    std::vector<T> e(n), d(n);
+    p.d.assign(n, T(0));
+    p.e.assign(n, T(0));
     p.tau.assign(n, T(0));
-    int lwork = 1 + 4 * n + n * n, liwork = 3 + 5 * n;
-    if (p.work.size() < static_cast<std::size_t>(lwork)) p.work.resize(lwork);
-    if (s.iwork.size() < static_cast<std::size_t>(liwork)) s.iwork.resize(liwork);
-    placed([&] {
-        if constexpr (std::is_same_v<T, double>) dsytrd_("L", &n, p.A.data(), &n, d.data(), e.data(), p.tau.data(), p.work.data(), &lwork, &info);
-        else ssytrd_("L", &n, p.A.data(), &n, d.data(), e.data(), p.tau.data(), p.work.data(), &lwork, &info);
-    });
-    if (info != 0) return false;
-    if constexpr (std::is_same_v<T, double>) dstedc_("I", &n, d.data(), e.data(), p.Z.data(), &n, p.work.data(), &lwork, s.iwork.data(), &liwork, &info);
-    else sstedc_("I", &n, d.data(), e.data(), p.Z.data(), &n, p.work.data(), &lwork, s.iwork.data(), &liwork, &info);
-    if (info != 0) return false;
-    m_t_diag += since(t);
-
+    bool reduced = false;
+    placed([&] { reduced = avx512::reduceToTridiagonal(n, p.A.data(), lda, p.d.data(), p.e.data(), p.tau.data()); });
+    if (!reduced) return false;
+    // how many orbitals have electrons is known with the eigenvalues only: a guess with margin, all of them if it does not suffice
+    static thread_local avx512::DivideConquer<T> dc;
+    Mat<T> Y;
     Vector eps(n);
-    for (int i = 0; i < n; ++i) eps(i) = d[i];
     Eigen::VectorXd occ;
     int m = 0;
-    occupationsFromEps(eps, occ, m);
+    const int homo = static_cast<int>(std::ceil(m_wfn.nocc / 2.0));
+    for (int want = std::min(n, homo + 8 + n / 50);; want = n) {
+        std::vector<T> d = p.d;
+        Y.resize(n, want);
+        if (!dc.solve(n, d.data(), p.e.data(), want, p.Z.data(), Y.data())) return false;
+        for (int i = 0; i < n; ++i) eps(i) = d[i];
+        occupationsFromEps(eps, occ, m);
+        if (m <= want) break;
+    }
+    m_t_diag += since(t);
     if (m <= 0) return false;
     p.C.resize(n, m);
-    if (!applyQ(p.A, p.tau, p.Z.data(), m) || !p.inv_t.multiply(p.Z.data(), n, false, m, p.C.data(), n, run, false, T(1), false, Shape::Upper)) return false;
+    if (!applyQ(p.A, p.tau, Y.data(), m) || !p.inv_t.multiply(Y.data(), n, false, m, p.C.data(), n, run, false, T(1), false, Shape::Upper)) return false;
     m_t_back += since(t);
 
     if (!weightedSquare(p.C, m, occ, m_wfn.P)) return false;
@@ -201,6 +207,10 @@ template <typename T> bool XTB::splitEigensolveT(const Matrix& F, const std::fun
 
 bool XTB::splitEigensolve(const Matrix& F, const std::function<void(const std::function<void()>&)>& placed)
 {
+    // small matrices: the threads would wait for each other more than they work
+#ifdef _OPENMP
+    MklThreadScope threads(std::min(omp_get_max_threads(), std::max(1, m_basis.nao / 64)));
+#endif
     return m_eig_fp32 ? splitEigensolveT<float>(F, placed) : splitEigensolveT<double>(F, placed);
 }
 
@@ -220,12 +230,12 @@ void XTB::completeOrbitals()
     MklThreadScope threads(effectiveIntraThreads(m_atomcount));
     const auto form = [&](auto& p) {
         using T = typename std::decay_t<decltype(p.Z)>::Scalar;
-        const int n = static_cast<int>(p.Z.rows()), m = m_split->ncol;
-        Mat<T> C(n, n);
-        C.leftCols(m) = p.C;
-        if (m < n && (!applyQ(p.A, p.tau, p.Z.data() + static_cast<std::size_t>(m) * n, n - m)
-                || !p.inv_t.multiply(p.Z.data() + static_cast<std::size_t>(m) * n, n, false, n - m, C.data() + static_cast<std::size_t>(m) * n, n, run, false, T(1), false, Shape::Upper)))
-            throw std::bad_alloc();
+        const int n = static_cast<int>(p.Z.rows());
+        Mat<T> Y(n, n), C(n, n);   // every column from one solution: the occupied ones may differ from p.C within a degenerate level
+        std::vector<T> d = p.d;
+        avx512::DivideConquer<T> dc;
+        if (!dc.solve(n, d.data(), p.e.data(), n, p.Z.data(), Y.data()) || !applyQ(p.A, p.tau, Y.data(), n)
+            || !p.inv_t.multiply(Y.data(), n, false, n, C.data(), n, run, false, T(1), false, Shape::Upper)) throw std::runtime_error("orbitals of the last SCF iteration");
         m_wfn.C = C.template cast<double>();
     };
     if (m_split->pending_f) form(m_split->f); else form(m_split->d);
