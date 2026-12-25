@@ -1,0 +1,4 @@
+structures changed X vs B (>1e-7 Eh): 49 of 2462
+WTMAD-2 A 92.52 B 76.92 X 76.92 (n=1505)
+X - B WTMAD-2 +0.00 [0.00, 0.00]
+sets moved > 0.05 (MAD B -> X, gfnff A, n):

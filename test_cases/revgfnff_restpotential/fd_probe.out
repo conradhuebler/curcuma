@@ -1,0 +1,32 @@
+== batch FD, binary /home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/revgfnff_q51/curcuma_release_m md5 b7e83126
+react              r 2.00 max|ana-FD| 9.72e-05  per coord 5.2e-05 5.0e-05 1.6e-05 7.3e-05 9.7e-05 3.1e-05
+static_rev         r 2.00 max|ana-FD| 1.92e-04  per coord 1.2e-04 6.9e-05 3.7e-05 1.1e-04 1.9e-04 5.2e-05
+react+E            r 2.00 max|ana-FD| 5.96e-04  per coord 1.3e-04 7.7e-05 3.6e-05 3.9e-04 6.0e-04 1.7e-04
+react+E+P          r 2.00 max|ana-FD| 5.96e-04  per coord 1.3e-04 7.7e-05 3.6e-05 3.9e-04 6.0e-04 1.7e-04
+react+E+P+B0       r 2.00 max|ana-FD| 5.96e-04  per coord 1.3e-04 7.7e-05 3.6e-05 3.9e-04 6.0e-04 1.7e-04
+react+E+P+B0+SW    r 2.00 max|ana-FD| 1.12e-04  per coord 5.3e-05 4.2e-05 1.9e-05 6.9e-05 1.1e-04 3.1e-05
+react+B0           r 2.00 max|ana-FD| 9.72e-05  per coord 5.2e-05 5.0e-05 1.6e-05 7.3e-05 9.7e-05 3.1e-05
+== batch FD, binary /home/conrad/src/curcuma_branches/revgfnff/curcuma/release_m/curcuma md5 c00d1ac8
+react              r 2.00 max|ana-FD| 9.72e-05  per coord 5.2e-05 5.0e-05 1.6e-05 7.3e-05 9.7e-05 3.1e-05
+static_rev         r 2.00 max|ana-FD| 1.92e-04  per coord 1.2e-04 6.9e-05 3.7e-05 1.1e-04 1.9e-04 5.2e-05
+react+E            r 2.00 max|ana-FD| 5.96e-04  per coord 1.3e-04 7.7e-05 3.6e-05 3.9e-04 6.0e-04 1.7e-04
+react+E+P          r 2.00 max|ana-FD| 5.96e-04  per coord 1.3e-04 7.7e-05 3.6e-05 3.9e-04 6.0e-04 1.7e-04
+react+E+P+B0       r 2.00 max|ana-FD| 5.96e-04  per coord 1.3e-04 7.7e-05 3.6e-05 3.9e-04 6.0e-04 1.7e-04
+react+E+P+B0+SW    r 2.00 max|ana-FD| 1.12e-04  per coord 5.3e-05 4.2e-05 1.9e-05 6.9e-05 1.1e-04 3.1e-05
+react+B0           r 2.00 max|ana-FD| 9.72e-05  per coord 5.2e-05 5.0e-05 1.6e-05 7.3e-05 9.7e-05 3.1e-05
+== batch FD, binary /home/conrad/src/curcuma_branches/revgfnff/curcuma/release_m4/curcuma md5 ae12cc12
+react              r 2.00 max|ana-FD| 9.72e-05  per coord 5.2e-05 5.0e-05 1.6e-05 7.3e-05 9.7e-05 3.1e-05
+static_rev         r 2.00 max|ana-FD| 1.08e-08  per coord 5.3e-10 9.3e-09 1.3e-09 4.3e-09 1.1e-08 1.3e-09
+react+E            r 2.00 max|ana-FD| 5.96e-04  per coord 1.3e-04 7.7e-05 3.6e-05 3.9e-04 6.0e-04 1.7e-04
+react+E+P          r 2.00 max|ana-FD| 5.96e-04  per coord 1.3e-04 7.7e-05 3.6e-05 3.9e-04 6.0e-04 1.7e-04
+react+E+P+B0       r 2.00 max|ana-FD| 5.96e-04  per coord 1.3e-04 7.7e-05 3.6e-05 3.9e-04 6.0e-04 1.7e-04
+react+E+P+B0+SW    r 2.00 max|ana-FD| 1.12e-04  per coord 5.3e-05 4.2e-05 1.9e-05 6.9e-05 1.1e-04 3.1e-05
+react+B0           r 2.00 max|ana-FD| 9.72e-05  per coord 5.2e-05 5.0e-05 1.6e-05 7.3e-05 9.7e-05 3.1e-05
+== fresh-sp FD, binary /home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/revgfnff_q51/curcuma_release_m
+static_rev   fresh-sp FD (8-digit energies, resolution ~5e-5 Eh/A) max 2.0e-04  1.4e-04 8.2e-05 7.8e-05 8.4e-05 2.0e-04 4.6e-05
+react        fresh-sp FD (8-digit energies, resolution ~5e-5 Eh/A) max 1.3e-04  6.2e-05 3.5e-05 1.9e-06 6.4e-05 1.3e-04 6.4e-05
+react+E      fresh-sp FD (8-digit energies, resolution ~5e-5 Eh/A) max 6.2e-04  1.1e-04 8.3e-05 3.5e-05 4.1e-04 6.2e-04 1.4e-04
+== fresh-sp FD, binary /home/conrad/src/curcuma_branches/revgfnff/curcuma/release_m4/curcuma
+static_rev   fresh-sp FD (8-digit energies, resolution ~5e-5 Eh/A) max 3.8e-05  2.0e-05 3.3e-05 6.7e-06 2.6e-05 3.8e-05 3.3e-06
+react        fresh-sp FD (8-digit energies, resolution ~5e-5 Eh/A) max 1.3e-04  6.2e-05 3.5e-05 1.9e-06 6.4e-05 1.3e-04 6.4e-05
+react+E      fresh-sp FD (8-digit energies, resolution ~5e-5 Eh/A) max 6.2e-04  1.1e-04 8.3e-05 3.5e-05 4.1e-04 6.2e-04 1.4e-04

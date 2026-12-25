@@ -1,0 +1,58 @@
+n 41
+B  (b2, q51 binary) MAD 56.21 MD +46.60 median +46.88
+Q37 B (md5 477e)    MAD 56.21 MD +46.60 median +46.88  max|B-Q37| 0
+T  (b2 + tm_x 46.5) MAD 36.85 MD +14.85 median +17.01
+err>0: B 36 T 27 ; changed >0.01: 14 ; |e| worse by >1: 2 better by >1: 12; sign flips 9
+B after median subtraction MAD 38.74 ; T after median subtraction 33.70
+T - B MAD -19.36 CI [-31.41, -8.20]
+dN_X implied (rounded .01): [np.float64(-2.0), np.float64(-2.0), np.float64(-2.0), np.float64(-2.0), np.float64(-2.0), np.float64(-2.0), np.float64(-2.0), np.float64(-2.0), np.float64(-2.0), np.float64(-2.0), np.float64(-2.0), np.float64(-2.0), np.float64(-2.0), np.float64(-2.0), np.float64(0.0), np.float64(0.0), np.float64(0.0), np.float64(0.0), np.float64(-0.0), np.float64(0.0), np.float64(0.0), np.float64(0.0), np.float64(-0.0), np.float64(0.0), np.float64(0.0), np.float64(0.0), np.float64(0.0), np.float64(-0.0), np.float64(-0.0), np.float64(-0.0), np.float64(0.0), np.float64(0.0), np.float64(-0.0), np.float64(-0.0), np.float64(-0.0), np.float64(0.0), np.float64(0.0), np.float64(0.0), np.float64(0.0), np.float64(-0.0), np.float64(0.0)]
+refit D_X on b2 basis: 39.75 -> MAD 36.37
+LOO MAD 37.73
+dN_X(prod-react) 0 n=27  meanB +27.9 medianB +22.4 meanT +27.9 medianT +22.4 MAD_T 42.5
+dN_X(prod-react) >=2 n=14  meanB +82.6 medianB +83.0 meanT -10.4 medianT -10.0 MAD_T 25.9
+3d n 9 MAD B 52.0 T 52.0  MD B +15.7 T +15.7
+5d n 10 MAD B 67.6 T 30.5  MD B +67.6 T +11.8
+4d n 21 MAD B 52.1 T 32.0  MD B +48.9 T +13.5
+main n 1 MAD B 65.1 T 65.1  MD B +65.1 T +65.1
+Spearman eB~dN_X 0.50  eB~dCN 0.21  eT~dCN -0.22
+1 Cr dNX -0 dCN +1 ref   -43.1 eB   +19.9 eT   +19.9  +1PR01 -1ED01 -1CO
+2 Fe dNX -0 dCN +1 ref   -46.6 eB   +29.4 eT   +29.4  +1PR02 -1ED02 -1CO
+3 Ni dNX -0 dCN +1 ref   -27.6 eB   -18.5 eT   -18.5  +1PR03 -1ED03 -1CO
+4 Co dNX -0 dCN -1 ref   -62.5 eB  +154.1 eT  +154.1  +1PR04 -1ED04 -1CO
+5 Mn dNX +0 dCN +0 ref     3.7 eB   -92.1 eT   -92.1  +1PR05 -1ED05 -1CO
+6 Cr dNX -0 dCN +2 ref   -23.2 eB   +65.6 eT   +65.6  +1PR06 -1ED01 -1H2
+7 W dNX -0 dCN +0 ref   -16.2 eB   +46.9 eT   +46.9  +1PR07 -1ED07 -1H2
+8 Ir dNX +2 dCN +2 ref   -17.2 eB  +121.7 eT   +28.7  +1PR08 -1ED08 -1H2
+9 Rh dNX +2 dCN +2 ref   -18.7 eB  +127.2 eT   +34.2  +1PR09 -1ED09 -1H2
+10 Rh dNX +2 dCN +2 ref   -22.6 eB  +117.0 eT   +24.0  +1PR10 -1ED10 -1C3H8
+11 Pd dNX +2 dCN +2 ref    27.0 eB   +36.5 eT   -56.5  +1PR11 -1ED11 -1C2H6
+12 Cr dNX -0 dCN +2 ref   -29.8 eB   +13.4 eT   +13.4  +1PR12 -1ED01 -1C2H4
+13 Rh dNX +0 dCN +2 ref   -43.2 eB   +46.5 eT   +46.5  +1PR13 -1ED13 -1C2H4
+14 Ni dNX -0 dCN +2 ref   -52.0 eB   -52.6 eT   -52.6  +1PR14 -1ED14 -1COD
+15 Ni dNX -0 dCN +0 ref    -4.1 eB   +22.4 eT   +22.4  +1PR15 -1ED15 -1CO2
+16 Pd dNX -0 dCN +1 ref   -39.8 eB   -13.7 eT   -13.7  +1PR16 -1ED16a -1ED16b
+17 Ru dNX -0 dCN +1 ref   -16.1 eB    +0.6 eT    +0.6  +1PR17 -1ED17 -1MeOH
+18 Ir dNX +2 dCN +2 ref   -34.2 eB   +71.4 eT   -21.6  +1PR18 -1ED18 -1MeI
+19 Ir dNX +2 dCN +2 ref   -40.1 eB   +89.1 eT    -3.9  +1PR19 -1ED18 -1AcI
+20 Ir dNX +2 dCN +2 ref   -30.2 eB   +79.1 eT   -13.9  +1PR20 -1ED18 -1AcCl
+21 Rh dNX +2 dCN +1 ref   -15.1 eB   +15.1 eT   -77.9  +1PR21 -1ED21 -1MeI
+22 Ir dNX +2 dCN +2 ref   -35.9 eB   +58.9 eT   -34.1  +1PR22 -1ED22 -1I2
+23 Ir dNX +2 dCN +2 ref   -55.0 eB   +73.1 eT   -19.9  +1PR23 -1ED18 -1I2
+24 Ru dNX +0 dCN +0 ref   -41.6 eB   +17.0 eT   +17.0  +1PR24 -1ED24 -1PCy3
+25 Ru dNX +0 dCN +0 ref   -45.9 eB   +17.1 eT   +17.1  +1PR25 -1ED25 -1PCy3
+26 Ru dNX +0 dCN -2 ref   -36.4 eB   +15.8 eT   +15.8  +1PR26 +1COD -1ED26 -2PMe3
+27 Ru dNX -0 dCN -2 ref   -21.8 eB   +41.4 eT   +41.4  +1PR27 +1COD -1ED26 -1ED27
+28 Ru dNX -0 dCN -2 ref   -36.3 eB   +16.9 eT   +16.9  +1PR28 +1COD -1ED26 -1ED28
+29 Pt dNX +0 dCN -2 ref   -28.3 eB   +38.0 eT   +38.0  +1PR29 +1COD -1ED29 -1ED28
+30 Pt dNX +0 dCN -2 ref   -14.0 eB   +48.2 eT   +48.2  +1PR30 +1COD -1ED29 -1ED30
+31 Pt dNX +0 dCN -2 ref   -29.9 eB   +50.0 eT   +50.0  +1PR31 +1COD -1ED29 -1ED31
+32 Rh dNX -0 dCN +0 ref    -1.8 eB    +4.8 eT    +4.8  +1PR32 +2C2H4 -1ED32 -1COD
+33 Ru dNX +2 dCN +0 ref   -10.7 eB   +87.0 eT    -6.0  +1PR33 +1C2H4 -1ED33 -1PhOH
+34 Ru dNX +2 dCN +0 ref   -25.6 eB  +110.5 eT   +17.5  +1PR34 +1C2H4 -1ED33 -1PhSH
+35 Ru dNX +2 dCN +0 ref   -30.9 eB   +97.6 eT    +4.6  +1PR35 +1C2H4 -1ED33 -1PhSeH
+36 Mo dNX +2 dCN +0 ref   -39.8 eB   +72.7 eT   -20.3  +1PR36 +1C2H4 -1ED36 -1I2
+37 Mo dNX -0 dCN -3 ref   -14.0 eB   +76.8 eT   +76.8  +1PR37 +1Bz -1ED37 -3MeCN
+38 Mo dNX -0 dCN -3 ref   -64.4 eB   +48.3 eT   +48.3  +1PR38 +1Bz -1ED37 -3PMe3
+39 Rh dNX -0 dCN +4 ref   -63.9 eB  +112.6 eT  +112.6  +1PR39 -2ED39
+40 Al+Ti dNX +0 dCN +4 ref   -65.8 eB   +65.1 eT   +65.1  +1PR40 -1ED40a -1ED40b
+41 Ru dNX -0 dCN -1 ref    -3.2 eB   -20.0 eT   -20.0  +1PR41 -1EDPR41
