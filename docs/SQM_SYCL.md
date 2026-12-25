@@ -266,7 +266,12 @@ does not enter in first order (Dec 25, 2026). Only at the default SCF threshold;
 
 - **F C_o and S C_o**: C_o comes from FP32 steps and is exact in FP32. diag(A) C_o in FP64, the rest in FP32 blocks of 1024 rows summed in
   FP64. `CURCUMA_GPU_OCC_FP64=1` restores the FP64 products.
-- **C_o^T S C_o** comes from S C_o and theta^T theta, its **diagonal in FP64 from L^T C_o**. The norms enter the energy in first order: from
+- **S C_o and C_o^T S C_o without rounding in the large part** (`exactOverlapTimesC`, `exactGram`, Dec 25, 2026; the grids of `densitySplit`, see Density): rows of S and columns
+  of C_o and S C_o are rounded to power-of-two grids, FP32 adds those products exactly, two small FP32 products bring the rest; the norms are
+  FP64 sums over C_o and S C_o. 2910 atoms, per geometry: 303 to 108 ms (gfn1, sum on the card 1935 to 1721), 211 to 75 ms (gfn2, 1359 to 1219). Energy at 2910 atoms
+  1e-8 Eh from the way below, both 2e-7 Eh from the FP64 products; 40 geometries of 1410 atoms: energy within 2.6e-8 Eh, gradient median
+  3.0e-7 (gfn1) and 3.4e-7 Eh/A (gfn2), as before.
+- `CURCUMA_GPU_OCC_EXACT=0`, the way before: **C_o^T S C_o** from the split S C_o and theta^T theta, its **diagonal in FP64 from L^T C_o**. The norms enter the energy in first order: from
   the split product the energy was 1.5e-6 Eh (gfn2) and 1.3e-6 Eh (gfn1) too low at 2910 atoms. Smaller blocks and the remainder S - FP32(S)
   did not remove that; FP32 off-diagonal elements shifted it by up to 6e-7 Eh.
   L^T C_o costs 114 ms (gfn2) and 192 ms (gfn1) per geometry at 2910 atoms; the norms from S on its pattern (FP64, half of the matrix, rows of an
@@ -282,6 +287,9 @@ does not enter in first order (Dec 25, 2026). Only at the default SCF threshold;
 
 (one run each.) Energy of a single point against the FP64 products: 1e-8 Eh. Gradient against the CPU at 1410 atoms: 4.3e-7 (gfn2) and 3.4e-7 Eh/A
 (gfn1, 1.7e-7 before) at the default threshold, 4.6e-10 and 9.4e-10 at 1e-9. 40 MD steps without thermostat: total energy equal to 1e-6 Eh.
+
+MD step since then, mean of two seeds (Dec 25, 2026), `aspc` (default) / `-scf_extrapolation local`: 1410 atoms gfn2 454 / 420 ms, gfn1 371 / 354;
+2910 atoms gfn2 1497 / 1399 ms, gfn1 2051 / 1916.
 
 ## After the SCF
 

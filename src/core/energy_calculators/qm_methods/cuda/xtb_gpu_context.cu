@@ -679,6 +679,9 @@ struct XtbGpuContext::Impl {
 #ifdef USE_SYCL
     /// Claude Generated (Dec 2026): pattern density as block matrix products, see the definition.
     bool densityPatternBlocks(int n, int ncol, double* Psp, bool fp32, bool converted = false);   ///< converted: dDbCwf, dDbCf are set
+    bool exactOverlapTimesC(int n, int no, const double* C, const float* Cf, float* O, float* G, float* W, double* X, double* dS_diag);
+    bool exactGram(int n, int no, const double* C, const float* Cf, const double* X, float* L, float* R, double* M);
+    CudaBuffer<double> dGridH;   ///< grids of exactOverlapTimesC / exactGram: n rows of S, no columns of C, no columns of X
     bool splitProduct(int n, int no, const float* O, const double* d, const double* C, const float* Cf, float* W, double* T);
     bool weightedDensityF(int n, int no, const double* C, const double* T, double s, bool pattern);
     CudaBuffer<double> dDbT, dDbRow;
@@ -6845,6 +6848,123 @@ bool XtbGpuContext::Impl::splitProduct(int n, int no, const float* O, const doub
     return cudaGetLastError() == cudaSuccess;
 }
 
+// Grid of vector i of A (elements A[i si + k sk], k < len): H[i] = 2^-12 times the next power of two above its norm. Two factors rounded to
+// such grids have products and partial sums that FP32 holds without rounding, see densitySplit. Claude Generated (Dec 2026).
+static __device__ inline double grid_of_norm2(double q)
+{
+    const double lim = 1.02 * sqrt(q) / 4096.0;
+    double h = 1.0 / 4096.0;
+    while (h < lim && h < 1.0e6) h *= 2.0;
+    while (0.5 * h >= lim && h > 1.0e-12) h *= 0.5;
+    return h;
+}
+
+__global__ void k_grid(const double* __restrict__ A, double* __restrict__ H, int m, int len, size_t si, size_t sk)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= m) return;
+    double q = 0.0;
+    for (int k = 0; k < len; ++k) {
+        const double a = A[i * si + k * sk];
+        q += a * a;
+    }
+    H[i] = grid_of_norm2(q);
+}
+
+// The same for the rows of a symmetric matrix stored on the pattern.
+__global__ void k_grid_sp(const double* __restrict__ val, const int* __restrict__ colptr, double* __restrict__ H, int n)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    double q = 0.0;
+    for (int e = colptr[i]; e < colptr[i + 1]; ++e) q += val[e] * val[e];
+    H[i] = grid_of_norm2(q);
+}
+
+// Out = A on the grid (rest = 0) or A minus that (rest = 1); grid per column, or per row without the diagonal (rows = 1).
+__global__ void k_grid_part(const double* __restrict__ A, const double* __restrict__ H, float* __restrict__ Out, int rest, int rows, int n,
+                            size_t total)
+{
+    const size_t e = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x;
+    if (e >= total) return;
+    const size_t i = e % n, j = e / n;
+    const double a = rows && i == j ? 0.0 : A[e], h = H[rows ? i : j], g = rint(a / h) * h;
+    Out[e] = static_cast<float>(rest ? a - g : g);
+}
+
+__global__ void k_grid_part_sp(const double* __restrict__ val, const int* __restrict__ row, const int* __restrict__ col, const double* __restrict__ H,
+                               float* __restrict__ Out, int rest, int n, int nnz)
+{
+    const int e = blockIdx.x * blockDim.x + threadIdx.x;
+    if (e >= nnz || row[e] == col[e]) return;
+    const double h = H[row[e]], g = rint(val[e] / h) * h;
+    Out[row[e] + static_cast<size_t>(col[e]) * n] = static_cast<float>(rest ? val[e] - g : g);
+}
+
+/**
+ * X = S C (n x no) from FP32 products with nearly FP64 accuracy (Claude Generated, Dec 2026):
+ *     X = diag(S) C (FP64) + S_g C_g + S_g C_d + S_d C,   S - diag = S_g + S_d,  C = C_g + C_d,
+ * with S_g, C_g on power-of-two grids per row and column: S_g C_g is added without rounding, the others are 1e-3 of it. C exact in FP32 (Cf).
+ * O: n x n scratch, G: 2 n no floats scratch, W: n x no scratch, dS_diag: the diagonal of S.
+ */
+bool XtbGpuContext::Impl::exactOverlapTimesC(int n, int no, const double* C, const float* Cf, float* O, float* G, float* W, double* X, double* dS_diag)
+{
+    const size_t nn = static_cast<size_t>(n) * n, nc = static_cast<size_t>(n) * no;
+    const int b = 256;
+    auto blocks = [b](size_t len) { return static_cast<int>((len + b - 1) / b); };
+    const float one = 1.0f, zero = 0.0f;
+    try { dGridH.ensure(n + 2 * no); } catch (...) { return false; }
+    double *Hs = dGridH.ptr, *Hc = Hs + n;
+    if (sparse) k_grid_sp<<<blocks(n), b, 0, stream>>>(dSpS.ptr, dSpColPtr.ptr, Hs, n);
+    else k_grid<<<blocks(n), b, 0, stream>>>(dS.ptr, Hs, n, n, n, 1);
+    k_grid<<<blocks(no), b, 0, stream>>>(C, Hc, no, n, n, 1);
+    k_grid_part<<<blocks(nc), b, 0, stream>>>(C, Hc, G, 0, 0, n, nc);
+    k_grid_part<<<blocks(nc), b, 0, stream>>>(C, Hc, G + nc, 1, 0, n, nc);
+    k_row_scale<<<blocks(nc), b, 0, stream>>>(dS_diag, C, X, n, nc);
+    const float* right[3] = { G, G + nc, Cf };
+    for (int t = 0; t < 3; ++t) {
+        if (t != 1) {
+            if (sparse) {
+                if (cudaMemsetAsync(O, 0, sizeof(float) * nn, stream) != cudaSuccess) return false;
+                k_grid_part_sp<<<blocks(sp_nnz), b, 0, stream>>>(dSpS.ptr, dSpRow.ptr, dSpCol.ptr, Hs, O, t == 2, n, sp_nnz);
+            } else k_grid_part<<<blocks(nn), b, 0, stream>>>(dS.ptr, Hs, O, t == 2, 1, n, nn);
+        }
+        if (cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, no, n, &one, O, n, right[t], n, &zero, W, n) != CUBLAS_STATUS_SUCCESS) return false;
+        k_add_f2d<<<blocks(nc), b, 0, stream>>>(W, X, nc);
+    }
+    return cudaGetLastError() == cudaSuccess;
+}
+
+/**
+ * Upper triangle of M = C^T X (no x no) in the same way: C_g^T X_g without rounding, C_d^T X_g and C^T X_d small. After
+ * exactOverlapTimesC (grid of C). L, R: n x no scratch each; M: n x no doubles, the part behind no^2 takes the FP32 products of a
+ * block of columns. Below the diagonal blocks M is undefined.
+ */
+bool XtbGpuContext::Impl::exactGram(int n, int no, const double* C, const float* Cf, const double* X, float* L, float* R, double* M)
+{
+    const size_t nc = static_cast<size_t>(n) * no, oo = static_cast<size_t>(no) * no;
+    const int b = 256, nb = std::min({ no, 2 * (n - no), 512 });
+    auto blocks = [b](size_t len) { return static_cast<int>((len + b - 1) / b); };
+    const float one = 1.0f, zero = 0.0f;
+    double *Hc = dGridH.ptr + n, *Hx = Hc + no;
+    float* W = reinterpret_cast<float*>(M + oo);
+    k_grid<<<blocks(no), b, 0, stream>>>(X, Hx, no, n, n, 1);
+    if (cudaMemsetAsync(M, 0, sizeof(double) * nc, stream) != cudaSuccess) return false;
+    for (int t = 0; t < 3; ++t) {   // C_g^T X_g, C_d^T X_g, C^T X_d
+        if (t < 2) k_grid_part<<<blocks(nc), b, 0, stream>>>(C, Hc, L, t, 0, n, nc);
+        if (t != 1) k_grid_part<<<blocks(nc), b, 0, stream>>>(X, Hx, R, t == 2, 0, n, nc);
+        for (int j = 0; j < no; j += nb) {
+            const int w = std::min(nb, no - j);
+            if (cublasSgemm(cublas, CUBLAS_OP_T, CUBLAS_OP_N, j + w, w, n, &one, t < 2 ? L : Cf, n, R + static_cast<size_t>(j) * n, n, &zero, W, no)
+                != CUBLAS_STATUS_SUCCESS)
+                return false;
+            const size_t len = static_cast<size_t>(no) * w;
+            k_add_f2d<<<blocks(len), b, 0, stream>>>(W, M + static_cast<size_t>(j) * no, len);
+        }
+    }
+    return cudaGetLastError() == cudaSuccess;
+}
+
 // Vector kernels of solveAngles; D_ai = g_a - g_i > 0 (Claude Generated, Dec 2026).
 // r = D theta - A, z = r / D, p = z
 __global__ void k_angles_start(const float* __restrict__ theta, const float* __restrict__ A, const double* __restrict__ g, int no, int nv,
@@ -6939,7 +7059,8 @@ bool XtbGpuContext::Impl::solveAngles(int no, int nv, const float* Goo, float* t
  * The angles of coupled orbitals come from solveAngles (CURCUMA_GPU_OCC_CORR=0: diagonals only).
  *
  * The first such step of an SCF starts from FP32 orbitals. F C_o and S C_o are then split products (splitProduct), and
- * C_o^T S C_o comes from S C_o and theta^T theta, its diagonal from L^T C_o in FP64 (CURCUMA_GPU_OCC_FP64=1: all products FP64).
+ * C_o^T S C_o comes from S C_o (exactOverlapTimesC, exactGram, FP64 norms) and theta^T theta. CURCUMA_GPU_OCC_EXACT=0: norms from L^T C_o in FP64;
+ * CURCUMA_GPU_OCC_FP64=1: all products FP64.
  */
 int XtbGpuContext::Impl::pseudoDiagStepOcc64(int n)
 {
@@ -6971,6 +7092,8 @@ int XtbGpuContext::Impl::pseudoDiagStepOcc64(int n)
     if (!cprev64_valid) k_f2d<<<blocks(nocc), b, 0, stream>>>(Cof, Co, nocc);
     static const bool occ64_full = std::getenv("CURCUMA_GPU_OCC_FP64") != nullptr;
     const bool split = !occ64_full && !cprev64_valid && (sparse ? dSpS.n >= sp_nnz && sp_nnz > 0 : dS.n >= static_cast<int>(nn));
+    static const bool exact_wanted = [] { const char* e = std::getenv("CURCUMA_GPU_OCC_EXACT"); return !(e && *e == '0'); }();
+    const bool exact = exact_wanted && split;
     CudaBuffer<double> diag;
     if (split) {
         try { diag.ensure(n); } catch (...) { return 0; }
@@ -7005,7 +7128,10 @@ int XtbGpuContext::Impl::pseudoDiagStepOcc64(int n)
         } else {
             k_split_diag_f<<<blocks(nn), b, 0, stream>>>(dS.ptr, dLf.ptr, diag.ptr, n, nn);
         }
-        if (!splitProduct(n, no, dLf.ptr, diag.ptr, Co, Cof, Tf, X)) return 0;
+        if (exact ? !exactOverlapTimesC(n, no, Co, Cof, dLf.ptr, reinterpret_cast<float*>(B), Tf, X, diag.ptr)
+                  : !splitProduct(n, no, dLf.ptr, diag.ptr, Co, Cof, Tf, X))
+            return 0;
+        profMark("eig FP64 pseudo (occ): S C_o");
     } else if (cublasDtrmm(cublas, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_T, CUBLAS_DIAG_NON_UNIT, n, no, &one, dL.ptr, n,
                     Co, n, B, n) != CUBLAS_STATUS_SUCCESS
         || cublasDtrmm(cublas, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_N, CUBLAS_DIAG_NON_UNIT, n, no, &one, dL.ptr, n,
@@ -7036,7 +7162,13 @@ int XtbGpuContext::Impl::pseudoDiagStepOcc64(int n)
 
     // 2. D = C_v theta (Tf), T += F D, L^T D (dCf; the FP32 F is no longer needed), C_v -= C_o theta^T.
     float* Xf = reinterpret_cast<float*>(X);
-    if (split) {
+    if (exact) {
+        // C_o^T S C_o before the rotation, from the nearly exact S C_o; norms in FP64 (they enter the energy in first order)
+        if (!exactGram(n, no, Co, Cof, X, Tf, dLf.ptr, B)) return -1;
+        k_pseudo_coldot<double><<<no, b, b * sizeof(double), stream>>>(Co, X, n, diag.ptr);
+        k_set_diag<<<blocks(no), b, 0, stream>>>(diag.ptr, B, no);
+        profMark("eig FP64 pseudo (occ): C_o^T S C_o");
+    } else if (split) {
         // C_o^T S C_o before the rotation. The norms enter the energy in first order (2 eps_i each): FP64 from L^T C_o. With the
         // norms of the split product the energy was 1.3e-6 Eh too low at 2910 atoms, with FP32 off-diagonal elements 6e-7 off.
         if (cublasDtrmm(cublas, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_T, CUBLAS_DIAG_NON_UNIT, n, no, &one, dL.ptr, n,
