@@ -4734,9 +4734,16 @@ bool XTB::computeD4PotentialDedq(const Vector& q_at, Vector& dEdq) const
             m_atoms, geom_bohr, images, /*with_gradient=*/true,
             scratch_grad, scratch_dEdcn, dEdq, /*with_dEdq=*/true);
     } else if (!device_ok) {
-        Matrix scratch_grad; Vector scratch_dEdcn;
         // WP2-ext: thread the per-SCF D4 pair loop on the same gated budget.
         m_d4_evaluator->setThreads(effectiveIntraThreads(m_atomcount));
+        // Claude Generated (Dec 2026): only the charges change between SCF iterations. The former loop over all pairs also makes a
+        // gradient that nobody reads; it stays for systems where a dense nat x nat matrix is large.
+        static const bool pair_loop = std::getenv("CURCUMA_D4_PAIR_LOOP") != nullptr;   // diagnostic
+        if (m_atomcount <= 8000 && !pair_loop) {
+            m_d4_evaluator->chargePotential(m_atoms, geom_bohr, q_at, dEdq);
+            return true;
+        }
+        Matrix scratch_grad; Vector scratch_dEdcn;
         m_d4_evaluator->computeEnergyAndGradient(
             m_atoms, geom_bohr, /*with_gradient=*/true,
             scratch_grad, scratch_dEdcn, dEdq, /*with_dEdq=*/true);

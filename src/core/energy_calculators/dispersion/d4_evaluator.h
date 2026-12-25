@@ -151,6 +151,13 @@ public:
                                     Vector& dEdq_out,
                                     bool with_dEdq = false);
 
+    /// dE_D4/dq of the per-reference path (GFN2) for new charges at the same geometry, without energy and gradient. The damping sum of a
+    /// pair, D(i, j), depends on the geometry only and is kept until invalidatePairCache(); with the reference weights W(j, b) the potential is
+    ///   dE/dq_i = - sum_a dW(i, a)/dq_i sum_types t sum_b C6ref(i, t, a, b) sum_{j in t} D(i, j) W(j, b).
+    /// The generator must hold CN and weights of this geometry (GenerateParameters). Independent of the thread count.
+    /// Claude Generated (Dec 2026).
+    void chargePotential(const std::vector<int>& atoms, const Matrix& geometry_bohr, const Vector& q, Vector& dEdq_out);
+
     // ---------- ATM three-body term (GFN2) ----------
     //
     // Axilrod-Teller-Muto triple-dipole dispersion with Chai--Head-Gordon zero
@@ -213,7 +220,7 @@ public:
     // Invalidate the geometry-keyed pair-list cache (WP2, Claude Generated). Called by
     // the native xTB driver whenever the geometry changes (new opt/MD step). See the
     // cache rationale on m_pairs_cache below.
-    void invalidatePairCache() { m_pairs_cached = false; }
+    void invalidatePairCache() { m_pairs_cached = false; m_damping_cached = false; }
 
     /// Wall time (ms) of the reference-weight and C6 set-up of the last computeATMPeriodic call (verbosity-3
     /// profile only, no numerical effect). Claude Generated (Nov 2026).
@@ -243,6 +250,11 @@ private:
     // when per_reference_charge (GFN2); the GFN-FF per-pair path does not call this method.
     std::vector<GFNFFDispersion> m_pairs_cache;
     bool m_pairs_cached = false;
+
+    // chargePotential(): atoms sorted by element, first atom of each element, D(i, j) in this order (0 = beyond the cutoff)
+    std::vector<int> m_order, m_type_first;
+    Eigen::MatrixXd m_damping;
+    bool m_damping_cached = false;
 
     // WP2-extension intra-evaluator parallelism (Claude Generated). m_pool is created
     // lazily for m_threads>1; reused across SCF iterations and geometry steps.

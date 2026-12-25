@@ -553,6 +553,15 @@ Against the former code (`CURCUMA_GRAD_SHELLPAIR=0` switches both off), 112 stru
 2.3e-11 Eh/A, energies equal to the 8 printed digits. At the default threshold the gradients differ by up to 1.2e-6 Eh/A with the same number of
 iterations: the FP32 eigensolves of the first iterations amplify the last digits of S and H0 (5e-10 without them, seven structures).
 
+### D4 potential in the SCF (Dec 25, 2026)
+
+`D4Evaluator::chargePotential`: between SCF iterations only the charges change. The damping sum of every atom pair is kept per geometry, the
+potential is a product of this matrix with the reference weights, element by element. Before, every iteration went through the pair list with 49
+terms per pair and made a gradient nobody read. Up to 8000 atoms, no cell; `CURCUMA_D4_PAIR_LOOP=1` restores the loop.
+
+D4 part per iteration incl. the set-up of the geometry, 1410 atoms: 35.7 to 6.1 ms with one thread, 9.1 to 4.8 ms with eight; MD step gfn2 1 %
+(2414 / 2386 ms, three runs each, close to the scatter), 216 water molecules 6 % less per iteration (best of three). 107 structures: gradient within 1e-12 Eh/A of the loop.
+
 ## Eigensolve in parts (Dec 25, 2026, AI-generated, machine-tested)
 
 `xtb_eigen_split.cpp`, default on AMD processors with AVX-512 from 200 basis functions, closed shell, no cell, `-eigensolver` not changed.

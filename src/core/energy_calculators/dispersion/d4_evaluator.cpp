@@ -9,6 +9,8 @@
 
 #include "external/CxxThreadPool/include/CxxThreadPool.hpp"
 
+#include <algorithm>
+#include <numeric>
 #include <cassert>
 #include <chrono>
 #include <cmath>
@@ -333,6 +335,78 @@ double D4Evaluator::computeEnergyAndGradient(const std::vector<int>& atoms,
     }
 
     return E_total;
+}
+
+void D4Evaluator::chargePotential(const std::vector<int>& atoms, const Matrix& geometry_bohr, const Vector& q, Vector& dEdq_out)
+{
+    assert(m_data != nullptr && m_params.per_reference_charge && q.size() == static_cast<Eigen::Index>(atoms.size()));
+    constexpr int R = D4ParameterGenerator::MAX_REF, W8 = 8;   // rows of 8: one or two vectors
+    const int n = static_cast<int>(atoms.size()), blocks = std::min(n, 64);
+    const auto first = [&](int b) { return static_cast<int>(static_cast<long long>(n) * b / blocks); };
+    if (!m_damping_cached) {
+        m_order.resize(n);
+        std::iota(m_order.begin(), m_order.end(), 0);
+        std::stable_sort(m_order.begin(), m_order.end(), [&](int a, int b) { return atoms[a] < atoms[b]; });
+        m_type_first.clear();
+        std::vector<int> place(n);
+        for (int s = 0; s < n; ++s) {
+            place[m_order[s]] = s;
+            if (s == 0 || atoms[m_order[s]] != atoms[m_order[s - 1]]) m_type_first.push_back(s);
+        }
+        m_type_first.push_back(n);
+        if (!m_pairs_cached) {
+            m_pairs_cache = m_data->GenerateDispersionPairsNative(atoms, geometry_bohr);
+            m_pairs_cached = true;
+        }
+        m_damping.resize(n, n);
+        runBlocks(blocks, [&](int b) { m_damping.middleCols(first(b), first(b + 1) - first(b)).setZero(); });
+        const int count = static_cast<int>(m_pairs_cache.size()), parts = std::min(count, 64);
+        runBlocks(parts, [&](int b) {   // every pair writes its own two elements
+            for (long long p = static_cast<long long>(count) * b / parts; p < static_cast<long long>(count) * (b + 1) / parts; ++p) {
+                GFNFFDispersion& pair = m_pairs_cache[p];
+                const double r0 = m_params.a1 * std::sqrt(pair.r4r2ij) + m_params.a2;
+                if (pair.r0_squared != r0 * r0) pair.r0_squared = r0 * r0;
+                const Eigen::Vector3d rij = geometry_bohr.row(pair.i) - geometry_bohr.row(pair.j);
+                Eigen::Vector3d dr;
+                double e, ci, cj, sum = 0.0;
+                if (!pairEnergyAndGradient(pair, rij, false, e, dr, ci, cj, sum, static_cast<std::size_t>(p))) continue;
+                m_damping(place[pair.i], place[pair.j]) = m_damping(place[pair.j], place[pair.i]) = sum;
+            }
+        });
+        m_damping_cached = true;
+    }
+    Eigen::MatrixXd W = Eigen::MatrixXd::Zero(W8, n), dW = Eigen::MatrixXd::Zero(W8, n);
+    std::vector<int> nref(n, 0);
+    runBlocks(blocks, [&](int b) {
+        for (int s = first(b); s < first(b + 1); ++s) {
+            const int a = m_order[s];
+            const D4ParameterGenerator::RefW w = m_data->buildAtomRefW(atoms[a], static_cast<std::size_t>(a), q(a), true, false);
+            nref[s] = std::min<int>(w.nref, R);
+            for (int r = 0; r < nref[s]; ++r) { W(r, s) = w.W[r]; dW(r, s) = w.dWq[r]; }
+        }
+    });
+    const std::vector<double>& c6 = m_data->getC6FlatCache();
+    dEdq_out.resize(n);
+    runBlocks(blocks, [&](int b) {
+        for (int s = first(b); s < first(b + 1); ++s) {
+            const int zi = atoms[m_order[s]] - 1;
+            const double* D = m_damping.data() + static_cast<std::size_t>(s) * n;
+            double v = 0.0;
+            for (std::size_t t = 0; t + 1 < m_type_first.size(); ++t) {
+                Eigen::Array<double, W8, 1> sum = Eigen::Array<double, W8, 1>::Zero();
+                for (int j = m_type_first[t]; j < m_type_first[t + 1]; ++j) sum += D[j] * Eigen::Map<const Eigen::Array<double, W8, 1>>(W.data() + static_cast<std::size_t>(j) * W8);
+                const int zj = atoms[m_order[m_type_first[t]]] - 1, nj = nref[m_type_first[t]];
+                if (zi < 0 || zj < 0 || zi >= D4ParameterGenerator::MAX_ELEM || zj >= D4ParameterGenerator::MAX_ELEM) continue;
+                const double* ref = c6.data() + (static_cast<std::size_t>(zi) * D4ParameterGenerator::MAX_ELEM + zj) * R * R;
+                for (int x = 0; x < nref[s]; ++x) {
+                    double y = 0.0;
+                    for (int r = 0; r < nj; ++r) y += ref[x * R + r] * sum[r];
+                    v -= dW(x, s) * y;
+                }
+            }
+            dEdq_out(m_order[s]) = v;
+        }
+    });
 }
 
 // Stage T (Claude Generated, Nov 2026): run nblocks work blocks on up to m_threads pool workers. The block
