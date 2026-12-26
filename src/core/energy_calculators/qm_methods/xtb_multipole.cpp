@@ -22,7 +22,48 @@
 
 #include <Eigen/Dense>
 
+#include <algorithm>
 #include <cmath>
+
+#if defined(__x86_64__) && defined(__GNUC__) && !defined(__clang__) && defined(__linux__)
+#define CURCUMA_MULTIPOLE_CLONES __attribute__((target_clones("arch=x86-64-v4", "arch=x86-64-v3", "default"), optimize("O3", "no-math-errno")))
+#else
+#define CURCUMA_MULTIPOLE_CLONES
+#endif
+
+namespace {
+/// Atom i with all atoms j < i, arrays with one column per quantity (stride n): charge and moments X = (q, d (3), Q (6)) and the
+/// potentials Y = (v_at, v_dp (3), v_qp (6)). With v = R_i - R_j and r0 = (rad_i + rad_j) / 2 the damped kernels are
+///   t3 = r^-3 / (1 + 6 (r0/r)^3) = 1 / (r^3 + 6 r0^3),   t5 = r^-5 / (1 + 6 (r0/r)^4) = 1 / (r (r^4 + 6 r0^4))
+///   charge-dipole v t3,   dipole-dipole (r^2 1 - 3 v v^T) t5,   charge-quadrupole (xx, 2 xy, yy, 2 xz, 2 yz, zz) of v v^T t5
+/// Making them costs less than reading them from memory. Claude Generated (Dec 2026).
+CURCUMA_MULTIPOLE_CLONES void multipolePairs(int i, std::ptrdiff_t n, const double* __restrict__ R, const double* __restrict__ rad, const double* __restrict__ X, double* __restrict__ Y)
+{
+    const double xi = R[i], yi = R[i + n], zi = R[i + 2 * n], ri = rad[i], q = X[i], d0 = X[i + n], d1 = X[i + 2 * n], d2 = X[i + 3 * n];
+    const double Q0 = X[i + 4 * n], Q1 = X[i + 5 * n], Q2 = X[i + 6 * n], Q3 = X[i + 7 * n], Q4 = X[i + 8 * n], Q5 = X[i + 9 * n];
+    double a = 0, b0 = 0, b1 = 0, b2 = 0, c0 = 0, c1 = 0, c2 = 0, c3 = 0, c4 = 0, c5 = 0;
+#ifdef _OPENMP
+#pragma omp simd reduction(+ : a, b0, b1, b2, c0, c1, c2, c3, c4, c5)
+#endif
+    for (int j = 0; j < i; ++j) {
+        const double x = xi - R[j], y = yi - R[j + n], z = zi - R[j + 2 * n], r2 = x * x + y * y + z * z, r = __builtin_sqrt(r2);
+        const double r0 = 0.5 * (rad[j] + ri), r03 = r0 * r0 * r0;
+        const double t3 = 1.0 / (r2 * r + 6.0 * r03), t5 = 1.0 / (r * (r2 * r2 + 6.0 * r03 * r0));
+        const double qj = X[j], e0 = X[j + n], e1 = X[j + 2 * n], e2 = X[j + 3 * n];
+        const double s0 = x * x * t5, s1 = 2.0 * x * y * t5, s2 = y * y * t5, s3 = 2.0 * x * z * t5, s4 = 2.0 * y * z * t5, s5 = z * z * t5;
+        const double vi = x * d0 + y * d1 + z * d2, vj = x * e0 + y * e1 + z * e2;   // v . dipole
+        const double iso = r2 * t5, fi = q * t3 - 3.0 * vi * t5, fj = qj * t3 + 3.0 * vj * t5;
+        a += t3 * vj + s0 * X[j + 4 * n] + s1 * X[j + 5 * n] + s2 * X[j + 6 * n] + s3 * X[j + 7 * n] + s4 * X[j + 8 * n] + s5 * X[j + 9 * n];
+        b0 += iso * e0 - x * fj; b1 += iso * e1 - y * fj; b2 += iso * e2 - z * fj;
+        c0 += s0 * qj; c1 += s1 * qj; c2 += s2 * qj; c3 += s3 * qj; c4 += s4 * qj; c5 += s5 * qj;
+        Y[j] += s0 * Q0 + s1 * Q1 + s2 * Q2 + s3 * Q3 + s4 * Q4 + s5 * Q5 - t3 * vi;
+        Y[j + n] += iso * d0 + x * fi; Y[j + 2 * n] += iso * d1 + y * fi; Y[j + 3 * n] += iso * d2 + z * fi;
+        Y[j + 4 * n] += s0 * q; Y[j + 5 * n] += s1 * q; Y[j + 6 * n] += s2 * q; Y[j + 7 * n] += s3 * q; Y[j + 8 * n] += s4 * q; Y[j + 9 * n] += s5 * q;
+    }
+    const double sum[10] = { a, b0, b1, b2, c0, c1, c2, c3, c4, c5 };
+    for (int k = 0; k < 10; ++k) Y[i + k * n] += sum[k];
+}
+}
 
 namespace curcuma::xtb {
 namespace MI = multipole_ints;
@@ -366,7 +407,7 @@ void XTB::setupMultipole(bool integrals_on_device, bool defer_amat)
     tmp_shift = mp_clock::now();
 
     // ---- 3. Coordination numbers (GFN2 double-exp form) ----
-    std::vector<double> cn = cn_gfn(std::vector<int>(m_atoms.begin(), m_atoms.end()), xyz_bohr);
+    const Vector cn = computeCoordinationNumbers();   // memoised for the geometry
 
     // ---- 4. Damping radii and kernel parameters ----
     m_mp_mrad.resize(nat);
@@ -377,7 +418,7 @@ void XTB::setupMultipole(bool integrals_on_device, bool defer_amat)
         const int z = m_atoms[i];
         const double vcn = p_vcn[z - 1];
         const double rad = p_rad[z - 1];
-        const double arg = cn[i] - vcn - mp_shift;
+        const double arg = cn(i) - vcn - mp_shift;
         const double t1  = std::exp(-mp_kexp * arg);
         const double t2  = (mp_rmax - rad) / (1.0 + t1);
         m_mp_mrad[i]     = rad + t2;
@@ -388,8 +429,8 @@ void XTB::setupMultipole(bool integrals_on_device, bool defer_amat)
     tmp_cn = mp_clock::now();
 
     // ---- 5. Interaction matrices ----
-    if (defer_amat) {
-        m_mp_amat_deferred = true;   // the device builds them; the host fallbacks call ensureHostMultipoleMatrices()
+    if (defer_amat || !m_pbc) {
+        m_mp_amat_deferred = true;   // multipoleSweep() does without them, a device path that wants them calls ensureHostMultipoleMatrices()
     } else {
         buildMultipoleInteractionMatrices();
     }
@@ -448,18 +489,34 @@ void XTB::addMultipolePotential(Potential& pot,
 ///   v_dp(k, i) = sum_j amat_sd[k](i, j) q(j) + sum_a amat_dd[k][a](i, j) d(a, j)
 ///   v_qp(k, i) = sum_j amat_sq[k](i, j) q(j)
 ///   v_at(i)    = sum_j,k amat_sd[k](j, i) d(k, j) + amat_sq[k](j, i) Q(k, j)
-/// setupMultipole() builds (i, j) and (j, i) from the same difference vector with its sign flipped: amat_sd is antisymmetric, amat_dd and
+/// Without a cell the matrices are made on the fly (multipolePairs). With a cell they are lattice sums and stored:
+/// buildMultipoleInteractionMatricesPeriodic() builds (i, j) and (j, i) from the same difference vector with its sign flipped: amat_sd is antisymmetric, amat_dd and
 /// amat_sq are symmetric. Column i above the diagonal therefore serves both atoms, and half of the 15 matrices is read; the time is bound
 /// by reading them. Sums over threads in the order of the threads (bit-identical at a fixed thread count). Claude Generated (Dec 2026).
 void XTB::multipoleSweep(const Vector& q_at, const Eigen::MatrixXd& dp_at, const Eigen::MatrixXd& qp_at, Eigen::MatrixXd& V) const
 {
-    ensureHostMultipoleMatrices();
     const int nat = m_atomcount, threads = effectiveIntraThreads(nat);
     Eigen::MatrixXd X(nat, 10);
     X.col(0) = q_at;
     X.middleCols(1, 3) = dp_at.transpose();
     X.rightCols(6) = qp_at.transpose();
     std::vector<Eigen::MatrixXd> parts(threads);
+    const auto add = [&] {
+        V = std::move(parts[0]);
+        for (int t = 1; t < threads; ++t)
+            if (parts[t].size() > 0) V += parts[t];
+    };
+    if (!m_pbc) {   // the matrices are not needed
+        static_assert(gfn2_params::mp_dmp3 == 3.0 && gfn2_params::mp_dmp5 == 4.0, "multipolePairs() has these exponents built in");
+        const Eigen::MatrixXd R = m_geometry.leftCols(3) * AA_TO_AU;
+        parallelStripes(threads, [&](int tid, int nth) {
+            parts[tid] = Eigen::MatrixXd::Zero(nat, 10);
+            for (int i = tid; i < nat; i += nth) multipolePairs(i, nat, R.data(), m_mp_mrad.data(), X.data(), parts[tid].data());
+        });
+        add();
+        return;
+    }
+    ensureHostMultipoleMatrices();
     parallelStripes(threads, [&](int tid, int nth) {
         Eigen::MatrixXd& Y = parts[tid];
         Y = Eigen::MatrixXd::Zero(nat, 10);
@@ -492,9 +549,7 @@ void XTB::multipoleSweep(const Vector& q_at, const Eigen::MatrixXd& dp_at, const
             }
         }
     });
-    V = std::move(parts[0]);
-    for (int t = 1; t < threads; ++t)
-        if (parts[t].size() > 0) V += parts[t];
+    add();
 }
 
 void XTB::addMultipolePotential(Potential& pot) const

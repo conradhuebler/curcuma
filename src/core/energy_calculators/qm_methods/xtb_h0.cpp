@@ -56,10 +56,11 @@ Vector XTB::computeCoordinationNumbers() const
     std::vector<int> z_atoms(m_atoms.begin(), m_atoms.end());
 
     std::vector<double> cn_vec;
+    const auto stripes = [&](const std::function<void(int, int)>& f) { parallelStripes(effectiveIntraThreads(nat), f); };
     if (m_method == MethodType::GFN1)
-        cn_vec = cn_exp(z_atoms, xyz_bohr);
+        cn_vec = cn_exp(z_atoms, xyz_bohr, 16.0, 25.0, stripes);
     else
-        cn_vec = cn_gfn(z_atoms, xyz_bohr);
+        cn_vec = cn_gfn(z_atoms, xyz_bohr, 25.0, stripes);
 
     Vector cn(nat);
     for (int i = 0; i < nat; ++i) cn(i) = cn_vec[i];

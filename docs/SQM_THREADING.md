@@ -52,7 +52,7 @@ The gate lives in tracked curcuma code, not the vendored `CxxThreadPool` header.
 | Gradient (dominant: overlap & multipole integral derivatives) | `xtb_gradient.cpp` | stripe over atoms, thread-local grad/dEdcn + reduce |
 | Fock build | `xtb_scf.cpp` `buildFock` | stripe over AO rows (disjoint) |
 | Eigensolve (dsygst/dsyevd/dtrsm) | `xtb_scf.cpp` `solveEigen` | MKL threads (`MklThreadScope`), not the pool; `-threads N`, at most the physical cores (see below) |
-| Overlap Cholesky (orthonormalizer) | `xtb_scf.cpp` `buildOrthonormalizer` | MKL threads (`MklThreadScope`), with and without a cell (Nov 2026) |
+| Overlap Cholesky (orthonormalizer) | `xtb_scf.cpp` `buildOrthonormalizer` | MKL threads (`MklThreadScope`), with and without a cell (Nov 2026); not used where the eigensolve in parts runs |
 | Energy-weighted density W (gradient) | `xtb_gradient.cpp`, `xtb_periodic.cpp` | fixed row blocks (count from nao only), one serial GEMM per block on the pool: same bits for every `-threads` (Nov 2026) |
 
 `buildFock`–`solveEigen` are the *only* regions threaded inside the SCF loop (others
@@ -527,7 +527,7 @@ Everything else keeps the dense matrices.
   populations read each block once. Pairs with every primitive pair below 1e-20 have no block. The dense matrices are made on demand.
 - gfn1: the list of pairs with the dense S and H0. Both methods: H0 is exactly zero outside the pairs, so Fock matrix and band energy touch
   the pairs only; the storage of the Fock matrix is kept, its zeros are written once per geometry.
-- gfn2: potential and energy of the multipoles from one routine (`multipoleSweep`) that reads half of the 15 symmetric or antisymmetric matrices.
+- gfn2: potential and energy of the multipoles from one routine (`multipoleSweep`) that visits each atom pair once; since Dec 26, 2026 without stored matrices, with a cell from half of them.
 
 | ms, 1410 atoms, 8 threads, former / new | gfn2 | gfn1 |
 |---|---|---|
@@ -567,7 +567,7 @@ D4 part per iteration incl. the set-up of the geometry, 1410 atoms: 35.7 to 6.1 
 `xtb_eigen_split.cpp`, default on AMD processors with AVX-512 from 200 basis functions, closed shell, no cell, `-eigensolver` not changed.
 `CURCUMA_AVX512_PRODUCT=0` restores the LAPACK path; other processors always use it.
 
-- L^-1 once per geometry; reduction and back transformation are triangular products with it. F is split into a lower triangle and its
+- L^-1 once per geometry, without L ([setup](#setup-of-a-geometry-dec-26-2026)); reduction and back transformation are triangular products with it. F is split into a lower triangle and its
   mirror image, both factors of each product are triangular: n^3 operations instead of 4/3 n^3
 - triangular products: small groups of columns, the next one to the thread that is free; the factors of the Householder blocks one block per thread
 - tridiagonal matrix (`avx512_tridiagonal.h`): the method of LAPACK, but only the upper triangle is read, once per product for A and A^T
@@ -633,6 +633,30 @@ AI-generated, machine-tested. peo201 (1410 atoms), 8 threads, one single point w
   machine lacks. Two `qm_dh_opt` ran into the time limit on 6 shared cores: formaldehyde passes with fewer threads; for water
   (dsd-pbeb95-d3bj) the optimised structure is byte for byte that of the former code, which passes. SYCL 16 of 16.
 - Not changed: periodic cells. Not tested: more than 8 threads, the other native QM tests.
+
+### Setup of a geometry (Dec 26, 2026)
+
+AI-generated, machine-tested. peo201 (1410 atoms, 3222 basis functions), 8 threads, one of three equal runs each:
+
+| part | before, gfn2 / gfn1 | after, gfn2 / gfn1 | change |
+|---|---|---|---|
+| Cholesky factor of S | 50 / 81 ms | - | not made; L^-1 directly at the first eigensolve, next line |
+| L^-1 from S, test matrix of the same size | 80 ms with the factor | 27 ms | `avx512_inverse_factor.h`: elimination on S and the unit matrix at once, blocks of 96 |
+| multipole interaction matrices (gfn2) | 38 ms | - | made on the fly by `multipolePairs` in every potential and energy: one root and two divisions per atom pair instead of 18 stored n^2 matrices (286 MB) |
+| overlap and H0 | 33 / 47 ms | 11 / 18 ms | far atom pairs left out before their shells; check for finite numbers on all threads |
+| Coulomb gamma | 16 / 33 ms | 1.2 / 1.6 ms | no `pow` (both exponents are 2), columns, eight at a time |
+| coordination numbers | 3.8 + 3.9 / 2.5 ms | 1.6 / 1.1 ms | threads; gfn2 no longer makes them twice |
+
+- MD step (n = 3 each, alternating): gfn2 1901 -> 1707 ms, gfn1 2265 -> 2054 ms. Peak memory 1975 -> 1600 MB (gfn2), 2167 -> 2030 MB (gfn1).
+- 107 (gfn1) and 106 (gfn2) structures with the own eigensolver forced: energies and iterations equal, gradients within 7e-12 Eh/A at
+  `-scf_threshold 1e-10`. At the default threshold silane and germane (gfn2) differ by 1.1e-7 and 4.4e-7: degenerate levels, SCF residual.
+- Six equal runs of the 1410-atom chain are bitwise equal, gfn1 and gfn2.
+- The matrices are still built for a GPU path that uploads them and for periodic cells. The factor L is made on demand (LAPACK path, sparse mode).
+- `ctest`: 492 distinct tests of the three gfn groups and the new one, only `cli_confsearch_05_seed_cold_bias` fails (known). SYCL 17 tests; `xtb_sycl_series_gfn2`
+  failed once after 360 s when started without the lock on cards shared with another program, and passed alone (58 s).
+- Test: ctest `avx512_inverse_factor`. Not tested: more than 8 threads, OpenBLAS (its threads are not limited in the small LAPACK blocks).
+- For other backends: the damped multipole kernels need no powers either (exponents 3 and 4); the CUDA kernels already do this for the
+  pairs made on the fly (`mpShort`).
 
 ### Density on neighbour pairs (Dec 26, 2026)
 

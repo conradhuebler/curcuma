@@ -893,7 +893,13 @@ double XTB::Calculation(bool gradient)
         // Claude Generated (Aug 2026): catch a corrupt integral build where it happens, not three
         // steps later in the eigensolver. S is pure geometry, H0 additionally carries the
         // coordination numbers and self-energies, so this separates "bad geometry" from "bad CN/se".
-        if (!m_S.allFinite() || !m_H0.allFinite()) {
+        std::atomic<bool> finite { true };   // on all threads: 2 nao^2 elements (Dec 2026)
+        const int check_threads = effectiveIntraThreads(m_basis.nao);
+        parallelStripes(check_threads, [&](int tid, int nth) {
+            const Eigen::Index n = m_S.rows(), a = n * tid / nth, len = n * (tid + 1) / nth - a;
+            if (!m_S.middleRows(a, len).allFinite() || !m_H0.middleRows(a, len).allFinite()) finite = false;
+        });
+        if (!finite) {
             // Narrow it down to the first offending AO pair and the shells/atoms behind it, and
             // check the basis data itself -- S depends on nothing but geometry and the CGTOs.
             int bad_i = -1, bad_j = -1;
@@ -952,8 +958,9 @@ double XTB::Calculation(bool gradient)
         t_h0 = clock::now();
         // Orthonormalizer X = S^{-1/2}, built once here so every SCF iteration solves
         // the cheap standard eigenproblem instead of re-factorizing the constant S.
-        // With carried orbitals solveEigen() builds it, if an eigensolve is needed at all.
-        m_x_pending = carryWanted();
+        // With carried orbitals solveEigen() builds it, if an eigensolve is needed at all; the split eigensolve needs L^-1 only.
+        splitNewOverlap();
+        m_x_pending = carryWanted() || (!m_gpu_scf && !m_external_eigensolver && splitEigensolveAllowed());
         if (m_x_pending) m_X.resize(0, 0);
         else buildOrthonormalizer();
         t_ortho = clock::now();
@@ -1715,6 +1722,7 @@ double XTB::Calculation(bool gradient)
     bool use_dev_mp = false;
     if (use_gpu_resident && gpu_multipole && !use_device_potential && m_mp_initialized && !m_pbc && !spin_pol   // G1: host potential
         && !m_mp_device_failed && m_gpu_scf->supportsDeviceMultipolePotential()) {
+        ensureHostMultipoleMatrices();
         use_dev_mp = m_gpu_scf->beginMultipolePotential(m_mp_amat_sd, m_mp_amat_dd, m_mp_amat_sq,
                                                         m_mp_dkernel, m_mp_qkernel, m_mp_version);
         if (!use_dev_mp) {

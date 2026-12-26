@@ -489,7 +489,7 @@ void XTB::reduceToStandardForm(Eigen::MatrixXd& A, int n, int threads, bool& ok)
  * ------------------------------------------------------------------ */
 void XTB::buildOrthonormalizer()
 {
-    splitNewOverlap();   // L^-1 of the former S
+    m_split.reset();   // L^-1 of the former S
     ensureHostIntegrals(__func__);   // Claude Generated (Oct 2026): host copies of S/H0/L/gamma are lazy
     const int nao = m_basis.nao;
     if (nao == 0 || m_S.rows() != nao) { m_X.resize(0, 0); return; }
@@ -623,8 +623,6 @@ bool XTB::solveEigen(const Matrix& F, const Matrix& S)
         m_carry_active = false;       // full solves for the rest of this SCF
         m_carry_state = 0;
     }
-    if (m_x_pending) { buildOrthonormalizer(); m_x_pending = false; }
-
     // Claude Generated (Sep 29, 2026): CURCUMA_DUMP_FS=<file> writes this call's F and S
     // (int nao, double nel, then F and S column-major) and overwrites it on every call, so
     // after the run it holds the last SCF iteration. Input for offline eigensolver-precision
@@ -638,6 +636,38 @@ bool XTB::solveEigen(const Matrix& F, const Matrix& S)
             std::fwrite(S.data(), sizeof(double), static_cast<size_t>(nao) * nao, f);
             std::fclose(f);
         }
+    }
+
+    // Processors with the AVX-512 products (xtb_eigen_split.cpp, Claude Generated, Dec 2026)
+    const auto split = [&] {
+        if (!m_split_ok || !splitEigensolveAllowed()) return false;
+#ifdef CURCUMA_XTB_FAST_EIG
+        std::optional<L3PinScope> pin_all;
+        if (m_x_pending && m_fast_eig) pinEigensolveIfFits(pin_all);     // else the caller has done it
+        if (m_x_pending && m_fast_place && !pin_all) pinEigensolveAllCpus(pin_all);
+#endif
+        if (m_x_pending) {
+            const auto t0 = std::chrono::steady_clock::now();
+            if (!splitFactorOverlap()) return false;
+            m_t_xfx += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        }
+        const auto placed = [&](const std::function<void()>& f) {
+#ifdef CURCUMA_XTB_FAST_EIG
+            const std::vector<int>& dom = largestL3DomainCores();
+            const int nthr = omp_get_max_threads(), ndom = static_cast<int>(dom.size());
+            if (m_fast_eig && ndom >= 2 && nthr > ndom) { L3PinScope pin(ndom, dom, nthr); f(); return; }
+#endif
+            f();
+        };
+        if (!splitEigensolve(F, placed)) return false;
+        ++(m_eig_fp32 ? m_eig_calls_fp32 : m_eig_calls_lapack);
+        m_pseudo_c_valid = false;
+        return true;
+    };
+    if (m_x_pending) {   // L is not made yet, and not at all if the split solve does the whole SCF
+        if (split()) return true;
+        buildOrthonormalizer();
+        m_x_pending = false;
     }
 
 #ifdef CURCUMA_XTB_HAVE_LAPACK_SYEVD
@@ -733,21 +763,7 @@ bool XTB::solveEigen(const Matrix& F, const Matrix& S)
         // first; with eig the dsytrd split of fastEigensolve() re-pins its first threads inside this scope.
         if (m_fast_place && !eig_pin) pinEigensolveAllCpus(eig_pin);
 #endif
-        if (m_split_ok && splitEigensolveAllowed()) {   // AMD with AVX-512 (xtb_eigen_split.cpp, Claude Generated, Dec 2026)
-            const auto placed = [&](const std::function<void()>& f) {
-#ifdef CURCUMA_XTB_FAST_EIG
-                const std::vector<int>& dom = largestL3DomainCores();
-                const int nthr = omp_get_max_threads(), ndom = static_cast<int>(dom.size());
-                if (m_fast_eig && ndom >= 2 && nthr > ndom) { L3PinScope pin(ndom, dom, nthr); f(); return; }
-#endif
-                f();
-            };
-            if (splitEigensolve(F, placed)) {
-                ++(m_eig_fp32 ? m_eig_calls_fp32 : m_eig_calls_lapack);
-                m_pseudo_c_valid = false;
-                return true;
-            }
-        }
+        if (split()) return true;
 #ifdef CURCUMA_XTB_HAVE_LAPACK_SYEVD
         // m_X holds the lower Cholesky factor L of S (S = L·Lᵀ). Reduce F to the
         // standard problem  Ftil = L⁻¹·F·L⁻ᵀ  (dsygst, itype=1, lower), solve it

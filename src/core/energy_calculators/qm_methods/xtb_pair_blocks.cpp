@@ -208,12 +208,16 @@ bool XTB::overlapH0Blocks(const Vector& se, Matrix& S, Matrix& H0) const
         }
     });
     const Matrix R = m_geometry * AA_TO_AU;
+    double smallest = 1.0e30;
+    for (const shellpair::KindPair& k : kinds.pairs) smallest = std::min(smallest, k.eta[0]);
+    const double reach2 = shellpair::kMaxExponent / smallest;   // no pair of shells reaches further
     parallelStripes(threads, [&](int tid, int nth) {
         double out[10][9];
         for (int jat = tid; jat < nat; jat += nth)
             for (int iat = 0; iat <= jat; ++iat) {
                 const double dR[3] = { R(jat, 0) - R(iat, 0), R(jat, 1) - R(iat, 1), R(jat, 2) - R(iat, 2) };
                 const double r2 = dR[0] * dR[0] + dR[1] * dR[1] + dR[2] * dR[2];
+                if (r2 > reach2) continue;
                 const double rr = std::sqrt(std::sqrt(r2) / (atomic_rad_au(m_basis.z[iat]) + atomic_rad_au(m_basis.z[jat])));
                 for (int a = m_basis.ish_at[iat]; a < m_basis.ish_at[iat] + m_basis.nsh_at[iat]; ++a)
                     for (int b = m_basis.ish_at[jat]; b < m_basis.ish_at[jat] + m_basis.nsh_at[jat]; ++b) {

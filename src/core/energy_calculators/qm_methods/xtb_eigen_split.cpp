@@ -8,7 +8,7 @@
  * (at your option) any later version.
  *
  * Claude Generated (Dec 2026). F C = S C eps with S = L L^T, for processors where avx512_product.h beats MKL (AMD with AVX-512):
- *   A = L^-1 F L^-T          two triangular products, L^-1 is made once per geometry
+ *   A = L^-1 F L^-T          two triangular products, L^-1 is made once per geometry (avx512_inverse_factor.h, without L)
  *   A = Q T Q^T              avx512_tridiagonal.h
  *   T = Z e Z^T              avx512_divide_conquer.h, columns with electrons only
  *   C = L^-T Q Z             Q as blocks I - V T V^T
@@ -18,6 +18,7 @@
 
 #include "xtb_native.h"
 #include "avx512_divide_conquer.h"
+#include "avx512_inverse_factor.h"
 #include "avx512_tridiagonal.h"
 #include "xtb_eigen_split.h"
 
@@ -36,7 +37,6 @@
 #if defined(CURCUMA_AVX512_KERNEL) && (defined(EIGEN_USE_BLAS) || defined(USE_BLAS) || defined(USE_MKL))
 #define CURCUMA_EIGEN_SPLIT 1
 extern "C" {
-void dtrtri_(const char* uplo, const char* diag, const int* n, double* a, const int* lda, int* info);
 #define CURCUMA_LAPACK(p, T) \
     void p##larft_(const char* direct, const char* storev, const int* n, const int* k, const T* v, const int* ldv, const T* tau, T* t, const int* ldt);
 CURCUMA_LAPACK(d, double)
@@ -144,8 +144,39 @@ bool XTB::splitEigensolveAllowed() const
     // smallest basis with a gain, docs/SQM_THREADING.md; CURCUMA_SPLIT_MIN_NAO: diagnostic
     static const int min_nao = [] { const char* e = std::getenv("CURCUMA_SPLIT_MIN_NAO"); return e ? std::atoi(e) : 200; }();
     return m_basis.nao >= std::max(2, min_nao) && avx512::available<double>() && !m_pbc && !openShell() && !m_pseudo_cpu
-        && m_eigensolver != "native" && m_eigensolver != "dnc" && m_eigensolver != "lobpcg" && m_eigensolver != "purify"
-        && m_X.rows() == m_basis.nao;
+        && m_eigensolver != "native" && m_eigensolver != "dnc" && m_eigensolver != "lobpcg" && m_eigensolver != "purify";
+}
+
+/// L^-1 of the overlap without L (m_X stays empty), for the split eigensolve only. false = make m_X.
+bool XTB::splitFactorOverlap()
+{
+    const int n = m_basis.nao;
+    if (m_split && m_split->inv.rows() == n) return true;
+    auto state = std::make_shared<EigenSplit>();
+    MklThreadScope threads(splitThreads());
+    state->inv.resize(n, n);
+    onThreads([&](int tid, int nth) {
+        for (int j = tid; j < n; j += nth) std::copy_n(m_S.data() + static_cast<std::size_t>(j) * n, j + 1, &state->inv(0, j));   // symmetric, row j = column j
+    });
+#ifdef USE_MKL
+    const int before = MKL_Set_Num_Threads_Local(1);   // LAPACK between the parallel parts
+#endif
+    const bool ok = avx512::inverseFactor(n, state->inv.data(), run);
+#ifdef USE_MKL
+    MKL_Set_Num_Threads_Local(before);
+#endif
+    if (ok) m_split = std::move(state);
+    return ok;
+}
+
+/// small matrices: the threads would wait for each other more than they work
+int XTB::splitThreads() const
+{
+#ifdef _OPENMP
+    return std::min(omp_get_max_threads(), std::max(1, m_basis.nao / 64));
+#else
+    return 1;
+#endif
 }
 
 /// out = C diag(occ) C^T only on the pairs of m_pair_blocks (row atom <= column atom), as the SCF and the gradient read it; elsewhere out
@@ -205,6 +236,7 @@ template <typename T> bool XTB::splitEigensolveT(const Matrix& F, const std::fun
     EigenSplit::Part<T>& p = [&]() -> EigenSplit::Part<T>& { if constexpr (std::is_same_v<T, double>) return s.d; else return s.f; }();
     int info = 0;
     if (s.inv.rows() != n) {
+        if (m_X.rows() != n) return false;
         s.inv = m_X;
         dtrtri_("L", "N", &n, s.inv.data(), &n, &info);
         if (info != 0) { s.newOverlap(); return false; }
@@ -280,10 +312,7 @@ template <typename T> bool XTB::splitEigensolveT(const Matrix& F, const std::fun
 
 bool XTB::splitEigensolve(const Matrix& F, const std::function<void(const std::function<void()>&)>& placed)
 {
-    // small matrices: the threads would wait for each other more than they work
-#ifdef _OPENMP
-    MklThreadScope threads(std::min(omp_get_max_threads(), std::max(1, m_basis.nao / 64)));
-#endif
+    MklThreadScope threads(splitThreads());
     return m_eig_fp32 ? splitEigensolveT<float>(F, placed) : splitEigensolveT<double>(F, placed);
 }
 
@@ -326,6 +355,7 @@ void XTB::splitNewOverlap() { m_split.reset(); m_pair_blocks.valid = false; }
 void XTB::splitDrop() { if (m_split) m_split->pending = m_split->valid = false; }
 #else
 bool XTB::splitEigensolveAllowed() const { return false; }
+bool XTB::splitFactorOverlap() { return false; }
 bool XTB::splitEigensolve(const Matrix&, const std::function<void(const std::function<void()>&)>&) { return false; }
 bool XTB::splitWeightedDensity(Matrix&) const { return false; }
 void XTB::completeOrbitals() {}
