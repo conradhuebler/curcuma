@@ -83,12 +83,11 @@ template <class T> bool applyQ(EigenSplit::Part<T>& p, T* Z, int m)
     const int n = static_cast<int>(p.A.cols()), k = n - 1, nb = 96, count = (k + nb - 1) / nb;
     if (m <= 0) return true;
     p.blocks.resize(count);
-    std::atomic<int> next { 0 };
     std::atomic<bool> ok { true };
     const auto alone = [](auto&& f) { f(0, 1); };
-    onThreads([&](int, int) {
+    onThreads([&](int tid, int nth) {   // fixed threads: MKL rounds differently on different threads
         std::vector<T> V(static_cast<std::size_t>(k) * nb), H(nb * nb);
-        for (int q = next++; q < count; q = next++) {
+        for (int q = tid; q < count; q += nth) {
             const int i0 = q * nb, b = std::min(nb, k - i0), r = k - i0;
             T* v = V.data();
             for (int j = 0; j < b; ++j, v += r) {

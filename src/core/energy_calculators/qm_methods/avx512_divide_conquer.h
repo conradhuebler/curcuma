@@ -62,7 +62,6 @@ public:
         run([&](int id, int nth) {
             for (int j = id; j < n; j += nth) std::memset(Q + static_cast<std::size_t>(j) * n, 0, sizeof(T) * n);   // laed2 reads whole columns
         });
-        std::atomic<int> next { 0 };
         const auto part = [&](int i) {
             const int m = b[i + 1] - b[i], lwork = 1 + 4 * m + m * m, liwork = 3 + 5 * m;
             std::vector<T> work(lwork), off(e + b[i], e + b[i] + m - 1);
@@ -76,7 +75,9 @@ public:
             for (int j = 0; j < m; ++j) order[b[i] + j] = j + 1;
         };
         if (parts == 1) part(0);
-        else run([&](int, int) { for (int i = next++; i < parts; i = next++) part(i); });   // LAPACK is serial inside a parallel region
+        // LAPACK is serial inside a parallel region. Fixed threads: MKL rounds differently on different threads, and with the next part
+        // to the free thread two equal runs differed in the last digits
+        else run([&](int id, int nth) { for (int i = id; i < parts; i += nth) part(i); });
         for (int s = 1; s < parts && ok; s *= 2)
             for (int i = 0; i < parts && ok; i += 2 * s) {
                 const int lo = b[i], mid = b[i + s], hi = b[i + 2 * s];
