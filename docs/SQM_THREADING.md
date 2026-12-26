@@ -557,7 +557,8 @@ iterations: the FP32 eigensolves of the first iterations amplify the last digits
 
 `D4Evaluator::chargePotential`: between SCF iterations only the charges change. The damping sum of every atom pair is kept per geometry, the
 potential is a product of this matrix with the reference weights, element by element. Before, every iteration went through the pair list with 49
-terms per pair and made a gradient nobody read. Up to 8000 atoms, no cell; `CURCUMA_D4_PAIR_LOOP=1` restores the loop.
+terms per pair and made a gradient nobody read. Up to 8000 atoms, no cell; above, or with `CURCUMA_D4_PAIR_LOOP=1`, the kernel of the energy
+([below](#d4-without-a-pair-list-dec-26-2026)) makes the damping sums again in every iteration.
 
 D4 part per iteration incl. the set-up of the geometry, 1410 atoms: 35.7 to 6.1 ms with one thread, 9.1 to 4.8 ms with eight; MD step gfn2 1 %
 (2414 / 2386 ms, three runs each, close to the scatter), 216 water molecules 6 % less per iteration (best of three). 107 structures: gradient within 1e-12 Eh/A of the loop.
@@ -671,7 +672,6 @@ AI-generated, machine-tested. peo201 (1410 atoms, 3222 basis functions), 8 threa
   uses the same function; its own copy of the loops is gone.
 - CN chain rule: pairs beyond 25 Bohr left out, 3.6 -> 1.6 ms.
 - EEQ start charges: CN and matrix on all threads, 59-70 -> 27 ms. Only a single point or the first MD step makes them.
-
 - Repulsion: roots instead of powers, 6.7 -> 6.1 ms.
 
 MD step, mean of three alternating runs: gfn2 1679 -> 1625 ms, gfn1 2018 -> 1983 ms (one of the three gfn1 pairs was slower). Energies equal
@@ -685,6 +685,31 @@ gradient 5.923e-6, old 6.614e-6. GFN2 is not affected (tail e^-30). The CUDA and
 
 For GFN2 the same check gives 7.933e-6 against 6.478e-6, before and after: the D4 pair cutoff of 50 Bohr (as in tblite) lies in the range of
 these pairs. Without the cutoffs (`-xtb.d4_atm_cutoff 200 -xtb.d4_pair_cutoff 400`): 7.375e-6 against 7.377e-6.
+
+### D4 without a pair list (Dec 26, 2026)
+
+- `d4_pair_kernel.h`: two-body energy, gradient, dE/dCN and dE/dq, and the damping matrix of the SCF potential, eight pairs at a time from the
+  coordinates, atoms sorted by element. The list of all pairs (one million at 1410 atoms) is no longer made. Every atom sums over all
+  partners: the same bits for any number of threads. Also used by DFT-D4 of the native DFT methods. GFN-FF keeps its own list.
+- Three-body term: atoms along a space filling curve; a block of eight triples whose third distance is beyond the cutoff is left out
+  (about half of all triples are).
+- Covalent CN of D4 and its derivative on all threads, bitwise the same.
+
+gfn2, 8 threads, verbosity 3, one run each:
+
+| ms | 1410 atoms (chain) | 2910 atoms (chain in water) |
+|---|---|---|
+| two-body energy and gradient | 4.6 -> 0.5 | 13.8 -> 1.9 |
+| three-body triples | 25.6 -> 15.2 | 39.7 -> 24.5 |
+| CN derivative | 1.4 -> 0.5 | 4.7 -> 1.7 |
+| D4 potential, whole SCF with set-up | 35.7 -> 18.4 | 141.6 -> 45.1 |
+
+`GenerateParameters` in every MD step (verbosity 1): 6.9 -> 0.7 ms. It made a JSON list of bonded triples that only the force field generator
+reads; `setBuildPairLists(false)` (GFN2, DFT-D4) now covers this list too. At verbosity 3 the log lines add about 6 ms to the set-up above.
+
+MD step at 1410 atoms, gfn2, six alternating runs each: 1634 -> 1614 ms (scatter 1624-1641 and 1596-1636). 107 structures: energies and iterations equal, gradients within 9e-12 Eh/A; 6 equal runs bitwise equal.
+
+For other backends: leaving out blocks beyond the cutoff also fits the three-body kernels of the GPUs; not tried.
 
 ### Density on neighbour pairs (Dec 26, 2026)
 

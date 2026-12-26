@@ -41,6 +41,7 @@
 // loop can fan out over atoms. Forward-declared to keep the heavy CxxThreadPool header
 // out of this widely-included file; d4_evaluator.cpp includes it.
 class CxxThreadPool;
+namespace curcuma::d4pair { struct Kind; }   // d4_pair_kernel.h
 
 namespace curcuma::dispersion {
 
@@ -217,10 +218,8 @@ public:
     //
     const D4Params& params() const { return m_params; }
 
-    // Invalidate the geometry-keyed pair-list cache (WP2, Claude Generated). Called by
-    // the native xTB driver whenever the geometry changes (new opt/MD step). See the
-    // cache rationale on m_pairs_cache below.
-    void invalidatePairCache() { m_pairs_cached = false; m_damping_cached = false; }
+    // The damping matrix of chargePotential() belongs to one geometry: the native xTB driver calls this for every new one.
+    void invalidatePairCache() { m_damping_cached = false; }
 
     /// Wall time (ms) of the reference-weight and C6 set-up of the last computeATMPeriodic call (verbosity-3
     /// profile only, no numerical effect). Claude Generated (Nov 2026).
@@ -236,24 +235,24 @@ private:
     // one accumulator set per block and reduce in block order, so energies, gradients, dE/dCN and dE/dq are
     // the same for every thread count (and run to run). Serial when m_threads <= 1.
     void runBlocks(int nblocks, const std::function<void(int)>& f);
+    /// Two-body energy of computeEnergyAndGradient() for per_reference_charge; adds to the given arrays (dEdq may be nullptr).
+    double perReferenceEnergy(const std::vector<int>& atoms, const Matrix& geometry_bohr, bool with_gradient, Matrix& gradient, Vector& dEdCN, Vector* dEdq);
     static int periodicBlockCount(int nat) { return nat < 32 ? nat : 32; }
 
     D4ParameterGenerator* m_data;  // non-owning
     D4Params m_params;
 
-    // WP2 (2026-06): per-geometry pair-list cache. computeEnergyAndGradient runs every
-    // SCF iteration with a FIXED geometry while only the SCF charges change; the pair
-    // list is geometry-only and (for the GFN2 per-reference path) its baked C6 is
-    // discarded and recomputed from the current charges in the loop — so regenerating it
-    // each iteration was pure waste (it repeats the same per-reference C6 weighting the
-    // loop already does). Cached here and reused until invalidatePairCache(). Only used
-    // when per_reference_charge (GFN2); the GFN-FF per-pair path does not call this method.
-    std::vector<GFNFFDispersion> m_pairs_cache;
-    bool m_pairs_cached = false;
-
-    // chargePotential(): atoms sorted by element, first atom of each element, D(i, j) in this order (0 = beyond the cutoff)
-    std::vector<int> m_order, m_type_first;
-    Eigen::MatrixXd m_damping;
+    // Two-body term with charge dependent references (d4_pair_kernel.h). The atoms have places sorted by element, every element starts at a
+    // multiple of 8 and is filled up with atoms far away and without weights. Claude Generated (Dec 2026).
+    struct Element {
+        int first, count, Z, refs;   ///< first place, places with filling, atomic number, reference states
+    };
+    void setPlaces(const std::vector<int>& atoms, const Matrix& geometry_bohr);
+    curcuma::d4pair::Kind kind(const Element& a, const Element& b) const;
+    std::vector<Element> m_elements;
+    std::vector<int> m_atom_at;             // atom at a place, -1: filling
+    Eigen::MatrixXd m_xyz_at;               // places x 3
+    Eigen::MatrixXd m_damping;              // A(r) of d4_pair_kernel.h, places x places, kept until invalidatePairCache()
     bool m_damping_cached = false;
 
     // WP2-extension intra-evaluator parallelism (Claude Generated). m_pool is created

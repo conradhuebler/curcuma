@@ -23,7 +23,7 @@
 
 namespace curcuma::atm {
 
-/// Quantities of the pairs (i, k) in the order of the neighbours k of i, or of (j, k) for the same k; padded to a multiple of 8.
+/// Quantities of the pairs (i, k) in the order of the neighbours k of i; padded to a multiple of 8.
 struct PairRow {
     const double *s;      ///< sqrt|c6|, 0 outside the cutoff
     const double *pw;     ///< (r0 / r)^(alpha / 3)
@@ -33,21 +33,31 @@ struct PairRow {
 };
 
 /// Adds the triples (i, j, k), k = 0 .. n - 1, for one pair (i, j). x, y, z, r2: r_k - r_i and its square; ij[5]: s (with -s9), pw, inv, own,
-/// other of the pair (i, j); d[4]: r_j - r_i and its square. g[4][k]: gradient and dE/dCN of the atoms k, gj[4]: of j, dcn_i of i.
+/// other of the pair (i, j); row[m][index[k]]: the same five of the pair (j, k), blocks of 8 with all s = 0 are left out; d[4]: r_j - r_i and its square. g[4][k]: gradient and dE/dCN of the atoms k, gj[4]: of j, dcn_i of i.
 /// Returns the energy.
-CURCUMA_ATM_CLONES inline double triples(int n, const double* x, const double* y, const double* z, const double* r2, const PairRow& ik, const PairRow& jk,
-    const double* ij, const double* d, double alpha, double* const* g, double* gj, double* dcn_i)
+CURCUMA_ATM_CLONES inline double triples(int n, const double* x, const double* y, const double* z, const double* r2, const PairRow& ik,
+    const int* index, const double* const* row, const double* ij, const double* d, double alpha, double* const* g, double* gj, double* dcn_i)
 {
     typedef double V __attribute__((vector_size(64), aligned(8), may_alias));
     const auto at = [](const double* p) -> const V& { return *reinterpret_cast<const V*>(p); };
     const double A = d[3], iA = ij[2] * ij[2];
     V e {}, jx {}, jy {}, jz {}, jd {}, id {};
     for (int k = 0; k < n; k += 8) {
+        int place[8];
+        double js[8], any = 0.0;
+        for (int l = 0; l < 8; ++l) {
+            place[l] = index[k + l < n ? k + l : k];
+            js[l] = k + l < n ? row[0][place[l]] : 0.0;
+            any += js[l];
+        }
+        if (any == 0.0) continue;
+        double jpw[8], jinv[8], jown[8], jother[8];
+        for (int l = 0; l < 8; ++l) { jpw[l] = row[1][place[l]]; jinv[l] = row[2][place[l]]; jown[l] = row[3][place[l]]; jother[l] = row[4][place[l]]; }
         const V dx = at(x + k) - d[0], dy = at(y + k) - d[1], dz = at(z + k) - d[2];
         const V B = at(r2 + k), C = dx * dx + dy * dy + dz * dz;
-        const V inv_ik = at(ik.inv + k), inv_jk = at(jk.inv + k);
+        const V inv_ik = at(ik.inv + k), inv_jk = at(jinv);
         const V u = ij[2] * inv_ik * inv_jk, u2 = u * u, u3 = u2 * u, u5 = 0.375 * u3 * u2;
-        const V c9 = ij[0] * at(ik.s + k) * at(jk.s + k), pw = ij[1] * at(ik.pw + k) * at(jk.pw + k);
+        const V c9 = ij[0] * at(ik.s + k) * at(js), pw = ij[1] * at(ik.pw + k) * at(jpw);
         const V f = 1.0 / (1.0 + 6.0 * pw);
         const V ang = (A + C - B) * (A - C + B) * (C + B - A) * u5 + u3;
         const V dE = ang * f * c9;
@@ -66,8 +76,8 @@ CURCUMA_ATM_CLONES inline double triples(int n, const double* x, const double* y
         add(g[2] + k, gik * at(z + k) + gjk * dz);
         const V half = 0.5 * dE;
         id -= half * (ij[3] + at(ik.own + k));
-        jd -= half * (ij[4] + at(jk.own + k));
-        add(g[3] + k, -half * (at(ik.other + k) + at(jk.other + k)));
+        jd -= half * (ij[4] + at(jown));
+        add(g[3] + k, -half * (at(ik.other + k) + at(jother)));
     }
     double sum = 0.0;
     for (int l = 0; l < 8; ++l) {

@@ -132,7 +132,8 @@
 // 48 = Dec 20 2026: GFNFF::captureStaticCNFromDevice (new member function the GPU wrapper calls; static_cn on the device path).
 // 49 = Dec 24 2026: GpuScfBackend gained the virtual lazyHostWavefunction.
 // 50 = Dec 25 2026: XTB gained the m_carry_* members (-scf_carry_orbitals) and m_x_pending.
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 50
+// 51 = Dec 26 2026: D4Evaluator members of the two-body kernel (m_elements, m_atom_at, m_xyz_at) instead of the pair list.
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 51
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

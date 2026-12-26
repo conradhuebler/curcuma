@@ -4365,7 +4365,8 @@ double XTB::calcDispersionEnergy(bool need_gradient) const
         // get_coordination_number(rcov, en)) instead of the GFN-FF log-capped erf-CN.
         m_d4_generator->setD4CovalentCN(true);
         primeD4CnFromDevice(geom_bohr);
-        m_d4_generator->GenerateParameters(m_atoms, geom_bohr);
+        m_d4_generator->GenerateParameters(m_atoms, geom_bohr, effectiveIntraThreads(m_atomcount));
+        m_d4_evaluator->invalidatePairCache();
         ++m_d4_genparams_calls;
         m_d4_prepared = true;
     }
@@ -4507,7 +4508,7 @@ double XTB::calcDispersionEnergy(bool need_gradient) const
     // through the (different) logistic Hamiltonian-CN derivative.
     if (m_disp_dEdcn.size() == m_atomcount) {
         curcuma::dispersion::addD4CovalentCNGradient(
-            m_atoms, geom_bohr, m_disp_dEdcn, m_disp_gradient);
+            m_atoms, geom_bohr, m_disp_dEdcn, m_disp_gradient, 30.0, effectiveIntraThreads(m_atomcount));
         m_disp_dEdcn = Vector();
     }
 
@@ -4661,7 +4662,7 @@ bool XTB::computeD4PotentialDedq(const Vector& q_at, Vector& dEdq) const
         if (m_pbc) primeD4CnPeriodic(geom_bohr);   // WP-PERIODIC-XTB P1: periodic covalent CN
         else primeD4CnFromDevice(geom_bohr);
         const auto t_s1 = d4sclk::now();
-        m_d4_generator->GenerateParameters(m_atoms, geom_bohr);
+        m_d4_generator->GenerateParameters(m_atoms, geom_bohr, effectiveIntraThreads(m_atomcount));
         ++m_d4_genparams_calls;
         const auto t_s2 = d4sclk::now();
         auto d4_setup_report = [&](const char* tail) {
