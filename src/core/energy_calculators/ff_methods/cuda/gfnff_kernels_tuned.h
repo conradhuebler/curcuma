@@ -14,6 +14,8 @@
 #ifndef USE_SYCL
 #include "gfnff_kernels.cuh"
 
+/// Scale of the safety margin of the sphere test (1 = default); -gfnff.dev_cuda_sphere_margin (negative control only).
+cudaError_t gfnffSetSphereMargin(float margin);
 __global__ void k_spheres_cu(int n, const int* __restrict__ list, const double* __restrict__ cx, const double* __restrict__ cy,
                              const double* __restrict__ cz, float4* __restrict__ sphere);
 __global__ void k_generate_cn_pairs_count_cu(int N, const double* __restrict__ cx, const double* __restrict__ cy,

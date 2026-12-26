@@ -60,18 +60,22 @@ __global__ void k_spheres_cu(int n, const int* __restrict__ list, const double* 
 
 /// Calls f(p, valid) for the positions p = first .. n - 1 that may lie within radius of (x, y, z): 32 consecutive ones at a
 /// time in ascending order, one per lane, valid = p in range. Without spheres (nullptr, with a cell) every position is visited.
-/// TW_SPHERE_MARGIN scales the safety margin (1 = the SYCL margin; the negative control of the tests sets it below 1).
-#ifndef TW_SPHERE_MARGIN
-#define TW_SPHERE_MARGIN 1.0f
-#endif
+/// d_tw_sphere_margin scales the safety margin: 1 = the SYCL margin (default); the negative control of the ctest
+/// gfnff_gpu_tuned_sphere sets it far below 1 with -gfnff.dev_cuda_sphere_margin (Claude Generated, Dec 25, 2026; before,
+/// the compile-time macro TW_SPHERE_MARGIN). Per translation unit, uploaded by gfnffSetSphereMargin() only when not 1.
+__constant__ float d_tw_sphere_margin = 1.0f;
+cudaError_t gfnffSetSphereMargin(float margin)
+{
+    return cudaMemcpyToSymbol(d_tw_sphere_margin, &margin, sizeof(float));
+}
 template <typename F>
 __device__ __forceinline__ void tw_near(int n, int first, double x, double y, double z, double radius, const float4* sphere, F&& f)
 {
     const int lane = threadIdx.x & 31, nb = (n + 31) / 32;
     // FP32 with a margin for the rounding of the position (6e-8 of each coordinate) and of the distance
     const float xf = static_cast<float>(x), yf = static_cast<float>(y), zf = static_cast<float>(z);
-    const float r = static_cast<float>(radius) * (1.f + 1e-5f * TW_SPHERE_MARGIN)
-                    + TW_SPHERE_MARGIN * 1.5e-7f * (fabsf(xf) + fabsf(yf) + fabsf(zf));
+    const float m = d_tw_sphere_margin;
+    const float r = static_cast<float>(radius) * (1.f + 1e-5f * m) + m * 1.5e-7f * (fabsf(xf) + fabsf(yf) + fabsf(zf));
     for (int b0 = first / 32; b0 < nb; b0 += 32) {
         const int b = b0 + lane;
         bool near = b < nb;

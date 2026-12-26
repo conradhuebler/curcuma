@@ -46,7 +46,8 @@ The CN row kernel first gave different bits. The cause was that nvcc contracts `
 `k_generate_cn_pairs_write` into `fma(rcov_d3[zi], scale, rcov_d3[zj] * scale)`. The new kernel writes that fused
 multiply-add out with `__fma_rn`. Only the md5 gate found this; the energies did not show it.
 
-Negative control of the sphere test (`TW_SPHERE_MARGIN` in `cuda/gfnff_kernels_tuned.cuh`):
+Negative control of the sphere test (then the macro `TW_SPHERE_MARGIN`; since Dec 25, 2026 the developer option
+`-gfnff.dev_cuda_sphere_margin`, ctest `gfnff_gpu_tuned_sphere`):
 
 - margin -100: lists still equal. The sphere radius is large, so the margin hardly matters.
 - margin -20000 (radius below the pair cutoff): D4 list 3038582 -> 3030495 pairs on peo201-water500, 9484482 -> 9389278
@@ -130,6 +131,43 @@ takes 38.0 ms instead of 39.9 ms and repulsion 46.9 ms instead of 45.6 ms. The w
 there, but the n = 2 A/B runs gave 228.8 against 227.8 ms. They stay on because they are bitwise and cost nothing; this
 is within noise.
 
+## Review limits (Dec 25, 2026, independent review, one RTX 5090)
+
+An independent review (47 A/B runs, no arithmetic error found in the new code) narrows three statements of this page:
+
+- **The default-flag gain needs `-gfnff.hb_update_force_every 1`.** `bench.py` sets it; the parameter default is 10, where the H-bond search runs every tenth step. With the default the gain is 4 % at 20736 atoms (n = 2) and 5 % at 41472 atoms (n = 1), with `1` it is 13 % and 16 %.
+- **The 77760-atom times are not reliable.** The difference of two wall times assumes equal set-up time; three identical 5-step runs took 65.7, 64.9 and 85.2 s, against a signal of about 18 s. At 20736 atoms the same configuration varied between 38 and 79 ms with machine load. Treat the 77760 row as a rough size only; `-md.md_diagnostics_timing` would give per-step times from the process itself.
+- **The accuracy of the rounding-changing opt-ins is shown for small systems.** Charge deviation against the CPU in MD, matrix-free product (new / former): 2.6e-10 / 1.5e-10 e at urea-water 197 atoms, 2.1e-9 / 4.6e-10 e at 41472 atoms, 2.4e-9 / 4.6e-10 e at 77760 atoms (3 steps). The new product is 5 to 8 times less exact at large N and depends on the atom order (coordinates relative to the first atom of a tile); the energy stays within 1e-13 relative. The matrix-free speed-up was about 20 % on a slightly distorted 20736-atom lattice, not 33 %. No default change above about 7000 atoms is supported by this.
+
+Also open: `compute-sanitizer initcheck` still reports reads of `thrust::exclusive_scan` outputs (a tool artefact according to a stand-alone reproduction, not shown for every report); the negative control with margin -100 does not change the lists, so the sphere bound rests on the error estimate (re-done in an FP32 emulation: reserve factor 2.5 to 5), not on that control. The missing ctests are added since Dec 25, 2026 (next section); they do not close the two points above.
+
+## Tests (Dec 25, 2026)
+
+`test_cases/scripts/check_gfnff_cuda_tuned.py`, five ctests (label `gfnff_gpu`, exit 77 without a CUDA device). The
+switches are read once per process, so each variant is its own run of the same binary. Times on one RTX 5090.
+
+| ctest | Checks | Time |
+|---|---|---|
+| `gfnff_gpu_tuned_ab_small` | water clusters of 31, 33, 65 atoms, no cell: default against `dev_cuda_row_lists 0`, `dev_cuda_soa_forces 0`, `dev_cuda_hb_shared 0`, `dev_cuda_eeq_loads 0`; bitwise `-sp` gradient and energy, charges, list hashes, and 12 MD steps (`md.csv`, `.diag.jsonl` with charges, list hashes; H-bond search every step) | 10 s |
+| `gfnff_gpu_tuned_ab_large` | the same for peo201-water500 (2910 atoms, no cell; `eeq_loads` also under the matrix-free opt-in), a 3000-atom water box in an orthorhombic cell and 1536 atoms in a skewed cell (75/100/110 degrees) | 28 s |
+| `gfnff_gpu_tuned_sphere` | `dev_cuda_sphere_margin` on peo201-water500: -20000 loses pairs (D4 3038582 -> 3030495, H-bond triples 14736 -> 14731, hashes and gradient change); 1 and -100 bitwise equal to the default, and -20000 with `dev_cuda_row_lists 0` too | 5 s |
+| `gfnff_gpu_tuned_vs_cpu` | peo201-water500 against the CPU: `-sp` with `coulomb_xe 1` (dE 7.2e-12 Eh, limit 1e-10; dg 4.4e-14 Eh/A, limit 1e-12); 10 NVE steps step by step, default and `coulomb_xe` (dE 8.4e-12 Eh, dq 9.1e-12 e, limit 1e-10), matrix-free with `free_rel` 1 / 0 (dq 1.4e-10 / 3.7e-11 e, limit 1e-9) | 6 s |
+| `gfnff_gpu_tuned_fd` | FD gate of the assembled CUDA gradient with `coulomb_xe 1`, peo201-water500, 12 components, h = 1e-4 A: residuals equal to those of the default kernels within 4.0e-9 Eh/A (limit 2e-8); absolute 1.39e-6 Eh/A (limit 2e-6) | 32 s |
+
+The default bits did not change with the new option: `-sp` and 12 MD steps of w65 and peo201-water500, with and without
+the matrix-free opt-in, are bitwise equal to the build before it. Run against that build, `gfnff_gpu_tuned_sphere` fails
+as intended (no pairs lost).
+
+The absolute FD residual of 1.39e-6 Eh/A comes from atom 2910 (x and z) and is the same on the CPU (1.37e-6). The FD
+value there depends on h (1.12406e-2 at 1e-3 A, 1.12395e-2 at 1e-4 A, 1.12408e-2 at 1e-5 A, analytic 1.12409e-2), so
+the energy surface has a small step near that geometry. This is a property of the method, not of the CUDA kernels;
+its cause was not investigated. The other components agree to 8e-9 Eh/A.
+
+What the tests do not show: that the kernels behind `soa_forces`, `hb_shared` and `eeq_loads` actually ran (equal bits
+are expected either way; only the row kernels are shown to run, through the sphere control); lists with a cell (the row
+kernels are off there, so `row_lists` A/B with a cell only shows that the mask is ignored); multi-GPU; systems above
+3000 atoms.
+
 ## Not done or no gain
 
 - **Fixed point with one addition** (`xe_fix_half`): not tried. `fix_add` is shared by every kernel, so the change would
@@ -167,6 +205,8 @@ None of this was compiled with icpx here.
 
 ## Untested
 
+- The ctests of Dec 25, 2026 (section "Tests") cover systems of 31 to 3000 atoms on one RTX 5090; they do not show that
+  the `soa_forces`, `hb_shared` and `eeq_loads` kernels ran.
 - Only one GPU type (RTX 5090) was used; the lists with a cell are unchanged and still use the former path.
 - Multi-GPU paths are unchanged and were not run.
 - ROCm and SYCL were not built.

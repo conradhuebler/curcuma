@@ -1734,6 +1734,10 @@ FFWorkspaceGPU::~FFWorkspaceGPU()
 static const float4* listSpheres(FFWorkspaceGPUImpl& impl, int n, const int* list = nullptr)
 {
     if (impl.pbc_active || n <= 0) return nullptr;
+    // Dec 25, 2026 (Claude Generated): -gfnff.dev_cuda_sphere_margin scales the margin of the sphere test (negative control
+    // of the ctest gfnff_gpu_tuned_sphere: far below 1 loses pairs). Empty or 1 = default; the symbol is then never written.
+    static const float margin = [] { const char* e = curcuma::gfnff::devopt("dev_cuda_sphere_margin"); return (e && *e) ? std::strtof(e, nullptr) : 1.0f; }();
+    if (margin != 1.0f) checkCuda(gfnffSetSphereMargin(margin), "sphere margin upload");
     auto& s = list ? impl.d_sphere_h : impl.d_sphere;
     if (s.n < (n + 31) / 32) s.alloc((n + 31) / 32);
     k_spheres_sycl<<<(n + 255) / 256, 256, 0, impl.stream>>>(n, list, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, s.ptr);
@@ -1783,6 +1787,10 @@ static bool cudaRowLists(const FFWorkspaceGPUImpl& impl, int bit)
 static const float4* listSpheresCu(FFWorkspaceGPUImpl& impl, int n, const int* list = nullptr)
 {
     if (impl.pbc_active || n <= 0) return nullptr;
+    // Dec 25, 2026 (Claude Generated): -gfnff.dev_cuda_sphere_margin scales the margin of the sphere test (negative control
+    // of the ctest gfnff_gpu_tuned_sphere: far below 1 loses pairs). Empty or 1 = default; the symbol is then never written.
+    static const float margin = [] { const char* e = curcuma::gfnff::devopt("dev_cuda_sphere_margin"); return (e && *e) ? std::strtof(e, nullptr) : 1.0f; }();
+    if (margin != 1.0f) checkCuda(gfnffSetSphereMargin(margin), "sphere margin upload");
     auto& s = list ? impl.d_sphere_h : impl.d_sphere;
     if (s.n < (n + 31) / 32) s.alloc((n + 31) / 32);
     k_spheres_cu<<<(n + 255) / 256, 256, 0, impl.stream>>>(n, list, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, s.ptr);
