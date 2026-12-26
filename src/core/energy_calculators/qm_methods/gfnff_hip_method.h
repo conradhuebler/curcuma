@@ -70,6 +70,8 @@ struct GFNFFRocmBackend {
     static constexpr bool multi_gpu_split_on_request = false;
     /// Claude Generated (Dec 2026): cuda_eeq_fp32 with gpu_split_devices splits the FP32 tiles (setTileSplit).
     static constexpr bool has_fp32_tile_split = false;
+    /// Claude Generated (Dec 2026): packed lower-triangle EEQ matrix (SYCL only); not ported to ROCm.
+    static constexpr bool eeq_packed_matrix = false;
     /// G3 (Dec 2026): -gfnff.cuda_eeq_fp32 is CUDA only; ROCm keeps its own FP32 matvec (-gfnff.dev_rocm_eeq_fp32).
     static constexpr bool has_eeq_fp32_matrix = false;
     /// Claude Generated (Dec 2026): meaning of -gfnff.cuda_eeq_fp32 auto on this backend.

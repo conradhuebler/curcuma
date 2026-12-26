@@ -737,6 +737,10 @@ public:
 private:
     int m_natoms = 0;
     int m_num_threads = 1;
+    /// Claude Generated (Dec 2026): number of partitions and accumulators. m_num_threads unless the GFN-FF terms are cut
+    /// into more pieces than threads (dev_ws_parts_per_thread) so that threads take pieces from a counter; the pieces
+    /// are summed in index order, so the result stays the same for a fixed thread count and part count.
+    int m_num_parts = 1;
     CxxThreadPool* m_pool = nullptr;
 
     // === Shared state (read-only per step) ===

@@ -133,7 +133,8 @@
 // 49 = Dec 22 2026, triclinic stage 1: GFNFF::m_cell_bohr (was m_cell_bohr_ortho, OrthoCell) and FFWorkspace::m_cell_bohr are
 //      PBCUtils::CellGeometry, D4ParameterGenerator::m_cell too, GFNFF gained m_dev_cell_general/_reduce, SpatialCellList gained
 //      m_skew/m_geom; FFWorkspace::periodicCell() returns a CellGeometry.
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 49
+// 50 = Dec 25 2026: FFWorkspace gained m_num_parts (partitions per thread, CPU load balance); the plugins read FFWorkspace.
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 50
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

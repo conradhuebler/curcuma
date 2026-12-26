@@ -219,7 +219,7 @@ the printed energies, also 50000 A from the origin, three identical runs, 2 ps N
 
 What made the SYCL kernels faster and is not specific to Intel GPUs. The B70 gains are from one Arc Pro B70 at 7320 atoms;
 column "CUDA" is the state of Dec 24, 2026 on one RTX 5090, wall time per MD step at 41472 atoms
-([GFNFF_CUDA_SYCL_TECHNIQUES_2026-12.md](GFNFF_CUDA_SYCL_TECHNIQUES_2026-12.md)). ROCm: nothing tried. FP64 savings may count more on GeForce and Radeon cards with little FP64
+([GFNFF_CUDA_SYCL_TECHNIQUES_2026-12.md](GFNFF_CUDA_SYCL_TECHNIQUES_2026-12.md)). ROCm (Dec 24, 2026): ported and measured, [GFNFF_ROCM_SYCL_TECHNIQUES_2026-12.md](GFNFF_ROCM_SYCL_TECHNIQUES_2026-12.md). FP64 savings may count more on GeForce and Radeon cards with little FP64
 throughput. The code is in `sycl/gfnff_kernels_sycl.cu`, in CUDA syntax. "Same bits" = energies and forces do not change.
 
 | Technique | B70 | Same bits | Where on CUDA / ROCm | CUDA |
