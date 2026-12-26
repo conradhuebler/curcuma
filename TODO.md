@@ -186,6 +186,7 @@ Stand.
 ## 2. Leistung
 
 - **GFN-FF CUDA, `gfnff_gpu_tuned_ab_{small,large}` rot auf RTX A4500** (26.12.2026): `dev_cuda_hb_shared 0` weicht in `diag.jsonl` (Gradientennorm, ~1e-16) ab, Gradient und `md.csv` bitgleich; auch ohne den `REST`-Zweig. Reiner `devel/methods`-Bau hier nicht geprüft.
+- **GFN-FF CUDA, (H, B)-Liste auf der Karte testen** (2026-12-26): übersetzt, nie gelaufen. `ctest -R gfnff_gpu_tuned_ab`, `ctest -L gfnff_gpu`, Zeiten mit `-gfnff.dev_stepphase 1`; abschalten mit `-gfnff.dev_hb_alpha_device 0`. [docs/GFNFF_CUDA_MULTIGPU_TILES_2026-12.md](docs/GFNFF_CUDA_MULTIGPU_TILES_2026-12.md)
 - **GFN-FF CUDA Multi-GPU**: `dev_list_split` INACTIVE (kein sicherer Gewinn); offen: D4 gegen CG-Kacheln auf den Helfern (Aufteilen und Kachelgewicht brachten nichts), EEQ-Startwert; `dev_cuda_hb_xe` als Standard entscheiden. [docs/GFNFF_CUDA_MULTIGPU_TILES_2026-12.md](docs/GFNFF_CUDA_MULTIGPU_TILES_2026-12.md)
 - **SYCL/GFN-FF**: compile the shared `.cu` changes (tile argument, packed matrix) with nvcc and rerun the CUDA GFN-FF tests before a merge; then check `eeq_packed_matrix` on CUDA. [docs/GFNFF_SYCL.md](docs/GFNFF_SYCL.md)
 - **SYCL/GFN-FF, weiter beschleunigen**: 41472 Atome, zwei Karten: 66 ms je Schritt. Offen: Erkennung der H-Brücken (9 ms je Neubau, etwa alle 10 Schritte, nur erste Karte; geteilt höchstens 0,4 ms je Schritt). EEQ-Iterationen vorab starten: probiert, langsamer. QM auf SYCL offen.

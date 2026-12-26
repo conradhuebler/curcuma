@@ -1058,4 +1058,52 @@ void launch_k_hbonds_xe_cu(bool pbc, dim3 grid, dim3 block, cudaStream_t stream,
     k_hbonds_rest_cu<<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, elem_A, elem_B, q_H, q_A, q_B, basicity_A, basicity_B, acidity_A, acidity_B, r_cut, case_type, nb_B_offset, nb_B_count, nb_B_flat, acceptor_parent, nb_C_offset, nb_C_count, nb_C_flat, repz_B, cx, cy, cz, grad, energy, e_triple);
 }
 
+// ---- (H, B) pairs of the hydrogen-bond coordination number ----------------------------------------------------------
+
+/// (H, B) pairs from the (A, H, B) triples: A bonded to H (slots of H in key_off / key_A, A = N or O), B = N or O, as
+/// GFNFF::rebuildBondHBDataCore. has[slot] = 1 for every triple; the pair itself is only listed when it can contribute before
+/// the next build: at x = kn (r - rcov) / rcov >= 7 the coordination number (0.5 erfc(x) 2^56) and the force (exp(-x^2) 2^52)
+/// round to zero in fixed point, so the sums keep their bits. crx.. = coordinates of the last CN pair list, no atom moves
+/// further than margin / 2 from them. The order of the list is not reproducible, the fixed-point sums do not depend on it.
+/// Port of k_hb_alpha_select_sycl. Claude Generated (Dec 26, 2026).
+__global__ void k_hb_alpha_select_cu(int n, const int* __restrict__ tA, const int* __restrict__ tH, const int* __restrict__ tB,
+    const int* __restrict__ atom_types, const int* __restrict__ key_off, const int* __restrict__ key_A, const double* __restrict__ crx,
+    const double* __restrict__ cry, const double* __restrict__ crz, double kn, double margin, int cap, int* d_counter,
+    int* has, int* __restrict__ out_H, int* __restrict__ out_B, double* __restrict__ out_rcov)
+{
+    constexpr double rcov_43 = 4.0 / 3.0, rcov_scal = 1.78;   // as updateHBAlphaPairs
+    const int t = blockIdx.x * blockDim.x + threadIdx.x, lane = threadIdx.x & 31;
+    bool in = false;
+    int H = -1, B = -1;
+    double rc = 0.0;
+    if (t < n) {
+        H = tH[t]; B = tB[t];
+        const int zb = atom_types[B], A = tA[t];
+        if (zb == 7 || zb == 8)
+            for (int q = key_off[H]; q < key_off[H + 1]; ++q)
+                if (key_A[q] == A) {
+                    if (!has[q]) has[q] = 1;   // every writer stores the same value
+                    rc = rcov_scal * rcov_43 * (d_rcov_d3[atom_types[H] - 1] + d_rcov_d3[zb - 1]);
+                    const double dx = crx[H] - crx[B], dy = cry[H] - cry[B], dz = crz[H] - crz[B], far = rc * (1.0 + 7.0 / kn) + margin;
+                    in = !(dx * dx + dy * dy + dz * dz > far * far);
+                }
+    }
+    const unsigned m = __ballot_sync(0xffffffffu, in);
+    if (!m) return;
+    int pos = lane == 0 ? atomicAdd(d_counter, __popc(m)) : 0;
+    pos = __shfl_sync(0xffffffffu, pos, 0) + __popc(m & ((1u << lane) - 1u));
+    if (in && pos < cap) { out_H[pos] = H; out_B[pos] = B; out_rcov[pos] = rc; }
+}
+
+/// nr_hb (1 = at least one hydrogen bond, the kernels only test >= 1) and hb_H_atom of every bond.
+__global__ void k_hb_alpha_bonds_cu(int nb, const int* __restrict__ slot, const int* __restrict__ bond_H, const int* __restrict__ has,
+    int* __restrict__ nr_hb, int* __restrict__ hb_H_atom)
+{
+    const int b = blockIdx.x * blockDim.x + threadIdx.x;
+    if (b >= nb) return;
+    const bool on = slot[b] >= 0 && has[slot[b]];
+    nr_hb[b] = on ? 1 : 0;
+    hb_H_atom[b] = on ? bond_H[b] : -1;
+}
+
 #endif // USE_SYCL
