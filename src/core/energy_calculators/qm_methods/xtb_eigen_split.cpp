@@ -148,9 +148,9 @@ bool XTB::splitEigensolveAllowed() const
         && m_X.rows() == m_basis.nao;
 }
 
-/// P = C diag(occ) C^T only where the SCF reads it, on the pairs of m_pair_blocks (row atom <= column atom); elsewhere m_wfn.P keeps old
-/// values. Tiles without a pair are left out. false = most tiles have one, the whole density is as cheap. Claude Generated.
-template <typename T> bool XTB::splitPairDensityT(int m, const Eigen::VectorXd& occ)
+/// out = C diag(occ) C^T only on the pairs of m_pair_blocks (row atom <= column atom), as the SCF and the gradient read it; elsewhere out
+/// keeps old values. Tiles without a pair are left out. false = most tiles have one, the whole density is as cheap. Claude Generated.
+template <typename T> bool XTB::splitPairDensityT(int m, const Eigen::VectorXd& occ, Matrix& out) const
 {
     EigenSplit::Part<T>& p = [&]() -> EigenSplit::Part<T>& { if constexpr (std::is_same_v<T, double>) return m_split->d; else return m_split->f; }();
     const PairBlocks& B = m_pair_blocks;
@@ -176,12 +176,12 @@ template <typename T> bool XTB::splitPairDensityT(int m, const Eigen::VectorXd& 
     Packed<T> left;
     if (!left.set(Cw.data(), n, false, n, m, run)
         || !left.multiply(p.C.data(), n, true, n, U.data(), n, run, true, T(1), false, Shape::Full, Shape::Full, p.tiles.data())) return false;
-    m_wfn.P.resize(n, n);
+    out.resize(n, n);
     onThreads([&](int tid, int nth) {
         for (int jat = tid; jat < nat; jat += nth)
             for (const int iat : B.columns[jat].atom)
                 for (int mu = B.first_ao[iat]; mu < B.first_ao[iat] + B.n_ao[iat]; ++mu)
-                    for (int nu = B.first_ao[jat]; nu < B.first_ao[jat] + B.n_ao[jat]; ++nu) m_wfn.P(mu, nu) = U(std::min(mu, nu), std::max(mu, nu));
+                    for (int nu = B.first_ao[jat]; nu < B.first_ao[jat] + B.n_ao[jat]; ++nu) out(mu, nu) = U(std::min(mu, nu), std::max(mu, nu));
     });
     return true;
 }
@@ -266,7 +266,7 @@ template <typename T> bool XTB::splitEigensolveT(const Matrix& F, const std::fun
     if (!applyQ(p, Y.data(), m) || !p.inv_t.multiply(Y.data(), n, false, m, p.C.data(), n, run, false, T(1), false, Shape::Upper)) return false;
     m_t_back += since(t);
 
-    m_density_pairs = m_density_pairs_ok && splitPairDensityT<T>(m, occ);
+    m_density_pairs = m_density_pairs_ok && splitPairDensityT<T>(m, occ, m_wfn.P);
     if (!m_density_pairs && !weightedSquare(p, m, occ, m_wfn.P)) return false;
     m_wfn.eps = eps;
     m_wfn.focc = occ;
@@ -292,7 +292,14 @@ bool XTB::splitWeightedDensity(Matrix& W) const
 {
     if (!m_split || !m_split->valid || m_split->pending_f) return false;
     MklThreadScope threads(effectiveIntraThreads(m_atomcount));
-    return weightedSquare(m_split->d, m_split->ncol, Eigen::VectorXd(m_wfn.focc.cwiseProduct(m_wfn.eps)), W);
+    const Eigen::VectorXd w = m_wfn.focc.cwiseProduct(m_wfn.eps);
+    if (m_pair_blocks.valid) {   // the gradient has the same cutoff for its shell pairs; 0 elsewhere (S < 1e-19)
+        const int n = m_basis.nao;
+        W.resize(n, n);
+        onThreads([&](int tid, int nth) { for (int i = tid; i < n; i += nth) W.row(i).setZero(); });
+        if (splitPairDensityT<double>(m_split->ncol, w, W)) return true;
+    }
+    return weightedSquare(m_split->d, m_split->ncol, w, W);
 }
 
 /// All orbitals of the last split eigensolve to m_wfn.C and m_mo.

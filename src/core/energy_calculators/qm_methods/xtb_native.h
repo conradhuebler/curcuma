@@ -1775,7 +1775,7 @@ private:
     template <typename T> bool splitEigensolveT(const Matrix& F, const std::function<void(const std::function<void()>&)>& placed);
     bool splitWeightedDensity(Matrix& W) const;
     void completeOrbitals();
-    template <typename T> bool splitPairDensityT(int m, const Eigen::VectorXd& occ);   // xtb_eigen_split.cpp
+    template <typename T> bool splitPairDensityT(int m, const Eigen::VectorXd& occ, Matrix& out) const;   // xtb_eigen_split.cpp
     void completeDensity();   // m_wfn.P of the last split eigensolve outside the pairs of m_pair_blocks as well
     void splitNewOverlap();
     void splitDrop();   // the orbitals of the last split eigensolve are out of date

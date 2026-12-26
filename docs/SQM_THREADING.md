@@ -641,6 +641,12 @@ the tiles (24 or 48 x 8) with such a pair; `completeDensity()` makes the whole P
 needed (`CURCUMA_DENSITY_TILES` = other limit, 0 = off), so not for compact molecules. Bitwise the same results. 1410 atoms, 8 threads, per
 iteration: 15.1 to 7.6 ms (gfn2), 22.6 to 12.7 ms (gfn1); MD step gfn2 2067 to 2036 ms, gfn1 2295 to 2282 ms (two runs each).
 
+The energy-weighted density W of the gradient uses the same tiles (its shell pairs have the same cutoff): 27 -> 17 ms (gfn2), 44 -> 28 ms
+(gfn1) at 1410 atoms, bitwise equal on 107 (gfn1) and 106 (gfn2) structures with the tiles forced; below the scatter of the time per MD step.
+
+Tried and left out: keeping freed matrices in the process (glibc `mmap_threshold`) removes 180000 to 250000 page faults per MD step, but
+only 2 % of the time for gfn2 and none for gfn1 (n = 3), for 90 to 180 MB more memory.
+
 ### Equal runs, equal results (Dec 26, 2026)
 
 From `d89a23af` to `ac290731` two equal runs with several threads differed by about 1e-13 Eh/A: the parts of the divide and conquer went to
