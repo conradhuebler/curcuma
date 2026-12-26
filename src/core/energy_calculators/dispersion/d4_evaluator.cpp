@@ -6,6 +6,7 @@
  */
 
 #include "d4_evaluator.h"
+#include "d4_atm_kernel.h"
 
 #include "external/CxxThreadPool/include/CxxThreadPool.hpp"
 
@@ -592,21 +593,25 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms,
     // of the N²/2 fill loop (each was rebuilt ~N times by weightedC6Gfn2); bit-identical.
     using atm_clock = std::chrono::steady_clock;   // verbosity-3 split of the ATM time (Nov 2026)
     const auto t_atm0 = atm_clock::now();
-    Matrix c6 = Matrix::Zero(nat, nat);
+    const bool fast_pow = m_fast_pow;   // setFastPow, see below
+    Matrix c6;
     Matrix dc6dcn;
     // dc6dcnT(b, a) = dc6dcn(a, b) (Nov 26, 2026): the triple loop reads every pair quantity along the rows of
     // iat and jat (c6 is symmetric bit for bit, both entries are the same g.c6), so the k index runs along a
     // row in ascending order instead of down a column of a 16 MB matrix. Measured on peo201 without a timing
     // effect of its own (n = 1); kept because the measured build contains it. Candidate for removal.
     Matrix dc6dcnT;
-    if (with_gradient) { dc6dcn = Matrix::Zero(nat, nat); dc6dcnT = Matrix::Zero(nat, nat); }
     // setFastPow, -xtb.fast_cpu lever atm (Claude Generated Nov 27, 2026; GFN2 default since Nov 30, 2026): the damping power factorises,
     // (r0/r)^(alpha/3) = prod over the three pairs of (r0_ab/r_ab)^(alpha/3), with r0 = r0ij r0ik r0jk and
     // r = rij rik rjk. One std::pow per neighbour pair (pw_pair) instead of one per triple; the product of three
     // table entries differs from the direct pow at rounding level.
-    const bool fast_pow = m_fast_pow;
-    Matrix pw_pair;
-    if (fast_pow) pw_pair = Matrix::Zero(nat, nat);
+    Matrix pw_pair, inv_pair;
+    if (fast_pow) {
+        for (Matrix* m : { &c6, &pw_pair, &inv_pair, &dc6dcn, &dc6dcnT }) m->resize(nat, nat);   // row a: fillC6, entries b <= a only
+    } else {
+        c6 = Matrix::Zero(nat, nat);
+        if (with_gradient) { dc6dcn = Matrix::Zero(nat, nat); dc6dcnT = Matrix::Zero(nat, nat); }
+    }
     std::vector<D4ParameterGenerator::RefW> refw0(nat);
     for (int a = 0; a < nat; ++a)
         refw0[a] = m_data->buildAtomRefW(atoms[a], static_cast<size_t>(a),
@@ -632,16 +637,14 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms,
     // kernel k_d4_atm_nl already does.
     const auto t_atm1 = atm_clock::now();
     std::vector<std::vector<int>> nb(nat);
-    {
-        for (int iat = 0; iat < nat; ++iat) {
-            const Eigen::Vector3d ri = geometry_bohr.row(iat);
-            auto& list = nb[iat];
-            for (int jat = 0; jat < iat; ++jat) {
-                const double r2 = (geometry_bohr.row(jat).transpose() - ri).squaredNorm();
-                if (r2 <= cutoff2 && r2 >= eps) list.push_back(jat);
-            }
+    auto fillNeighbours = [&](int iat) {
+        const Eigen::Vector3d ri = geometry_bohr.row(iat);
+        auto& list = nb[iat];
+        for (int jat = 0; jat < iat; ++jat) {
+            const double r2 = (geometry_bohr.row(jat).transpose() - ri).squaredNorm();
+            if (r2 <= cutoff2 && r2 >= eps) list.push_back(jat);
         }
-    }
+    };
 
     // Claude Generated (Nov 26, 2026): C6 and dC6/dCN only for the neighbour pairs (b in nb[a], b < a). The
     // triple loop reads c6/dc6dcn only for pairs inside the cutoff, which are exactly these (the distance
@@ -650,16 +653,27 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms,
     // are bit-identical; rows a write disjoint entries (a,b) and (b,a), so the fill runs on the pool.
     // peo201 (1410 atoms, 25 Bohr): 340k of 994k pairs.
     auto fillC6 = [&](int a) {
+        fillNeighbours(a);
+        if (fast_pow) for (Matrix* m : { &c6, &pw_pair, &inv_pair, &dc6dcn, &dc6dcnT }) m->row(a).head(a + 1).setZero();
         for (const int b : nb[a]) {
             if (fast_pow) {
                 const double rab = (geometry_bohr.row(a) - geometry_bohr.row(b)).norm();
                 const double r0ab = a1 * std::sqrt(3.0 * m_data->getSqrtZr4r2(atoms[a]) * m_data->getSqrtZr4r2(atoms[b])) + a2;
                 const double p = std::pow(r0ab / rab, alp / 3.0);
                 pw_pair(a, b) = p;
-                pw_pair(b, a) = p;
+                inv_pair(a, b) = 1.0 / rab;
             }
             const D4ParameterGenerator::C6Gfn2 g = m_data->contractC6Gfn2(
                 refw0[a], refw0[b], atoms[a], atoms[b], with_gradient, false);
+            if (fast_pow) {   // tables of curcuma::atm::triples, b < a only
+                const double scale = g.c6 != 0.0 ? 1.0 / g.c6 : 0.0;
+                c6(a, b) = std::sqrt(std::abs(g.c6));
+                if (with_gradient) {
+                    dc6dcn(a, b) = g.dc6dcni * scale;
+                    dc6dcnT(a, b) = g.dc6dcnj * scale;
+                }
+                continue;
+            }
             c6(a, b) = g.c6;
             c6(b, a) = g.c6;
             if (with_gradient) {
@@ -729,9 +743,7 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms,
                 const double r3 = r2 * r1;
                 const double r5 = r3 * r2;
 
-                // once: energy and gradient (same value); fast_pow: product of the per-pair table (see pw_pair)
-                const double pw = fast_pow ? pw_pair(iat, jat) * pw_pair(iat, kat) * pw_pair(jat, kat)
-                                           : std::pow(r0 / r1, alp / 3.0);
+                const double pw = std::pow(r0 / r1, alp / 3.0);   // energy and gradient
                 const double fdmp = 1.0 / (1.0 + 6.0 * pw);
                 const double ang = 0.375 * (r2ij + r2jk - r2ik) * (r2ij - r2jk + r2ik)
                                        * (-r2ij + r2jk + r2ik) / r5
@@ -774,6 +786,56 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms,
         }
     };  // processIat
 
+    // setFastPow: the same triples eight at a time (d4_atm_kernel.h), everything about the neighbours k of iat in arrays of their
+    // order, the values of the pairs (jat, k) gathered from row jat of the tables. Claude Generated (Dec 2026).
+    auto processIatFast = [&](int iat, double& E, Matrix& grad, Vector& dcn) {
+        const auto& nbi = nb[iat];
+        const int n = static_cast<int>(nbi.size()), len = (n + 7) / 8 * 8;
+        if (n < 2) return;
+        std::vector<double> space(static_cast<std::size_t>(len) * 18, 0.0);
+        const auto column = [&](int c) { return space.data() + static_cast<std::size_t>(c) * len; };
+        double *const x = column(0), *const y = column(1), *const z = column(2), *const r2 = column(3);
+        double* const g[4] = { column(14), column(15), column(16), column(17) };
+        const auto rowOf = [&](int a, const double** t) {
+            t[0] = c6.data() + static_cast<std::size_t>(a) * nat;
+            t[1] = pw_pair.data() + static_cast<std::size_t>(a) * nat;
+            t[2] = inv_pair.data() + static_cast<std::size_t>(a) * nat;
+            t[3] = dc6dcn.data() + static_cast<std::size_t>(a) * nat;
+            t[4] = dc6dcnT.data() + static_cast<std::size_t>(a) * nat;
+        };
+        const double* row[5];
+        double* const own[5] = { column(4), column(5), column(6), column(7), column(8) };
+        double* const other[5] = { column(9), column(10), column(11), column(12), column(13) };
+        rowOf(iat, row);
+        curcuma::atm::gatherRow(n, nbi.data(), row, own);
+        for (int k = 0; k < n; ++k) {
+            x[k] = geometry_bohr(nbi[k], 0) - geometry_bohr(iat, 0);
+            y[k] = geometry_bohr(nbi[k], 1) - geometry_bohr(iat, 1);
+            z[k] = geometry_bohr(nbi[k], 2) - geometry_bohr(iat, 2);
+            r2[k] = x[k] * x[k] + y[k] * y[k] + z[k] * z[k];
+        }
+        const curcuma::atm::PairRow ik { own[0], own[1], own[2], own[3], own[4] }, jk { other[0], other[1], other[2], other[3], other[4] };
+        double dcn_i = 0.0;
+        for (int j = 1; j < n; ++j) {
+            rowOf(nbi[j], row);
+            curcuma::atm::gatherRow(j, nbi.data(), row, other);
+            for (int k = j; k < (j + 7) / 8 * 8; ++k) other[0][k] = 0.0;   // k >= j: no triple
+            const double ij[5] = { -s9 * own[0][j], own[1][j], own[2][j], own[3][j], own[4][j] }, d[4] = { x[j], y[j], z[j], r2[j] };
+            double gj[4] = {};
+            E += curcuma::atm::triples(j, x, y, z, r2, ik, jk, ij, d, alp, g, gj, &dcn_i);
+            for (int c = 0; c < 4; ++c) g[c][j] += gj[c];
+        }
+        if (!with_gradient) return;
+        for (int k = 0; k < n; ++k) {
+            for (int c = 0; c < 3; ++c) { grad(nbi[k], c) += g[c][k]; grad(iat, c) -= g[c][k]; }
+            dcn(nbi[k]) += g[3][k];
+        }
+        dcn(iat) += dcn_i;
+    };
+    const auto process = [&](int iat, double& E, Matrix& grad, Vector& dcn) {
+        if (fast_pow) processIatFast(iat, E, grad, dcn); else processIat(iat, E, grad, dcn);
+    };
+
     // The O(N^3) outer atom loop fans out over the gated intra-thread budget with the
     // same private-partial reduction as the 2-body loop (bit-identical up to FP
     // reassociation). The serial path (nthr=1) writes the outputs directly so it stays
@@ -783,7 +845,7 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms,
         CurcumaLogger::info_fmt("D4 ATM: {} atoms on {} threads (m_threads = {})", nat, nthr, m_threads);
     if (nthr <= 1) {
         for (int iat = 0; iat < nat; ++iat)
-            processIat(iat, E_atm, gradient_out, dEdCN_out);
+            process(iat, E_atm, gradient_out, dEdCN_out);
     } else {
         std::vector<double> E_part(nthr, 0.0);
         std::vector<Matrix> grad_part(nthr);
@@ -798,7 +860,7 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms,
             Vector d_loc = Vector::Zero(nat);
             double E_loc = 0.0;
             for (int iat = tid; iat < nat; iat += T)
-                processIat(iat, E_loc, g_loc, d_loc);
+                process(iat, E_loc, g_loc, d_loc);
             E_part[tid] = E_loc;
             grad_part[tid] = std::move(g_loc);
             dcn_part[tid] = std::move(d_loc);
@@ -824,7 +886,7 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms,
     if (CurcumaLogger::get_verbosity() >= 3) {
         const auto t_atm3 = atm_clock::now();
         auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
-        CurcumaLogger::info_fmt("D4 ATM split: C6 build {:.2f} ms, neighbour lists {:.2f} ms, triples {:.2f} ms",
+        CurcumaLogger::info_fmt("D4 ATM split: setup {:.2f} ms, neighbour lists and C6 {:.2f} ms, triples {:.2f} ms",
                                 ms(t_atm0, t_atm1), ms(t_atm1, t_atm2), ms(t_atm2, t_atm3));
     }
 

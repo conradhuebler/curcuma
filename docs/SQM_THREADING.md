@@ -601,6 +601,16 @@ small a system, and the former one fails there in pure FP64.
 Tests: ctest `xtb_eigen_split_gfn1`, `_gfn2` (all orbitals, two geometries), `avx512_product` (products and tridiagonal matrix), `avx512_divide_conquer`.
 Not tested: more than 8 threads, two CCDs, more than 1410 atoms. Memory: about 5 n^2 numbers more during the SCF.
 
+### Three-body dispersion of D4 (Dec 26, 2026)
+
+`d4_atm_kernel.h` computes eight triples at a time, with compiled variants for AVX-512, AVX2 and plain x86-64 (chosen at run time). C6, damping
+power, distance and dC6/dCN of a pair come from tables, zero outside the cutoff; one division per triple is left. Neighbour lists and tables
+are built on all threads, one triangle only. Used with the fast_cpu lever `atm` (default of gfn2); without it, in D4 of the native DFT and
+with a cell the former loops run. Not ported to ARM or Windows variants: there the plain code is compiled.
+
+Triples, 1410 atoms, 8 threads: 114 to 24 ms, set-up 13.7 to 3.8 ms; 216 water molecules, one thread: 248 to 43 ms. MD step gfn2 at 1410
+atoms 2129 to 1975 ms (two runs each). 107 structures: gradient within 1.4e-17 Eh/A.
+
 ### Density on neighbour pairs (Dec 26, 2026)
 
 With Broyden mixing the SCF reads P in the populations and the band energy only, on the pairs of `m_pair_blocks`. `splitPairDensityT` computes
