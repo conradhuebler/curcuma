@@ -6,10 +6,14 @@
  */
 
 #include "src/core/units.h"
+#include "src/core/element_tables.h"
 #include "cn_calculator.h"
+#include "ordered_pair_grid.h"  // Dec 2026 (lgfnff LG1a): ordered cell-grid candidates
 #include "gfnff_par.h"  // gfnff_cn_rcov_bohr: the one CN radius source (Sep 2026)
 #include "src/core/curcuma_logger.h"
 #include "src/core/math_compat.h"
+#include "src/tools/pbc_utils.h"
+#include "src/tools/spatial_cell_list.h"
 #include "external/CxxThreadPool/include/CxxThreadPool.hpp"
 
 #include <cmath>
@@ -24,22 +28,8 @@
 // Reference: gfnff_param.f90:381-405 (covalentRadD3 base values before *aatoau*4/3 scaling)
 // Used for D3 CN calculation (with 4/3 scaling applied in calculateGFNFFCN)
 // Claude Generated (Feb 16, 2026): Extended from 18 to 86 elements to fix Z>18 CN=0 bug
-const std::vector<double> CNCalculator::COVALENT_RADII = {
-    0.32, 0.46,                                                 // H, He
-    1.20, 0.94, 0.77, 0.75, 0.71, 0.63, 0.64, 0.67,           // Li-Ne
-    1.40, 1.25, 1.13, 1.04, 1.10, 1.02, 0.99, 0.96,           // Na-Ar
-    1.76, 1.54,                                                 // K, Ca
-    1.33, 1.22, 1.21, 1.10, 1.07, 1.04, 1.00, 0.99, 1.01, 1.09, // Sc-Zn
-    1.12, 1.09, 1.15, 1.10, 1.14, 1.17,                        // Ga-Kr
-    1.89, 1.67,                                                 // Rb, Sr
-    1.47, 1.39, 1.32, 1.24, 1.15, 1.13, 1.13, 1.08, 1.15, 1.23, // Y-Cd
-    1.28, 1.26, 1.26, 1.23, 1.32, 1.31,                        // In-Xe
-    2.09, 1.76,                                                 // Cs, Ba
-    1.62, 1.47, 1.58, 1.57, 1.56, 1.55, 1.51,                  // La-Eu
-    1.52, 1.51, 1.50, 1.49, 1.49, 1.48, 1.53,                  // Gd-Yb
-    1.46, 1.37, 1.31, 1.23, 1.18, 1.16, 1.11, 1.12, 1.13, 1.32, // Lu-Hg
-    1.30, 1.30, 1.36, 1.31, 1.38, 1.42                         // Tl-Rn
-};
+const std::vector<double> CNCalculator::COVALENT_RADII(std::begin(CurcumaElements::COVALENT_RAD_2009_ANGSTROM),
+                                                          std::end(CurcumaElements::COVALENT_RAD_2009_ANGSTROM));
 
 std::vector<double> CNCalculator::calculateD3CN(
     const std::vector<int>& atoms,
@@ -123,7 +113,8 @@ std::vector<double> CNCalculator::calculateGFNFFCN(
     double threshold,
     double kn,
     double cnmax,
-    std::vector<double>* out_cn_raw)
+    std::vector<double>* out_cn_raw,
+    const PBCUtils::CellGeometry* cell)
 {
     // Calculate GFN-FF coordination numbers using error function with log transformation
     // Formula: erfCN = 0.5 * (1 + erf(kn * (r - rcov) / rcov))
@@ -142,6 +133,9 @@ std::vector<double> CNCalculator::calculateGFNFFCN(
     for (int i = 0; i < natoms; ++i)
         rcov_bohr[i] = GFNFFParameters::gfnff_cn_rcov_bohr(atoms[i]);
 
+    // Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A2): periodic cell -> minimum image.
+    const bool pbc = (cell != nullptr && cell->active);
+
     // Claude Generated (Mar 2026, Phase 4): Parallelized outer loop — each atom independent
     #pragma omp parallel for schedule(dynamic, 32)
     for (int i = 0; i < natoms; ++i) {
@@ -154,7 +148,16 @@ std::vector<double> CNCalculator::calculateGFNFFCN(
             if (i == j) continue;
             if (rcov_bohr[j] == 0.0) continue;
 
-            double distance_sq = (pos_i - geometry_bohr.row(j).transpose()).squaredNorm();
+            double distance_sq;
+            if (pbc) {
+                double dx = pos_i(0) - geometry_bohr(j, 0);
+                double dy = pos_i(1) - geometry_bohr(j, 1);
+                double dz = pos_i(2) - geometry_bohr(j, 2);
+                PBCUtils::minimumImage(*cell, dx, dy, dz);
+                distance_sq = dx * dx + dy * dy + dz * dz;
+            } else {
+                distance_sq = (pos_i - geometry_bohr.row(j).transpose()).squaredNorm();
+            }
             if (distance_sq > threshold) continue;
 
             double distance = std::sqrt(distance_sq);
@@ -169,6 +172,123 @@ std::vector<double> CNCalculator::calculateGFNFFCN(
     }
 
     return cn_values;
+}
+
+// Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED L1): see the header. The statements inside the
+// row loop are those of calculateGFNFFCN above (periodic branch), in the same order.
+bool CNCalculator::calculateGFNFFCNPeriodicLocal(
+    const std::vector<int>& atoms,
+    const Eigen::MatrixXd& geometry_bohr,
+    double threshold,
+    double kn,
+    double cnmax,
+    const PBCUtils::CellGeometry& cell,
+    std::vector<double>& cn_values)
+{
+    if (!cell.active)
+        return false;
+    // Skipped pairs have dr = (r - rc)/rc >= 1 (r >= 2 rc, up to rounding: dr > 0.99), so
+    // kn*dr <= -6 needs kn <= -6/0.99; GFN-FF uses kn = -7.5.
+    if (!(kn <= -6.1))
+        return false;
+    const int natoms = static_cast<int>(atoms.size());
+    std::vector<double> rcov_bohr(natoms, 0.0);
+    double rcov_max = 0.0;
+    for (int i = 0; i < natoms; ++i) {
+        rcov_bohr[i] = GFNFFParameters::gfnff_cn_rcov_bohr(atoms[i]);
+        rcov_max = std::max(rcov_max, rcov_bohr[i]);
+    }
+    const double visit = 2.0 * (2.0 * rcov_max);   // 2 x largest rcov_i + rcov_j
+    if (natoms == 0 || !(visit > 0.0) || visit * visit >= threshold || 2.0 * visit >= cell.minWidth())
+        return false;
+
+    SpatialCellList cells;
+    cells.build(geometry_bohr, visit, cell);
+    const double visit_sq = visit * visit;
+    cn_values.assign(natoms, 0.0);
+
+    #pragma omp parallel for schedule(dynamic, 32)
+    for (int i = 0; i < natoms; ++i) {
+        if (rcov_bohr[i] == 0.0) continue;  // Skip unknown elements (as the full pass)
+        std::vector<int> nb;
+        cells.forEachNeighbor(i, visit_sq, [&](int j, double) { nb.push_back(j); });
+        std::sort(nb.begin(), nb.end());
+        nb.erase(std::unique(nb.begin(), nb.end()), nb.end());
+
+        double cn_raw = 0.0;
+        Eigen::Vector3d pos_i = geometry_bohr.row(i);
+        for (int j : nb) {
+            if (i == j) continue;
+            if (rcov_bohr[j] == 0.0) continue;
+            double dx = pos_i(0) - geometry_bohr(j, 0);
+            double dy = pos_i(1) - geometry_bohr(j, 1);
+            double dz = pos_i(2) - geometry_bohr(j, 2);
+            PBCUtils::minimumImage(cell, dx, dy, dz);
+            double distance_sq = dx * dx + dy * dy + dz * dz;
+            if (distance_sq > threshold) continue;
+
+            double distance = std::sqrt(distance_sq);
+            double rcov_ij = rcov_bohr[i] + rcov_bohr[j];
+            double dr = (distance - rcov_ij) / rcov_ij;
+            cn_raw += 0.5 * (1.0 + curcuma_erf(kn * dr));
+        }
+        cn_values[i] = curcuma_log(1.0 + curcuma_exp(cnmax)) - curcuma_log(1.0 + curcuma_exp(cnmax - cn_raw));
+    }
+    return true;
+}
+
+// Claude Generated (Dec 5, 2026, P12 F14): see the header. The statements inside the row loop are those
+// of calculateGFNFFCN above (non-periodic branch), in the same order.
+bool CNCalculator::calculateGFNFFCNLocal(
+    const std::vector<int>& atoms,
+    const Eigen::MatrixXd& geometry_bohr,
+    double threshold,
+    double kn,
+    double cnmax,
+    std::vector<double>& cn_values)
+{
+    if (!(kn <= -6.1))
+        return false;
+    const int natoms = static_cast<int>(atoms.size());
+    std::vector<double> rcov_bohr(natoms, 0.0);
+    double rcov_max = 0.0;
+    for (int i = 0; i < natoms; ++i) {
+        rcov_bohr[i] = GFNFFParameters::gfnff_cn_rcov_bohr(atoms[i]);
+        rcov_max = std::max(rcov_max, rcov_bohr[i]);
+    }
+    const double visit = 2.0 * (2.0 * rcov_max);   // 2 x largest rcov_i + rcov_j
+    if (natoms == 0 || !(visit > 0.0) || visit * visit >= threshold)
+        return false;
+
+    SpatialCellList cells;
+    cells.build(geometry_bohr, visit);
+    const double visit_sq = visit * visit;
+    cn_values.assign(natoms, 0.0);
+
+    #pragma omp parallel for schedule(dynamic, 32)
+    for (int i = 0; i < natoms; ++i) {
+        if (rcov_bohr[i] == 0.0) continue;  // Skip unknown elements (as the full pass)
+        std::vector<int> nb;
+        cells.forEachNeighbor(i, visit_sq, [&](int j, double) { nb.push_back(j); });
+        std::sort(nb.begin(), nb.end());
+        nb.erase(std::unique(nb.begin(), nb.end()), nb.end());
+
+        double cn_raw = 0.0;
+        Eigen::Vector3d pos_i = geometry_bohr.row(i);
+        for (int j : nb) {
+            if (i == j) continue;
+            if (rcov_bohr[j] == 0.0) continue;
+            double distance_sq = (pos_i - geometry_bohr.row(j).transpose()).squaredNorm();
+            if (distance_sq > threshold) continue;
+
+            double distance = std::sqrt(distance_sq);
+            double rcov_ij = rcov_bohr[i] + rcov_bohr[j];
+            double dr = (distance - rcov_ij) / rcov_ij;
+            cn_raw += 0.5 * (1.0 + curcuma_erf(kn * dr));
+        }
+        cn_values[i] = curcuma_log(1.0 + curcuma_exp(cnmax)) - curcuma_log(1.0 + curcuma_exp(cnmax - cn_raw));
+    }
+    return true;
 }
 
 double CNCalculator::getCovalentRadius(int atomic_number)
@@ -259,7 +379,8 @@ std::vector<double> CNCalculator::calculateGFNFFCN(
     double cn_cutoff_bohr,
     double cn_accuracy,
     double kn,
-    double cnmax)
+    double cnmax,
+    const PBCUtils::CellGeometry* cell)
 {
     /**
      * P2b (Apr 2026): Configurable CN calculation with three modes:
@@ -277,78 +398,43 @@ std::vector<double> CNCalculator::calculateGFNFFCN(
      *    No cutoff, full O(N²) calculation. For verification only.
      */
 
-    const int natoms = static_cast<int>(atoms.size());
-
-    // Pre-compute scaled covalent radii in Bohr
-    std::vector<double> rcov_bohr(natoms, 0.0);
-    for (int i = 0; i < natoms; ++i)
-        rcov_bohr[i] = GFNFFParameters::gfnff_cn_rcov_bohr(atoms[i]);
-
     // Mode selection
+    // Nov 2026 (A2): with a periodic cell mode 1 is the periodic neighbour-list pass.
+    if (cn_cutoff_bohr > 0.0 && cell != nullptr && cell->active) {
+        return calculateGFNFFCNWithNeighbors(atoms, geometry_bohr, cn_cutoff_bohr, kn, cnmax,
+            nullptr, 1, cell).cn_values;
+    }
     if (cn_cutoff_bohr > 0.0) {
         // ============================================================
         // MODE 1: Neighbor-list with cutoff (fast, O(N*k))
         // ============================================================
-        double cutoff_sq = cn_cutoff_bohr * cn_cutoff_bohr;
-        std::vector<std::vector<int>> neighbors(natoms);
-
-        // Build neighbor list (upper triangle, O(N²) but with early exit)
-        #pragma omp parallel for schedule(dynamic, 32)
-        for (int i = 0; i < natoms; ++i) {
-            if (rcov_bohr[i] == 0.0) continue;
-            Eigen::Vector3d pos_i = geometry_bohr.row(i);
-            for (int j = i + 1; j < natoms; ++j) {
-                if (rcov_bohr[j] == 0.0) continue;
-                double dx = pos_i(0) - geometry_bohr(j, 0);
-                double dy = pos_i(1) - geometry_bohr(j, 1);
-                double dz = pos_i(2) - geometry_bohr(j, 2);
-                double dist_sq = dx*dx + dy*dy + dz*dz;
-                if (dist_sq < cutoff_sq) {
-                    // Thread-safe: each i has its own neighbors[i]
-                    neighbors[i].push_back(j);
-                    neighbors[j].push_back(i);
-                }
-            }
-        }
-
-        // Compute CN only for neighbors
-        std::vector<double> cn_values(natoms, 0.0);
-        #pragma omp parallel for schedule(dynamic, 32)
-        for (int i = 0; i < natoms; ++i) {
-            if (rcov_bohr[i] == 0.0) continue;
-            double cn_raw = 0.0;
-            for (int j : neighbors[i]) {
-                double dx = geometry_bohr(i, 0) - geometry_bohr(j, 0);
-                double dy = geometry_bohr(i, 1) - geometry_bohr(j, 1);
-                double dz = geometry_bohr(i, 2) - geometry_bohr(j, 2);
-                double dist_sq = dx*dx + dy*dy + dz*dz;
-                double dist = std::sqrt(dist_sq);
-                double rcov_ij = rcov_bohr[i] + rcov_bohr[j];
-                double dr = (dist - rcov_ij) / rcov_ij;
-                cn_raw += 0.5 * (1.0 + curcuma_erf(kn * dr));
-            }
-            cn_values[i] = curcuma_log(1.0 + curcuma_exp(cnmax)) - curcuma_log(1.0 + curcuma_exp(cnmax - cn_raw));
-        }
-        return cn_values;
-
-    } else if (cn_accuracy > 0.0) {
-        // ============================================================
-        // MODE 2: Fortran accuracy-based threshold (O(N²) with skip)
-        // ============================================================
-        // Reference: gfnff_param.f90:551
-        // cnthr = 100.0 - log10(accuracy) * 50.0
-        double cnthr = 100.0 - std::log10(cn_accuracy) * 50.0;
-        double threshold = cnthr;  // threshold in Bohr²
-        return calculateGFNFFCN(atoms, geometry_bohr, threshold, kn, cnmax);
+        // Claude Generated (Dec 16, 2026, lgfnff LG0c): this branch built the list inside
+        // '#pragma omp parallel for' with neighbors[i].push_back(j) AND neighbors[j].push_back(i),
+        // i.e. row i wrote into the vector of atom j that another thread owned (data race, the
+        // comment claimed the opposite). With one thread the list of atom a was every k < a
+        // ascending, then every j > a ascending (fully ascending), and the CN sum ran in that order.
+        // calculateGFNFFCNWithNeighbors() builds exactly that list without a race (serial pass, or
+        // per-row upper lists merged in row order) and sums with the same statements, so the result
+        // is bitwise the one-thread result of the former code for every thread count.
+        return calculateGFNFFCNWithNeighbors(atoms, geometry_bohr, cn_cutoff_bohr, kn, cnmax,
+            nullptr, 1, nullptr).cn_values;
 
     } else {
         // ============================================================
-        // MODE 3: Full O(N²) reference mode (no cutoff)
+        // MODE 2 (cn_accuracy > 0): Fortran accuracy-based threshold (O(N²) with skip)
+        // MODE 3 (cn_accuracy <= 0): full O(N²) reference mode (threshold 1e30)
         // ============================================================
-        // Use a very large threshold to disable skipping
-        double threshold = 1e30;  // Effectively no cutoff
-        return calculateGFNFFCN(atoms, geometry_bohr, threshold, kn, cnmax);
+        const double threshold = gfnffAccuracyThresholdSqBohr(cn_accuracy);  // Bohr²
+        return calculateGFNFFCN(atoms, geometry_bohr, threshold, kn, cnmax, nullptr, cell);
     }
+}
+
+double CNCalculator::gfnffAccuracyThresholdSqBohr(double cn_accuracy)
+{
+    // Claude Generated (Nov 2026, A2). Reference: gfnff_param.f90:551, cnthr = 100 - log10(acc)*50.
+    if (cn_accuracy > 0.0)
+        return 100.0 - std::log10(cn_accuracy) * 50.0;
+    return 1e30;  // effectively no cutoff
 }
 
 // WP-D Stage C (May 2026): single-pass CN + cn_raw + symmetric neighbor list.
@@ -361,9 +447,13 @@ CNCalculator::CNResult CNCalculator::calculateGFNFFCNWithNeighbors(
     double kn,
     double cnmax,
     CxxThreadPool* pool,
-    int threads)
+    int threads,
+    const PBCUtils::CellGeometry* cell)
 {
     const int natoms = static_cast<int>(atoms.size());
+    if (cell != nullptr && cell->active)
+        return calculateGFNFFCNWithNeighborsPeriodic(atoms, geometry_bohr, cn_cutoff_bohr, kn, cnmax,
+            pool, threads, *cell);
 
     std::vector<double> rcov_bohr(natoms, 0.0);
     for (int i = 0; i < natoms; ++i)
@@ -385,7 +475,14 @@ CNCalculator::CNResult CNCalculator::calculateGFNFFCNWithNeighbors(
     //     the same order.
     // (c) CN per row (unchanged expressions), rows striped over the pool.
     const int T = (pool && threads > 1 && natoms > 64) ? std::min(threads, natoms) : 1;
-    if (T == 1) {
+    // Claude Generated (Dec 16, 2026, lgfnff LG1a): from lgfnffGridMinAtoms() atoms the pair scan takes
+    // its candidates from an OrderedPairGrid (superset within the cutoff, ascending). Each row i keeps
+    // the partners j != i that pass the test of the scan above, evaluated as for the pair (min, max)
+    // (dx = x_min - x_max), in ascending j: the list the serial pass builds (k < i ascending, then
+    // j > i ascending), so the CN sum below and everything that reads the list are bitwise unchanged.
+    OrderedPairGrid grid;
+    const bool use_grid = natoms >= lgfnffGridMinAtoms(kLgfnffGridMinAtomsCN) && grid.build(geometry_bohr, cn_cutoff_bohr);
+    if (T == 1 && !use_grid) {
         // Serial: the original single pass (no merge step, no extra lists).
         for (int i = 0; i < natoms; ++i) {
             if (rcov_bohr[i] == 0.0) continue;
@@ -455,7 +552,30 @@ CNCalculator::CNResult CNCalculator::calculateGFNFFCNWithNeighbors(
         }
     };
 
-    if (T > 1) {
+    auto grid_worker = [&](int t_id, int T) {
+        std::vector<int> cand;
+        std::vector<uint64_t> scratch;
+        for (int i = t_id; i < natoms; i += T) {
+            if (rcov_bohr[i] == 0.0) continue;
+            grid.candidates(i, OrderedPairGrid::Side::All, cand, scratch);
+            std::vector<int>& nb = result.neighbors[i];
+            for (int j : cand) {
+                if (rcov_bohr[j] == 0.0) continue;
+                const int a = i < j ? i : j, b = i < j ? j : i;
+                double dx = geometry_bohr(a, 0) - geometry_bohr(b, 0);
+                double dy = geometry_bohr(a, 1) - geometry_bohr(b, 1);
+                double dz = geometry_bohr(a, 2) - geometry_bohr(b, 2);
+                double dist_sq = dx*dx + dy*dy + dz*dz;
+                if (dist_sq < cutoff_sq) {
+                    nb.push_back(j);
+                }
+            }
+        }
+    };
+
+    if (use_grid) {
+        run(grid_worker);
+    } else if (T > 1) {
         run(upper_worker);
         std::vector<int> nlower(natoms, 0);
         for (int k = 0; k < natoms; ++k)
@@ -469,5 +589,89 @@ CNCalculator::CNResult CNCalculator::calculateGFNFFCNWithNeighbors(
     }
     run(cn_worker);
 
+    return result;
+}
+
+// Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A2): periodic variant of
+// calculateGFNFFCNWithNeighbors(). Same counting function (gfnff_cn.f90:66-126, erf form with
+// the log compression), every pair distance taken with the orthorhombic minimum image
+// (Allen & Tildesley Sec. 1.6.3; PBCUtils::minimumImageOrtho, the rint arithmetic of the GPU
+// applyMIC). Neighbours come from a periodic SpatialCellList (cell size >= cutoff, cells wrap
+// around), the pair test is the strict dist_sq < cutoff_sq of the non-periodic pass. Because
+// cutoff < L_min/2 (checked by GFNFF::configurePeriodicCell), at most one image of j lies within
+// the cutoff of i, so neighbors[i] holds each j once; it is sorted ascending, the order of the
+// non-periodic list, and the per-atom sums do not depend on the thread count.
+CNCalculator::CNResult CNCalculator::calculateGFNFFCNWithNeighborsPeriodic(
+    const std::vector<int>& atoms,
+    const Eigen::MatrixXd& geometry_bohr,
+    double cn_cutoff_bohr,
+    double kn,
+    double cnmax,
+    CxxThreadPool* pool,
+    int threads,
+    const PBCUtils::CellGeometry& cell)
+{
+    const int natoms = static_cast<int>(atoms.size());
+
+    std::vector<double> rcov_bohr(natoms, 0.0);
+    for (int i = 0; i < natoms; ++i)
+        rcov_bohr[i] = GFNFFParameters::gfnff_cn_rcov_bohr(atoms[i]);
+
+    CNResult result;
+    result.cn_values.resize(natoms, 0.0);
+    result.cn_raw.resize(natoms, 0.0);
+    result.neighbors.resize(natoms);
+    result.cutoff_sq = cn_cutoff_bohr * cn_cutoff_bohr;
+    const double cutoff_sq = result.cutoff_sq;
+    if (natoms == 0 || !(cn_cutoff_bohr > 0.0))
+        return result;
+
+    SpatialCellList cells;
+    cells.build(geometry_bohr, cn_cutoff_bohr, cell);
+
+    const int T = (pool && threads > 1 && natoms > 64) ? std::min(threads, natoms) : 1;
+    auto worker = [&](int t_id, int T) {
+        for (int i = t_id; i < natoms; i += T) {
+            if (rcov_bohr[i] == 0.0) continue;
+            std::vector<int>& nb = result.neighbors[i];
+            // The cell list filters with r2 <= cutoff^2; the strict test below is the one of the
+            // non-periodic pass, applied to the same minimum-image vector.
+            cells.forEachNeighbor(i, cutoff_sq, [&](int j, double) {
+                if (rcov_bohr[j] == 0.0) return;
+                double dx = geometry_bohr(i, 0) - geometry_bohr(j, 0);
+                double dy = geometry_bohr(i, 1) - geometry_bohr(j, 1);
+                double dz = geometry_bohr(i, 2) - geometry_bohr(j, 2);
+                PBCUtils::minimumImage(cell, dx, dy, dz);
+                if (dx * dx + dy * dy + dz * dz < cutoff_sq)
+                    nb.push_back(j);
+            });
+            std::sort(nb.begin(), nb.end());
+
+            double cn_raw_i = 0.0;
+            for (int j : nb) {
+                double dx = geometry_bohr(i, 0) - geometry_bohr(j, 0);
+                double dy = geometry_bohr(i, 1) - geometry_bohr(j, 1);
+                double dz = geometry_bohr(i, 2) - geometry_bohr(j, 2);
+                PBCUtils::minimumImage(cell, dx, dy, dz);
+                double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+                double rcov_ij = rcov_bohr[i] + rcov_bohr[j];
+                double dr = (dist - rcov_ij) / rcov_ij;
+                cn_raw_i += 0.5 * (1.0 + curcuma_erf(kn * dr));
+            }
+            result.cn_raw[i] = cn_raw_i;
+            result.cn_values[i] = curcuma_log(1.0 + curcuma_exp(cnmax))
+                                - curcuma_log(1.0 + curcuma_exp(cnmax - cn_raw_i));
+        }
+    };
+
+    if (T > 1) {
+        std::vector<std::future<void>> futures;
+        futures.reserve(T - 1);
+        for (int t = 1; t < T; ++t) futures.push_back(pool->enqueue(worker, t, T));
+        worker(0, T);
+        for (auto& f : futures) f.get();
+    } else {
+        worker(0, 1);
+    }
     return result;
 }

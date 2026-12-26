@@ -30,6 +30,7 @@
  */
 
 #include "xtb_native.h"
+#include "src/core/units.h"
 #include "native_eigensolver.h"
 #include "src/core/curcuma_logger.h"
 
@@ -160,7 +161,7 @@ double XTB::calculateDivideConquer(const std::vector<std::vector<int>>& subsyste
     int uncovered = 0;
     for (int at = 0; at < nat; ++at) if (core_owner[at] == -1) ++uncovered;
     if (uncovered)
-        CurcumaLogger::warn(fmt::format("DC: {} atom(s) belong to no core — their density block is dropped", uncovered));
+        CurcumaLogger::warn(fmt::format("DC: {} atom(s) belong to no core - their density block is dropped", uncovered));
 
     // The T=0 hard check for eigensolver=purify is enforced upstream in
     // NativeXtbMethod::setMolecule. We trust m_eigensolver here; the sub-block
@@ -242,7 +243,7 @@ double XTB::calculateDivideConquer(const std::vector<std::vector<int>>& subsyste
     m_wfn.qp_at = Eigen::MatrixXd::Zero(6, nat);
 
     const double n_elec = m_wfn.nocc;          // target electron count
-    const double kT     = m_electronic_temp * 3.166808e-6;   // K -> Hartree
+    const double kT     = m_electronic_temp * CurcumaUnit::Constants::BOLTZMANN_HARTREE_K_XTB;   // K -> Hartree
     const double damp   = (m_scf_damping > 0.0 && m_scf_damping <= 1.0) ? m_scf_damping : 0.4;
     const double thresh = m_scf_threshold;
     const int    maxit  = m_scf_max_iter;

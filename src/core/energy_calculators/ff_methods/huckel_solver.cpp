@@ -15,6 +15,7 @@
  * - gfnff_param.f90:818-840 (parameters)
  */
 
+#include "src/core/energy_calculators/ff_methods/gfnff_dev_options.h"
 #include "huckel_solver.h"
 #include "src/core/curcuma_logger.h"
 
@@ -25,12 +26,13 @@
 #include <cmath>
 #include <set>
 #include <iostream>
+#include "src/core/output_symbols.h"
 
 // ============================================================================
 // Main Entry Point
 // ============================================================================
 
-std::vector<double> HuckelSolver::calculatePiBondOrders(
+PiBondOrderTable HuckelSolver::calculatePiBondOrders(
     const std::vector<int>& atoms,
     const std::vector<int>& hybridization,
     const std::vector<int>& pi_fragments,
@@ -45,9 +47,12 @@ std::vector<double> HuckelSolver::calculatePiBondOrders(
     const int nbonds = static_cast<int>(bonds.size());
 
     // Initialize π-bond orders to zero
-    // Triangular storage: pbo[huckel_lin(i,j)] for atom pair (i,j)
-    int ntriangular = natoms * (natoms + 1) / 2;
-    std::vector<double> pbo(ntriangular, 0.0);
+    // Triangular addressing: pbo[huckel_lin(i,j)] for atom pair (i,j).
+    // Claude Generated (Dec 2026): sparse table with the virtual size N(N+1)/2 (64-bit) instead of
+    // a zero-filled dense vector; unwritten pairs read +0.0 exactly as before.
+    const std::int64_t ntriangular = static_cast<std::int64_t>(natoms) * (natoms + 1) / 2;
+    PiBondOrderTable pbo;
+    pbo.reset(ntriangular);
 
     // Fortran itmp / post-Hückel piadr (gfnff_ini.f90:1009-1016)
     if (pi_atoms_final) {
@@ -71,13 +76,13 @@ std::vector<double> HuckelSolver::calculatePiBondOrders(
     int picount = static_cast<int>(pi_system_ids.size());
     if (picount == 0) {
         if (m_verbosity >= 3) {
-            CurcumaLogger::info("HuckelSolver: No π-systems found, returning zero bond orders");
+            CurcumaLogger::info("HuckelSolver: No " SYM_PI "-systems found, returning zero bond orders");
         }
         return pbo;
     }
 
     if (m_verbosity >= 3) {
-        CurcumaLogger::info(fmt::format("HuckelSolver: Processing {} π-system(s)", picount));
+        CurcumaLogger::info(fmt::format("HuckelSolver: Processing {} " SYM_PI "-system(s)", picount));
     }
 
     // Process each π-system separately
@@ -113,7 +118,7 @@ std::vector<double> HuckelSolver::calculatePiBondOrders(
 
         int npi = static_cast<int>(pi_atoms.size());
 
-        if (std::getenv("CURCUMA_HUCKELDUMP")) {
+        if (curcuma::gfnff::devflag("dev_huckeldump")) {
             for (int k : pi_atoms) {
                 fmt::print("HUCKELATOM pis={} atom={}(Z={}) hyb={} tag={} nel={}\n",
                            pis, k + 1, atoms[k], hybridization[k], tags[k], pi_electrons[k]);
@@ -133,14 +138,14 @@ std::vector<double> HuckelSolver::calculatePiBondOrders(
         // Skip if too small (need at least 2 atoms and 1 electron)
         if (npi < 2 || nelpi < 1) {
             if (m_verbosity >= 3) {
-                CurcumaLogger::info(fmt::format("HuckelSolver: Skipping π-system {} (npi={}, nel={})",
+                CurcumaLogger::info(fmt::format("HuckelSolver: Skipping " SYM_PI "-system {} (npi={}, nel={})",
                                   pis, npi, nelpi));
             }
             continue;
         }
 
         if (m_verbosity >= 3) {
-            CurcumaLogger::info(fmt::format("HuckelSolver: π-system {} has {} atoms, {} electrons",
+            CurcumaLogger::info(fmt::format("HuckelSolver: " SYM_PI "-system {} has {} atoms, {} electrons",
                               pis, npi, nelpi));
         }
 
@@ -230,7 +235,7 @@ std::vector<double> HuckelSolver::calculatePiBondOrders(
             if (ia >= 0 && ja >= 0) {
                 // Bond order is the density matrix element
                 double bond_order = P_old(ja, ia);
-                pbo[huckel_lin(ii, jj)] = bond_order;
+                pbo.set(huckel_lin(ii, jj), bond_order);
 
                 // Fortran gfnff_ini.f90:1009-1010 marks BOTH ends here (itmp), independent
                 // of the bond-order value; line 1016 then replaces piadr with it.

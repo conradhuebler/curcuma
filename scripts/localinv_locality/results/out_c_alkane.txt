@@ -1,0 +1,6 @@
+alkane n=50 N=152 nfrag=1  diag:29  li4/6:13 (dq=6.3e-12)  li6/8:8 (dq=6.2e-12)  li8/10:7 (dq=6.4e-12)  li10/12:7 (dq=6.3e-12)
+alkane n=100 N=302 nfrag=1  diag:37  li4/6:16 (dq=4.6e-12)  li6/8:8 (dq=5.7e-12)  li8/10:8 (dq=5.2e-12)  li10/12:8 (dq=5.3e-12)
+alkane n=200 N=602 nfrag=1  diag:45  li4/6:20 (dq=7.8e-12)  li6/8:10 (dq=8.1e-12)  li8/10:10 (dq=8.0e-12)  li10/12:9 (dq=8.0e-12)
+alkane n=400 N=1202 nfrag=1  diag:51  li4/6:23 (dq=2.6e-11)  li6/8:12 (dq=2.6e-11)  li8/10:12 (dq=2.6e-11)  li10/12:10 (dq=2.6e-11)
+alkane n=800 N=2402 nfrag=1  diag:58  li4/6:26 (dq=2.6e-11)  li6/8:13 (dq=2.6e-11)  li8/10:13 (dq=2.6e-11)  li10/12:12 (dq=2.6e-11)
+alkane n=1600 N=4802 nfrag=1  diag:62  li4/6:28 (dq=3.3e-11)  li6/8:15 (dq=3.4e-11)  li8/10:14 (dq=3.4e-11)  li10/12:13 (dq=3.4e-11)

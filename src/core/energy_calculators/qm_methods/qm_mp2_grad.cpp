@@ -339,8 +339,8 @@ void mp2GradientHost(const double* eri, int n, const Matrix& C, const Vector& ep
 #ifdef _OPENMP
 #pragma omp for schedule(dynamic, 4)
 #endif
-                for (size_t c = 0; c < nchunk; ++c) {
-                    const size_t x0 = c * chunk, len = std::min(chunk, n3 - x0);
+                for (std::ptrdiff_t c = 0; c < (std::ptrdiff_t)nchunk; ++c) { // signed: OpenMP 2.0 (MSVC)
+                    const size_t x0 = (size_t)c * chunk, len = std::min(chunk, n3 - x0);
                     for (int mu = 0; mu < n; ++mu) {
                         std::fill(acc.begin(), acc.begin() + len, 0.0);
                         for (int ii = 0; ii < ib; ++ii) {

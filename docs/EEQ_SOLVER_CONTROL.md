@@ -5,7 +5,7 @@ Claude Generated (Oct 2026) — 🤖 AI-generated, ⚙️ machine-tested (`cli_g
 ## Rule
 
 `-gfnff.solve_method NAME` (flat `-solve_method NAME`; the older spellings `-eeq_solver.solve_method NAME` and `-gfnff.solve NAME` are still
-accepted, see "Parameters" below for which wins) chooses the linear solve of the EEQ charge system. **The same names run on the CPU and, with `-gpu cuda`, on the GPU; `-gpu rocm` accepts `auto`, `cholesky` and `ppcg` (Oct 2026), `-gpu vulkan` accepts all names (GFN-FF runs on the CPU there).** An explicit name is never
+accepted, see "Parameters" below for which wins) chooses the linear solve of the EEQ charge system. **The same names run on the CPU and, with `-gpu cuda`, on the GPU; `-gpu rocm` accepts `auto`, `cholesky`, `ppcg` (Oct 2026) and `sytrf` (Nov 2026), `-gpu vulkan` accepts all names (GFN-FF runs on the CPU there).** An explicit name is never
 overridden by a size threshold.
 
 | name | algorithm | CPU | GPU (CUDA) |
@@ -14,11 +14,12 @@ overridden by a size threshold.
 | `cholesky` | dense Cholesky of A_nn + Schur complement, at any size | yes | WP5-A (one fragment) / WP7-A |
 | `ppcg` | projected PCG, one iterative solve for any nfrag | yes | WP7-E |
 | `pcg` | per-fragment PCG with block-Jacobi, nfrag+1 solves; stops at a relative residual of 1e-6 (about 4e-7 Eh on a 1410-atom chain); cost grows with nfrag, see below | yes | WP7-C |
-| `batched` | per-fragment solves, **drops cross-fragment Coulomb**: inexact; warns when the estimated error exceeds `eeq_batched_max_error_eh` (below) | yes | WP7-B (one fragment: same as `cholesky`) |
+| `batched` | **disabled since Dec 23, 2026** (error on every backend): per-fragment solves that drop the cross-fragment Coulomb and give wrong energies |
 | `lu` | dense LU of the augmented (N+nfrag) system | yes | augmented LU, cuSOLVER getrf/getrs (Oct 2026; ROCm: error; Vulkan: CPU solver) |
 | `ldlt` | dense Bunch-Kaufman LDL^T of A_nn + Schur (`dsytrf` + `dsytrs2`) | yes | cuSOLVER `sytrf` + `Xsytrs` (in blocks of 1024 right-hand sides) + Schur (Oct 2026; ROCm: error; Vulkan: CPU solver) |
+| `sytrf` | the solve of the Fortran reference: Bunch-Kaufman `dsytrf` + `dsytrs`, uplo `'U'`, one right-hand side, on the augmented (N+nfrag) system; `auto` never takes it (Nov 2026, section below) | yes | cuSOLVER `Dsytrf` + `Xsytrs` (upper), **never run**; ROCm: device `rocsolver_dsytrf` + host `dsytrs` (reference path, not a performance path); Vulkan: CPU solver |
 
-ROCm has a device `ppcg` (Oct 2026, `has_device_ppcg`; diagonal Jacobi or, with the default `eeq_ppcg_precond localinv`, the local inverse built on the device (default, `has_localinv_device_build`) or, with `CURCUMA_LOCALINV_HOST_BUILD=1`, built on the host and uploaded as CSR (`has_localinv_upload`)) but no device `pcg`/`batched` (`has_device_schur=false`): `pcg`, `batched`, `lu`, `ldlt` with `-gpu rocm` are an error naming the valid names (`auto, cholesky, ppcg`). `cholesky` runs the dense device Cholesky of the WP2 path plus the host Schur step (verbosity 1: `cholesky ... [GPU ROCm, WP2 dense Cholesky + CPU Schur]`). `auto` and `ppcg` run the device projected PCG (`... WP7-E projected PCG, diagonal Jacobi`); with 16 or more fragments a stalled device solve uses the CPU solver for that step, and giving `-gfnff.eeq_rocm_cpu_fragment_threshold` explicitly forces the CPU solver from that fragment count on. Names checked by `eeq_gpu_supports` (no device); the device solve measured in [ROCM_PERFORMANCE_ANALYSIS_2026-10-13.md](ROCM_PERFORMANCE_ANALYSIS_2026-10-13.md).
+ROCm has a device `ppcg` (Oct 2026, `has_device_ppcg`; diagonal Jacobi or, with the default `eeq_ppcg_precond localinv`, the local inverse built on the device (default, `has_localinv_device_build`) or, with `CURCUMA_LOCALINV_HOST_BUILD=1`, built on the host and uploaded as CSR (`has_localinv_upload`)) but no device `pcg`/`batched` (`has_device_schur=false`): `pcg`, `batched`, `lu`, `ldlt` with `-gpu rocm` are an error naming the valid names (`auto, cholesky, ppcg, sytrf`). `cholesky` runs the dense device Cholesky of the WP2 path plus the host Schur step (verbosity 1: `cholesky ... [GPU ROCm, WP2 dense Cholesky + CPU Schur]`). `auto` and `ppcg` run the device projected PCG (`... WP7-E projected PCG, diagonal Jacobi`); with 16 or more fragments a stalled device solve uses the CPU solver for that step, and giving `-gfnff.eeq_rocm_cpu_fragment_threshold` explicitly forces the CPU solver from that fragment count on. Names checked by `eeq_gpu_supports` (no device); the device solve measured in [ROCM_PERFORMANCE_ANALYSIS_2026-10-13.md](ROCM_PERFORMANCE_ANALYSIS_2026-10-13.md).
 
 | | CPU | CUDA | ROCm / Vulkan |
 |---|---|---|---|
@@ -31,6 +32,97 @@ The thresholds are arguments: `-gfnff.eeq_ppcg_min_atoms`, `-gfnff.eeq_ppcg_min_
 
 `ldlt` equals `cholesky` for an SPD A_nn (every gas-phase system). It is not a fallback: for an indefinite A_nn (implicit-solvation reaction
 field) the robust path is the augmented-LU fallback of `cholesky`, which `ldlt` does not reproduce.
+
+## Periodic cell (coulomb_ewald, B3, Nov 2026)
+
+Claude Generated — 🤖 AI-generated, ⚙️ machine-tested (`pbc_eeq_ewald`); human production testing pending. With a cell and
+`coulomb_ewald` (default true) the Phase-2 Coulomb block is the Ewald matrix of the Gaussian charges
+(`docs/WP-PERIODIC-NONBONDED.md`, B3), with the same parameters as the Coulomb energy. Phase 1 (topological distances) is
+unchanged. The names then mean:
+
+| name | with a cell |
+|---|---|
+| `auto` | dense `cholesky` up to `eeq_ewald_dense_max_atoms` (1000) atoms, matrix-free `pcg` above |
+| `cholesky`, `lu`, `ldlt` | dense Ewald matrix (`EwaldSum::matrix`, O(N^2 N_k)), then the direct solve as without a cell |
+| `pcg` | matrix-free projected conjugate gradient: A x by `EwaldSum` (stored real-space kernel gathered over the pair list, vectorised reciprocal pass, both split over the pool; geometry data built once per geometry and shared with the Coulomb energy, P1), preconditioner `eeq_ewald_precond` (`block`, default: per-fragment inverse of the non-periodic Gaussian EEQ block, chunks of at most `eeq_ewald_precond_block` = 32 atoms; `jacobi`: the B3 diagonal), start vector `eeq_ewald_extrapolation` (`aspc`, order `eeq_ewald_extrapolation_order` 1; `gauss`; `none` = previous charges), stop at `eeq_ewald_tol` (relative, default 1e-9 since P1; before P1 `eeq_ppcg_tol` 1e-12, which now only the non-periodic ppcg reads), cap `eeq_ppcg_max_iter`; no convergence falls back to the dense solve for N <= 4 x `eeq_ewald_dense_max_atoms`, else error |
+| `ppcg` | redirected to the matrix-free `pcg` with one warning (the local-inverse preconditioner has no periodic matrix) |
+| `batched` | error (drops the inter-fragment Coulomb) |
+
+Not available with a cell and `coulomb_ewald`: `eeq_distance_cutoff`, `coulomb_r_cut`, implicit solvent, `use_iterative_refinement`,
+`eeq_matrix_rebuild_eps_bohr` (ignored: the matrix is rebuilt at every solve), the cached Cholesky factor (`eeq_refactor_eps_bohr`,
+ignored on the periodic path). `coulomb_ewald false` restores the plain-distance EEQ and Coulomb (not periodic, emergency exit).
+Verbosity 1 prints `EEQ solver (final charges): pcg [CPU, periodic Ewald matrix-free, N iterations]` or `cholesky [CPU, periodic Ewald dense]`.
+`-gpu cuda` with a cell and `-gfnff.gpu_periodic true` (S2 hybrid, Nov 2026): the same host solver runs with the CN computed on the
+device; every option of this section applies unchanged, the device EEQ solvers (`gpu_eeq_*`) are not used with a cell
+([WP-PERIODIC-NONBONDED.md](WP-PERIODIC-NONBONDED.md), section S2). Since S3 (Nov 23, 2026) the operator A x of the `pcg` runs on
+the device (`-gfnff.gpu_ewald_device`, default true; CG loop, preconditioner and stopping rule stay on the host, solver line
+`pcg [CPU CG, device operator, ...]`); the dense path below `eeq_ewald_dense_max_atoms` stays on the host; `ewald_kernel_cache_mb`
+does not cap the device list (section S3).
+`ewald_kernel_cache_mb` (1024) caps the stored real-space kernel (16 bytes per pair; above it the kernel is evaluated per
+matrix-vector product, same numbers bit for bit). Measurements, tolerance table and the choice of 1e-9:
+[WP-PERIODIC-NONBONDED.md](WP-PERIODIC-NONBONDED.md), section P1. Measured there: the matrix-free pcg is ~12x faster than the
+dense solve at 900 atoms (7 vs 84 ms); the `auto` threshold `eeq_ewald_dense_max_atoms` 1000 was left unchanged (decision open, TODO.md).
+
+## sytrf: the linear solve of the Fortran reference (Nov 2026)
+
+Claude Generated (Nov 2026): 🤖 AI-generated, ⚙️ machine-tested (`eeq_sytrf_cpu`, `eeq_sytrf_rocm`, `eeq_gpu_supports`, `cli_gfnff_06_eeq_solver_control`) on
+the CPU and on one Radeon 890M (gfx1150); the CUDA path ran once on one RTX 5080 (Nov 17, 2026: `eeq_sytrf_cuda`, GPU = CPU charges <= 7.2e-14 e on 3 structures, 5 MD steps, against the LU fallback because that build had no LAPACK path; Nov 18, 2026 after the MKL fix: against the real CPU `dsytrf`, <= 4.4e-14 e). Human production testing pending.
+
+**Reference.** Both EEQ phases of xtb and pprcht/gfnff (xtb `gfnff_ini2.f90` `goedeckera` and `gfnff_eg.f90` `goed_gfnff`; pprcht
+`gfnff_ini2.f90` and `gfnff_engrad.F90`) build the dense augmented matrix of order m = N + nfrag: A(i,i) = gam_i + sqrt(2/pi)/sqrt(alpha_i),
+A(i,j) = erf(gamma_ij r_ij)/r_ij in both triangles, rows/columns N+f equal to 1 on the atoms of fragment f, a zero nfrag x nfrag corner; right-hand
+side chi (+ cnf sqrt(CN) in Phase 2) and the fragment charges. It is solved with LAPACK `dsytrf` + `dsytrs`, uplo `'u'`, one right-hand side
+(`mctc_sytrf`/`mctc_sytrs` in xtb, `dsytrf_wrap`/`sytrs_wrap` in pprcht; both default to `'u'` and query the workspace with lwork = -1). xtb uses
+the single-precision `ssytrf` only for `accuracy > 1` and for the asymptote call; the default is double precision.
+
+**What `sytrf` does.** The same factorisation on the augmented matrix and right-hand side that curcuma's Phase 1 and Phase 2 assemble
+(`EEQSolver::dispatchSolve` -> `solveAugmentedSytrfUpper`, `eeq_solver.cpp`): a column-major copy of the matrix, `dsytrf_` with uplo `'U'` after a
+workspace query, `dsytrs_` with uplo `'U'` and one right-hand side (`EEQSolver::hostSytrsUpper`). Always FP64; the single-precision branch of the
+reference is not reproduced. It uses `dsytrs`, not the `dsytrs2` of `ldlt`, and no Schur complement. `auto` never selects it; an explicit
+`sytrf` is never overridden by a size threshold. On `info != 0`, or in a build without LAPACK (neither `USE_BLAS` nor `USE_MKL`), the solve warns and falls back
+to the augmented LU for that call. Cost: one dense factorisation of order N + nfrag per solve, no factor reuse.
+
+| backend | factorisation | solve | status |
+|---|---|---|---|
+| CPU | LAPACK `dsytrf` ('U') | LAPACK `dsytrs` ('U') | machine-tested (below) |
+| ROCm | `rocsolver_dsytrf` (`rocblas_fill_upper`) on the device | factor (m x m) and pivots copied to the host, LAPACK `dsytrs` there (`EEQSolver::hostSytrsUpper`, handed to the plugin as a function pointer), charges uploaded | **reference path, not a performance path**: m^2 doubles device -> host per solve; machine-tested on one gfx1150 |
+| CUDA | `cusolverDnDsytrf` (`CUBLAS_FILL_MODE_UPPER`) | `cusolverDnXsytrs` (upper, one right-hand side) | **AI-generated, compiled (nvcc 13.4, sm_89, the two translation units only, not linked into a plugin), NOT run** (no CUDA device) |
+
+rocSOLVER (3.32.0, ROCm 7.2.4) has `rocsolver_dsytrf` but no `sytrs`; its header documents the LAPACK storage of the factor and 1-based LAPACK
+pivots, which is what the host `dsytrs` reads. On the GPU paths a failed solve is a counted GPU fallback (`-gpu_strict true`: exit code 3) and
+the step uses the dense Cholesky path. On ROCm a system with at least `eeq_rocm_cpu_fragment_threshold` (16) fragments takes the CPU EEQ route,
+which then runs the CPU `sytrf` (from the code; not run with `sytrf`). Verbosity 1: `sytrf [CPU]` per phase, `sytrf [GPU ROCm, augmented sytrf
+(upper), host dsytrs, reference path]`, on CUDA `sytrf [GPU CUDA, augmented sytrf/sytrs (upper)]`; verbosity 3 on ROCm prints the time of
+build + factorisation, download and host solve per call.
+
+**Tested** (Nov 17, 2026; CPU build `release/` with MKL, ROCm build with the reference LAPACK `/usr/lib/liblapack.so`; one thread; one run each):
+
+| system (library id) | N | nfrag | CPU: \|E(sytrf) - E(cholesky)\| / Eh | CPU: max \|dq\| Phase 1 / Phase 2 / e | ROCm vs CPU sytrf, MD 5 steps: max \|dq\| / e |
+|---|---:|---:|---:|---:|---:|
+| caffeine | 24 | 1 | 0 | 8.9e-16 / 1.2e-15 | 5.5e-15 |
+| trisaccharide-c18h32o16 | 66 | 1 | 7.1e-15 | 8.9e-16 / 1.3e-15 | 2.3e-14 |
+| macrocycle-bgal | 231 | 2 | 3.6e-14 | 5.2e-15 / 5.3e-15 | 4.3e-14 |
+| hydronium-water2, `-charge 1` (ensemble / `frag_charge_model reference`) | 10 | 3 | 0 / 2.0e-15 | 6.7e-16 / 1.1e-15, 8.9e-16 / 7.8e-16 | - |
+| pdmaema-ab2-h2-water24-cl2.grad-defect (neutral, +2 chain, 2 Cl-) | 182 | 27 | 1.4e-14 | 5.9e-15 / 4.1e-15 | - |
+| na2cl2-isolated-ions (ctest only) | 4 | 4 | 1.0e-15 | 4.4e-16 / 4.4e-16 | - |
+| peo201-chain | 1410 | 1 | - | MD 10 steps, fixed seed: 1.3e-14 per step | 1.4e-14 |
+
+Energies from `-dump_gradient` (15 decimals), charges from `-eeq_solver.dump_charges` (single points) and `-md_diagnostics` (MD, `-md.seed 7`);
+the ROCm MD ran with `-gpu_strict true` (no GPU fallback in any run). The MD differences include the drift of the two trajectories. One
+device solve per MD step (verbosity 3, macrocycle-bgal and peo201-chain, 5 of 5 steps). Negative control: `CURCUMA_EEQ_GPU_FORCE_REJECT=1`
+makes the ROCm `sytrf` run end with exit code 3, so a failing device path is visible to `eeq_sytrf_rocm`.
+
+Cost (one run each, 1 thread, MD median per step): CPU EEQ ms/step on peo201-chain cholesky 58.5, `lu` 94.0, `sytrf` 59.0; macrocycle-bgal 0.9 /
+- / 1.0. ROCm per call (verbosity 3, 3 of 5 steps shown): m = 233 build + `rocsolver_dsytrf` 3.3-4.0 ms, download 0.08 ms, host `dsytrs`
+0.06 ms; m = 1411 282-307 ms, 0.5-0.6 ms, 2.5 ms. The `Epot_end` column of `scripts/eeq_solver_benchmark.py` MD runs is not comparable between
+solvers: the runs carry no fixed seed, and the time-based seed differs once runs start in different seconds (peo201-chain: three seeds, three
+`Epot_end`; with `-md.seed 7` the per-step charges agree to 1.3e-14 e).
+
+**Not tested:** a comparison against the Fortran programs themselves (only against curcuma's `cholesky` and between CPU and ROCm); the LU
+fallback (`info != 0` never occurred) and a build without LAPACK; ALPB solvation (Born matrix added to A), `eeq_distance_cutoff > 0`,
+`-gfnff.charge_groups`, transition metals, periodic systems, systems above 1410 atoms; ROCm with 16 or more fragments (CPU route), other AMD
+cards, multi-GPU; bitwise reproducibility; the CUDA path beyond one RTX 5080 and the three test structures. Pivot choices of `rocsolver_dsytrf` and LAPACK `dsytrf` were not
+compared directly, only the solutions.
 
 ## Parameters (module `gfnff`, category EEQ)
 
@@ -78,6 +170,8 @@ device solve. A single point with `-gpu cuda` still solves its charges on the CP
 - GPU stalls of `ppcg`/`pcg`/`batched` (fall-through to the dense solve) are counted GPU fallbacks: `-gpu_strict true` ends the run with exit code 3.
 
 ## batched: energy criterion (`eeq_batched_max_error_eh`, default 1e-6 Eh)
+
+> `batched` is disabled since Dec 23, 2026; this section documents the former behaviour.
 
 The batched charges q_b leave the residual r = A q_b - x of the full EEQ system. Its energy excess is
 1/2 r^T (P A P)^+ r; with A replaced by its fragment blocks this becomes
@@ -134,6 +228,7 @@ z = G r - G C^T S^-1 C G r with S = C G C^T, so the iterates stay on the fragmen
   not (Oct 30, 2026, see "CPU ppcg: guards instead of the definiteness check" below). When the CG shows rz <= 0 / pAp <= 0 (CPU: also
   no convergence or a failed true-residual check; GPU: also a stall), the solve runs on `diag` with a counted warning. No rejection
   occurred on the systems below (0 of all builds). `CURCUMA_LOCALINV_TEST_REJECT=1` forces a rejection (test hook).
+- **Row-sum clamp** (Dec 19, 2026, 🤖 ⚙️, CPU ppcg, CUDA device build and the host build of the GPU wrapper; `-eeq_solver.eeq_localinv_clamp`, default true; ROCm device build: none): the truncated G can be indefinite in dense compact systems (H-terminated diamond, R 6 to 8 bohr: the truncated row sum of an interior atom is negative). A rejected G (S not positive definite at the build, or a CG guard) gets one repair, G_ii += max(0, -s_i) with s_i the row sum, then H and S are rebuilt and the solve repeated; only then Jacobi. After a repair every later build is clamped at once. Measured: all 8 fallbacks of 143 solves repaired (8 to 13 iterations against 34 to 96 with Jacobi), the other 167 runs unchanged; on CUDA the device build (applied as z = P G r, `k_li_clamp_rowsums`, repair after a breakdown, no GPU fallback) repaired all 4 cases that broke down there, the host build (constraint form with S as on the CPU, `CURCUMA_LOCALINV_HOST_BUILD=1`) all 8; not a proof of definiteness. Tested / not tested: [EEQ_LOCALINV_CPP_MEASUREMENTS_2026-12.md](EEQ_LOCALINV_CPP_MEASUREMENTS_2026-12.md); ctest `gfnff_eeq_localinv_clamp`, `gfnff_gpu_eeq_localinv_clamp`. Human production testing pending.
 - **Rebuild**: `eeq_localinv_rebuild_bohr` (default 1.0; 0 = every solve) rebuilds when any atom moved further since the last build. A stale
   G changes only the iteration count, never the converged charges (same `eeq_ppcg_tol`).
 - **Reproducibility**: the build is independent of the thread count (one thread per atom row, fixed summation order); MD charges at a fixed
@@ -149,7 +244,7 @@ shared memory fits the bucket: neighbours in ascending order, B = A[E,E] gathere
 `k_eeq_build_matrix`, Cholesky + one column of B^-1 in shared memory, global scratch if a block does not fit), `k_li_symmetrize` (G = (Gl + Gl^T)/2).
 No floating-point atomics. The host build stays: `CURCUMA_LOCALINV_HOST_BUILD=1` (comparison) and the multi-GPU split (no full matrix on one device).
 
-- **No S on the device.** The device applies z = P G r (P = orthogonal fragment projection), not G - H S^-1 H^T: dense S = C G C^T costs
+- **No S on the device (the faster form stays the default, decision of Dec 19, 2026).** The CPU-equal form on the GPU is the host build, `CURCUMA_LOCALINV_HOST_BUILD=1`: measured 0 to 2 fewer iterations at 4 to 14 times the rebuild time ([EEQ_LOCALINV_CPP_MEASUREMENTS_2026-12.md](EEQ_LOCALINV_CPP_MEASUREMENTS_2026-12.md), GPU section). The device applies z = P G r (P = orthogonal fragment projection), not G - H S^-1 H^T: dense S = C G C^T costs
   4.2 ms (potrf) + 9.4 ms (potri) at nfrag 1502 on the RTX 5080 (FP64 1/64), a sparse factor needs the host. P G P is symmetric and positive
   definite on null(C) whenever G is; it removes the nfrag <= 4096 limit. Cost in iterations (MD, median per step): polymer_2x 15 vs 15 (host build),
   peo201-water500 13 vs 13, peo201-chain 12 vs 12, urea400-water1000 11 vs 8.
@@ -250,7 +345,7 @@ GPU MD step breakdown and the CN-list / overlap / staged-upload switches: [GFNFF
 
 ## Not tested / open
 
-- ROCm: the rejection of `pcg`/`batched`/`lu`/`ldlt` is tested by name only (`eeq_gpu_supports`); the device `ppcg` was run on one RX 9060 XT (gfx1200), see the analysis document. Vulkan runs GFN-FF on the CPU, so the CPU solvers apply.
+- ROCm: the rejection of `pcg`/`batched`/`lu`/`ldlt` is tested by name only (`eeq_gpu_supports`); `sytrf`: see its section; the device `ppcg` was run on one RX 9060 XT (gfx1200), see the analysis document. Vulkan runs GFN-FF on the CPU, so the CPU solvers apply.
 - Multi-GPU split and the batch-worker device pool were not run after this change.
 - localinv: the GPU fallbacks were triggered only through the test hooks (no natural rejection or breakdown in any run); not run with ALPB
   solvation, `eeq_distance_cutoff > 0`, transition metals, MD longer than 50 fs, optimisations, nfrag > 4096, or `eeq_localinv_ext_bohr` large

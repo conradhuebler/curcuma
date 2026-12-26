@@ -1,0 +1,6 @@
+10 ritz diag [0.31169958176831664, 0.745577815584362] ritz li [0.9860773394419992, 1.124482882935132] py_iters_diag 15
+   intermolecular pairs < 3 bohr: 20 min 2.9131244219419923 nfrag 1000 atoms per frag max 3
+12 ritz diag [0.31146237044081326, 0.7403950551882017] ritz li [0.9851673854347723, 1.118209089876168] py_iters_diag 15
+   intermolecular pairs < 3 bohr: 49 min 2.6513972101615755 nfrag 1728 atoms per frag max 3
+14 ritz diag [0.16972578842979613, 1.2718815131862] ritz li [0.9862921805216053, 1.1457572640369795] py_iters_diag 17
+   intermolecular pairs < 3 bohr: 76 min 2.810721712209409 nfrag 2743 atoms per frag max 6

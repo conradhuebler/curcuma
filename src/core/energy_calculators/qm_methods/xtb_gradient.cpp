@@ -30,7 +30,11 @@
 
 #include "src/core/curcuma_logger.h"
 
+#include <chrono>
 #include <cmath>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace curcuma::xtb {
 
@@ -50,12 +54,24 @@ namespace curcuma::xtb {
  * ========================================================================== */
 void XTB::calculateGradient()
 {
+    if (m_pbc) { calculateGradientPeriodic(); return; }   // WP-PERIODIC-XTB P3 (xtb_periodic.cpp)
     ensureHostIntegrals(__func__);   // Claude Generated (Oct 2026): host copies of S/H0/L/gamma are lazy
     const int nat = m_atomcount;
     const int nsh = m_basis.nsh;
     const int nao = m_basis.nao;
 
     m_gradient = Matrix::Zero(nat, 3);
+
+    // Section timers (Claude Generated, Nov 2026, thread-scaling study): steady_clock reads between the
+    // sections below, printed at verbosity 3 only; no numerical effect.
+    using grad_clock = std::chrono::steady_clock;
+    std::vector<std::pair<std::string, double>> grad_t;
+    auto grad_mark = grad_clock::now();
+    auto grad_lap = [&](const char* name) {
+        const auto now = grad_clock::now();
+        grad_t.emplace_back(name, std::chrono::duration<double, std::milli>(now - grad_mark).count());
+        grad_mark = now;
+    };
 
     // ── Geometry in Bohr ────────────────────────────────────────────────────
     std::vector<double> xyz(3 * nat);
@@ -72,6 +88,27 @@ void XTB::calculateGradient()
     // The purification density path (eigensolver="purify") has no eps/C and instead supplies W
     // directly (W = 2·L⁻ᵀ·P̃·Ã·P̃·L⁻¹); use it when present. Claude Generated.
     const int nocc_orbs = static_cast<int>(std::round(m_wfn.nocc / 2.0));
+    // Thread-scaling fix (Claude Generated, Nov 2026): the GEMM ran on one MKL thread (main.cpp keeps MKL serial outside
+    // MklThreadScope), 480 ms at every -threads on peo201 (nao 3222). Same scheme as the periodic gradient: fixed row
+    // blocks (count from nao only), one serial BLAS call per block on the stripe pool, so the bits do not depend on the
+    // thread count. Below 128 AOs (one block) the former single expression is kept, byte-identical to before.
+    auto energyWeightedGemm = [&](const auto& Cocc, const Eigen::VectorXd& wdiag, Matrix& Wout) {
+        const int nbw = std::max(1, std::min(32, nao / 64));
+        if (nbw == 1) {
+            Wout = (Cocc * wdiag.asDiagonal()) * Cocc.transpose();
+            return;
+        }
+        const Matrix Cw = Cocc * wdiag.asDiagonal();
+        Wout.resize(nao, nao);
+        parallelStripes(std::min(nbw, effectiveIntraThreads(nat)), [&](int tid, int nth) {
+            MklThreadScope serial_blas(1);
+            for (int b = tid; b < nbw; b += nth) {
+                const int r0 = static_cast<int>((static_cast<long long>(nao) * b) / nbw);
+                const int r1 = static_cast<int>((static_cast<long long>(nao) * (b + 1)) / nbw);
+                Wout.middleRows(r0, r1 - r0).noalias() = Cw.middleRows(r0, r1 - r0) * Cocc.transpose();
+            }
+        });
+    };
     Matrix W;
     if (m_wfn.W_valid && m_wfn.W.rows() == nao && m_wfn.W.cols() == nao) {
         W = m_wfn.W;
@@ -87,13 +124,26 @@ void XTB::calculateGradient()
         const auto Cocc = m_wfn.C.leftCols(ncol);
         const Eigen::VectorXd we =
             (m_wfn.focc.head(ncol).array() * m_wfn.eps.head(ncol).array()).matrix();
-        W = (Cocc * we.asDiagonal()) * Cocc.transpose();
+        energyWeightedGemm(Cocc, we, W);
     } else {
         // Fallback when focc was not populated (e.g. a device density path): integer occupation.
         const auto Cocc = m_wfn.C.leftCols(nocc_orbs);
         const Eigen::VectorXd w2 = 2.0 * m_wfn.eps.head(nocc_orbs);
-        W = (Cocc * w2.asDiagonal()) * Cocc.transpose();
+        energyWeightedGemm(Cocc, w2, W);
     }
+
+    grad_lap("W (energy-weighted density)");
+
+    // ── Spin polarisation (Claude Generated, Nov 2026, docs/SPIN_POLARISATION.md) ──────────────────
+    // E_spin = 1/2 sum W m m has no explicit geometry dependence (W is a constant). Its gradient is the
+    // Mulliken response of m_l = sum_{mu in l, nu} Pm_{mu nu} S_{nu mu} (Pm = Pa - Pb, dm_l = +sum Pm dS) and,
+    // through the orbitals, the energy-weighted density W of BOTH spin sets (supplied by solveEigenUhf with
+    // W_valid). Per unique atom pair the overlap-gradient coefficient gets + Pm_{mu nu} (u_a + u_b), u = W m,
+    // opposite in sign to the charge part - P (v_a + v_b) because dq = -sum P dS but dm = +sum Pm dS.
+    const bool spin_grad = spinPolActive() && m_wfn.Pm.rows() == nao && m_wfn.Pm.cols() == nao
+                           && m_wfn.m_sh.size() == nsh;
+    Vector u_spin;
+    if (spin_grad) spinPotential(m_wfn.m_sh, u_spin);
 
     // ── v_ao: expand shell+atom potential to AO resolution ──────────────────
     // F_μν = H0_μν - 0.5·S_μν·(v_ao(μ)+v_ao(ν))  (xtb_scf.cpp:expand_potential)
@@ -122,6 +172,7 @@ void XTB::calculateGradient()
     std::vector<int> sh_z(nsh);
     for (int s = 0; s < nsh; ++s) sh_z[s] = m_basis.z[m_basis.sh2at[s]];
 
+    grad_lap("v_ao, self-energies, flags");
     // ==========================================================================
     //  1.  Repulsion gradient
     //      E_rep_ij = Z_i·Z_j / R^rexp * exp(-sqrt(α_i·α_j) * R^kexp_ij)
@@ -184,6 +235,7 @@ void XTB::calculateGradient()
     //  1b.  GFN1 halogen-bond gradient (classical B–X···A term, no density)
     // ==========================================================================
     addHalogenBondGradient(m_gradient);
+    grad_lap("repulsion + halogen bond");
 
     // ==========================================================================
     //  2a.  On-site CN contribution: dEdcn[iat] += (-kcn[ish]) · P(μ,μ)
@@ -228,6 +280,7 @@ void XTB::calculateGradient()
     std::vector<CGTO::Shell> shells(nsh);
     for (int ish = 0; ish < nsh; ++ish)
         shells[ish] = as_cgto_shell(m_basis.cgto[ish]);
+    grad_lap("on-site dEdcn, shell setup");
 
     const int grad_threads = effectiveIntraThreads(nat);
     std::vector<Matrix> grad_parts(grad_threads, Matrix::Zero(nat, 3));
@@ -342,6 +395,7 @@ void XTB::calculateGradient()
                     // Mulliken charge response of every SCC term.
                     const double v_a = m_pot.v_sh(ish_a) + m_pot.v_at(iat);
                     const double v_b = m_pot.v_sh(ish_b) + m_pot.v_at(jat);
+                    const double u_ab = spin_grad ? (u_spin(ish_a) + u_spin(ish_b)) : 0.0;
 
                     // ── Accumulate over AO pairs ──────────────────────────────
                     double G_sval[3]       = {0.0, 0.0, 0.0};
@@ -380,9 +434,11 @@ void XTB::calculateGradient()
 
                             // sval: coefficient for the overlap-gradient term
                             // sval = 2·P·h_av - 2·W - P·(v_a+v_b)
-                            const double sval = m_sval_h0_only
+                            double sval = m_sval_h0_only
                                 ? 2.0*Pmn*h_av                                  // Tr(P·dH0) band only
                                 : 2.0*Pmn*h_av - 2.0*Wmn - Pmn*(v_a + v_b);
+                            if (spin_grad && !m_sval_h0_only)
+                                sval += m_wfn.Pm(mu, nu) * u_ab;                // spin polarisation: + Pm (u_a + u_b)
 
                             G_sval[0] += sval * dS[0];
                             G_sval[1] += sval * dS[1];
@@ -401,7 +457,6 @@ void XTB::calculateGradient()
                                 double dD_dA[3][3], dQ_dA[3][6];
                                 if (dpair) {
                                     // Transformed integral values come from the stored
-                                    // m_dp_int/m_qp_int (origin at column atom = jat);
                                     // their A-gradients from the d block (X-I1).
                                     for (int k = 0; k < 3; ++k) D_mp[k] = m_dp_int[k](mu, nu);
                                     for (int q = 0; q < 6; ++q) Q_mp[q] = m_qp_int[q](mu, nu);
@@ -447,19 +502,19 @@ void XTB::calculateGradient()
                                     }
 
                                     // -- Quadrupole contributions --
-                                    // d(qp_iat) = d(qp_jat) + traceless(Δqraw)
-                                    // Δqraw[q] = origin-shift correction for iat-origin quad
-                                    double Δqraw[6];
+                                    // d(qp_iat) = d(qp_jat) + traceless(dq_raw)
+                                    // dq_raw[q] = origin-shift correction for iat-origin quad
+                                    double dq_raw[6];
                                     for (int q = 0; q < 6; ++q) {
                                         const int a = qa6[q], b = qb6[q];
                                         // derivative of (ΔR[b]*D_mp[a] + ΔR[a]*D_mp[b] + ΔR[a]*ΔR[b]*S)
                                         // w.r.t. Riat_l  (dΔR[k]/dRiat_l = -δ_{kl})
-                                        Δqraw[q] = -(b==l ? D_mp[a] : 0.0) + dR[b]*dD_dA[l][a]
+                                        dq_raw[q] = -(b==l ? D_mp[a] : 0.0) + dR[b]*dD_dA[l][a]
                                                  - (a==l ? D_mp[b] : 0.0) + dR[a]*dD_dA[l][b]
                                                  + (-(a==l ? dR[b] : 0.0) - (b==l ? dR[a] : 0.0))*Smn
                                                  + dR[a]*dR[b]*dS[l];
                                     }
-                                    const double dtr_c = 0.5*(Δqraw[0] + Δqraw[2] + Δqraw[5]);
+                                    const double dtr_c = 0.5*(dq_raw[0] + dq_raw[2] + dq_raw[5]);
 
                                     for (int q = 0; q < 6; ++q) {
                                         const bool is_diag = (qa6[q] == qb6[q]);
@@ -467,7 +522,7 @@ void XTB::calculateGradient()
                                         term += dQ_dA[l][q] * m_pot.v_qp(q, jat);
                                         // d(qp_iat[q])/dRiat_l · v_qp(iat)
                                         const double dQiat = dQ_dA[l][q]
-                                                           + 1.5*Δqraw[q]
+                                                           + 1.5*dq_raw[q]
                                                            - (is_diag ? dtr_c : 0.0);
                                         term += dQiat * m_pot.v_qp(q, iat);
                                     }
@@ -509,6 +564,7 @@ void XTB::calculateGradient()
         m_gradient += grad_parts[t];
         dEdcn      += dEdcn_parts[t];
     }
+    grad_lap("H0/Pulay (threaded) + reduce");
 
     // ==========================================================================
     //  3.  Coulomb (ES2) gradient
@@ -578,6 +634,7 @@ void XTB::calculateGradient()
         }
     }
 
+    grad_lap("Coulomb ES2");
     // ==========================================================================
     //  5.  GFN2 multipole gradient (AP5)
     //      Port of tblite/coulomb/multipole.f90:get_multipole_gradient_0d
@@ -739,6 +796,7 @@ void XTB::calculateGradient()
         }
     }
 
+    grad_lap("multipole direct pairs + mrad");
     // ==========================================================================
     //  3b.  D4 dispersion gradient (GFN2 only) — Claude Generated 2026
     //
@@ -776,6 +834,7 @@ void XTB::calculateGradient()
     //  Covalent radii: D3 parametrisation via covalent_rad_d3_au().
     //  Note: dEdcn now includes H0/Pulay + GFN2 multipole mrad contributions.
     // ==========================================================================
+    grad_lap("D4 add");
     if (!m_cnchain_off) {
         std::vector<double> rcov(nat);
         for (int i = 0; i < nat; ++i)
@@ -826,6 +885,11 @@ void XTB::calculateGradient()
             }
         }
     }
+    grad_lap("CN chain rule");
+    if (CurcumaLogger::get_verbosity() >= 3) {
+        for (const auto& [name, t] : grad_t)
+            CurcumaLogger::info_fmt("    gradient: {:<34s} {:8.2f} ms", name, t);
+    }
 }
 
 /* ============================================================================ *
@@ -871,6 +935,30 @@ bool XTB::calculateGradientGpu()
             nocc_orbs = ncol;
             eps_eff = 0.5 * m_wfn.focc.cwiseProduct(m_wfn.eps);
         }
+    }
+
+    // Spin polarisation on the CUDA loop (Claude Generated, Nov 2026): W must hold both orbital sets and
+    // the spin term of the overlap-gradient coefficient, + Pm (u_a + u_b) (see calculateGradient). The
+    // device builds W' = Wa + Wb - 1/2 Pm o (u_mu + u_nu) from its resident Ca/Cb/Pm, and gradient()
+    // below reads it instead of building W from C (nocc_orbs = 0, eps unused).
+    if (m_gpu_spin_loop) {
+        if (m_dev_potentials || m_wfn.m_sh.size() != m_basis.nsh || m_wfn.eps.size() != nao
+            || m_gpu_spin_eb.size() != nao || m_gpu_spin_fa.size() != nao || m_gpu_spin_fb.size() != nao)
+            return false;
+        Vector u_sh;
+        spinPotential(m_wfn.m_sh, u_sh);
+        Vector u_ao(nao);
+        for (int mu = 0; mu < nao; ++mu) u_ao(mu) = u_sh(m_basis.ao2sh[mu]);
+        auto ncol_of = [nao](const Vector& f) {
+            int nc = 0;
+            for (int i = 0; i < nao; ++i) if (f(i) > 1.0e-12) nc = i + 1;
+            return nc;
+        };
+        const Vector we_a = m_gpu_spin_fa.cwiseProduct(m_wfn.eps);
+        const Vector we_b = m_gpu_spin_fb.cwiseProduct(m_gpu_spin_eb);
+        if (!m_gpu_scf->spinWeightedDensity(we_a, ncol_of(m_gpu_spin_fa), we_b, ncol_of(m_gpu_spin_fb), u_ao))
+            return false;
+        nocc_orbs = 0;
     }
 
     // GFN2 multipole potentials for the device multipole-integral Pulay term.

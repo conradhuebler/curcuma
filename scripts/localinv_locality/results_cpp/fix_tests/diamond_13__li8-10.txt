@@ -1,0 +1,15 @@
+/home/conrad/src/claude_curcuma/localinv_runs/m1/diamond_13__li8-10/dump: N=2035 nfrag=1 R/Rext=8/10 cpp_ok=1
+  Python rebuild vs dumped G: max|G_py - G_cpp| = 2.22e-15
+  dumped G: lambda_min=-7.429e-03 lambda_max=3.515e+00  negative eigenvalues: 1 of 2035
+  deflate: Lanczos found 1 eigenvalues below eps=3.51e-03 among the 8 smallest (-7.43e-03, 2.93e-02, 2.93e-02, 2.93e-02 ...)
+  Jacobi: 63 iterations
+  candidate    nnz/row    lmin(G)  iters      C++ guard        S=CGC^T  P_G A on null(C): [lo, hi]  kappa
+  cpp             42.3 -7.429e-03      1  indefinite_CG Smin= 4.08e+01  [  0.0000,   1.4262]  4281908220379881.50
+  py              42.3 -7.429e-03      1  indefinite_CG Smin= 4.08e+01  [ -0.0000,   1.4262]  nan
+  shift           42.3  7.429e-05     14             ok Smin= 5.61e+01  [  0.0045,   1.5099]  337.34
+  clip          2035.0  3.515e-03     13             ok Smin= 5.96e+01  [  0.1904,   1.4262]  7.49
+  deflate       2035.0  3.515e-03     13             ok Smin= 5.96e+01  [  0.1904,   1.4262]  7.49
+  taper           42.3  5.660e-01     27             ok Smin= 1.16e+03  [  0.8873,  13.8468]  15.61
+  fsai           117.4  3.241e-02     13             ok Smin= 8.75e+01  [  0.7063,   1.5148]  2.14
+  blockjac6        5.5  3.648e-01     59             ok Smin= 1.10e+03  [  0.2206,  13.1964]  59.81
+  blockjac10      21.5  1.718e-01     52             ok Smin= 5.28e+02  [  0.1626,   6.8834]  42.33

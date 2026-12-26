@@ -23,6 +23,8 @@
 #include "src/core/global.h"
 #include "src/core/parameter_macros.h"
 #include "src/core/config_manager.h"
+#include "src/tools/pbc_gather.h"
+#include "src/tools/pbc_utils.h"
 
 #include <Eigen/Dense>
 
@@ -144,6 +146,30 @@ public:
      */
     void prepareForEnergyGradient(const std::vector<int>& atoms, const Eigen::MatrixXd& geometry);
 
+    /**
+     * Same as prepareForEnergyGradient but with a caller-supplied coordination number (one per
+     * atom), for the periodic GFN1 D3 whose CN is an image sum (WP-PERIODIC-XTB P1).
+     * Claude Generated (Nov 2026).
+     */
+    void prepareForEnergyGradientWithCN(const std::vector<int>& atoms, const Eigen::MatrixXd& geometry,
+                                        const std::vector<double>& coordination_numbers);
+
+    /**
+     * D3(BJ) two-body energy (and gradient / dE/dCN) with explicit lattice images (WP-PERIODIC-XTB P1,
+     * Claude Generated Nov 2026). Mirrors s-dftd3 get_dispersion_energy/derivs with `trans`: atom
+     * pairs j <= i, every image within the list's cutoff, the (i, i, T != 0) self images with weight
+     * 1/2 per translation (T and -T are both in the list). Geometry in Angstrom (as stored), the
+     * image list in Bohr. Requires prepareForEnergyGradient[WithCN]. The non-periodic
+     * getEnergyAndGradient is unchanged.
+     */
+    double getEnergyAndGradientPeriodic(bool need_gradient, Matrix& gradient_out, Vector& dEdcn_out,
+                                        const PBCUtils::LatticeImageList& images,
+                                        Eigen::Matrix3d* virial_out = nullptr,
+                                        const PBCGather::StripeRunner* run = nullptr) const;
+    /// virial_out (P4): Xi_ab -= (dE/dd_a) d_b over every image pair incl. the self images (Eh), added into the 3x3.
+    /// run (CPU stage 2, Nov 2026): gather form; gradient, dE/dCN and the replayed energy and virial are bitwise
+    /// the serial loop for any thread count.
+
     // Energy calculation
     double getTotalEnergy() const;  // Returns total D3 dispersion energy (Eh)
 
@@ -202,7 +228,6 @@ public:
 private:
     void initializeReferenceData();
     void copyReferenceData();
-    double calculateR6(int atom_i, int atom_j) const;
 
     // Geometry-dependent methods (NOT YET IMPLEMENTED)
     // TODO (Consolidation): Consider sharing CN calculation with GFN-FF/EEQ
@@ -215,14 +240,10 @@ private:
     void precomputeGaussianWeights(const std::vector<int>& atoms, const std::vector<double>& coordination_numbers);
     double interpolateC6(int elem_i, int elem_j, size_t atom_idx_i, size_t atom_idx_j) const;  // Updated signature: uses atom indices instead of CN values
 
-    double calculateDistance(int i, int j, const Eigen::MatrixXd& geometry) const;
 
     // ATM three-body helper (Claude Generated 2025)
     double calculateTripleScale(int i, int j, int k) const;
 
-    // Reference data lookup methods
-    double getC6Coefficient(int elem1, int elem2, double cn1, double cn2) const;
-    int getElementPairIndex(int elem1, int elem2) const;
 
     // Reference data from s-dftd3 (COMPLETE MAX_REF=7)
     static constexpr int MAX_ELEM = 103;  // Updated to match s-dftd3 (103 vs 94)

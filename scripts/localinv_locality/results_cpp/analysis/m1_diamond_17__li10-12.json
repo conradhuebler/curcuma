@@ -1,0 +1,26 @@
+{
+ "prefix": "/home/conrad/src/claude_curcuma/localinv_runs/m1/diamond_17__li10-12/dump",
+ "N": 4407,
+ "nfrag": 1,
+ "R": 10,
+ "Rext": 12,
+ "cpp_ok": 1,
+ "A_asym_max": 0.0,
+ "G_asym_max": 0.0,
+ "G_rmax": 9.969560362542015,
+ "G_nnz_row": 101.39573405945087,
+ "py_iters_diag": 78,
+ "ritz_diag": [
+  0.3272901283571951,
+  45.55494020719654
+ ],
+ "py_iters_li": 10,
+ "py_status_li": "ok",
+ "cpp_iters_li": null,
+ "ritz_li": [
+  0.9463170076025113,
+  1.5918956753005817
+ ],
+ "ritz_kappa_li": 1.6822012734756193,
+ "ritz_kappa_diag": 139.18824999658764
+}

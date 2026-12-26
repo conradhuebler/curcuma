@@ -32,6 +32,7 @@
  * This program is free software under GPL-3.0
  */
 
+#include "qm_citations.h"
 #include "qm_engine.h"
 #include "qm_xc_fxc.h"
 #include "qm_xc_spin.h"
@@ -328,6 +329,7 @@ double QMEngine::stabilityLowest(int kind, Eigen::VectorXd& vec, std::string& in
 // Claude Generated (Nov 2026): -qm.scf_stability check|follow after a converged SCF (QMEngine::Calculation).
 bool QMEngine::runStabilityAnalysis()
 {
+    qmcite::stability();
     const bool follow = m_scf_stability == "follow";
     const bool ks = isKohnSham();
     m_stability_report = json::object();

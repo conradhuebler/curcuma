@@ -20,6 +20,7 @@ namespace curcuma::xtb {
  * ------------------------------------------------------------------ */
 void XTB::buildGammaMatrix()
 {
+    if (m_pbc) { buildGammaMatrixPeriodic(); return; }   // WP-PERIODIC-XTB P2a (xtb_periodic.cpp)
     const double aa = AA_TO_AU;
     const int nat = m_atomcount;
     std::vector<double> xyz_bohr(3 * nat);
@@ -34,9 +35,12 @@ void XTB::buildGammaMatrix()
     const auto meth = (m_method == MethodType::GFN1)
         ? coulomb::Method::GFN1 : coulomb::Method::GFN2;
 
+    // Nov 26, 2026: rows on the intra pool (bit-identical; 1410 atoms: 107 ms serial)
+    const int nthr = effectiveIntraThreads(m_basis.nsh);
     m_gamma = coulomb::build_gamma_matrix(
         meth, z_atoms, xyz_bohr,
-        m_basis.sh2at, m_basis.ang_sh);
+        m_basis.sh2at, m_basis.ang_sh,
+        [&](const std::function<void(int, int)>& f) { parallelStripes(nthr, f); });
 }
 
 /* ------------------------------------------------------------------ *
@@ -45,13 +49,13 @@ void XTB::buildGammaMatrix()
  * ------------------------------------------------------------------ */
 void XTB::addCoulombShellPotential(Potential& pot, const Vector& q_sh) const
 {
-    ensureHostIntegrals(__func__);   // Claude Generated (Oct 2026): host copies of S/H0/L/gamma are lazy
+    ensureHostGamma(__func__);   // Claude Generated (Oct 2026): host copies of S/H0/L/gamma are lazy (G1b: gamma only)
     pot.v_sh += coulomb::potential_shell(m_gamma, q_sh);
 }
 
 void XTB::addCoulombShellPotential(Potential& pot) const
 {
-    ensureHostIntegrals(__func__);   // Claude Generated (Oct 2026): host copies of S/H0/L/gamma are lazy
+    ensureHostGamma(__func__);   // Claude Generated (Oct 2026): host copies of S/H0/L/gamma are lazy (G1b: gamma only)
     addCoulombShellPotential(pot, m_wfn.q_sh);
 }
 
@@ -60,7 +64,7 @@ void XTB::addCoulombShellPotential(Potential& pot) const
  * ------------------------------------------------------------------ */
 double XTB::energyCoulombShell() const
 {
-    ensureHostIntegrals(__func__);   // Claude Generated (Oct 2026): host copies of S/H0/L/gamma are lazy
+    ensureHostGamma(__func__);   // Claude Generated (Oct 2026): host copies of S/H0/L/gamma are lazy (G1b: gamma only)
     return coulomb::energy_iso(m_gamma, m_wfn.q_sh);
 }
 

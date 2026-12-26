@@ -26,7 +26,10 @@
 
 #include <chrono>
 #include <deque>
+#include <fstream>
+#include <stdexcept>
 #include <ctime>
+#include <fstream>
 #include <functional>
 #include <random>
 #include <ratio>
@@ -103,12 +106,6 @@ public:
             colvarfile << "#m_currentStep  rmsd  bias_energy   counter  factor" << std::endl;
             colvarfile.close();
         }
-        /*
-                std::ofstream hillsfile;
-                hillsfile.open("HILLS_" + std::to_string(index));
-                hillsfile << "#m_currentStep  rmsd  bias_energy   counter  factor" << std::endl;
-                hillsfile.close();
-         */
     }
 
     inline void addGeometry(const Geometry& geometry, const json& bias)
@@ -274,7 +271,8 @@ public:
         Unstable,    ///< NaN/Inf in gradient, velocities or energy
         EpotAbort,   ///< epot_abort: the mean potential energy left its window
         TempAbort,   ///< temp_abort: the mean temperature ran away from the target
-        TopoCheck    ///< topo_check: the molecule broke into more fragments than it started with
+        TopoCheck,   ///< topo_check: the molecule broke into more fragments than it started with
+        CellLimit    ///< N2: the barostat shrank the cell below the frozen cutoff limit (restart written)
     };
 
     /// Why the run ended. Meaningful once step() has returned false.
@@ -316,7 +314,12 @@ public:
     // Getters for stepwise GUI feedback
     const Geometry& positions() const { return m_eigen_geometry; }
     const Geometry& velocities() const { return m_eigen_velocities; }
+    /** Gradient as last used by the integrator. After step() it INCLUDES the external force
+     *  applied in that step - use trueGradient() for dE/dR (Claude Generated 2026). */
     const Geometry& gradient() const { return m_eigen_gradient; }
+    /** Pure dE/dR (potential + walls) at the current position, without external forces.
+     *  Falls back to gradient() before the first step. */
+    const Geometry& trueGradient() const { return m_gradient_true_valid ? m_gradient_true : m_eigen_gradient; }
     /// Claude Generated 2026 - Where the run got to. Pure; the trajectory and
     /// restart files are written by the run itself, not by asking for this.
     ///
@@ -343,6 +346,33 @@ public:
      */
     double density() const;
 
+    /// Claude Generated (Nov 2026, A6): wrap bookkeeping (docs/WP-PERIODIC-NONBONDED.md A6). Cell wraps count
+    /// fragments moved by a lattice vector, container wraps/refusals/reflections the clearance fallback of
+    /// wall_potential pbc; wallWrapByCell() is true when the container wrap is the pure cell wrap.
+    long cellWrapCount() const { return m_cell_wraps; }
+    /// Claude Generated (Nov 2026, N2): barostat state for tests and callers (values of the last step)
+    double cellVolumeAng3() const { return m_cell_volume_ang3; }
+    double pressureBar() const { return m_pressure_bar; }
+    double virialTraceEh() const { return m_virial_trace_eh; }
+    double densityGcm3() const { return m_density_gcm3; }
+    Eigen::Matrix3d unitCell() const { return m_molecule.getUnitCell(); }
+    long barostatEvents() const { return m_pcoupl_events; }
+    double lastCellScale() const { return m_last_cell_scale; }
+    /// The restart state (what the restart files hold under "MD"), for tests and embedding callers.
+    nlohmann::json restartState() { return WriteRestartInformation(); }
+    long containerWrapCount() const { return m_container_wraps; }
+    long containerRefusedCount() const { return m_container_refused; }
+    long containerReflectionCount() const { return m_container_reflections; }
+    bool wallWrapByCell() const { return m_wall_wrap_by_cell; }
+    /// A6b: cell set and periodic energy; only then does applyPeriodicBoundaryConditions() wrap.
+    bool periodicEnergy() const { return m_periodic_energy; }
+    /// D1/A6b: degrees of freedom used for the temperature (after RATTLE and COM/rotation removal).
+    int degreesOfFreedom() const { return m_dof; }
+    /// M1 (Nov 2026): RATTLE bookkeeping for tests: 1-2 and 1-3 constraints, input bonds across a cell face
+    /// (bonded by minimum image only, left unconstrained, see InitConstrainedBonds()).
+    int rattleBondConstraints() const { return static_cast<int>(m_bond_constrained.size()); }
+    int rattleAngleConstraints() const { return static_cast<int>(m_bond_13_constrained.size()); }
+    int rattleCrossingBonds() const { return m_rattle_crossing_bonds; }
     double potentialEnergy() const { return m_Epot; }
     double kineticEnergy() const { return m_Ekin; }
     double currentTemperature() const { return m_T; }
@@ -378,6 +408,159 @@ public:
     // Claude Generated (Apr 2026): shared bias pool for parallel ConfSearch
     void setSharedBiasPool(SharedBiasPool* pool) { m_shared_pool = pool; }
 
+    /** Claude Generated (2026): constrain the RMSD-MTD bias force to the plane perpendicular
+     *  to `direction` (a unit vector, shape (natoms,3)). Used by NEB-MD so the metadynamics
+     *  samples an image's transverse degrees of freedom without pushing it along the reaction
+     *  path (which would destroy the string). Empty matrix = no projection (default).
+     *  No effect when rmsd_mtd is off. */
+    void setMTDProjection(const Geometry& direction) { m_mtd_projection = direction; }
+
+    /** Claude Generated (2026): overwrite the current positions between two step() calls.
+     *  Intended for string reparametrisation in NEB-MD, where the images are redistributed
+     *  along the path. This is a DISCONTINUOUS coordinate change: the gradient no longer
+     *  matches the geometry, so the caller must expect one step of transient behaviour
+     *  (the next step() re-evaluates the energy at the new geometry anyway).
+     *  Velocities are left untouched; use rescaleVelocities() to restore the temperature. */
+    void setPositions(const Geometry& positions)
+    {
+        if (positions.rows() == m_natoms && positions.cols() == 3)
+            m_eigen_geometry = positions;
+    }
+
+    /** Claude Generated (2026): scale all velocities by `factor` (used after a
+     *  reparametrisation step to restore the target temperature). */
+    void rescaleVelocities(double factor) { m_eigen_velocities *= factor; }
+
+    /** Claude Generated (2026): overwrite the velocities. Needed to project out the
+     *  component along a constraint gradient (RATTLE step for a collective variable). */
+    void setVelocities(const Geometry& v) { m_eigen_velocities = v; }
+
+    /** Claude Generated (2026): integration time step, needed to make a position
+     *  correction from an external constraint consistent with the velocities
+     *  (dv = dr/dt, exactly as Rattle() does for the bond constraints). */
+    double timeStep() const { return m_dT; }
+
+    /*! \brief Hold a general scalar function of the geometry by a holonomic constraint.
+     *
+     *  Claude Generated 2026. The callback returns sigma(R) and fills its cartesian
+     *  gradient; the constraint sigma(R) = target is then enforced inside Rattle(), in the
+     *  same place and with the same velocity bookkeeping as the bond constraints. That
+     *  placement is what makes it work: applying the correction after step() has finished
+     *  puts it behind the thermostat, so the energy it introduces is never removed again -
+     *  measured, three of four windows heated steadily to 3000 K and were destroyed.
+     *  Passing an empty function disables the constraint.
+     *
+     *  Degrees of freedom (Claude Generated 2026): one holonomic constraint removes one DOF,
+     *  so m_dof is lowered by 1 while a constraint is set (and restored when it is cleared).
+     *  Without this the thermostat targets Ekin for 3N instead of 3N-1 DOF and the measured
+     *  T = 2 Ekin/(kB m_dof) of a constrained run sits above the setpoint. InitConstrainedBonds()
+     *  applies the same correction if the constraint was set before Initialise(). */
+    /*! \brief Claude Generated (Dec 2026): hold atoms in place, in addition to the hold_atoms parameter.
+     *
+     *  0-based indices; call before Initialise(). A held atom gets an infinite mass (inverse mass 0), so
+     *  velocity Verlet and RATTLE leave its position bitwise unchanged; its velocity and gradient rows are
+     *  zero for the whole run. See docs/HOLD_ATOMS_BONDS.md. */
+    void setHeldAtoms(const std::vector<int>& indices) { m_held_atoms_api = indices; }
+    /*! \brief Claude Generated (Dec 2026): atom pairs (0-based) whose distance RATTLE keeps at the value
+     *  of the start geometry, in addition to the hold_bonds parameter; call before Initialise(). */
+    void setHeldBonds(const std::vector<std::pair<int, int>>& pairs) { m_held_bonds_api = pairs; }
+    /*! \brief Claude Generated (Dec 2026): replace the held atoms and held bond lengths of a RUNNING MD,
+     *  between two step() calls (after prepareRun()). Both lists are complete (0-based), not increments;
+     *  they replace hold_atoms/hold_bonds and the setHeld*() lists.
+     *
+     *  What changes, in this order:
+     *   - a newly held atom gets inverse mass 0, velocity 0 and gradient row 0 (from now on bitwise in
+     *     place); its kinetic energy leaves the system and is reported by lastHoldChangeEkin();
+     *   - a released atom gets its inverse mass back and starts at rest (velocity 0), the thermostat
+     *     heats it;
+     *   - RATTLE list = the topology constraints of -rattle 1/2 (kept from Initialise(), pairs between two
+     *     held atoms dropped) + the held bonds; a bond held before keeps its old target, a newly held bond is
+     *     held at its CURRENT length; the relative velocity along every constraint is then removed (the
+     *     RATTLE velocity stage), so the next step starts on the constraint surface;
+     *   - the integrator switches between Verlet and RATTLE when held bonds appear/disappear without -rattle;
+     *   - the degrees of freedom are counted again (countDegreesOfFreedom), thermal regions re-filtered;
+     *     Ekin and T are recomputed with the new DOF.
+     *  Not changed: the Nose-Hoover chain masses Q (set once from the start DOF).
+     *  Refused (returns false, nothing changed, @p error set): an index outside the molecule, every atom
+     *  held, held bonds with gfnff topology_mode=react or with compute_pressure/barostat, held atoms with a
+     *  barostat. See docs/HOLD_ATOMS_BONDS.md. */
+    bool changeHolds(const std::vector<int>& atoms, const std::vector<std::pair<int, int>>& bonds, std::string* error = nullptr);
+    /** Claude Generated (Dec 2026): kinetic energy (Eh) removed by the last changeHolds() (zeroed velocities of
+     *  newly held atoms plus the velocity components along new constraints). E_pot + E_kin drops by this. */
+    double lastHoldChangeEkin() const { return m_hold_change_ekin; }
+    /** Claude Generated (Dec 2026): mass of atom @p i in amu as the integrator uses it (hmass included). */
+    double atomMass(int i) const { return m_eigen_masses(3 * i); }
+    /** Claude Generated (Dec 2026): resolved held atoms (0-based, sorted), valid after Initialise(). */
+    const std::vector<int>& heldAtoms() const { return m_held_list; }
+    /** Claude Generated (Dec 2026): resolved held bonds (0-based, first > second), valid after Initialise(). */
+    const std::vector<std::pair<int, int>>& heldBonds() const { return m_listed_bonds; }
+
+    using ScalarConstraint = std::function<double(const Geometry& R, Geometry& grad)>;
+    void setScalarConstraint(ScalarConstraint fn, double target, double tol = 1e-8)
+    {
+        const bool had = static_cast<bool>(m_scalar_constraint);
+        m_scalar_constraint = std::move(fn);
+        m_scalar_target = target;
+        m_scalar_tol = tol;
+        const bool has = static_cast<bool>(m_scalar_constraint);
+        if (has && !had && m_dof > 1)
+            m_dof -= 1;
+        else if (!has && had && m_dof > 0)
+            m_dof += 1;
+    }
+    /** Claude Generated 2026: optional additional potential W(R) (e.g. NEB-MD's z wall).
+     *  fn(R, grad) returns W in Eh and sets grad = dW/dR in Eh/Angstrom. It is evaluated inside
+     *  the integrator right after the wall potentials, at the NEW positions, so it acts on both
+     *  velocity half-kicks like the potential itself (unlike applyExternalForces(), which is
+     *  computed by the caller at the start of the step). Being part of the potential, its
+     *  gradient IS contained in trueGradient(). Empty function = off (no extra evaluation).
+     *  Set after prepareRun(): the first half-kick of the first step does not contain it. */
+    using ExtraPotential = std::function<double(const Geometry& R, Geometry& grad)>;
+    void setExtraPotential(ExtraPotential fn)
+    {
+        if (m_umbrella_q_on) // Claude Generated 2026: only one extra potential, see umbrella_q
+            throw std::runtime_error("SimpleMD: umbrella_q already uses the extra potential (plain -md only)");
+        if (m_umbrella_cv_on) // Claude Generated 2026: same for umbrella_cv
+            throw std::runtime_error("SimpleMD: umbrella_cv already uses the extra potential (plain -md only)");
+        m_extra_potential = std::move(fn);
+    }
+    /** Claude Generated 2026: umbrella restraint on q = d(i,j) - d(i,k), see docs/UMBRELLA_Q.md.
+     *  Atoms 0-based, q0 in Angstrom, kappa in Eh/A^2. */
+    struct UmbrellaQ {
+        int i = -1, j = -1, k = -1;
+        double q0 = 0.0, kappa = 0.0;
+    };
+    /** Parse "i,j,k,q0,kappa" (atoms 1-based, kappa in kcal/mol/A^2); false + error text on bad input. */
+    static bool parseUmbrellaQ(const std::string& spec, int natoms, UmbrellaQ& out, std::string& error);
+    /** W = kappa/2 (q - q0)^2 in Eh; grad = dW/dR in Eh/A (natoms x 3). Optional q, d_ij, d_ik in A. */
+    static double umbrellaQEnergy(const UmbrellaQ& u, const Geometry& R, Geometry& grad,
+        double* q = nullptr, double* dij = nullptr, double* dik = nullptr);
+    /** Claude Generated 2026: general umbrella restraint (umbrella_cv), see docs/UMBRELLA_Q.md.
+     *  Diff: q = d(i,j) - d(i,k) (k unused as 4th atom), Sum: q = d(i,j) + d(k,l) (q0 in A, kappa in Eh/A^2),
+     *  Dihedral: signed IUPAC phi(i,j,k,l) (q0 in rad, kappa in Eh/rad^2). Atoms 0-based. */
+    struct UmbrellaCV {
+        enum Type { Diff, Sum, Dihedral } type = Sum;
+        int i = -1, j = -1, k = -1, l = -1;
+        double q0 = 0.0, kappa = 0.0;
+    };
+    /** Parse "diff,i,j,k,q0,kappa" | "sum,i,j,k,l,q0,kappa" | "dihedral,i,j,k,l,phi0,kappa"
+     *  (atoms 1-based; q0 in A, phi0 in degrees; kappa in kcal/mol/A^2 or kcal/mol/rad^2). */
+    static bool parseUmbrellaCV(const std::string& spec, int natoms, UmbrellaCV& out, std::string& error);
+    /** W = kappa/2 (q - q0)^2 in Eh (dihedral: q - q0 wrapped to [-pi, pi]); grad = dW/dR in Eh/A.
+     *  Optional outputs: cv (A or rad), a1/a2 = d_ij/d_ik (diff), d_ij/d_kl (sum), dphi in rad (a1, dihedral).
+     *  Throws std::runtime_error for a dihedral with a (near) linear bond angle (|sin| < 1e-6). */
+    static double umbrellaCVEnergy(const UmbrellaCV& u, const Geometry& R, Geometry& grad,
+        double* cv = nullptr, double* a1 = nullptr, double* a2 = nullptr);
+    /** Signed dihedral phi(i,j,k,l) in rad, IUPAC/Klyne-Prelog sign (trans 180, gauche +-60, cis 0),
+     *  same convention as gfnff_geometry.h calculateDihedralAngle; optional dphi/dR rows (4 x 3, 1/A). */
+    static double dihedralAngle(const Geometry& R, int i, int j, int k, int l, Eigen::Matrix<double, 4, 3>* dphi = nullptr);
+    /** W at the current positions (Eh), 0 when no extra potential is set. */
+    double extraPotentialEnergy() const { return m_extra_energy; }
+    /** Claude Generated 2026: dW/dR (Eh/Angstrom) of the extra potential, from the same integrator
+     *  step as trueGradient(), so trueGradient() - extraPotentialGradient() = d(E + walls)/dR.
+     *  Empty (0 rows) when no extra potential is set or it has not been evaluated yet. */
+    const Geometry& extraPotentialGradient() const { return m_extra_gradient; }
+
 private:
     std::function<void(void)> ThermostatFunction;
     void PrintStatus() const;
@@ -387,6 +570,13 @@ private:
         if (m_snapshots_dir.empty())
             return outputPath(filename);
         return m_snapshots_dir + "/" + filename;
+    }
+
+    // Claude Generated 2026: Build path inside plumed-files subdirectory
+    std::string plumedPath(const std::string& filename) const {
+        if (m_plumed_dir.empty())
+            return outputPath(filename);
+        return m_plumed_dir + "/" + filename;
     }
 
     /* Lets have this for all modules */
@@ -419,13 +609,26 @@ private:
      * geometry is in place. */
     void seedRandomEngine();
 
+    /* Claude Generated (Nov 2026, F-MD): true when the status line of step m_step is due. print_frequency is a
+     * time in fs. Integer frequencies keep the old test int(step*dt) % freq == 0 (with dt < 1 fs two steps share
+     * a truncated time and both print, left as is); fractional ones print when floor(step*dt / freq) changes;
+     * a value <= 0 prints every step (before: modulus by 0, SIGFPE). */
+    bool printDue() const;
+
+    /* Claude Generated (Nov 2026, F-MD): the DOF bookkeeping of InitConstrainedBonds() (RATTLE constraints,
+     * COM/rotation removal per the D1/A6b matrix), split off so that a restarted run counts with the same
+     * rules as a fresh one. Starts from 3N; reads m_bond_constrained/m_bond_13_constrained as they are. */
+    void countDegreesOfFreedom(int total_bonds);
+
     double FastEnergy();
     double CleanEnergy();
 
     void PrintMatrix(const double* matrix) const;
 
     bool WriteGeometry();
-    void applyPeriodicBoundaryConditions();  // Claude Generated (Oct 2025): PBC wrapping
+    /// Claude Generated (Oct 2025): PBC wrapping. A6b (Nov 2026): a no-op unless m_periodic_energy (cell AND a
+    /// method whose energy reads the cell); a translation-invariant energy gains nothing from the wrap.
+    void applyPeriodicBoundaryConditions();
 
     /**
      * @brief Re-enter molecules that left the wall container on the opposite side.
@@ -445,18 +648,26 @@ private:
      * cannot tile space, so a fragment leaving at r is placed at the antipodal point
      * the same distance inside the boundary; that is a container rule, not a lattice.
      *
-     * INCOMPLETE, and knowingly so: the GFN-FF energy has no minimum-image
-     * convention, so a wrapped fragment does not continue its interactions across
-     * the boundary and its destination can be genuinely occupied (measured: a wrap
-     * to 0.024 A, NaN one step later). Until the non-bonded terms are periodic this
-     * refuses a wrap into occupied space and reflects the fragment elastically
-     * instead. Contained and free of heating, but not periodic. The real fix is
-     * docs/WP-PERIODIC-NONBONDED.md.
+     * Two cases (Nov 2026, WP-PERIODIC-NONBONDED A6):
+     * - Box, unit cell set, and a periodic energy (EnergyCalculator::hasPeriodicEnergy(): native
+     *   CPU GFN-FF with coulomb_ewald): m_wall_wrap_by_cell, this function does nothing. The wrap
+     *   is the cell wrap of applyPeriodicBoundaryConditions() (fragment COM into [0,1) by a
+     *   lattice vector), with no clearance test and no reflection: the destination was already
+     *   a neighbour through its periodic image. The cell, not the container bounds, defines it.
+     * - Every other case (no cell, a sphere, or a method whose energy ignores the cell): the
+     *   energy has no minimum image, so a wrapped fragment does not continue its interactions
+     *   across the boundary and its destination can be genuinely occupied (measured: a wrap to
+     *   0.024 A, NaN one step later). The stopgap stays: a wrap into occupied space
+     *   (kWrapClearance) is refused and the fragment reflected elastically. Contained and free of
+     *   heating, but not periodic. A warning at verbosity 1 says so once per run.
      */
     void wrapIntoContainer();
     /*! \brief Claude Generated (Sep 2026): run one integration step, with optional step
      *  rejection (adaptive_step). Without it this is a plain call to Integrator(). */
     void IntegratorStep();
+#ifdef USE_Plumed
+    void performPlumedCalc(); ///< run PLUMED with the force sign it expects (see simplemd.cpp)
+#endif
     /*! \brief Claude Generated (Sep 2026): step-rejection tolerance in Hartree, derived from
      *  adaptive_step_tol and the system's thermal energy. */
     double adaptiveStepTolerance() const;
@@ -470,9 +681,6 @@ private:
     void ApplyHeldBias();               // apply held + smoothstep-interpolated bias force every step
     bool gapGuardTriggered();           // Milestone 2: walker moved > r_dep since the last force eval
 
-    void Rattle_Verlet_First(double* coord, double* grad);
-    void Rattle_Constrain_First(double* coord, double* grad);
-    void Rattle_Verlet_Second(double* coord, double* grad);
     void Rattle_Constrain_Second(double* coord, double* grad);
 
     void AdjustRattleTolerance();
@@ -554,6 +762,36 @@ private:
     std::function<double()> WallPotential;
 
     std::vector<std::pair<std::pair<int, int>, double>> m_bond_constrained, m_bond_13_constrained;
+
+    // Claude Generated (Dec 2026): held atoms and held bond lengths (docs/HOLD_ATOMS_BONDS.md)
+    std::string m_hold_atoms_spec, m_hold_bonds_spec;
+    std::vector<int> m_held_atoms_api;                     ///< setHeldAtoms(), 0-based
+    std::vector<std::pair<int, int>> m_held_bonds_api;     ///< setHeldBonds(), 0-based
+    std::vector<char> m_held;                              ///< per atom, 1 = held (empty = none)
+    std::vector<int> m_held_list;                          ///< held atoms, 0-based, sorted
+    std::vector<std::pair<int, int>> m_listed_bonds;       ///< held bonds, 0-based, first > second
+    // Claude Generated (Dec 2026): state for changeHolds() during a run
+    Vector m_free_inv_masses;                              ///< inverse masses before any atom was held
+    std::vector<std::pair<std::pair<int, int>, double>> m_topo_bond_12, m_topo_bond_13; ///< -rattle 1/2 list, unfiltered
+    bool m_topology_react = false;                         ///< gfnff topology_mode=react (no held bonds)
+    double m_hold_change_ekin = 0.0;                       ///< Ekin removed by the last changeHolds()
+    /** Remove the relative velocity along every RATTLE constraint (velocity stage only); returns removed Ekin. */
+    double projectConstraintVelocities();
+    bool isHeld(int i) const { return !m_held.empty() && m_held[i] != 0; }
+    bool constraintsActive() const { return m_rattle != 0 || !m_listed_bonds.empty(); }
+    /** Resolve hold_atoms/hold_bonds + the API lists; zero the inverse masses of held atoms. False on error. */
+    bool resolveHeld();
+    /** Drop RATTLE pairs between two held atoms (already fixed), then add the held bonds at their current length. */
+    void applyHeldToConstraints();
+    /** Rotational modes about the held atom(s) that the potential conserves: 3 (one held atom, 2 if the rest is
+     *  collinear with it), 1 (collinear held atoms), 0 otherwise or with a periodic energy. */
+    int heldRotationModes() const;
+    /** COM/rotation removal with held atoms: subtract the rigid rotation about the held point or axis. */
+    void RemoveHeldRotation();
+    /** The per-step / initial COM removal, dispatching on remove_com_mode and on held atoms. */
+    void removeComMotion();
+    /** Zero the gradient rows of held atoms (their force is not used: inverse mass 0). */
+    void zeroHeldGradient();
 #ifdef USE_Plumed
     plumed m_plumedmain;
     std::vector<double> m_plumed_positions;  // Positions in Bohr for PLUMED
@@ -564,6 +802,8 @@ private:
 #endif
 
     std::string m_snapshots_dir;  // Claude Generated 2026: Snapshots subdirectory inside BMT
+    std::string m_plumed_dir;     // Claude Generated 2026: PLUMED output subdirectory inside BMT
+    Geometry m_mtd_projection;    // Claude Generated 2026: if non-empty, RMSD-MTD bias is projected perpendicular to this unit direction
 
     int m_natoms = 0;
     int m_dump = 1;
@@ -573,7 +813,16 @@ private:
     int m_hmass = 1;
     double m_single_step = 1;
     double m_dT = 0.5, m_currentStep = 0, m_maxtime = 1000;
-    int m_spin = 0, m_charge = 0, m_print = 100;
+    ScalarConstraint m_scalar_constraint;    // optional CV constraint (Claude Generated 2026)
+    ExtraPotential m_extra_potential;        // optional extra potential, see setExtraPotential()
+    double m_extra_energy = 0.0;             // its value at the current positions [Eh]
+    Geometry m_extra_gradient;               // its gradient dW/dR at the current positions [Eh/A]
+    void ApplyExtraPotential();              // adds dW/dR to m_eigen_gradient (Claude Generated 2026)
+    double m_scalar_target = 0.0, m_scalar_tol = 1e-8;
+    int m_scalar_iters = 0;
+    int m_spin = 0, m_charge = 0;
+    double m_print = 100; ///< print_frequency in fs (F-MD, Nov 2026: was an int, 0.5 became 0 and a divisor -> SIGFPE)
+
     double m_T0 = 298.15, m_aver_Temp = 0, m_aver_rattle_Temp = 0, m_rmsd = 1.5;
     // Claude Generated (Jun 2026): initial velocity sampling temperature. Set to
     // -1 in the constructor and resolved against m_T0 in performMolecularDynamics
@@ -611,7 +860,6 @@ private:
     double m_adaptive_hot_factor = 10.0;
     std::deque<double> m_hot_history;   ///< hottest-atom ratio of the accepted steps
     int m_adaptive_local_rejections = 0;  ///< rejections the local channel alone triggered
-//    std::vector<double> m_current_geometry, m_mass, m_velocities, m_gradient, m_rmass, m_virial, m_gradient_bias, m_scaling_vector_linear, m_scaling_vector_nonlinear, m_rt_geom_1, m_rt_geom_2, m_rt_velo;
     std::vector<double>  m_virial, m_gradient_bias, m_scaling_vector_linear, m_scaling_vector_nonlinear, m_rt_geom_1, m_rt_geom_2, m_rt_velo;
 
     std::vector<Position> m_curr_dipoles;
@@ -619,11 +867,14 @@ private:
     Molecule m_molecule, m_reference, m_target, m_rmsd_mtd_molecule;
     ConfigManager m_config;  // Claude Generated - Modern type-safe parameter access
     bool m_initialised = false, m_restart = false, m_writeUnique = true, m_opt = false, m_rescue = false, m_writeXYZ = true, m_writeinit = false, m_norestart = false;
+    bool m_write_csv = true;                 // Claude Generated 2026: enable CSV status output
+    std::string m_csv_delimiter = ";";       // Claude Generated 2026: CSV field delimiter
+    mutable std::ofstream m_csv_file;        // Claude Generated 2026: CSV status stream (mutable: written from const PrintStatus)
     int m_rmrottrans = 0, m_rattle_maxiter = 100;
     bool m_nocenter = false;
     bool m_COM = false;
     bool m_wall_render = false;
-    EnergyCalculator* m_interface;
+    EnergyCalculator* m_interface = nullptr; // Claude Generated (Dec 2026): an Initialise() that returns early left it uninitialised and ~SimpleMD() deleted garbage
     RMSDTraj* m_unqiue;
     const std::vector<double> m_used_mass;
     std::vector<int> m_rmsd_indicies;
@@ -633,6 +884,8 @@ private:
     Vector m_eigen_masses, m_eigen_inv_masses;
 
     // Stepwise-API state (Claude Generated 2026)
+    Geometry m_gradient_true;            // dE/dR without external force, see trueGradient()
+    bool m_gradient_true_valid = false;
     Geometry m_external_forces;          // additive per-atom force contribution, cleared after use
     bool m_external_forces_pending = false;
 
@@ -648,6 +901,19 @@ private:
     bool m_run_prepared = false;         // true after prepareRun(), false after finalizeRun()
     bool m_run_aborted = false;          // mirrors former local `aborted` flag in start()
     bool m_wall_wrap = false;            ///< wall_potential=pbc: wrap instead of push (wrapIntoContainer)
+    /// Claude Generated (Nov 2026, A6): wall_potential=pbc in a box with a cell and a periodic energy
+    /// (EnergyCalculator::hasPeriodicEnergy()): the wrap is the cell wrap of applyPeriodicBoundaryConditions(),
+    /// wrapIntoContainer() does nothing (no clearance test, no reflection).
+    bool m_wall_wrap_by_cell = false;
+    long m_container_wraps = 0;          ///< A6: fragments wrapped by wrapIntoContainer() (fallback path)
+    long m_container_refused = 0;        ///< A6: wraps refused by the clearance test (fallback path)
+    long m_container_reflections = 0;    ///< A6: refused wraps answered with an elastic reflection
+    long m_cell_wraps = 0;               ///< A6: fragments moved by a lattice vector in applyPeriodicBoundaryConditions()
+    /// Claude Generated (Nov 2026, A6b): unit cell set AND EnergyCalculator::hasPeriodicEnergy(), asked once
+    /// after setMolecule() (GPU-to-CPU swap done). Gates the cell wrap and the D1 translation-only COM removal
+    /// (-3 DOF); false with a cell and a non-periodic method: no cell wrap, vacuum removal (-6 DOF).
+    bool m_periodic_energy = false;
+    bool m_skewed_cell = false;  ///< Claude Generated (Dec 2026, triclinic stage 5): GFN-FF runs a skewed (non-orthorhombic) cell
     StopReason m_stop_reason = StopReason::Running;  ///< see stopReason()
     std::vector<json> m_run_states;      // rescue states carried across step() calls
     json m_last_dump_state;              // K6 (Oct 2026): state of the last WriteGeometry() dump, -rescue only
@@ -710,6 +976,35 @@ private:
     double m_wall_spheric_radius = 6, m_wall_temp = 298.15, m_wall_beta = 6;
     double m_wall_x_min = 0, m_wall_x_max = 0, m_wall_y_min = 0, m_wall_y_max = 0, m_wall_z_min = 0, m_wall_z_max = 0;
     double m_wall_potential = 0, m_average_wall_potential = 0;
+    /// Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED N1): instantaneous pressure from the atomic virial (compute_pressure)
+    bool m_compute_pressure = false;
+    double m_virial_trace_eh = 0.0;      ///< tr Xi of the last energy call (Eh)
+    double m_cell_volume_ang3 = 0.0;     ///< orthorhombic cell volume (A^3), set in Initialise()
+    double m_total_mass_amu = 0.0;       ///< sum of the atom masses (amu), set in Initialise()
+    double m_pressure_bar = 0.0, m_aver_pressure_bar = 0.0;
+    double m_density_gcm3 = 0.0;
+    /// Read tr Xi from the GFN-FF instance after an energy call; throws when no virial was produced (GPU path).
+    void readVirial();
+    /// Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED N2): isotropic barostat (Berendsen / stochastic cell rescaling)
+    enum class BarostatType { None, Berendsen, CRescale };
+    BarostatType m_barostat_type = BarostatType::None;
+    std::string m_barostat = "none";
+    double m_pressure0_bar = 1.01325;    ///< target pressure (bar)
+    double m_tau_p = 1000.0;             ///< coupling time (fs)
+    double m_compressibility = 4.5e-5;   ///< isothermal compressibility (1/bar)
+    int m_pcoupl_interval = 10;          ///< the barostat acts every N steps with the time step N dt
+    long m_pcoupl_calls = 0;             ///< steps counted towards the interval (restart-persistent)
+    long m_pcoupl_events = 0;            ///< cell changes applied
+    double m_last_cell_scale = 1.0;      ///< mu of the last cell change
+    double m_cell_edge_ang = 0.0;        ///< shortest cell edge (A), status line
+    std::normal_distribution<double> m_baro_norm{ 0.0, 1.0 };  ///< crescale noise, drawn from m_rng (seeded, reproducible)
+    /// One pressure-coupling step at the end of an MD step: scales cell and positions (crescale: velocities too) and
+    /// updates the energy calculator; false when the cell shrank below the cutoff limit (restart written, run aborted).
+    bool applyBarostat();
+    /// Checks of the barostat set-up after setMolecule(); false with the error printed.
+    bool setupBarostat();
+    /// Comment line of a trajectory frame with the cell (`unitcell a b c 90.0 90.0 90.0`) when a barostat runs.
+    std::string trajectoryComment() const;
     // Claude Generated (Sep 2026): Gyrationsradius-Bias, siehe ApplyGyrationBias()
     bool m_gyration_bias = false, m_gyration_one_sided = true, m_gyration_heavy_only = true;
     double m_gyration_target = -1.0, m_gyration_force = 0.1, m_gyration_potential = 0.0;
@@ -793,6 +1088,7 @@ private:
     double m_rattle_max_err_12 = 0;  // worst 1-2 constraint error this interval
     double m_rattle_max_err_13 = 0;  // worst 1-3 constraint error this interval
     int m_rattle_constrained_atoms = 0; // atoms involved in constraints
+    int m_rattle_crossing_bonds = 0; // M1: input bonds across a cell face, not constrained
     std::vector<double> m_collected_dipole;
     Matrix m_topo_initial;
     std::vector<Molecule*> m_unique_structures;
@@ -801,6 +1097,7 @@ private:
     bool m_dipole = false;
     bool m_clean_energy = false;
     bool m_mtd = false;
+    bool m_no_plumed_redirect = false;  // Claude Generated 2026: Disable automatic PLUMED output routing
     bool m_eval_mtd = true;
     bool m_rmsd_mtd = false;
     bool m_wtmtd = false;
@@ -810,6 +1107,21 @@ private:
     bool m_nohillsfile = false;
     bool m_rattle_12 = false;
     bool m_rattle_13 = false;
+
+    // Claude Generated 2026: umbrella restraint on a distance difference (umbrella_q)
+    std::string m_umbrella_q_spec;
+    UmbrellaQ m_umbrella_q;
+    bool m_umbrella_q_on = false;
+    int m_umbrella_q_frequency = 20;
+    std::ofstream m_umbrella_q_file;
+    void WriteUmbrellaQ(int step, double time_fs);
+    // Claude Generated 2026: general umbrella restraint (umbrella_cv: diff | sum | dihedral)
+    std::string m_umbrella_cv_spec;
+    UmbrellaCV m_umbrella_cv;
+    bool m_umbrella_cv_on = false;
+    int m_umbrella_cv_frequency = 20;
+    std::ofstream m_umbrella_cv_file;
+    void WriteUmbrellaCV(int step, double time_fs);
 
     // WP-S2 (May 2026): per-step diagnostics JSONL dump
     bool m_md_diagnostics = false;
@@ -831,8 +1143,30 @@ private:
     double m_last_hbxb_ms = 0.0;   ///< placeholder; HBXB-update lives inside Calculation() and is hard to isolate
     double m_last_integrator_ms = 0.0;  ///< wall-clock of last Integrator() call in step()
 
+    /* M1 (Nov 2026, Claude Generated): per-step phase profile of SimpleMD::step(), switched on by the
+     * environment variable CURCUMA_MD_STEPPHASE=1 (read once in Initialise()); one "MDPHASE" line per step
+     * on stderr, ms per item. Off: one bool test per item, no clock read. Never changes a number. */
+    bool m_stepphase = false;
+    struct StepPhaseTimes {
+        double com = 0, kick1 = 0, geom = 0, energy = 0, grad = 0, bias = 0, kick2 = 0, thermo = 0,
+               wrap = 0, frag = 0, container = 0, after = 0, total = 0;
+    } m_phase;
+    std::chrono::steady_clock::time_point m_phase_mark;
+    /// Adds the wall time since the last mark to \p slot and sets a new mark (no-op unless m_stepphase).
+    void phaseLap(double& slot)
+    {
+        if (!m_stepphase)
+            return;
+        const auto now = std::chrono::steady_clock::now();
+        slot += std::chrono::duration<double, std::milli>(now - m_phase_mark).count();
+        m_phase_mark = now;
+    }
+
     int m_mtd_dT = -1;
     int m_seed = -1;
+    /// Claude Generated (Nov 2026, F-MD): -seed was given by the caller (controller simplemd/global/flat key);
+    /// then it wins over the seed stored in a restart file. Set in the constructor.
+    bool m_seed_user_set = false;
     /* Claude Generated (Sep 2026): THE random source of this MD instance. Before, every
      * stochastic site held its own function-local `static` engine: InitVelocities and Andersen
      * used a default-constructed (i.e. fixed-seed) engine, CSVR a random_device-seeded one, and
@@ -909,9 +1243,9 @@ private:
         "tier=primary; unit=fs; min=0")
     PARAM(charge, Int, 0, "Total charge of the system.", "Basic", {},
         "tier=primary")
-    PARAM(spin, Int, 0, "Total spin multiplicity of the system (0=singlet, 1=doublet).", "Basic", {"Spin"},
+    PARAM(spin, Int, 0, "Number of unpaired electrons (multiplicity - 1): 0 closed shell, 1 doublet, 2 triplet.", "Basic", {"Spin"},
         "tier=primary")
-    PARAM(seed, Int, -1, "Random seed (-1: time, 0: auto).", "Basic", {})
+    PARAM(seed, Int, -1, "Random seed (-1: time in seconds, 0: from atom count and T0). The generator is seeded from the seed and the start geometry. After a restart (-restart_file or curcuma_restart*.json) an explicit -seed wins over the seed stored in the file; without -seed the stored one is used (docs/WP-PERIODIC-NONBONDED.md F-MD).", "Basic", {})
     PARAM(threads, Int, 1, "Number of parallel threads.", "Basic", {},
         "min=1")
 
@@ -922,7 +1256,7 @@ private:
         "unit=fs; min=0")
     PARAM(andersen_probability, Double, 0.001, "Andersen thermostat collision probability.", "Thermostat", {},
         "min=0; max=1")
-    PARAM(chain_length, Int, 3, "Chain length for Nosé-Hoover thermostat.", "Thermostat", {"chainlength"},
+    PARAM(chain_length, Int, 3, "Chain length for Nose-Hoover thermostat.", "Thermostat", {"chainlength"},
         "min=1")
 
     // --- System Control ---
@@ -948,12 +1282,24 @@ private:
 
     // --- Output & Restart ---
     PARAM(dump_frequency, Int, 50, "Save coordinates every N steps.", "Output", {"dump"})
-    PARAM(print_frequency, Int, 1000, "Print status every N steps.", "Output", {"print"})
+    PARAM(print_frequency, Double, 1000.0, "Print the status line every N fs of simulated time (not steps; fractional values such as 0.5 are allowed). At most one line per step; with dt < 1 fs and an integer value every step whose truncated time is a multiple prints (dt 0.5: two rows per grid time). A value <= 0 prints every step.", "Output", {"print"})
     PARAM(write_xyz, Bool, true, "Write trajectory to XYZ file.", "Output", {"writeXYZ"})
     PARAM(write_initial_state, Bool, false, "Write initial conditions to a .init.json file.", "Output", {"writeinit"})
     PARAM(restart_file, String, "none", "Restart file to load initial state from.", "Restart", {"initfile"})
     PARAM(write_restart_frequency, Int, 1000, "Write restart file every N steps.", "Restart", {"writerestart"})
     PARAM(no_restart, Bool, false, "Disable automatic loading from restart files.", "Restart", {"norestart"})
+    PARAM(compute_pressure, Bool, false, "With a unit cell and the periodic CPU GFN-FF energy (coulomb_ewald): compute the atomic virial Xi = -dE/d(strain) with every step and print the instantaneous pressure P = (2 Ekin + tr Xi)/(3 V) in bar, the cell volume (A^3) and the mass density (g/cm^3) as extra columns. No effect without a cell. Refused with RATTLE (constraint virial not implemented), with a GPU-evaluated energy, the ensemble charge model or an implicit solvent. See docs/WP-PERIODIC-NONBONDED.md N1.", "Output", {})
+
+    // --- Barostat (Claude Generated, Nov 2026, WP-PERIODIC-NONBONDED N2) ---
+    PARAM(barostat, String, "none", "Isotropic barostat for a unit cell with the periodic CPU GFN-FF energy (method gfnff, coulomb_ewald): none | berendsen (Berendsen et al. 1984: weak coupling, mu^3 = 1 - (N dt/tau_p) beta (P0 - P), suppresses the volume fluctuations) | crescale (stochastic cell rescaling, Bernetti and Bussi 2020: Berendsen drift plus the noise sqrt(2 kB T beta N dt/(V tau_p)) dW on ln V, samples the NPT volume distribution; meant for use with a thermostat). Every pcoupl_interval steps the cell and all atom positions are scaled by mu (crescale also the velocities by 1/mu), using the full instantaneous pressure P = (2 Ekin + tr Xi)/(3 V) of that step (compute_pressure is switched on). The evaluation radii of the force field are frozen at absolute values when the run starts (D4 radius chosen so that the density may rise by 15 percent); when the cell shrinks below one of them the run stops with a restart file of the last valid state. Refused with RATTLE, cleanenergy, a GPU energy other than the GFN-FF CUDA/ROCm hybrid and native gfn1/gfn2, walls, a non-periodic energy or without a cell. Skewed (triclinic) GFN-FF cells are scaled isotropically as well (shape and the reduction of the cell kept; the limit is the smallest perpendicular width w_min); anisotropic or shape-changing coupling is not implemented and refused. Pressure, volume, density and cell edge are printed, the restart file carries cell and barostat state, the trajectory comment line carries `unitcell a b c alpha beta gamma` of the current cell. See docs/NPT.md.", "Barostat", {})
+    PARAM(pressure, Double, 1.01325, "Target pressure of the barostat in bar (1 atm = 1.01325 bar).", "Barostat", {},
+        "unit=bar")
+    PARAM(tau_p, Double, 1000.0, "Pressure coupling time constant in fs: the relaxation time of the volume (Berendsen) or of the cell-rescaling process (crescale).", "Barostat", {},
+        "unit=fs; min=0")
+    PARAM(compressibility, Double, 4.5e-5, "Isothermal compressibility beta used by the barostat, in 1/bar (liquid water at 300 K: 4.5e-5; it sets the strength of the coupling, not the result).", "Barostat", {},
+        "unit=1/bar; min=0")
+    PARAM(pcoupl_interval, Int, 10, "Apply the barostat every N MD steps; the coupling time step is N x dt (the pair lists and HB/XB lists of the force field are rebuilt at every cell change).", "Barostat", {},
+        "min=1")
 
     // --- RATTLE Constraints ---
     PARAM(rattle, Int, 0, "RATTLE constraint algorithm (0:off, 1:on, 2:H-only). Not available with gfnff topology_mode=react (constraints are frozen at initialisation).", "RATTLE", {})
@@ -962,34 +1308,38 @@ private:
     PARAM(rattle_tol_12, Double, 1e-4, "Tolerance for 1-2 constraints (squared Bohr).", "RATTLE", {})
     PARAM(rattle_tol_13, Double, 1e-3, "Tolerance for 1-3 constraints (squared Bohr).", "RATTLE", {})
     PARAM(rattle_max_iterations, Int, 100, "Maximum RATTLE iterations.", "RATTLE", {"rattle_maxiter"})
+    // Claude Generated (Dec 2026): held atoms and held bond lengths, docs/HOLD_ATOMS_BONDS.md
+    PARAM(hold_atoms, String, "", "Atoms that keep their position for the whole run (zero force, zero velocity, infinite mass), 1-based: 'none', 'heavy', 'hydrogens' or a selection like '1:4,7,F2' (same grammar as -opt -hold_atoms). Held atoms are excluded from the thermostat and from the kinetic energy; the degrees of freedom drop by 3 per held atom. With held atoms the COM/rotation removal only removes the rotation about the held atom (one held atom) or the held axis (collinear held atoms), nothing for three or more non-collinear ones. Not with a barostat.", "Hold", {})
+    PARAM(hold_bonds, String, "", "Atom pairs whose distance RATTLE keeps at its start value, 1-based 'i-j,k-l' (e.g. '1-2,5-9'). An exact holonomic constraint (tolerance rattle_tol_12 on d^2), one DOF per pair, works with -rattle 0 (only these pairs) or added to the -rattle 1/2 list, and with held atoms. Not with gfnff topology_mode=react.", "Hold", {})
 
     // --- Wall Potentials ---
     PARAM(wall_type, String, "none", "Wall type: none|spheric|rect.", "Walls", {"wall"},
         "enum=none|spheric|rect")
-    PARAM(wall_potential, String, "harmonic", "Wall behaviour: logfermi|harmonic push escaping atoms back (and do work on them); pbc exerts no force and instead moves a whole molecule that left the container back in on the opposite side. pbc is a container, not a periodic cell: the energy has no minimum image, so interactions are not continued across the boundary and a molecule whose destination is occupied is reflected instead (see docs/WP-PERIODIC-NONBONDED.md).", "Walls", {},
+    PARAM(wall_potential, String, "harmonic", "Wall behaviour: logfermi|harmonic push escaping atoms back (and do work on them); pbc exerts no force and instead moves a whole molecule that left the container back in on the opposite side. Without a periodic energy pbc is a container, not a periodic cell: interactions are not continued across the boundary and a molecule whose destination is occupied is reflected instead. With a unit cell, a box and native CPU GFN-FF (coulomb_ewald) the energy is periodic and pbc is the plain cell wrap (no clearance test, no reflection; the cell, not the wall bounds, defines it). See docs/WP-PERIODIC-NONBONDED.md A6.", "Walls", {},
         "enum=logfermi|harmonic|pbc; requires=wall_type!=none")
-    PARAM(wall_radius, Double, 0.0, "Radius for spherical wall (Å). Auto-sized if 0.", "Walls", {"wall_spheric_radius"},
+    PARAM(wall_radius, Double, 0.0, "Radius for spherical wall (Angstrom). Auto-sized if 0.", "Walls", {"wall_spheric_radius"},
         "unit=A; min=0; requires=wall_type=spheric")
     PARAM(wall_temp, Double, 298.15, "Wall temperature/strength in K.", "Walls", {},
         "unit=K; min=0; requires=wall_type!=none")
     PARAM(wall_beta, Double, 6.0, "Steepness parameter for wall potential.", "Walls", {},
         "min=0; requires=wall_type!=none")
-    PARAM(wall_x_min, Double, 0.0, "Min x-boundary for rectangular wall (Å).", "Walls", {},
+    PARAM(wall_x_min, Double, 0.0, "Min x-boundary for rectangular wall (Angstrom).", "Walls", {},
         "unit=A; requires=wall_type=rect")
-    PARAM(wall_x_max, Double, 0.0, "Max x-boundary for rectangular wall (Å).", "Walls", {},
+    PARAM(wall_x_max, Double, 0.0, "Max x-boundary for rectangular wall (Angstrom).", "Walls", {},
         "unit=A; requires=wall_type=rect")
-    PARAM(wall_y_min, Double, 0.0, "Min y-boundary for rectangular wall (Å).", "Walls", {},
+    PARAM(wall_y_min, Double, 0.0, "Min y-boundary for rectangular wall (Angstrom).", "Walls", {},
         "unit=A; requires=wall_type=rect")
-    PARAM(wall_y_max, Double, 0.0, "Max y-boundary for rectangular wall (Å).", "Walls", {},
+    PARAM(wall_y_max, Double, 0.0, "Max y-boundary for rectangular wall (Angstrom).", "Walls", {},
         "unit=A; requires=wall_type=rect")
-    PARAM(wall_z_min, Double, 0.0, "Min z-boundary for rectangular wall (Å).", "Walls", {},
+    PARAM(wall_z_min, Double, 0.0, "Min z-boundary for rectangular wall (Angstrom).", "Walls", {},
         "unit=A; requires=wall_type=rect")
-    PARAM(wall_z_max, Double, 0.0, "Max z-boundary for rectangular wall (Å).", "Walls", {},
+    PARAM(wall_z_max, Double, 0.0, "Max z-boundary for rectangular wall (Angstrom).", "Walls", {},
         "unit=A; requires=wall_type=rect")
 
     // --- Metadynamics (PLUMED) ---
     PARAM(mtd, Bool, false, "Enable PLUMED metadynamics.", "Metadynamics", {})
     PARAM(plumed_file, String, "plumed.dat", "PLUMED input file.", "Metadynamics", {"plumed"})
+    PARAM(no_plumed_redirect, Bool, false, "Disable automatic routing of PLUMED output files into BMT/plumed-files subdirectory. When false (default), FILE= paths in plumed.dat are rewritten to point into BMT/plumed-files/.", "Metadynamics", {})
 
     // --- RMSD-based Metadynamics (Internal) ---
     PARAM(rmsd_mtd, Bool, false, "Enable internal RMSD-based metadynamics.", "RMSD-MTD", {})
@@ -1038,6 +1388,8 @@ private:
     PARAM(rmsd_mtd_r_dep, Double, -1.0, "Strided scheme: hill spacing in RMSD space (Angstrom) setting V_min = k*exp(-alpha*r_dep^2). -1 = auto FWHM(alpha) = 2.3548/sqrt(2*alpha) (0.5 A at alpha=10).", "RMSD-MTD", {})
     PARAM(rmsd_mtd_gap_guard, Bool, true, "Strided scheme (Milestone 2): force an early deposition test when the walker moves > r_dep from the last deposited hill within a stride (closes coverage gaps). Inert while the force is evaluated every step.", "RMSD-MTD", {})
     PARAM(rmsd_mtd_diag, Bool, true, "Write RMSD-MTD provenance diagnostics (basename.mtd_hills / mtd_coverage CSV + gnuplot scripts) via the BMT output path at verbosity>=1. false = COLVAR only.", "RMSD-MTD", {})
+    PARAM(rmsd_econv, Double, 1e8, "Energy convergence threshold for bias structure addition. Lower = more frequent structure addition (aggressive); higher = rarer addition (conservative). Default effectively disables the filter.", "RMSD-MTD", {})
+    PARAM(wtmtd, Bool, false, "Enable well-tempered metadynamics (adaptive bias deposition).", "RMSD-MTD", {})
 
     // --- Coarse Graining (CG) Parameters --- Claude Generated (Nov 2025)
     PARAM(cg_write_vtf, Bool, true, "Write VTF trajectory for CG systems.", "CG", {"write_vtf"})
@@ -1048,6 +1400,14 @@ private:
     PARAM(md_diagnostics, Bool, false, "Write per-step diagnostics to <basename>.diag.jsonl (energy decomposition, charges, CN, gradient norms, HB/XB counts). Frequency follows dump_frequency. One JSON object per line.", "Output", {})
     // --- WP-P1 Timing Instrumentation (May 2026) ---
     PARAM(md_diagnostics_timing, Bool, false, "Add a timing_ms block to each <basename>.diag.jsonl record (per-phase wall-clock: CN/EEQ/dcn/D4-weights/FF/integrator/HBXB/I-O). GPU runs add a gpu sub-block with per-kernel-category times. Requires md_diagnostics=true. ~1-2 us per hook.", "Output", {})
+    PARAM(umbrella_q, String, "", "Umbrella restraint on a distance difference, 'i,j,k,q0,kappa': q = d(i,j) - d(i,k) (atoms 1-based), W = kappa/2 (q - q0)^2 with q0 in Angstrom and kappa in kcal/mol/A^2. Empty = off. Plain -md only (not with NEB-MD). Writes <basename>.umbrella_q.csv. See docs/UMBRELLA_Q.md.", "System", {})
+    PARAM(umbrella_q_frequency, Int, 20, "Write a line to <basename>.umbrella_q.csv every N steps (only with umbrella_q).", "System", {})
+    PARAM(umbrella_cv, String, "", "Umbrella restraint on a collective variable, W = kappa/2 (q - q0)^2, atoms 1-based: 'sum,i,j,k,l,q0,kappa' (q = d(i,j) + d(k,l), q0 in Angstrom, kappa in kcal/mol/A^2), 'dihedral,i,j,k,l,phi0,kappa' (signed IUPAC dihedral, trans 180, gauche +-60; phi0 in degrees, kappa in kcal/mol/rad^2, periodic), 'diff,i,j,k,q0,kappa' (same as umbrella_q). Empty = off. Excludes umbrella_q and NEB-MD. Writes <basename>.umbrella_cv.csv. See docs/UMBRELLA_Q.md.", "System", {})
+    PARAM(umbrella_cv_frequency, Int, 20, "Write a line to <basename>.umbrella_cv.csv every N steps (only with umbrella_cv).", "System", {})
+
+    // --- CSV Status Output (Claude Generated 2026) ---
+    PARAM(write_csv, Bool, true, "Write per-step energies/temperatures to <basename>.md.csv in the output directory.", "Output", {})
+    PARAM(csv_delimiter, String, ";", "Delimiter for the CSV status file (e.g. ';', ',', or '\\t' for tab).", "Output", {})
     // Claude Generated (Oct 2026): opt-in hydrogen-bond log by GFN-FF triple energy. Off (0) = nothing runs.
     PARAM(hb_log_frequency, Int, 0, "Log the hydrogen bonds every N steps to <basename>.hbonds.csv: number of GFN-FF triples (A-H...B) with an energy below hb_log_energy_limit, per direction, and the sum of the triple energies. GFN-FF only; 0 = off (the run is then exactly as without this option). Recording the triple energies costs one write per triple and step.", "Output", {}, "min=0")
     PARAM(hb_log_energy_limit, Double, 0.0, "hb_log_frequency: a triple counts when its energy is below this (kJ/mol, negative = attractive; 0 counts every attractive triple). Calibrate with `-trajprops -hb_criterion energy` and its histogram.", "Output", {})

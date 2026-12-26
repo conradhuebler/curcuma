@@ -45,24 +45,37 @@ bool getGPUMemoryInfo(size_t& free, size_t& total);
  * @param natoms Number of atoms
  * @return Estimated memory in bytes
  *
- * Memory estimate includes:
- * - SoA coordinate buffers (N * 3 doubles for coords + gradient)
- * - Charge and CN buffers (N doubles each)
- * - EEQ matrix (N * N doubles during solve)
- * - Pair lists (~100 * N integers for dispersion, Coulomb, HB, XB)
- * - Temporary buffers (~50 * N doubles)
+ * CUDA (Dec 2026): calibrated peak model (compact D4 pair list since GA2, dense EEQ matrix, cuBLAS symv stack,
+ * per-atom lists), see gfnffMemoryModel() in cuda/gpu_utils.cpp. The ROCm implementation (rocm/gfnff_rocm.hip) keeps
+ * the former estimate (N * N doubles + per-atom buffers + 20 %).
  */
 size_t estimateGFNFFGPUMemory(int natoms);
 
 /**
  * @brief Check if molecule fits in GPU memory.
  * @param natoms Number of atoms
- * @param threshold Fraction of free memory to use (default 0.8)
+ * @param threshold Fraction of free memory to use (default 0.8); CUDA (Dec 2026): refusal only when the steady part
+ *        exceeds the free memory, `threshold` sets the warning level for the D4 rebuild peak
  * @return true if sufficient memory, false if insufficient or on a GPU error
  *
  * Claude Generated (March 2026): Pre-allocation check to avoid OOM.
  */
 bool checkGPUMemoryAvailable(int natoms, double threshold = 0.8);
+
+/**
+ * @brief G3 (Dec 2026, Claude Generated; CUDA only, defined in cuda/gpu_utils.cpp): estimate and check of the
+ * -gfnff.cuda_eeq_fp32 path (EEQ matrix in FP32 storage, matrix-free FP64 tile partials, no cuBLAS symv stack).
+ * The FP64 functions above are unchanged; checkGPUMemoryAvailableModel is the shared body (fp32_eeq selects the model).
+ */
+size_t estimateGFNFFGPUMemoryFP32Eeq(int natoms);
+bool checkGPUMemoryAvailableFP32Eeq(int natoms, double threshold = 0.8);
+bool checkGPUMemoryAvailableModel(int natoms, double threshold, bool fp32_eeq);
+/// Dec 17, 2026 (Claude Generated): check for the periodic hybrid (host EEQ: no dense matrix; compact D4 list, Ewald pair list)
+bool checkGPUMemoryAvailablePeriodicHybrid(int natoms, double threshold = 0.8);
+/// Claude Generated (Dec 2026; ROCm only, defined in rocm/gfnff_rocm.hip): estimate and check of -gfnff.rocm_eeq_no_matrix
+/// (projected PCG without the N x N EEQ matrix; compact D4 list). Refused when the estimate exceeds the free memory.
+size_t estimateGFNFFGPUMemoryEeqNoMatrix(int natoms);
+bool checkGPUMemoryAvailableEeqNoMatrix(int natoms, double threshold = 0.8);
 
 /**
  * @brief Get human-readable memory size string.

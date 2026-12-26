@@ -1,0 +1,8 @@
+A entries between unmoved atoms bitwise equal: True
+Gl (unsymmetrised): rows with dist-to-moved > 10.0: 822, bitwise identical: 822, changed: 0
+    rows with dist <= 10.0 (unmoved atoms): 288, changed: 288; largest dist of a changed row: 9.994 bohr
+G (symmetrised): rows with dist-to-moved > 18.0: 508, bitwise identical: 508, changed: 0
+    rows with dist <= 18.0 (unmoved atoms): 602, changed: 517; largest dist of a changed row: 16.934 bohr
+G rows with Rext < dist <= R+Rext: 314, changed: 229  -> dependence radius of a G row is R+Rext, not Rext
+pattern: max r_ij of a nonzero G entry = 7.999560708428075  (<= R = 8.0 )
+relabelling atoms: max|G_perm - P G P^T| = 3.1086244689504383e-15  (not bitwise: block order follows atom indices)

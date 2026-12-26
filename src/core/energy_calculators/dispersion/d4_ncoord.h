@@ -28,6 +28,8 @@
 #pragma once
 
 #include "src/core/global.h"
+#include "src/tools/pbc_gather.h"
+#include "src/tools/pbc_utils.h"
 
 #include <vector>
 
@@ -64,6 +66,30 @@ void addD4CovalentCNGradient(const std::vector<int>& atoms,
                              const Vector& dEdcn,
                              Matrix& grad_out,
                              double cutoff_bohr = 30.0);
+
+/**
+ * @brief Periodic EN-weighted covalent CN: image sum over (j, T) != (i, 0) within the list's cutoff
+ *        (dftd4 ncoord with lattice translations). Claude Generated (Nov 2026, WP-PERIODIC-XTB P1).
+ * @param images  PBCUtils::makeLatticeImageList(cell_bohr, cutoff) of the D4 CN cutoff (30 Bohr)
+ */
+std::vector<double> computeD4CovalentCNPeriodic(const std::vector<int>& atoms,
+                                                const Matrix& geom_bohr,
+                                                const PBCUtils::LatticeImageList& images,
+                                                const PBCGather::StripeRunner* run = nullptr);
+/// run (CPU stage 2, Nov 2026): optional thread runner; the gather form gives the serial bits for any thread count.
+
+/**
+ * @brief Periodic counterpart of addD4CovalentCNGradient: the same chain rule over every image
+ *        (j, T) of every pair; a self image (i, i, T) has no Cartesian derivative. Claude Generated (Nov 2026).
+ */
+void addD4CovalentCNGradientPeriodic(const std::vector<int>& atoms,
+                                     const Matrix& geom_bohr,
+                                     const Vector& dEdcn,
+                                     Matrix& grad_out,
+                                     const PBCUtils::LatticeImageList& images,
+                                     Eigen::Matrix3d* virial = nullptr,
+                                     const PBCGather::StripeRunner* run = nullptr);
+/// virial (P4): Xi_ab -= (dE/dCN) dcountf/dr d_a d_b / r over every image pair incl. the self images (i, i, T).
 
 /**
  * @brief The constants of the CN above for a device port (Claude Generated, Oct 2026).

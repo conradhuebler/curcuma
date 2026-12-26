@@ -37,7 +37,10 @@
 #include "../gfnff.h"                  // GFNFF::EEQGPUParams (WP2)
 
 #include <algorithm>
+#include <cstddef>
 #include <memory>
+#include <string>
+#include <utility>
 #include <vector>
 
 // ---------------------------------------------------------------------------
@@ -104,7 +107,7 @@ public:
      * @param helper_devices other devices (not this one); empty = off
      * @param min_atoms      use it only from this many atoms on
      */
-    void setCoulombSplitDevices(const std::vector<int>& helper_devices, int min_atoms);
+    void setCoulombSplitDevices(const std::vector<int>& helper_devices, int min_atoms, bool split_dispersion = true);
     std::string coulombSplitStatus() const;
     bool prepareCoulombSplit();
     void launchCoulombSplit();
@@ -115,11 +118,16 @@ public:
      * pair ranges; every helper keeps its own copy of the pair data, C6 and dC6/dCN of its range
      * (rebuilt when the pair list changes) and returns partial gradient, dE/dCN and energy.
      * Off for periodic systems, below the Coulomb split's atom threshold, and with
-     * CURCUMA_GFNFF_DISP_SPLIT=0.
+     * -gfnff.dev_disp_split=0.
      */
     bool prepareDispSplit();
     void launchDispSplitHelpers(bool gradient);
     void appendDispSplitParts(void* stream);
+#ifdef USE_SYCL
+    /// Dec 2026 (Claude Generated): start the helper devices on their part of the compact D4 list. Call after computeCN() and
+    /// before prepareAndLaunchChargeIndependent(): their input copies would wait for the kernels launched there.
+    void launchDispersionHelpersEarly(bool gradient);
+#endif
     std::string dispSplitStatus() const;
 
     /// WP5-A: D2D path — charges already on GPU after GPU Schur complement.
@@ -271,6 +279,22 @@ public:
     int detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vector<int>& hb_i, std::vector<int>& hb_j,
                              std::vector<int>& hb_k, std::vector<int>* hb_case = nullptr,
                              std::vector<int>* hb_parent = nullptr);
+
+    /// Search route of detectHBondsOnDevice() (Claude Generated, Dec 23, 2026): read-only diagnostics for tests.
+    /// Counts since construction; the `last_*` fields describe the most recent call (cells 0: all-pairs search).
+    /// Defined in the CUDA build only (ff_workspace_gpu.cu); the ROCm build shares this header and does not define it.
+    struct HbSearchStats {
+        long calls = 0;                 ///< detectHBondsOnDevice() calls
+        long skew_calls = 0;            ///< calls with a skewed cell (fractional cell lists possible)
+        long ab_cell_calls = 0;         ///< AB pair search through a cell list (box or skewed)
+        long hnb_cell_calls = 0;        ///< hydrogen-neighbour lists through a cell list (box or skewed)
+        long hnb_calls = 0;             ///< hydrogen-neighbour lists built at all (periodic fast route)
+        int last_ab_cells[3] = { 0, 0, 0 };
+        int last_hnb_cells[3] = { 0, 0, 0 };
+        int last_n_ab = 0;              ///< AB pairs of the last call
+        int last_entries = 0;           ///< triples emitted by the last call
+    };
+    HbSearchStats hbSearchStats() const;
 
     /// Re-upload HBond SoA after dynamic re-detection (called after updateHBXBIfNeeded)
     void updateHBonds(const std::vector<GFNFFHydrogenBond>& hbonds,
@@ -430,7 +454,33 @@ public:
     void generateDispersionPairListOnGPU(const std::vector<double>& gw_flat,
                                          const std::vector<double>& sqrtzr4r2,
                                          const std::vector<double>& topo_charges,
-                                         double a1, double a2, double cutoff_bohr);
+                                         double a1, double a2, double cutoff_bohr,
+                                         double r_cut_eval_bohr = 50.0);   ///< S1: per-pair evaluation radius (GFNFF::dispersionRadiiBohr().eval)
+
+    /**
+     * @brief Device buffers of the workspace as (name, bytes) pairs, for the VRAM report of the GPU wrapper.
+     *
+     * Claude Generated (Dec 2026): bookkeeping only (CudaBuffer element counts times element size). The per-pair
+     * D4 arrays are listed one by one (64 B per pair together), the other lists as groups.
+     * @param out appended to; one entry per buffer or group
+     */
+    void deviceMemoryReport(std::vector<std::pair<std::string, std::size_t>>& out) const;
+
+    /**
+     * @brief Claude Generated (Nov 2026, S1): homogeneous long-range D4 tail beyond the evaluation radius
+     * (WP-PERIODIC-NONBONDED A3c, D4ParameterGenerator::homogeneousDispersionTail()) evaluated on the device from the
+     * current Gaussian weights; energy into FFEnergyComponents::disp_tail, dE/dCN into the CN chain rule.
+     * @param active     false clears the tail (no kernel, disp_tail 0)
+     * @param rc_bohr    evaluation radius of the pair term (< L_min/2)
+     * @param volume_bohr3 cell volume
+     * @param zeta_atom  [N] charge scaling zeta_i of the pair-list build (D4ParameterGenerator::atomZeta())
+     * @param atom_types [N] element numbers
+     * @param sqrtzr4r2  [118] sqrt(Z r4/r2) per element (D4ParameterGenerator::getSqrtZr4r2)
+     * @param refn       per element number of references (D4ParameterGenerator::getRefN())
+     */
+    void setDispersionTail(bool active, double rc_bohr, double volume_bohr3,
+                           const std::vector<double>& zeta_atom, const std::vector<int>& atom_types,
+                           const std::vector<double>& sqrtzr4r2, const std::vector<int>& refn);
 
     // =========================================================================
     // Term enable flags (match FFWorkspace API)
@@ -443,16 +493,42 @@ public:
     void setHBondEnabled(bool v);
     void setRepulsionEnabled(bool v);
     void setCoulombEnabled(bool v);
+    /// Claude Generated (Nov 2026, S2): false = skip the device Coulomb PAIR kernels (k_coulomb_tiles / _implicit /
+    /// k_coulomb) only; the self term and TERM 1b (k_coulomb_postprocess) stay. The GPU hybrid with a cell then adds
+    /// the host Ewald pair energy and gradient (FFWorkspace::evaluateEwaldCoulomb). Default true.
+    void setCoulombPairOnDevice(bool v) { m_coulomb_pair_on_device = v; }
+
+    /// Claude Generated (Nov 2026, GPU_PERIODIC_GAPS A1): atomic virial of the device terms with a cell. On: the
+    /// gradient calls launch the VIR instantiations of the multi-atom kernels and the *_virial pair kernels into
+    /// GFNFF_VIR_BUFFER fixed-point slots (gfnff_kernels.cuh); the CUDA graphs are not used. Off (default): the
+    /// launches and every kernel are those of before. Toggling invalidates the captured graphs.
+    void setWantVirial(bool v);
+    /// After a gradient step with the virial on: the GFNFF_VIR_BUFFER values in Eh (synchronous copy). False when
+    /// the last step carried no virial.
+    bool downloadVirial(std::vector<double>& out);
+    /// HB-X (Claude Generated, Nov 2026): crossing estimator of the HB/XB search radii into the slots VIR_HB_CROSS /
+    /// VIR_XB_CROSS (same estimator as FFWorkspace::setHBCrossing, derivation there). Only with the virial and a cell;
+    /// off: the VIR kernels get a null slot and add nothing.
+    void setHBCrossing(bool on, double shell, double hb_thr1, double hb_thr2, double xb_thr2)
+    {
+        m_hb_cross_on = on && shell > 0.0 && shell < 1.0;
+        m_hb_cross_h0 = (1.0 - shell) * (1.0 - shell);
+        m_hb_cross_thr1 = hb_thr1;
+        m_hb_cross_thr2 = hb_thr2;
+        m_xb_cross_thr2 = xb_thr2;
+    }
 
     /// Claude Generated (April 2026): Set unit cell for PBC minimum image convention.
     /// cell_bohr: 3×3 matrix (column-major, in Bohr). Uploads to GPU constant memory.
+    /// S1 (Nov 2026): the constant symbols are per device and process-wide, so the call is made before every
+    /// use (set-up and each step, also with has_pbc false); unchanged values are not re-uploaded.
     void setUnitCell(const double* cell_bohr_9, const double* cell_bohr_inv_9, bool has_pbc);
 
     /// Set verbosity for diagnostic snapshot downloads (only >= 3 triggers snapshot D2H)
     void setVerbosity(int v) { m_verbosity = v; }
 
-    /// Enable/disable FP32 mixed precision for repulsion, BATM, and XBonds kernels.
-    /// Default: enabled. FP64 fallback available for validation.
+    /// Enable/disable FP32 mixed precision for repulsion, BATM, and XBonds kernels. Default: off (FP64).
+    /// INACTIVE (2026-12-05): no caller in src/, the *_mixed kernels never run; switch: none (K15, TODO.md section 7).
     void setMixedPrecision(bool enable);
 
     /// G3a (Apr 2026): Set fixed GPU kernel block size (0 = adaptive default).
@@ -471,6 +547,20 @@ public:
     /// holds pairs with r < factor*(rcov_i+rcov_j) + 2*skin; 0 reproduces the legacy list.
     void setCNPairSkin(double skin_bohr) { m_cn_pair_skin_bohr = skin_bohr > 0.0 ? skin_bohr : 0.0; }
     double getCNPairSkin() const { return m_cn_pair_skin_bohr; }
+
+    /// A16 (Nov 2026, Claude Generated): CN range of the CPU reference model. Pairs with
+    /// r^2 > r2_max are left out of the device CN, its chain rule and its virial (CUDA only;
+    /// ROCm does not read it). The caller passes nextafter(cn_cutoff_bohr^2, 0), the strict
+    /// r^2 < rc^2 test of CNCalculator::calculateGFNFFCNWithNeighbors, or with
+    /// cn_cutoff_bohr = 0 the threshold cnthr(cn_accuracy) of CNCalculator::calculateGFNFFCN.
+    void setCNCutoffR2Max(double r2_max) { m_cn_r2_max = r2_max; }
+
+    /// L1 (Nov 2026, Claude Generated): periodic list rebuilds by the faster routes with identical lists
+    /// (gfnff list_fast_rebuild; false = the former kernels). CUDA and ROCm (ROCm since Nov 24, 2026).
+    void setListFastRebuild(bool on) { m_list_fast_rebuild = on; }
+    /// Dec 2026: FP32 per-pair arithmetic of the compact D4 kernel (gfnff gpu_d4_fp32). CUDA only.
+    void setD4PairFP32(bool on);
+    double cnCutoffR2Max() const { return m_cn_r2_max; }
 
     /// K1 (Oct 2026, Claude Generated): true when an atom moved more than max_disp_bohr since
     /// the last generateCNPairListOnGPU() (own reference geometry, set by every build).
@@ -561,7 +651,7 @@ public:
     double launchChargeDependentAndFinish(bool gradient);
 
     /// Claude Generated (June 2026): OPT-IN device-resident HB charges (default OFF —
-    /// enable with CURCUMA_GFNFF_GPU_RESIDENT_HBQ=1). Gathers the live per-atom EEQ charges
+    /// enable with -gfnff.dev_gpu_resident_hbq=1). Gathers the live per-atom EEQ charges
     /// into the HB SoA q arrays for the NEXT step's HB term. Default-off because the
     /// reference + CPU freeze the HB charges at topology build, so the GPU's frozen HB
     /// charges already match and live charges make MD diverge (verified). Call post-step
@@ -596,6 +686,8 @@ public:
 
     /// Number of bond pairs uploaded to GPU
     int bondCount() const;
+    /// Claude Generated (Nov 2026, S1): number of H-bond triples currently on the device (host or device detection).
+    int hbondCount() const;
 
     /// DEPRECATED: use getDeviceXPtr/YPtr/ZPtr() instead.
     /// Returns nullptr — coords are now in SoA layout (Phase 10, March 2026).
@@ -659,6 +751,7 @@ public:
     /// (full topology recalculation, HB/XB re-detection, or any n-value change).
     /// The next prepareAndLaunchChargeIndependent() call will re-capture the graph.
     /// Claude Generated (Phase 8, March 2026).
+    /// INACTIVE (2026-12-05): capture is gated off on both backends (F6), so this only resets null handles.
     void invalidateGraph();
 
     /// WP5-C (May 2026): Return the GPU-side dc6dcn skip flag from the previous step.
@@ -674,6 +767,9 @@ public:
         m_frozen_cn = frozen_cn;
         m_frozen_charges = frozen_charges;
     }
+    /// `-gfnff.farfield_shortcut` for the Coulomb kernels (device constant of gfnff_kernels.cu, process-wide per device).
+    /// Claude Generated (Dec 19, 2026).
+    void setFarfieldShortcut(bool on);
     bool frozenCN() const { return m_frozen_cn; }
     bool frozenCharges() const { return m_frozen_charges; }
 
@@ -759,6 +855,11 @@ private:
     bool m_hbond_enabled      = true;
     bool m_repulsion_enabled  = true;
     bool m_coulomb_enabled    = true;
+    bool m_want_virial = false;             ///< A1 (Nov 2026): device virial requested (setWantVirial)
+    bool m_hb_cross_on = false;             ///< HB-X (Nov 2026): setHBCrossing
+    double m_hb_cross_h0 = 1.0, m_hb_cross_thr1 = 0.0, m_hb_cross_thr2 = 0.0, m_xb_cross_thr2 = 0.0;
+    bool m_virial_ready = false;            ///< A1: the last launchChargeDependentAndFinish(true) filled d_virial
+    bool m_coulomb_pair_on_device = true;   ///< S2 (Nov 2026): device pair Coulomb; false in the periodic hybrid (host Ewald)
     int  m_verbosity          = 0;
 
     // G3a (Apr 2026): GPU kernel block size override (0 = adaptive default)
@@ -767,6 +868,8 @@ private:
     // Task #10 (Jun 2026): CN-derivative pair-list cutoff factor (× rcov sum)
     double m_cn_pair_cutoff_factor = 2.5;
     double m_cn_pair_skin_bohr = 0.0;   ///< K1 (Oct 2026): pair-list skin, 0 = legacy
+    bool m_list_fast_rebuild = true;     ///< L1 (Nov 2026): see setListFastRebuild
+    double m_cn_r2_max = 900.0;          ///< A16 (Nov 2026): CN range r^2 (Bohr^2), set by setCNCutoffR2Max
     long   m_cn_pair_builds = 0;        ///< K1 (Oct 2026): build counter
 
     // Pre-allocated pinned staging buffers for async DMA transfers.

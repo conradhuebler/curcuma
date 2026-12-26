@@ -10,6 +10,7 @@
 #include "external/CxxThreadPool/include/CxxThreadPool.hpp"
 
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <future>
 #include <limits>
@@ -211,23 +212,30 @@ double D4Evaluator::computeEnergyAndGradient(const std::vector<int>& atoms,
     const int npairs = static_cast<int>(pairs.size());
     const int nthr = (m_threads > 1 && npairs >= 4 * m_threads) ? m_threads : 1;
 
+    // Claude Generated (Nov 26, 2026): the per-thread partials are allocated and zeroed by the worker that fills
+    // them and moved out at the end, and r0_squared is stored only when it changes (the same value every call
+    // after the first). Partials allocated back to back by the caller and the unconditional store into the
+    // shared pair array (neighbouring pairs on different threads) made cache lines bounce between the cores
+    // (same pattern as in computeATM). Same operations in the same order per thread, so the same bits.
     std::vector<double> E_part(nthr, 0.0);
-    std::vector<Matrix> grad_part;
-    std::vector<Vector> dcn_part, dq_part;
-    if (with_gradient) {
-        grad_part.assign(nthr, Matrix::Zero(natoms, 3));
-        dcn_part.assign(nthr, Vector::Zero(natoms));
-        dq_part.assign(nthr, Vector::Zero(natoms));
-    }
+    std::vector<Matrix> grad_part(with_gradient ? nthr : 0);
+    std::vector<Vector> dcn_part(with_gradient ? nthr : 0), dq_part(with_gradient ? nthr : 0);
 
     auto worker = [&](int tid, int T) {
         double Ep = 0.0;
+        Matrix g_loc;
+        Vector dcn_loc, dq_loc;
+        if (with_gradient) {
+            g_loc = Matrix::Zero(natoms, 3);
+            dcn_loc = Vector::Zero(natoms);
+            dq_loc = Vector::Zero(natoms);
+        }
         for (int p = tid; p < npairs; p += T) {
             GFNFFDispersion& pair = pairs[p];
             // Recompute R0 from our local a1/a2 — pair.r4r2ij is method-agnostic
             // (depends only on atomic Zr4r2 values, not on damping parameters).
             const double r0 = m_params.a1 * std::sqrt(pair.r4r2ij) + m_params.a2;
-            pair.r0_squared = r0 * r0;
+            if (pair.r0_squared != r0 * r0) pair.r0_squared = r0 * r0;
 
             const Eigen::Vector3d ri = geometry_bohr.row(pair.i);
             const Eigen::Vector3d rj = geometry_bohr.row(pair.j);
@@ -266,16 +274,16 @@ double D4Evaluator::computeEnergyAndGradient(const std::vector<int>& atoms,
 
             Ep += E_pair;
             if (with_gradient) {
-                grad_part[tid].row(pair.i) += dE_dr.transpose();
-                grad_part[tid].row(pair.j) -= dE_dr.transpose();
-                dcn_part[tid](pair.i) += dEdCN_i;
-                dcn_part[tid](pair.j) += dEdCN_j;
+                g_loc.row(pair.i) += dE_dr.transpose();
+                g_loc.row(pair.j) -= dE_dr.transpose();
+                dcn_loc(pair.i) += dEdCN_i;
+                dcn_loc(pair.j) += dEdCN_j;
 
                 // Charge-response chain rule (first half): dE_D4/dq_A = -dC6/dq · disp_sum.
                 if (do_dEdq) {
                     if (per_ref) {
-                        dq_part[tid](pair.i) += -c6g.dc6dqi * disp_sum;
-                        dq_part[tid](pair.j) += -c6g.dc6dqj * disp_sum;
+                        dq_loc(pair.i) += -c6g.dc6dqi * disp_sum;
+                        dq_loc(pair.j) += -c6g.dc6dqj * disp_sum;
                     } else {
                         // Legacy single-zeta path (GFN-FF-style prefactor).
                         const Vector& q = m_data->getZetaCharges();
@@ -285,13 +293,18 @@ double D4Evaluator::computeEnergyAndGradient(const std::vector<int>& atoms,
                         const double zeta_j = m_data->getZeta(Zj, q(pair.j));
                         const double dzeta_i = m_data->getZetaDerivative(Zi, q(pair.i));
                         const double dzeta_j = m_data->getZetaDerivative(Zj, q(pair.j));
-                        dq_part[tid](pair.i) += -pair.C6 * disp_sum * dzeta_i * zeta_j;
-                        dq_part[tid](pair.j) += -pair.C6 * disp_sum * zeta_i * dzeta_j;
+                        dq_loc(pair.i) += -pair.C6 * disp_sum * dzeta_i * zeta_j;
+                        dq_loc(pair.j) += -pair.C6 * disp_sum * zeta_i * dzeta_j;
                     }
                 }
             }
         }
         E_part[tid] = Ep;
+        if (with_gradient) {
+            grad_part[tid] = std::move(g_loc);
+            dcn_part[tid] = std::move(dcn_loc);
+            dq_part[tid] = std::move(dq_loc);
+        }
     };
 
     if (nthr <= 1) {
@@ -319,6 +332,156 @@ double D4Evaluator::computeEnergyAndGradient(const std::vector<int>& atoms,
         }
     }
 
+    return E_total;
+}
+
+// Stage T (Claude Generated, Nov 2026): run nblocks work blocks on up to m_threads pool workers. The block
+// decomposition is fixed by the caller (independent of the thread count); worker t takes the blocks
+// b = t, t + T, ... The caller reduces the per-block accumulators in block order.
+void D4Evaluator::runBlocks(int nblocks, const std::function<void(int)>& f)
+{
+    const int nthr = (m_threads > 1 && nblocks >= 2) ? std::min(m_threads, nblocks) : 1;
+    if (nthr <= 1) {
+        for (int b = 0; b < nblocks; ++b) f(b);
+        return;
+    }
+    if (!m_pool) {
+        m_pool = std::make_unique<CxxThreadPool>();
+        m_pool->setProgressBar(CxxThreadPool::ProgressBarType::None);
+    }
+    m_pool->setActiveThreadCount(nthr);
+    auto worker = [&](int tid, int T) {
+        for (int b = tid; b < nblocks; b += T) f(b);
+    };
+    std::vector<std::future<void>> fut;
+    fut.reserve(nthr - 1);
+    for (int t = 1; t < nthr; ++t) fut.push_back(m_pool->enqueue(worker, t, nthr));
+    worker(0, nthr);
+    for (auto& ff : fut) ff.get();
+}
+
+// Claude Generated (Nov 2026, WP-PERIODIC-XTB P1): periodic per-reference pair term, see the header.
+double D4Evaluator::computeEnergyAndGradientPeriodic(const std::vector<int>& atoms,
+                                                     const Matrix& geometry_bohr,
+                                                     const PBCUtils::LatticeImageList& images,
+                                                     bool with_gradient,
+                                                     Matrix& gradient_out,
+                                                     Vector& dEdCN_out,
+                                                     Vector& dEdq_out,
+                                                     bool with_dEdq,
+                                                     Eigen::Matrix3d* virial_out)
+{
+    const int natoms = static_cast<int>(atoms.size());
+    if (m_data == nullptr || !m_params.per_reference_charge
+        || m_data->getZetaCharges().size() != natoms) {
+        CurcumaLogger::error("D4Evaluator::computeEnergyAndGradientPeriodic: needs the per-reference "
+                             "charge path and charges of the right length");
+        return 0.0;
+    }
+    const bool do_dEdq = with_gradient && with_dEdq;
+    if (with_gradient) {
+        gradient_out = Matrix::Zero(natoms, 3);
+        dEdCN_out = Vector::Zero(natoms);
+        dEdq_out = Vector::Zero(natoms);
+    }
+
+    const Vector& q = m_data->getZetaCharges();
+    std::vector<D4ParameterGenerator::RefW> refw(natoms);
+    for (int a = 0; a < natoms; ++a)
+        refw[a] = m_data->buildAtomRefW(atoms[a], static_cast<size_t>(a), q(a), with_gradient, false);
+    std::vector<double> sq_r4r2(natoms);
+    for (int a = 0; a < natoms; ++a) sq_r4r2[a] = m_data->getSqrtZr4r2(atoms[a]);
+
+    std::vector<double> xyz(3 * natoms);
+    for (int i = 0; i < natoms; ++i)
+        for (int k = 0; k < 3; ++k) xyz[3 * i + k] = geometry_bohr(i, k);
+
+    const double s6 = m_params.s6, s8 = m_params.s8;
+    // Stage T (Claude Generated, Nov 2026): fixed blocks of rows (i % NB == b), one accumulator set per block,
+    // reduced in block order -> the same numbers for every thread count (docs/WP-PERIODIC-XTB.md T).
+    const int NB = periodicBlockCount(natoms);
+    std::vector<double> E_b(NB, 0.0);
+    std::vector<Matrix> g_b;
+    std::vector<Vector> dcn_b, dq_b;
+    if (with_gradient) {
+        g_b.assign(NB, Matrix::Zero(natoms, 3));
+        dcn_b.assign(NB, Vector::Zero(natoms));
+        dq_b.assign(NB, Vector::Zero(natoms));
+    }
+    // P4 (virial): Xi_ab -= sum over every image pair (incl. self images) of dE/dd_a d_b, d = x_i - x_j - T
+    const bool want_vir = with_gradient && virial_out != nullptr;
+    std::vector<Eigen::Matrix3d> v_b(want_vir ? NB : 0, Eigen::Matrix3d::Zero());
+    Matrix g_dummy;
+    Vector v_dummy;
+    runBlocks(NB, [&](int blk) {
+        // Stage 1 (Nov 2026): energy and virial accumulate in locals and are stored once per block. As elements
+        // of E_b / v_b they shared cache lines between the blocks (false sharing: every block ran 2x slower at 8
+        // threads). Same operations in the same order, so the same bits.
+        double Eb = 0.0;
+        Eigen::Matrix3d v_loc = Eigen::Matrix3d::Zero();
+        Matrix& gb = with_gradient ? g_b[blk] : g_dummy;
+        Vector& dcnb = with_gradient ? dcn_b[blk] : v_dummy;
+        Vector& dqb = with_gradient ? dq_b[blk] : v_dummy;
+        Eigen::Matrix3d* vb = want_vir ? &v_loc : nullptr;
+        for (int i = blk; i < natoms; i += NB) {
+        for (int j = 0; j <= i; ++j) {
+            const double rrij = 3.0 * sq_r4r2[i] * sq_r4r2[j];   // dftd4 rrij = 3 r4r2_i r4r2_j
+            const double r0 = m_params.a1 * std::sqrt(rrij) + m_params.a2;
+            const double r0_2 = r0 * r0;
+            const double r0_6 = r0_2 * r0_2 * r0_2;
+            const double r0_8 = r0_6 * r0_2;
+            const D4ParameterGenerator::C6Gfn2 c6g = m_data->contractC6Gfn2(refw[i], refw[j], atoms[i], atoms[j],
+                                                                             with_gradient, false);
+            const bool same = (i == j);
+            PBCUtils::forEachImage(images, &xyz[3 * i], &xyz[3 * j], same,
+                [&](double dx, double dy, double dz, double r2) {
+                    const double r6 = r2 * r2 * r2;
+                    const double r8 = r6 * r2;
+                    const double t6 = 1.0 / (r6 + r0_6);
+                    const double t8 = 1.0 / (r8 + r0_8);
+                    const double edisp = s6 * t6 + s8 * rrij * t8;
+                    // dE = -c6 edisp / 2 to i and (i != j) to j
+                    Eb += -c6g.c6 * edisp * (same ? 0.5 : 1.0);
+                    if (!with_gradient) return;
+                    const double d6 = -6.0 * r2 * r2 * t6 * t6;
+                    const double d8 = -8.0 * r2 * r2 * r2 * t8 * t8;
+                    const double gdisp = s6 * d6 + s8 * rrij * d8;
+                    // d = x_i - (x_j + T); dftd4 dG = -c6 gdisp vec, gradient(iat) += dG, gradient(jat) -= dG
+                    const double g = -c6g.c6 * gdisp;
+                    if (!same) {
+                        gb(i, 0) += g * dx; gb(j, 0) -= g * dx;
+                        gb(i, 1) += g * dy; gb(j, 1) -= g * dy;
+                        gb(i, 2) += g * dz; gb(j, 2) -= g * dz;
+                    }
+                    if (vb) {
+                        const double gw = g * (same ? 0.5 : 1.0);
+                        const double d[3] = { dx, dy, dz };
+                        for (int a = 0; a < 3; ++a)
+                            for (int b2 = 0; b2 < 3; ++b2) (*vb)(a, b2) -= gw * d[a] * d[b2];
+                    }
+                    // dftd4: dEdcn(iat) -= dc6dcn(iat,jat) edisp; (iat /= jat) dEdcn(jat) -= dc6dcn(jat,iat) edisp
+                    dcnb(i) -= c6g.dc6dcni * edisp;
+                    if (!same) dcnb(j) -= c6g.dc6dcnj * edisp;
+                    if (do_dEdq) {
+                        dqb(i) -= c6g.dc6dqi * edisp;
+                        if (!same) dqb(j) -= c6g.dc6dqj * edisp;
+                    }
+                });
+        }
+        }
+        E_b[blk] = Eb;
+        if (want_vir) v_b[blk] = v_loc;
+    });
+    double E_total = 0.0;
+    for (int blk = 0; blk < NB; ++blk) {
+        E_total += E_b[blk];
+        if (with_gradient) {
+            gradient_out += g_b[blk];
+            dEdCN_out += dcn_b[blk];
+            dEdq_out += dq_b[blk];
+        }
+        if (want_vir) *virial_out += v_b[blk];
+    }
     return E_total;
 }
 
@@ -353,25 +516,27 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms,
     // (weight_references at qat=0). c6[a][b] symmetric; dc6dcn[a][b] = dC6(a,b)/dCN_a.
     // AP2 perf (Claude Generated, 2026-06): hoist the per-atom q=0 reference weights out
     // of the N²/2 fill loop (each was rebuilt ~N times by weightedC6Gfn2); bit-identical.
+    using atm_clock = std::chrono::steady_clock;   // verbosity-3 split of the ATM time (Nov 2026)
+    const auto t_atm0 = atm_clock::now();
     Matrix c6 = Matrix::Zero(nat, nat);
     Matrix dc6dcn;
-    if (with_gradient) dc6dcn = Matrix::Zero(nat, nat);
+    // dc6dcnT(b, a) = dc6dcn(a, b) (Nov 26, 2026): the triple loop reads every pair quantity along the rows of
+    // iat and jat (c6 is symmetric bit for bit, both entries are the same g.c6), so the k index runs along a
+    // row in ascending order instead of down a column of a 16 MB matrix. Measured on peo201 without a timing
+    // effect of its own (n = 1); kept because the measured build contains it. Candidate for removal.
+    Matrix dc6dcnT;
+    if (with_gradient) { dc6dcn = Matrix::Zero(nat, nat); dc6dcnT = Matrix::Zero(nat, nat); }
+    // setFastPow, -xtb.fast_cpu lever atm (Claude Generated Nov 27, 2026; GFN2 default since Nov 30, 2026): the damping power factorises,
+    // (r0/r)^(alpha/3) = prod over the three pairs of (r0_ab/r_ab)^(alpha/3), with r0 = r0ij r0ik r0jk and
+    // r = rij rik rjk. One std::pow per neighbour pair (pw_pair) instead of one per triple; the product of three
+    // table entries differs from the direct pow at rounding level.
+    const bool fast_pow = m_fast_pow;
+    Matrix pw_pair;
+    if (fast_pow) pw_pair = Matrix::Zero(nat, nat);
     std::vector<D4ParameterGenerator::RefW> refw0(nat);
     for (int a = 0; a < nat; ++a)
         refw0[a] = m_data->buildAtomRefW(atoms[a], static_cast<size_t>(a),
                                          /*q=*/0.0, with_gradient, false);
-    for (int a = 0; a < nat; ++a) {
-        for (int b = 0; b <= a; ++b) {
-            D4ParameterGenerator::C6Gfn2 g = m_data->contractC6Gfn2(
-                refw0[a], refw0[b], atoms[a], atoms[b], with_gradient, false);
-            c6(a, b) = g.c6;
-            c6(b, a) = g.c6;
-            if (with_gradient) {
-                dc6dcn(a, b) = g.dc6dcni;   // dC6(a,b)/dCN_a
-                dc6dcn(b, a) = g.dc6dcnj;   // dC6(a,b)/dCN_b
-            }
-        }
-    }
 
     // Per-element r4r2 (dftd4 r4r2[Z] == curcuma getSqrtZr4r2(Z)).
     std::vector<double> r4r2(nat);
@@ -391,6 +556,7 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms,
     // are sorted ascending and scanned in the same order as the dense loop, so the triple set and
     // the accumulation order - and therefore the result - are unchanged. This is what the CUDA
     // kernel k_d4_atm_nl already does.
+    const auto t_atm1 = atm_clock::now();
     std::vector<std::vector<int>> nb(nat);
     {
         for (int iat = 0; iat < nat; ++iat) {
@@ -403,6 +569,39 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms,
         }
     }
 
+    // Claude Generated (Nov 26, 2026): C6 and dC6/dCN only for the neighbour pairs (b in nb[a], b < a). The
+    // triple loop reads c6/dc6dcn only for pairs inside the cutoff, which are exactly these (the distance
+    // tests there and here are the same expressions), so the other entries stay zero unread. Every entry
+    // is computed by the same call with the same arguments as the former dense N^2/2 fill, so the values
+    // are bit-identical; rows a write disjoint entries (a,b) and (b,a), so the fill runs on the pool.
+    // peo201 (1410 atoms, 25 Bohr): 340k of 994k pairs.
+    auto fillC6 = [&](int a) {
+        for (const int b : nb[a]) {
+            if (fast_pow) {
+                const double rab = (geometry_bohr.row(a) - geometry_bohr.row(b)).norm();
+                const double r0ab = a1 * std::sqrt(3.0 * m_data->getSqrtZr4r2(atoms[a]) * m_data->getSqrtZr4r2(atoms[b])) + a2;
+                const double p = std::pow(r0ab / rab, alp / 3.0);
+                pw_pair(a, b) = p;
+                pw_pair(b, a) = p;
+            }
+            const D4ParameterGenerator::C6Gfn2 g = m_data->contractC6Gfn2(
+                refw0[a], refw0[b], atoms[a], atoms[b], with_gradient, false);
+            c6(a, b) = g.c6;
+            c6(b, a) = g.c6;
+            if (with_gradient) {
+                dc6dcn(a, b) = g.dc6dcni;   // dC6(a,b)/dCN_a
+                dc6dcn(b, a) = g.dc6dcnj;   // dC6(a,b)/dCN_b
+                dc6dcnT(b, a) = g.dc6dcni;
+                dc6dcnT(a, b) = g.dc6dcnj;
+            }
+        }
+    };
+    {
+        const int NBc = std::min(nat, 64);   // fixed blocks a % NBc == blk; no reduction, so any order
+        runBlocks(NBc, [&](int blk) { for (int a = blk; a < nat; a += NBc) fillC6(a); });
+    }
+
+    const auto t_atm2 = atm_clock::now();
     if (CurcumaLogger::get_verbosity() >= 3) {
         size_t tot = 0;
         for (const auto& l : nb) tot += l.size();
@@ -425,22 +624,16 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms,
         const double si = sqrt3 * r4r2_sqrt[iat];
         for (size_t jj = 0; jj < nbi.size(); ++jj) {
             const int jat = nbi[jj];
-            const double c6ij = c6(jat, iat);
+            const double c6ij = c6(iat, jat);
             const double r0ij = a1 * si * r4r2_sqrt[jat] + a2;
             const Eigen::Vector3d rj = geometry_bohr.row(jat);
             const Eigen::Vector3d vij = rj - ri;
             const double r2ij = vij.squaredNorm();
             if (r2ij > cutoff2 || r2ij < eps) continue;
-            for (size_t kk = 0; kk <= jj; ++kk) {
+            // Claude Generated (Nov 26, 2026): kk == jj is k == j (r_jk = 0, skipped below anyway), and the
+            // distance tests now come before the C6/R0 products, which the rejected triples never used.
+            for (size_t kk = 0; kk < jj; ++kk) {
                 const int kat = nbi[kk];
-                const double c6ik = c6(kat, iat);
-                const double c6jk = c6(kat, jat);
-                const double c9 = -s9 * std::sqrt(std::abs(c6ij * c6ik * c6jk));
-                const double r0ik = a1 * si * r4r2_sqrt[kat] + a2;
-                const double r0jk = a1 * sqrt3 * r4r2_sqrt[jat] * r4r2_sqrt[kat] + a2;
-                const double r0 = r0ij * r0ik * r0jk;
-                const double triple = atm_triple_scale(iat, jat, kat);
-
                 const Eigen::Vector3d rk = geometry_bohr.row(kat);
                 const Eigen::Vector3d vik = rk - ri;
                 const double r2ik = vik.squaredNorm();
@@ -449,12 +642,23 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms,
                 const double r2jk = vjk.squaredNorm();
                 if (r2jk > cutoff2 || r2jk < eps) continue;
 
+                const double c6ik = c6(iat, kat);
+                const double c6jk = c6(jat, kat);
+                const double c9 = -s9 * std::sqrt(std::abs(c6ij * c6ik * c6jk));
+                const double r0ik = a1 * si * r4r2_sqrt[kat] + a2;
+                const double r0jk = a1 * sqrt3 * r4r2_sqrt[jat] * r4r2_sqrt[kat] + a2;
+                const double r0 = r0ij * r0ik * r0jk;
+                const double triple = atm_triple_scale(iat, jat, kat);
+
                 const double r2 = r2ij * r2ik * r2jk;
                 const double r1 = std::sqrt(r2);
                 const double r3 = r2 * r1;
                 const double r5 = r3 * r2;
 
-                const double fdmp = 1.0 / (1.0 + 6.0 * std::pow(r0 / r1, alp / 3.0));
+                // once: energy and gradient (same value); fast_pow: product of the per-pair table (see pw_pair)
+                const double pw = fast_pow ? pw_pair(iat, jat) * pw_pair(iat, kat) * pw_pair(jat, kat)
+                                           : std::pow(r0 / r1, alp / 3.0);
+                const double fdmp = 1.0 / (1.0 + 6.0 * pw);
                 const double ang = 0.375 * (r2ij + r2jk - r2ik) * (r2ij - r2jk + r2ik)
                                        * (-r2ij + r2jk + r2ik) / r5
                                  + 1.0 / r3;
@@ -463,7 +667,7 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms,
                 E -= dE;   // energy[iat,jat,kat] each -= dE/3
 
                 if (with_gradient) {
-                    const double dfdmp = -2.0 * alp * std::pow(r0 / r1, alp / 3.0) * fdmp * fdmp;
+                    const double dfdmp = -2.0 * alp * pw * fdmp * fdmp;
 
                     double dang = -0.375 * (r2ij*r2ij*r2ij + r2ij*r2ij*(r2jk + r2ik)
                                   + r2ij*(3.0*r2jk*r2jk + 2.0*r2jk*r2ik + 3.0*r2ik*r2ik)
@@ -490,7 +694,7 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms,
                     // the caller contracts with this CN's own dCN/dx.
                     dcn(iat) -= dE * 0.5 * (dc6dcn(iat, jat) / c6ij + dc6dcn(iat, kat) / c6ik);
                     dcn(jat) -= dE * 0.5 * (dc6dcn(jat, iat) / c6ij + dc6dcn(jat, kat) / c6jk);
-                    dcn(kat) -= dE * 0.5 * (dc6dcn(kat, iat) / c6ik + dc6dcn(kat, jat) / c6jk);
+                    dcn(kat) -= dE * 0.5 * (dc6dcnT(iat, kat) / c6ik + dc6dcnT(jat, kat) / c6jk);
                 }
             }
         }
@@ -510,13 +714,20 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms,
         std::vector<double> E_part(nthr, 0.0);
         std::vector<Matrix> grad_part(nthr);
         std::vector<Vector> dcn_part(nthr);
-        for (int t = 0; t < nthr; ++t) {
-            grad_part[t] = Matrix::Zero(nat, 3);
-            dcn_part[t]  = Vector::Zero(nat);
-        }
+        // Claude Generated (Nov 26, 2026): each worker allocates and zeroes its own accumulators and keeps the
+        // energy in a local double, stored once at the end. With the accumulators allocated back to back by the
+        // calling thread and the energy in E_part[tid] (one cache line for all threads), the triple loop ran only
+        // 4.6x faster on 16 threads than on one (peo201: 1190 -> 256 ms); a build that merely shifted the heap
+        // layout ran it in 90 ms. Same operations in the same order per thread, so the same bits.
         auto worker = [&](int tid, int T) {
+            Matrix g_loc = Matrix::Zero(nat, 3);
+            Vector d_loc = Vector::Zero(nat);
+            double E_loc = 0.0;
             for (int iat = tid; iat < nat; iat += T)
-                processIat(iat, E_part[tid], grad_part[tid], dcn_part[tid]);
+                processIat(iat, E_loc, g_loc, d_loc);
+            E_part[tid] = E_loc;
+            grad_part[tid] = std::move(g_loc);
+            dcn_part[tid] = std::move(d_loc);
         };
         if (!m_pool) {
             m_pool = std::make_unique<CxxThreadPool>();
@@ -536,7 +747,218 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms,
             }
         }
     }
+    if (CurcumaLogger::get_verbosity() >= 3) {
+        const auto t_atm3 = atm_clock::now();
+        auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+        CurcumaLogger::info_fmt("D4 ATM split: C6 build {:.2f} ms, neighbour lists {:.2f} ms, triples {:.2f} ms",
+                                ms(t_atm0, t_atm1), ms(t_atm1, t_atm2), ms(t_atm2, t_atm3));
+    }
 
+    return E_atm;
+}
+
+// Claude Generated (Nov 2026, WP-PERIODIC-XTB P1): periodic ATM, dftd4 damping/atm.f90 with `trans`.
+double D4Evaluator::computeATMPeriodic(const std::vector<int>& atoms,
+                                       const Matrix& geometry_bohr,
+                                       const PBCUtils::LatticeImageList& images,
+                                       bool with_gradient,
+                                       Matrix& gradient_out,
+                                       Vector& dEdCN_out,
+                                       Eigen::Matrix3d* virial_out)
+{
+    if (std::abs(m_params.s9) < 1e-300 || m_data == nullptr) return 0.0;
+    const int nat = static_cast<int>(atoms.size());
+    if (nat < 1) return 0.0;
+    const double s9 = m_params.s9, a1 = m_params.a1, a2 = m_params.a2, alp = m_params.alpha;
+    const double cutoff2 = images.cutoff2;
+    const double eps = std::numeric_limits<double>::epsilon();
+
+    // q = 0 reference C6 and dC6/dCN exactly as computeATM (dftd4 get_dispersion_nonsc).
+    // Stage 1 of the CPU threading pass (Claude Generated, Nov 2026): the reference weights and the C6 matrix
+    // were serial (O(N^2) contractions). Both are now filled on the fixed row blocks: every element is written
+    // once by a pure function of its own atoms, so the matrices are bitwise the serial ones for every thread count.
+    const auto t_setup0 = std::chrono::steady_clock::now();
+    Matrix c6 = Matrix::Zero(nat, nat);
+    Matrix dc6dcn;
+    if (with_gradient) dc6dcn = Matrix::Zero(nat, nat);
+    std::vector<D4ParameterGenerator::RefW> refw0(nat);
+    const int NB = periodicBlockCount(nat);
+    runBlocks(NB, [&](int blk) {
+        for (int a = blk; a < nat; a += NB)
+            refw0[a] = m_data->buildAtomRefW(atoms[a], static_cast<size_t>(a), 0.0, with_gradient, false);
+    });
+    // row a writes (a, b) and (b, a) for b <= a: disjoint between rows
+    runBlocks(NB, [&](int blk) {
+        for (int a = blk; a < nat; a += NB)
+            for (int b = 0; b <= a; ++b) {
+                D4ParameterGenerator::C6Gfn2 g = m_data->contractC6Gfn2(refw0[a], refw0[b], atoms[a], atoms[b],
+                                                                         with_gradient, false);
+                c6(a, b) = g.c6;
+                c6(b, a) = g.c6;
+                if (with_gradient) {
+                    dc6dcn(a, b) = g.dc6dcni;
+                    dc6dcn(b, a) = g.dc6dcnj;
+                }
+            }
+    });
+    m_last_atm_setup_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_setup0).count();
+    std::vector<double> r4r2(nat);
+    for (int a = 0; a < nat; ++a) r4r2[a] = m_data->getSqrtZr4r2(atoms[a]);
+    if (with_gradient) {
+        if (gradient_out.rows() != nat || gradient_out.cols() != 3) gradient_out = Matrix::Zero(nat, 3);
+        if (dEdCN_out.size() != nat) dEdCN_out = Vector::Zero(nat);
+    }
+
+    std::vector<double> xyz(3 * nat);
+    for (int i = 0; i < nat; ++i)
+        for (int k = 0; k < 3; ++k) xyz[3 * i + k] = geometry_bohr(i, k);
+
+    // Images of j and k relative to i within the cutoff: vij = (x_j + T) - x_i = -(d of forEachImage).
+    struct Img { double v[3]; double r2; };
+    // Stage T (Claude Generated, Nov 2026): fixed row blocks with per-block accumulators, reduced in block order
+    // (thread-count independent result), per-block image buffers.
+    std::vector<double> E_b(NB, 0.0);
+    std::vector<Matrix> g_b;
+    std::vector<Vector> dcn_b;
+    if (with_gradient) {
+        g_b.assign(NB, Matrix::Zero(nat, 3));
+        dcn_b.assign(NB, Vector::Zero(nat));
+    }
+    const bool want_vir = with_gradient && virial_out != nullptr;
+    std::vector<Eigen::Matrix3d> v_b(want_vir ? NB : 0, Eigen::Matrix3d::Zero());
+    Matrix g_dummy;
+    Vector v_dummy;
+    runBlocks(NB, [&](int blk) {
+        // Stage 1 (Nov 2026): energy and virial in block-local accumulators, stored once at the end (as elements
+        // of E_b / v_b they shared cache lines between blocks: false sharing, each block ~2x slower at 8 threads).
+        double Eb = 0.0;
+        Eigen::Matrix3d v_loc = Eigen::Matrix3d::Zero();
+        Matrix& gb = with_gradient ? g_b[blk] : g_dummy;
+        Vector& dcnb = with_gradient ? dcn_b[blk] : v_dummy;
+        Eigen::Matrix3d* vb = want_vir ? &v_loc : nullptr;
+        // Stage 1 (Nov 2026): the partner images live in one flat buffer per block (offsets per partner) instead
+        // of one heap vector per (iat, jat); same partners, same image order.
+        std::vector<int> nb_idx;                 // atoms jat <= iat with at least one image within the cutoff
+        std::vector<size_t> nb_off;              // their images: flat[nb_off[a] .. nb_off[a + 1])
+        std::vector<Img> flat;
+        for (int iat = blk; iat < nat; iat += NB) {
+        // Stage T: the images of every partner are collected once per iat (O(N) per atom) instead of once per
+        // (iat, jat, kat) triple; the triple loop then runs over the partners only. Same (iat, jat, kat) order and
+        // the same image order as the plain loop, so the sums are bitwise unchanged.
+        nb_idx.clear();
+        nb_off.clear();
+        flat.clear();
+        nb_off.push_back(0);
+        for (int jat = 0; jat <= iat; ++jat) {
+            const size_t before = flat.size();
+            PBCUtils::forEachImage(images, &xyz[3 * iat], &xyz[3 * jat], iat == jat,
+                [&](double dx, double dy, double dz, double r2) { flat.push_back({ { -dx, -dy, -dz }, r2 }); });
+            if (flat.size() == before) continue;
+            nb_idx.push_back(jat);
+            nb_off.push_back(flat.size());
+        }
+        for (size_t a = 0; a < nb_idx.size(); ++a) {
+            const int jat = nb_idx[a];
+            const Img* ja_begin = flat.data() + nb_off[a];
+            const Img* ja_end = flat.data() + nb_off[a + 1];
+            const double c6ij = c6(jat, iat);
+            const double r0ij = a1 * std::sqrt(3.0 * r4r2[jat] * r4r2[iat]) + a2;
+            for (size_t b = 0; b <= a; ++b) {
+                const int kat = nb_idx[b];
+                const Img* k_begin = flat.data() + nb_off[b];
+                const Img* k_end = flat.data() + nb_off[b + 1];
+                const double c6ik = c6(kat, iat);
+                const double c6jk = c6(kat, jat);
+                const double c9 = -s9 * std::sqrt(std::abs(c6ij * c6ik * c6jk));
+                const double r0ik = a1 * std::sqrt(3.0 * r4r2[kat] * r4r2[iat]) + a2;
+                const double r0jk = a1 * std::sqrt(3.0 * r4r2[kat] * r4r2[jat]) + a2;
+                const double r0 = r0ij * r0ik * r0jk;
+                const double triple = atm_triple_scale(iat, jat, kat);
+                // Stage 1: the dC6/dCN ratios of the triple, hoisted out of the image loops (same expressions)
+                double fcn_i = 0.0, fcn_j = 0.0, fcn_k = 0.0;
+                if (with_gradient) {
+                    fcn_i = dc6dcn(iat, jat) / c6ij + dc6dcn(iat, kat) / c6ik;
+                    fcn_j = dc6dcn(jat, iat) / c6ij + dc6dcn(jat, kat) / c6jk;
+                    fcn_k = dc6dcn(kat, iat) / c6ik + dc6dcn(kat, jat) / c6jk;
+                }
+                for (const Img* Jp = ja_begin; Jp != ja_end; ++Jp) {
+                    const Img& J = *Jp;
+                    const double r2ij = J.r2;
+                    for (const Img* Kp = k_begin; Kp != k_end; ++Kp) {
+                        const Img& K = *Kp;
+                        const double r2ik = K.r2;
+                        const double vjk[3] = { K.v[0] - J.v[0], K.v[1] - J.v[1], K.v[2] - J.v[2] };
+                        const double r2jk = vjk[0] * vjk[0] + vjk[1] * vjk[1] + vjk[2] * vjk[2];
+                        if (r2jk > cutoff2 || r2jk < eps) continue;
+
+                        const double r2 = r2ij * r2ik * r2jk;
+                        const double r1 = std::sqrt(r2);
+                        const double r3 = r2 * r1;
+                        const double r5 = r3 * r2;
+                        const double pw = std::pow(r0 / r1, alp / 3.0);   // Stage 1: evaluated once
+                        const double fdmp = 1.0 / (1.0 + 6.0 * pw);
+                        const double ang = 0.375 * (r2ij + r2jk - r2ik) * (r2ij - r2jk + r2ik)
+                                               * (-r2ij + r2jk + r2ik) / r5
+                                         + 1.0 / r3;
+                        const double rr = ang * fdmp;
+                        const double dE = rr * c9 * triple;
+                        Eb -= dE;
+
+                        if (with_gradient) {
+                            // The gradient carries the same triple_scale as the energy. dftd4's
+                            // get_atm_dispersion_derivs applies `triple` to dE and sigma but not to
+                            // dGij/dGik/dGjk; for a molecule that is harmless (distinct atoms, triple =
+                            // 1), with lattice images the self-image triples (iat == jat etc.) are then
+                            // double counted in the force. Found here by the FD gate (test
+                            // pbc_xtb_classical): without the factor the periodic ATM gradient was 10 %
+                            // off FD on the 8 A water-dimer cell. Not a tblite energy difference.
+                            const double c9t = c9 * triple;
+                            const double dfdmp = -2.0 * alp * pw * fdmp * fdmp;
+                            double dang = -0.375 * (r2ij*r2ij*r2ij + r2ij*r2ij*(r2jk + r2ik)
+                                          + r2ij*(3.0*r2jk*r2jk + 2.0*r2jk*r2ik + 3.0*r2ik*r2ik)
+                                          - 5.0*(r2jk - r2ik)*(r2jk - r2ik)*(r2jk + r2ik)) / r5;
+                            const double gij = c9t * (-dang*fdmp + ang*dfdmp) / r2ij;
+                            dang = -0.375 * (r2ik*r2ik*r2ik + r2ik*r2ik*(r2jk + r2ij)
+                                   + r2ik*(3.0*r2jk*r2jk + 2.0*r2jk*r2ij + 3.0*r2ij*r2ij)
+                                   - 5.0*(r2jk - r2ij)*(r2jk - r2ij)*(r2jk + r2ij)) / r5;
+                            const double gik = c9t * (-dang*fdmp + ang*dfdmp) / r2ik;
+                            dang = -0.375 * (r2jk*r2jk*r2jk + r2jk*r2jk*(r2ik + r2ij)
+                                   + r2jk*(3.0*r2ik*r2ik + 2.0*r2ik*r2ij + 3.0*r2ij*r2ij)
+                                   - 5.0*(r2ik - r2ij)*(r2ik - r2ij)*(r2ik + r2ij)) / r5;
+                            const double gjk = c9t * (-dang*fdmp + ang*dfdmp) / r2jk;
+                            for (int c = 0; c < 3; ++c) {
+                                const double dGij = gij * J.v[c], dGik = gik * K.v[c], dGjk = gjk * vjk[c];
+                                gb(iat, c) -= dGij + dGik;
+                                gb(jat, c) += dGij - dGjk;
+                                gb(kat, c) += dGik + dGjk;
+                            }
+                            if (vb) {
+                                // P4: Xi_ab -= dE/dv_a v_b for the three edge vectors (dG = dE/dv of its edge)
+                                for (int a = 0; a < 3; ++a)
+                                    for (int b2 = 0; b2 < 3; ++b2)
+                                        (*vb)(a, b2) -= gij * J.v[a] * J.v[b2] + gik * K.v[a] * K.v[b2] + gjk * vjk[a] * vjk[b2];
+                            }
+                            dcnb(iat) -= dE * 0.5 * fcn_i;
+                            dcnb(jat) -= dE * 0.5 * fcn_j;
+                            dcnb(kat) -= dE * 0.5 * fcn_k;
+                        }
+                    }
+                }
+            }
+        }
+        }
+        E_b[blk] = Eb;
+        if (want_vir) v_b[blk] = v_loc;
+    });
+    double E_atm = 0.0;
+    for (int blk = 0; blk < NB; ++blk) {
+        E_atm += E_b[blk];
+        if (with_gradient) {
+            gradient_out += g_b[blk];
+            dEdCN_out += dcn_b[blk];
+        }
+        if (want_vir) *virial_out += v_b[blk];
+    }
     return E_atm;
 }
 

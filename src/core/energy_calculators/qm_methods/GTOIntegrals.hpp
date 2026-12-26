@@ -4,6 +4,7 @@
 #include <iostream>
 #include <string>
 #include <vector>
+#include "src/core/output_symbols.h"
 
 /* Integrals for Gaussian Type Orbitals */
 namespace GTO {

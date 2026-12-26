@@ -28,6 +28,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <functional>
 #include <vector>
 
 namespace curcuma::xtb::coulomb {
@@ -100,7 +101,8 @@ inline Eigen::MatrixXd build_gamma_matrix(
     const std::vector<int>&  z_atoms,
     const std::vector<double>& xyz_bohr,
     const std::vector<int>&  shell_atom,
-    const std::vector<int>&  shell_ang)
+    const std::vector<int>&  shell_ang,
+    const std::function<void(const std::function<void(int, int)>&)>& run_stripes = nullptr)
 {
     const double gexp = (method == Method::GFN1)
         ? curcuma::xtb::gfn1_params::gexp
@@ -116,7 +118,10 @@ inline Eigen::MatrixXd build_gamma_matrix(
         g[is] = shell_hardness(method, z_atoms[shell_atom[is]], shell_ang[is]);
     }
 
-    for (int is = 0; is < nsh; ++is) {
+    // Claude Generated (Nov 26, 2026): row is = tid, tid + nth, ... per stripe; every element is written once
+    // with a value independent of the decomposition, so any stripes runner gives the serial bits.
+    auto rows = [&](int tid, int nth) {
+    for (int is = tid; is < nsh; is += nth) {
         const int iat = shell_atom[is];
         for (int js = 0; js < nsh; ++js) {
             const int jat = shell_atom[js];
@@ -138,6 +143,9 @@ inline Eigen::MatrixXd build_gamma_matrix(
             }
         }
     }
+    };
+    if (run_stripes) run_stripes(rows);
+    else rows(0, 1);
     return amat;
 }
 

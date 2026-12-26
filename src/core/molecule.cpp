@@ -42,6 +42,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -88,19 +89,6 @@ Molecule::Molecule(const Molecule& other)
     m_hbond_cutoff = other.m_hbond_cutoff;
     m_dirty = other.m_dirty;
 }
-/*
-Molecule& Molecule::operator=(const Molecule& other)
-{
-    m_geometry = other.m_geometry;
-    m_charge = other.m_charge;
-    m_fragments = other.m_fragments;
-    m_atoms = other.m_atoms;
-    m_name = other.m_name;
-    m_energy = other.m_energy;
-    m_spin = other.m_spin;
-    return *this;
-}
-*/
 Molecule::Molecule(const Molecule* other)
 {
     m_geometry = other->m_geometry;
@@ -126,19 +114,6 @@ Molecule::Molecule(const Molecule* other)
     m_hbond_cutoff = other->m_hbond_cutoff;
     m_dirty = other->m_dirty;
 }
-/*
-Molecule& Molecule::operator=(const Molecule* other)
-{
-    m_geometry = other->m_geometry;
-    m_charge = other->m_charge;
-    m_fragments = other->m_fragments;
-    m_atoms = other->m_atoms;
-    m_name = other->m_name;
-    m_energy = other->m_energy;
-    m_spin = other->m_spin;
-    return *this;
-}
-*/
 Molecule::Molecule(const Mol& other)
 {
     setXYZComment(other.m_commentline);
@@ -148,8 +123,12 @@ Molecule::Molecule(const Mol& other)
     m_energy = other.m_energy;
     m_spin = other.m_spin;
     m_bonds = other.m_bonds;
-    m_unit_cell = other.m_unit_cell; // Claude Generated 2025: Copy PBC data from Mol
-    m_has_pbc = other.m_has_pbc;
+    // Claude Generated (Nov 2026): setXYZComment() above may already have parsed a cell from the comment line;
+    // copy the Mol value only if it carries one, else the parsed cell is overwritten with 'no PBC'.
+    if (other.m_has_pbc) {
+        m_unit_cell = other.m_unit_cell;
+        m_has_pbc = true;
+    }
     CalculateMass(); // Claude Generated 2025: Initialize molecular mass from atom types
 }
 
@@ -162,46 +141,17 @@ Molecule::Molecule(const Mol* other)
     m_energy = other->m_energy;
     m_spin = other->m_spin;
     m_bonds = other->m_bonds;
-    m_unit_cell = other->m_unit_cell; // Claude Generated 2025: Copy PBC data from Mol
-    m_has_pbc = other->m_has_pbc;
+    // Claude Generated (Nov 2026): setXYZComment() above may already have parsed a cell from the comment line;
+    // copy the Mol value only if it carries one, else the parsed cell is overwritten with 'no PBC'.
+    if (other->m_has_pbc) {
+        m_unit_cell = other->m_unit_cell;
+        m_has_pbc = true;
+    }
     CalculateMass(); // Claude Generated 2025: Initialize molecular mass from atom types
 }
 
 Molecule::Molecule(const std::string& file)
 {
-    /*
-    std::vector<std::string> lines;
-    int atoms = 0;
-    int index = 0;
-    int i = 0;
-    bool xyzfile = std::string(file).find(".xyz") != std::string::npos || std::string(file).find(".trj") != std::string::npos;
-    if (xyzfile) {
-        auto m_file = new std::ifstream(file);
-        for (std::string line; getline(*m_file, line);) {
-            if (index == 0 && xyzfile) {
-                try {
-                    atoms = stoi(line);
-                } catch (const std::invalid_argument& arg) {
-                    atoms = 0;
-                }
-                InitialiseEmptyGeometry(atoms);
-            }
-            if (xyzfile) {
-                if (i == 1)
-                    setXYZComment(line);
-                if (i > 1) {
-                    setXYZ(line, i - 2);
-                }
-                if (i - 1 == atoms) {
-                    break;
-                }
-                ++i;
-            } else {
-                setAtom(line, i);
-            }
-            index++;
-        }
-    }*/
     LoadMolecule(Files::LoadFile(file));
 }
 
@@ -282,7 +232,6 @@ void Molecule::Initialise(const int* attyp, const double* coord, const int natom
         m_geometry(i, 1) = coord[3 * i + 1];
         m_geometry(i, 2) = coord[3 * i + 2];
 
-        // m_geometry.push_back({ coord[3 * i], coord[3 * i + 1], coord[3 * i + 2] });
         m_atoms.push_back(attyp[i]);
 
         m_mass += Elements::AtomicMass[attyp[i]];
@@ -372,7 +321,7 @@ void Molecule::printFragmente()
 
     CurcumaLogger::header("Fragment Analysis");
     Position center = Centroid();
-    CurcumaLogger::info_fmt("Center: [{:.5f}, {:.5f}, {:.5f}] Å", center(0), center(1), center(2));
+    CurcumaLogger::info_fmt("Center: [{:.5f}, {:.5f}, {:.5f}] Angstrom", center(0), center(1), center(2));
     CurcumaLogger::param("fragments", static_cast<int>(GetFragments().size()));
     CurcumaLogger::param("Ia (rotational const)", Ia());
     CurcumaLogger::param("Ib (rotational const)", Ib());
@@ -399,24 +348,15 @@ void Molecule::printAtom(int i) const
 void Molecule::InitialiseEmptyGeometry(int atoms)
 {
     m_geometry = Eigen::MatrixXd::Zero(atoms, 3);
-    /*
-    for (int i = 0; i < atoms; i++) {
-        std::array<double, 3> atom = { 0, 0, 0 };
-        //m_geometry.push_back(atom);
-        m_geometry.conservativeResize(m_geometry.rows() +  1, m_geometry.cols());
-        m_geometry.row(m_geometry.rows() -  1) = Eigen::Vector3d(vector[0], vector[1], vector[2]);
-    }*/
     invalidateCaches();
 }
 
 bool Molecule::addPair(const std::pair<int, Position>& atom)
 {
     bool exist = true;
-    // const std::array<double, 3> at = { atom.second(0),  atom.second(1),  atom.second(2)};
     m_geometry.conservativeResize(m_geometry.rows() + 1, 3);
     m_geometry.row(m_geometry.rows() - 1) = atom.second;
 
-    // m_geometry.push_back({ atom.second(0), atom.second(1), atom.second(2) });
     m_atoms.push_back(atom.first);
     m_mass += Elements::AtomicMass[atom.first];
 
@@ -710,6 +650,9 @@ void Molecule::LoadMolecule(const Molecule& molecule)
     m_bonds = molecule.m_bonds;
     InitialiseEmptyGeometry(molecule.AtomCount());
     setGeometry(molecule.getGeometry());
+    // Claude Generated (Nov 2026): the cell was dropped here, so Molecule(file) lost the unit cell of an XYZ file
+    m_unit_cell = molecule.m_unit_cell;
+    m_has_pbc = molecule.m_has_pbc;
 }
 
 void Molecule::LoadMolecule(const Molecule* molecule)
@@ -721,6 +664,8 @@ void Molecule::LoadMolecule(const Molecule* molecule)
 
     InitialiseEmptyGeometry(molecule->AtomCount());
     setGeometry(molecule->getGeometry());
+    m_unit_cell = molecule->m_unit_cell; // Claude Generated (Nov 2026): see the reference overload
+    m_has_pbc = molecule->m_has_pbc;
 }
 
 void Molecule::LoadMolecule(const Mol& molecule)
@@ -736,8 +681,12 @@ void Molecule::LoadMolecule(const Mol& molecule)
     m_bonds = molecule.m_bonds;
     m_persistent_topology = molecule.m_topology;
     m_has_persistent_topology = molecule.m_has_topology;
-    m_unit_cell = molecule.m_unit_cell; // Claude Generated 2025: Copy PBC data
-    m_has_pbc = molecule.m_has_pbc;
+    // Claude Generated (Nov 2026): setXYZComment() above may already have parsed a cell from the comment line;
+    // copy the Mol value only if it carries one, else the parsed cell is overwritten with 'no PBC'.
+    if (molecule.m_has_pbc) {
+        m_unit_cell = molecule.m_unit_cell;
+        m_has_pbc = true;
+    }
 }
 
 void Molecule::LoadMolecule(const Mol* molecule)
@@ -753,8 +702,12 @@ void Molecule::LoadMolecule(const Mol* molecule)
     m_bonds = molecule->m_bonds;
     m_persistent_topology = molecule->m_topology;
     m_has_persistent_topology = molecule->m_has_topology;
-    m_unit_cell = molecule->m_unit_cell; // Claude Generated 2025: Copy PBC data
-    m_has_pbc = molecule->m_has_pbc;
+    // Claude Generated (Nov 2026): setXYZComment() above may already have parsed a cell from the comment line;
+    // copy the Mol value only if it carries one, else the parsed cell is overwritten with 'no PBC'.
+    if (molecule->m_has_pbc) {
+        m_unit_cell = molecule->m_unit_cell;
+        m_has_pbc = true;
+    }
 }
 
 Molecule Molecule::getFragmentMolecule(const int fragment) const
@@ -1187,16 +1140,13 @@ Position Molecule::CalculateDipoleMoment(const Vector& scaling, const bool bond)
                 if (i == j)
                     continue;
                 double revr = 1 / (m_geometry.row(i) - m_geometry.row(j)).norm();
-                // std::cout << m_charges[i] *revr *  scale << " ";
 
                 dipole(0) -= m_charges[i] * revr * scale;
                 dipole(1) -= m_charges[i] * revr * scale;
                 dipole(2) -= m_charges[i] * revr * scale;
             }
-            // std::cout << scale << " ";
         }
     }
-    // std::cout << std::endl;
     return dipole;
 }
 
@@ -1225,16 +1175,13 @@ Position Molecule::CalculateDipoleMoment(const std::vector<double>& scaling, con
                 if (i == j)
                     continue;
                 double revr = 1 / (m_geometry.row(i) - m_geometry.row(j)).norm();
-                // std::cout << m_charges[i] *revr *  scale << " ";
 
                 dipole(0) -= m_charges[i] * revr * scale;
                 dipole(1) -= m_charges[i] * revr * scale;
                 dipole(2) -= m_charges[i] * revr * scale;
             }
-            // std::cout << scale << " ";
         }
     }
-    // std::cout << std::endl;
     return dipole;
 }
 
@@ -1296,10 +1243,7 @@ std::pair<double, double> Molecule::GyrationRadiusPBC(double hmass, bool protons
 
         // Apply PBC if active - Claude Generated (Oct 2025): Use cached inverse
         if (m_has_pbc) {
-            //std::cout << "Applying PBC for atom " << i << std::endl;
-            //std::cout << "old distance: " << atom_pos.norm() << " ";
             atom_pos = PBCUtils::applyMinimumImage(atom_pos, m_unit_cell, cell_inv);
-            //std::cout << "  --  new distance" << atom_pos.norm() << std::endl;
         }
         Eigen::Vector3d r = atom_pos - com;
 
@@ -1580,7 +1524,6 @@ void Molecule::appendXYZFile(const std::string& filename) const
     }
     std::ofstream input;
     input.open(filename, std::ios_base::app);
-    //std::cout << output << std::endl;
     input << output;
     input.close();
 }
@@ -1604,7 +1547,6 @@ void Molecule::appendDipoleFile(const std::string& filename) const
     }
     std::ofstream input;
     input.open(filename, std::ios_base::app);
-    // std::cout << output << std::endl;
     input << output;
     input.close();
 }
@@ -1638,9 +1580,10 @@ void Molecule::appendVTFFile(const std::string& filename) const
 
         // Write unit cell if PBC active
         if (m_has_pbc) {
-            file << fmt::format("unitcell {:.6f} {:.6f} {:.6f} {:.2f} {:.2f} {:.2f}\n",
-                               m_unit_cell(0,0), m_unit_cell(1,1), m_unit_cell(2,2),
-                               90.0, 90.0, 90.0);  // Orthorhombic cell assumption
+            // Claude Generated (Dec 2026, triclinic stage 0a): the real lattice parameters, not the diagonal
+            const std::vector<double> p = PBCUtils::getLatticeParameters(m_unit_cell);
+            file << fmt::format("unitcell {:.6f} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f}\n",
+                               p[0], p[1], p[2], p[3], p[4], p[5]);
         }
 
         file << "\n";
@@ -1698,11 +1641,9 @@ std::vector<int> Molecule::BoundHydrogens(int atom, double scaling) const
         return result;
 
     for (int i = 0; i < AtomCount(); ++i) {
-        // std::cout << Atom(i).first << std::endl;
         if (atom == i || Atom(i).first != 1)
             continue;
         double distance = CalculateDistance(i, atom);
-        // std::cout << i << " " << atom << " " << distance << std::endl;
         if (distance < (Elements::CovalentRadius[Atom(atom).first] + Elements::CovalentRadius[1]) * scaling)
             result.push_back(i);
     }
@@ -1814,7 +1755,7 @@ void Molecule::PrintConnectivitiy(double scaling) const
                 if (Atom(j).first == 1) {
                     double distance = CalculateDistance(i, j);
                     if (distance < (Elements::CovalentRadius[Atom(i).first] + Elements::CovalentRadius[Atom(j).first]) * scaling)
-                        CurcumaLogger::info_fmt("Bond: Atom {} - Atom {}: Distance = {:.4f} Å (Cov Rad Sum: {:.3f} Å)", i, j, distance, (Elements::CovalentRadius[Atom(i).first] + Elements::CovalentRadius[Atom(j).first]));
+                        CurcumaLogger::info_fmt("Bond: Atom {} - Atom {}: Distance = {:.4f} Angstrom (Cov Rad Sum: {:.3f} Angstrom)", i, j, distance, (Elements::CovalentRadius[Atom(i).first] + Elements::CovalentRadius[Atom(j).first]));
                 }
             }
         }
@@ -1831,7 +1772,7 @@ void Molecule::AnalyseIntermoleculeDistance() const
                     double distance = CalculateDistance(a, b);
                     if (distance < cutoff) {
                         if (Atom(a).first == 1 && Atom(b).first != 1 || Atom(a).first != 1 && Atom(b).first == 1)
-                            CurcumaLogger::info_fmt("Intermolecular contact: {:.6f} Å - Atom {}({}) to Atom {}({})", distance, a, Elements::ElementAbbr[Atom(a).first], b, Elements::ElementAbbr[Atom(b).first]);
+                            CurcumaLogger::info_fmt("Intermolecular contact: {:.6f} Angstrom - Atom {}({}) to Atom {}({})", distance, a, Elements::ElementAbbr[Atom(a).first], b, Elements::ElementAbbr[Atom(b).first]);
                     }
                 }
             }
@@ -1856,6 +1797,15 @@ std::vector<std::vector<int>> Molecule::GetFragments(double scaling) const
 
     m_fragments.clear();
 
+    // M1 (Nov 2026, Claude Generated): from fragmentCellListMinAtoms() atoms on, the same breadth-first
+    // search with the candidate partners taken from a cell grid instead of the list of all remaining
+    // atoms (the loop below is O(N^2): 29 ms per MD step at 2910 atoms, 114 ms at 5748, WP-PERIODIC-NONBONDED
+    // M1). Same distance call, same threshold expression, same join order, same mass sum, so the
+    // fragments and their order are identical (ctest molecule_fragments_celllist).
+    if (static_cast<int>(m_atoms.size()) >= fragmentCellListMinAtoms() && fragmentsByCellList(ordered_list)) {
+        atoms.clear();
+    }
+
     while (atoms.size()) {
         fragment.push_back(atoms.at(0));
         atoms.erase(atoms.begin());
@@ -1867,19 +1817,15 @@ std::vector<std::vector<int>> Molecule::GetFragments(double scaling) const
                 double distance = m_has_pbc ?
                     CalculateDistancePBC(fragment[i], atoms[j]) :
                     CalculateDistance(fragment[i], atoms[j]);
-                //std::cout << "Fragment No: " << m_fragments.size() + 1 << " ("<< fragment.size() <<")  ##  Atom " << fragment[i] << " (Index " << i << ") and Atom " << atoms[j] << " - Distance: " << distance << " Thresh " << (Elements::CovalentRadius[Atom(fragment[i]).first] + Elements::CovalentRadius[Atom(atoms[j]).first]);
                 if (distance < (Elements::CovalentRadius[Atom(fragment[i]).first] + Elements::CovalentRadius[Atom(atoms[j]).first]) * m_scaling) {
-                    //std::cout << " ... taken " << std::endl;
                     fragment.push_back(atoms.at(j));
                     mass += Elements::AtomicMass[Atom(atoms.at(j)).first];
                     atoms.erase(atoms.begin() + j);
                     --j; // We have to decrease the atom vector counter since it got one element removed and we dont want to skip single elements
                 } //else
-                //   std::cout  << std::endl;
             }
         }
         std::sort(fragment.begin(), fragment.end());
-        //m_fragments.push_back(fragment);
         mass *= -1; // I think, that is an easy way to ***
         ordered_list.insert(std::pair<double, std::vector<int>>(mass, fragment));
         fragment.clear();
@@ -1900,6 +1846,164 @@ std::vector<std::vector<int>> Molecule::GetFragments(double scaling) const
 
     m_dirty = false;
     return m_fragments;
+}
+
+// M1 (Nov 2026, Claude Generated): switch between the all-pairs scan and the cell grid in GetFragments().
+static std::atomic<int> s_fragment_celllist_min_atoms{ 256 };
+
+int Molecule::fragmentCellListMinAtoms() { return s_fragment_celllist_min_atoms.load(std::memory_order_relaxed); }
+void Molecule::setFragmentCellListMinAtoms(int n) { s_fragment_celllist_min_atoms.store(n, std::memory_order_relaxed); }
+
+/* M1 (Nov 2026, Claude Generated): breadth-first fragment search of GetFragments() with candidate partners
+ * from a cell grid. Exactness argument (the result must equal the all-pairs loop bit for bit):
+ *  - The all-pairs loop takes the smallest unassigned atom as seed and, for every member u in join order,
+ *    appends all unassigned atoms v with dist(u, v) < (r_cov(u) + r_cov(v)) * scaling in increasing index
+ *    order. Here: same seed, same member order, the accepted v of one u sorted by index, the same
+ *    CalculateDistance(PBC)(u, v) call and threshold expression, the mass summed in the same order (the
+ *    seed is not counted, as in the loop; the key only orders the multimap).
+ *  - Completeness: every pair the loop accepts has dist < r_c = 2 max(r_cov) * scaling. Without a cell, bins
+ *    of edge >= 1.001 r_c in Cartesian space: such a pair lies in the same or an adjacent bin. With a cell,
+ *    the loop's minimum-image vector r' = r - cell * round(cell_inv * r) has fractional components
+ *    |f_a| = |row_a(cell_inv) . r'| <= |r'| |row_a(cell_inv)|, so bins of fractional width >= 1.001 r_c
+ *    |row_a(cell_inv)| over the wrapped coordinates cell_inv * x mod 1 contain the pair in the same or an
+ *    adjacent bin (periodic in the bin index). Fewer than 3 bins on an axis: returns false (all-pairs loop).
+ *  - Bins may be larger than this (cap on the bin count); that only adds candidates the exact test rejects.
+ * Returns false (nothing done) when the grid would not help; the caller then runs the all-pairs loop. */
+bool Molecule::fragmentsByCellList(std::multimap<double, std::vector<int>>& ordered_list) const
+{
+    const int n = static_cast<int>(m_atoms.size());
+    if (n == 0)
+        return false;
+    double rmax = 0.0;
+    for (int i = 0; i < n; ++i)
+        rmax = std::max(rmax, Elements::CovalentRadius[m_atoms[i]]);
+    const double rc = 2.0 * rmax * m_scaling;
+    if (!(rc > 0.0) || !std::isfinite(rc))
+        return false;
+    const long max_bins = 8L * n + 64;
+
+    std::array<int, 3> nb = { 1, 1, 1 };
+    std::vector<std::array<double, 3>> u(n); // bin coordinate in units of bins (before floor)
+    if (m_has_pbc) {
+        const Eigen::Matrix3d cell_inv = getUnitCellInverse();
+        for (int a = 0; a < 3; ++a) {
+            const double fcut = 1.001 * rc * cell_inv.row(a).norm();
+            if (!(fcut > 0.0) || !std::isfinite(fcut))
+                return false;
+            const double nbd = std::floor(1.0 / fcut);
+            if (nbd < 3.0)
+                return false;
+            nb[a] = static_cast<int>(std::min(nbd, 1024.0));
+        }
+        while (static_cast<long>(nb[0]) * nb[1] * nb[2] > max_bins) {
+            for (int a = 0; a < 3; ++a)
+                nb[a] = std::max(3, nb[a] / 2);
+            if (nb[0] == 3 && nb[1] == 3 && nb[2] == 3)
+                break;
+        }
+        for (int i = 0; i < n; ++i) {
+            const Eigen::Vector3d f = cell_inv * Eigen::Vector3d(m_geometry(i, 0), m_geometry(i, 1), m_geometry(i, 2));
+            for (int a = 0; a < 3; ++a) {
+                double w = f(a) - std::floor(f(a));
+                if (!std::isfinite(w))
+                    return false;
+                u[i][a] = w * nb[a];
+            }
+        }
+    } else {
+        Eigen::Vector3d lo = m_geometry.row(0).transpose(), hi = lo;
+        for (int i = 1; i < n; ++i)
+            for (int a = 0; a < 3; ++a) {
+                lo(a) = std::min(lo(a), m_geometry(i, a));
+                hi(a) = std::max(hi(a), m_geometry(i, a));
+            }
+        if (!lo.allFinite() || !hi.allFinite())
+            return false;
+        double edge = 1.001 * rc;
+        for (;;) {
+            long total = 1;
+            for (int a = 0; a < 3; ++a) {
+                nb[a] = static_cast<int>(std::min(std::floor((hi(a) - lo(a)) / edge) + 1.0, 1e6));
+                total *= nb[a];
+            }
+            if (total <= max_bins)
+                break;
+            edge *= 2.0;
+        }
+        for (int i = 0; i < n; ++i)
+            for (int a = 0; a < 3; ++a)
+                u[i][a] = (m_geometry(i, a) - lo(a)) / edge;
+    }
+
+    // bins in CSR form, atoms inside a bin in index order
+    std::vector<int> bin_of(n);
+    const long nbins = static_cast<long>(nb[0]) * nb[1] * nb[2];
+    std::vector<int> bin_start(nbins + 1, 0);
+    std::vector<std::array<int, 3>> bidx(n);
+    for (int i = 0; i < n; ++i) {
+        for (int a = 0; a < 3; ++a)
+            bidx[i][a] = std::min(std::max(static_cast<int>(std::floor(u[i][a])), 0), nb[a] - 1);
+        bin_of[i] = (bidx[i][0] * nb[1] + bidx[i][1]) * nb[2] + bidx[i][2];
+        ++bin_start[bin_of[i] + 1];
+    }
+    for (long b = 0; b < nbins; ++b)
+        bin_start[b + 1] += bin_start[b];
+    std::vector<int> bin_atoms(n), fill(bin_start.begin(), bin_start.end() - 1);
+    for (int i = 0; i < n; ++i)
+        bin_atoms[fill[bin_of[i]]++] = i;
+
+    std::vector<char> assigned(n, 0);
+    std::vector<int> fragment, accepted;
+    int next_seed = 0;
+    while (true) {
+        while (next_seed < n && assigned[next_seed])
+            ++next_seed;
+        if (next_seed >= n)
+            break;
+        fragment.clear();
+        fragment.push_back(next_seed);
+        assigned[next_seed] = 1;
+        double mass = 0;
+        for (std::size_t k = 0; k < fragment.size(); ++k) {
+            const int a = fragment[k];
+            accepted.clear();
+            for (int dx = -1; dx <= 1; ++dx) {
+                int bx = bidx[a][0] + dx;
+                if (m_has_pbc) bx = (bx + nb[0]) % nb[0];
+                else if (bx < 0 || bx >= nb[0]) continue;
+                // with 3 bins on a periodic axis, -1 and +1 are different bins; with fewer we returned above
+                for (int dy = -1; dy <= 1; ++dy) {
+                    int by = bidx[a][1] + dy;
+                    if (m_has_pbc) by = (by + nb[1]) % nb[1];
+                    else if (by < 0 || by >= nb[1]) continue;
+                    for (int dz = -1; dz <= 1; ++dz) {
+                        int bz = bidx[a][2] + dz;
+                        if (m_has_pbc) bz = (bz + nb[2]) % nb[2];
+                        else if (bz < 0 || bz >= nb[2]) continue;
+                        const int b = (bx * nb[1] + by) * nb[2] + bz;
+                        for (int p = bin_start[b]; p < bin_start[b + 1]; ++p) {
+                            const int c = bin_atoms[p];
+                            if (assigned[c])
+                                continue;
+                            const double distance = m_has_pbc ? CalculateDistancePBC(a, c) : CalculateDistance(a, c);
+                            if (distance < (Elements::CovalentRadius[Atom(a).first] + Elements::CovalentRadius[Atom(c).first]) * m_scaling)
+                                accepted.push_back(c);
+                        }
+                    }
+                }
+            }
+            std::sort(accepted.begin(), accepted.end());
+            for (int c : accepted) {
+                assigned[c] = 1;
+                fragment.push_back(c);
+                mass += Elements::AtomicMass[Atom(c).first];
+            }
+        }
+        std::sort(fragment.begin(), fragment.end());
+        mass *= -1;
+        ordered_list.insert(std::pair<double, std::vector<int>>(mass, fragment));
+    }
+    return true;
 }
 
 void Molecule::InitialiseConnectedMass(double scaling, bool protons)

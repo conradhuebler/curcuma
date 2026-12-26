@@ -155,6 +155,9 @@ struct RIOptions {
     /// Returns 1 = done, 0 = failed with T untouched (host solve follows), -1 = failed with T partly
     /// overwritten (setup then fails with `why` starting "device metric solve"). Claude Generated (Oct 2026).
     std::function<int(const Eigen::MatrixXd& L, Matrix& T, std::string& why)> device_lower_solve;
+    /// The device solve may take the column-compact tensor (-qm.gpu_ri_kernel compact, Claude Generated, Nov 2026): it
+    /// solves whatever columns T holds. false = a device solve keeps the packed tensor (the Oct 2026 rule).
+    bool device_solve_compact = false;
     // Resource-saving storage (Claude Generated, Oct 2026; docs WP10 "RI-JK ressourcensparend").
     /// stored: tensor kept (error above max_memory_mb) | batched: no tensor, 3-index integrals recomputed per build
     /// | auto: stored if it fits max_memory_mb, else batched. Default stored (RI-MP2 / gradient setups need the tensor).
@@ -167,11 +170,84 @@ struct RIOptions {
     /// orbital k are fitted only with the auxiliary functions on atoms within fit_radius (Bohr) of its core atoms; J keeps
     /// the global fit. Implies batched storage. 0 = exact global fit.
     double fit_radius = 0.0;
+    /// Loop order of the stored FP64 J/K build (Claude Generated, Nov 2026; docs/QM_RI_KERNEL_2026-11.md): classic = one
+    /// dsymm per fit row on the row copied into a full n x n buffer, J accumulated per row | blocked (default since
+    /// Nov 8 2026) = the packed row staged in row blocks of kBlockRows rows (L2-sized buffer), two dgemm per block.
+    /// Same mathematics, other summation order (agreement ~1e-12 Eh). Other storages ignore it.
+    std::string kernel = "blocked";
+    /// Thread schedule of the blocked kernel (Claude Generated, Nov 8 2026; docs/QM_RI_SPEED_2026-11.md): dynamic =
+    /// batches taken by any free thread, rank updates accumulated into 64 fixed slots in a fixed order (J and K bitwise
+    /// independent of the thread count) | static = equal batch ranges per thread, one K per thread (the code of
+    /// Nov 6 2026; bitwise only at a fixed thread count). J = B^T g after the K loop in both.
+    std::string schedule = "dynamic";
+    /// Columns of the setup solve B = L^-1 T (Claude Generated, Nov 2026; docs/QM_RI_SETUP_2026-11.md). A packed column
+    /// whose orbital shell pair fails the Schwarz screen for every auxiliary shell is exactly zero before and after the
+    /// solve. compact (default since Nov 19 2026, operator decision) = only the non-zero columns, gathered into chunks of
+    /// 256 (least work; last bits of B can differ from skip/all) | skip = the 256-column chunks of the old code on the same
+    /// grid, all-zero chunks left out (the solved chunks are the same calls on the same data: B keeps the bits of all) |
+    /// all = every chunk (the code up to Nov 2026).
+    std::string fit_solve = "compact";
+    /// Kernel of the 3-index integrals (P|mn) in RIJK::fillRows (Claude Generated, Nov 22 2026; docs/QM_RI_SETUP_2026-11.md
+    /// section 7): tables = Hermite tables per orbital shell pair and per auxiliary shell, directly in the output
+    /// (spherical) functions (default) | reference = pairBlock + transformAxis3 per block (the code up to Nov 2026). The
+    /// same formula in another summation order: the integrals agree to rounding, not bit for bit.
+    std::string kernel3c = "tables";
+    /// Column-compact storage of the fitted RI-JK tensor (Claude Generated, Nov 19 2026; docs/QM_RI_COLCOMPACT_2026-11.md),
+    /// exact: only the packed columns that are not identically zero (orbital shell pairs that pass the Schwarz screen for
+    /// at least one auxiliary shell) are stored and streamed by the CPU J/K build. auto (default) = when at most 85 %
+    /// of the columns are non-zero and fit_solve is compact | true = whenever it applies | false = the packed tensor.
+    /// Applies to mode jk, Cholesky metric, stored FP64, kernel blocked, host fit solve; otherwise the packed tensor is
+    /// used and colCompactNote() says why. Consumers of tensor() get the packed layout (expanded on demand).
+    std::string colcompact = "auto";
+    /// Tile width of the rank update K += X X^T of the blocked kernel (Claude Generated, Nov 20 2026;
+    /// docs/QM_RI_RANKUPDATE_2026-11.md): > 0 = the lower triangle is updated in column panels of this many columns (one
+    /// SYRK on the diagonal block, one GEMM on the block below it), 0 = one SYRK on the whole n x n triangle (the code
+    /// up to Nov 19 2026, bitwise). Same products, same order per element group; K agrees to rounding. < 0 is an error.
+    int rank_tile = 160;
+    /// Row blocks of the column-compact kernel (Claude Generated, Nov 20 2026): band (default) = blocks of 12-96 rows
+    /// chosen so that rows with a similar band start share a block (fewer zeros inside the staged band) | fixed = whole
+    /// shells, at least 48 rows per block (the code of Nov 19 2026, bitwise). Exact either way.
+    std::string row_blocks = "band";
+    /// fp32 was chosen by -qm.ri_mixed_precision auto because the packed FP64 tensor does not fit the host limit: the
+    /// setup takes the column-compact FP64 tensor instead when that fits (Nov 19 2026).
+    bool fp32_auto = false;
+    /// Sparse fitted tensor (Claude Generated, Nov 2026; docs/QM_RI_SPARSE_2026-11.md), an APPROXIMATION: > 0 = B is
+    /// set up in column chunks and kept only in the tiles (auxiliary atom A, orbital tile I, orbital tile J <= I) whose
+    /// largest |B^Q_mn| (Q on A, m in I, n in J) exceeds this value; J and K are built from the kept tiles. 0 = the
+    /// dense tensor (default, bitwise the code without the option). Needs mode jk, the Cholesky metric, stored FP64.
+    double sparse_threshold = 0.0;
+    /// occ-RI-K (Claude Generated, Nov 2026; docs/QM_RI_OCCK_2026-11.md), an APPROXIMATION: > 0 = K is built from the
+    /// pivoted-Cholesky factor of P (local occupied orbitals), dropping factor blocks (orbital tile, orbital) and X blocks
+    /// (aux atom, orbital tile, orbital) with max |.| <= this value. Holds B as tiles (section 4c; every tile kept when
+    /// sparse_threshold is 0). J stays exact for the held tensor. 0 = off (default, bitwise the code without the option).
+    double occ_threshold = 0.0;
+    /// Q-index compression (Claude Generated, Nov 2026; docs/QM_RI_QCOMP_2026-11.md), an APPROXIMATION and INACTIVE
+    /// (measured not beneficial): > 0 = the stored fitted tensor is projected onto the eigenvectors of its Gram matrix
+    /// B W B^T with eigenvalue > this value (k < naux rows). 0 = off (default, bitwise the code without the option).
+    double qcomp_threshold = 0.0;
+    /// Local RI-K with a selection fixed after the first builds (Claude Generated, Nov 21 2026;
+    /// docs/QM_RI_LOCALK_2026-11.md; qm_ri.cpp section 4g), an APPROXIMATION and opt-in (-qm.ri_k_local): K is built
+    /// from the blocks X(aux group, AO row block, local orbital) of X = B L whose largest |X| exceeded k_tau in ONE dense
+    /// build (the selection build); the set is then kept for every later build of this setup. J stays the dense fit.
+    /// Aux group = AO row block = an atom group (a heavy atom with its hydrogens). Needs the column-compact tensor (forced
+    /// where it applies, in a kernel order that keeps the groups together). false = off (default, bitwise the code without it).
+    bool k_local = false;
+    double k_tau = 1.0e-6;   ///< block threshold on max |X| (0 keeps every block that is not exactly zero)
+    /// Lever 1 (Claude Generated, Nov 21 2026; docs/QM_RI_LOCALK_2026-11.md section 10): how tight the selection is.
+    /// k_loc: local orbitals of the selection build: boys (Foster-Boys, needs the dipole matrices; the default since
+    /// Nov 22 2026) | pm (Pipek-Mezey with coefficient populations, the P3 behaviour) | pm_mulliken (Pipek-Mezey with
+    /// Mulliken populations, needs S) | cholesky (the pivoted Cholesky factor of the density without any rotation).
+    /// k_blocks: AO row blocks of the selection and of the kernel: group (an atom group, the P3 behaviour) | atom
+    /// (single atoms; the kernel order then keeps the functions of an atom together inside its group).
+    std::string k_loc = "boys";
+    std::string k_blocks = "group";
 };
 
 /// @brief Setup (3-index tensor, metric factor) once per geometry, then J/K builds per SCF iteration.
 class RIJK {
 public:
+    RIJK() = default;
+    ~RIJK();  // out of line (Nov 2026): the implicit inline one trips -Winline since the occ-RI-K members
     /// @param basis  flat cartesian orbital basis (Bohr)
     /// @param Q      cartesian -> active (spherical) transform of the orbital basis, nullptr/empty = cartesian
     /// @param aux    auxiliary shells (auxiliaryShells)
@@ -200,11 +276,31 @@ public:
     const std::string& metricUsed() const { return m_metric_used; }
     /// rows: fitted 3-index tensor, row Q holds the PACKED lower triangle of the symmetric n x n block
     /// (npair() columns, pairIndex(m, k)) -- B (mode jk) or (Q|mn) (mode j). Packed since Oct 2026 (before: n^2
-    /// columns); unpackRow() gives the full block.
-    const Matrix& tensor() const { return m_T; }
+    /// columns); unpackRow() gives the full block. With column-compact storage (colCompact(), Nov 19 2026) the first
+    /// call EXPANDS the tensor to the packed layout and drops the compact copy (both exist during the copy; the J/K
+    /// builds use the packed kernel from then on; throws above max_memory_mb): use tensorRows()/unpackRow() to read rows
+    /// without that. Not to be called from inside a parallel region.
+    const Matrix& tensor() const;
+    /// Rows of the fitted tensor (mode jk: nfit, mode j: naux) in either layout, without expanding it.
+    int tensorRows() const { return (int)(m_cc ? m_Tc.rows() : m_T.rows()); }
     Eigen::Index npair() const { return (Eigen::Index)m_n * (m_n + 1) / 2; }
-    /// Full symmetric n x n block of tensor row Q into `full` (n^2 doubles).
-    void unpackRow(int Q, double* full) const { unpackSymmetric(m_T.data() + (size_t)Q * m_T.cols(), m_n, full); }
+    /// Full symmetric n x n block of tensor row Q into `full` (n^2 doubles); either layout.
+    void unpackRow(int Q, double* full) const;
+    /// Column-compact storage in use (-qm.ri_colcompact): fraction of the packed columns stored, and why not ("" if in use).
+    struct ColCompact;  ///< run tables (qm_ri.cpp section 4f): which packed columns are stored, how a row block is staged
+    bool colCompact() const { return (bool)m_cc; }
+    double colCompactFraction() const;
+    const std::string& colCompactNote() const { return m_cc_note; }
+    /// Column-compact tensor for the device upload (-qm.gpu_ri_kernel compact; Claude Generated, Nov 2026): the stored
+    /// columns (nfit x nnz row-major; nullptr without colCompact()), never expanded by this call.
+    const Matrix* compactTensor() const { return m_cc ? &m_Tc : nullptr; }
+    /// Per stored column the orbital pair in KERNEL order (col_mu >= col_kappa) and perm[m] = kernel position of caller
+    /// function m. false without colCompact().
+    bool compactLayout(std::vector<int>& col_mu, std::vector<int>& col_kappa, std::vector<int>& perm) const;
+    /// Contraction weights of P on the stored columns (P_mm, P_mk + P_km: packContractionWeights restricted to them).
+    void compactWeights(const Matrix& P, std::vector<double>& w) const;
+    /// J (n x n, caller order) from its values on the stored columns; every other element 0 (those columns are zero).
+    void compactUnpackSymmetric(const double* Jc, Matrix& J) const;
     /// mode j: J^-1 g applied on the host (exposed for the device path)
     Eigen::VectorXd fitCoefficients(const Eigen::VectorXd& g) const;
     /// RI-MP2 (Claude Generated, Oct 2026): X has one row per row of tensor() and was obtained from
@@ -212,18 +308,30 @@ public:
     /// factor so that X^T X is the fitted integral: mode j (raw tensor) cholesky X := L^-1 X, eigen
     /// X := w^-1/2 U^T X (nfit rows); mode jk: unchanged (the tensor is already B = L^-1 T).
     void fitRows(Matrix& X) const;
-    double tensorMB() const { return (double)m_T.rows() * m_T.cols() * 8.0 / 1.0e6 + (double)m_T32.size() * 4.0 / 1.0e6; }
+    double tensorMB() const
+    {
+        return (double)m_T.rows() * m_T.cols() * 8.0 / 1.0e6 + (double)m_Tc.rows() * m_Tc.cols() * 8.0 / 1.0e6 +
+               (double)m_T32.size() * 4.0 / 1.0e6 + sparseMB();
+    }
+    /// -qm.ri_sparse_threshold > 0 (Claude Generated, Nov 2026): the fitted tensor is held as kept tiles only (tensor()
+    /// empty, storedFP64() false); sparseFraction() = stored doubles / (nfit n(n+1)/2) of the dense packed tensor.
+    bool sparse() const { return (bool)m_sp; }
+    /// -qm.ri_qcomp_threshold > 0 (Nov 2026): tensor() holds k < naux projected rows, not the fitted tensor of the aux set
+    /// (RI-MP2/LMP2 must not reuse it, the RI gradient is refused).
+    bool qcompressed() const { return m_qcomp_k > 0; }
+    double sparseFraction() const;
+    double sparseMB() const;
     std::string stats() const { return m_stats; }
 
     // --- Resource-saving storage (Claude Generated, Oct 2026; docs WP10 "RI-JK ressourcensparend") ---
-    /// Storage in use: "stored", "stored FP32" or "batched".
+    /// Storage in use: "stored", "stored column-compact", "stored sparse", "stored FP32" or "batched".
     std::string storageUsed() const;
     /// No stored tensor: every build recomputes the 3-index integrals (J in two passes, K from Y = T V, X = L^-1 Y).
     bool batched() const { return m_batched; }
     /// The fitted tensor is held in FP32 (tensor32(), mode jk, ri_mixed_precision).
     bool fp32() const { return !m_T32.empty(); }
-    /// tensor() holds the fitted FP64 tensor (RI-MP2 reuse, RI gradient, FP64 device upload need it).
-    bool storedFP64() const { return !m_batched && m_T32.empty() && m_T.size() > 0; }
+    /// The fitted FP64 tensor is held, packed or column-compact (RI-MP2 reuse, RI gradient, FP64 device upload need it).
+    bool storedFP64() const { return !m_batched && m_T32.empty() && (m_T.size() > 0 || m_cc); }
     /// FP32 copy of the fitted tensor (same packed row layout as tensor()), empty unless fp32().
     const std::vector<float>& tensor32() const { return m_T32; }
     /// FP32 tensor: true = FP32 GEMM/SYRK (first phase), false = rows widened to FP64, FP64 arithmetic (second phase).
@@ -278,11 +386,41 @@ public:
     void fitTransposeRows(Matrix& X) const { applyFitTranspose(X); }
     const Eigen::VectorXd& auxNormalisation() const { return m_dn; }
 
+    // --- Local RI-K with a fixed selection (Claude Generated, Nov 21 2026; qm_ri.cpp section 4g) ---
+    struct LocalK;  ///< blocks, groups, reference orbitals, selection and counters
+    /// The option is on and the setup holds what it needs (column-compact tensor); else localKNote() says why not.
+    bool localK() const { return (bool)m_lk; }
+    const std::string& localKNote() const { return m_lk_note; }
+    /// Overlap matrix of the active orbital basis (tracking of the reference orbitals needs it); call once after setup.
+    void setLocalKOverlap(const Matrix& S) const;
+    /// Dipole matrices <mu|x,y,z|nu> of the active orbital basis (Bohr): needed by -qm.ri_k_loc boys only.
+    void setLocalKDipole(const Eigen::MatrixXd D[3]) const;
+    bool localKNeedsDipole() const { return m_lk && m_opt.k_loc == "boys"; }
+    /// allow = true: the next builds that come with an orbital factor (Vocc, P = Vocc Vocc^T) take the local path: the
+    /// first of them is the dense selection build, the later ones are local. false: dense builds (the selection, once
+    /// made, is kept). Set by the SCF loop per iteration (builds before -qm.ri_k_select_iter are dense).
+    void setLocalKAllow(bool allow) const;
+    bool localKSelected() const;
+    /// The local kernel is what the builds use: a selection exists and the "not worth it" rule did not send the builds
+    /// back to the dense kernel (then the energy is the dense RI-JK energy).
+    bool localKActive() const;
+    /// The last build() call ran the local kernel (truncated exchange); false after a dense or a selection build.
+    bool localKLastLocal() const;
+    /// Local builds since the last takeLocalKStats() (diagnostic: CURCUMA_QM_SCF_TRACE).
+    long localKBuilds() const;
+    /// Counters since the last call ("" if the option is off): builds, selection statistics, phase times.
+    std::string takeLocalKStats() const;
+
 private:
     RIOptions m_opt;
     int m_n = 0, m_naux = 0, m_nfit = 0;
     std::string m_metric_used, m_stats;
-    Matrix m_T;                       ///< nfit x n(n+1)/2 (packed lower triangle per row)
+    mutable Matrix m_T;               ///< nfit x n(n+1)/2 (packed lower triangle per row); mutable: tensor() expands m_Tc
+    // Column-compact storage (Claude Generated, Nov 19 2026, -qm.ri_colcompact; qm_ri.cpp section 4f)
+    mutable std::shared_ptr<ColCompact> m_cc;  ///< set = m_Tc holds the tensor and m_T is empty
+    mutable Matrix m_Tc;              ///< nfit x nnz: the non-zero packed columns in packed order
+    std::string m_cc_note;            ///< why the packed tensor is used although colcompact was not "false"
+    void expandColCompact() const;    ///< m_Tc -> m_T (packed), m_cc dropped
     Eigen::MatrixXd m_L;              ///< mode j, cholesky: lower Cholesky factor of the normalised metric
     Eigen::MatrixXd m_U;              ///< mode j, eigen: kept eigenvectors
     Eigen::VectorXd m_w;              ///< mode j, eigen: kept eigenvalues
@@ -313,15 +451,41 @@ private:
     mutable long m_fp_builds = 0;
     mutable bool m_fp32_arith = true;
     mutable double m_fp_ms = 0;
+    mutable bool m_kernel_checked = false;          ///< CURCUMA_QM_RI_KERNEL_CHECK done for this setup
+    mutable bool m_kernel_hashed = false;           ///< CURCUMA_QM_RI_KERNEL_HASH printed for this setup (Nov 8 2026)
     /// Raw (unnormalised) rows (P|mn) for aux shells [c0, c1) and the orbital shell pairs `pairs` (indices into the
     /// Direct pair list) into out (row P - first row of c0, column pairIndex - col0, leading dimension ld); out zeroed by
     /// the caller. Same kernel, transforms and screen as the stored setup, so the values are bitwise the same.
+    /// scale (optional, one factor per auxiliary function of the whole set): each value is multiplied by the factor of
+    /// its row as it is written (the stored setup passes the Coulomb normalisation, Nov 2026); nullptr = raw values.
+    /// colmap (optional, npair() entries, Nov 19 2026): the column of out is colmap[pairIndex] instead of pairIndex - col0
+    /// (column-compact setup; only columns of kept pairs are looked up).
     void fillRows(const std::vector<int>* pairs, int c0, int c1, double* out, Eigen::Index ld, Eigen::Index col0, long& blocks,
-                  long& skipped) const;
+                  long& skipped, const double* scale = nullptr, const Eigen::Index* colmap = nullptr) const;
     /// c = J_n^-1 g with the kept metric factor (Cholesky or eigen).
     Eigen::VectorXd metricSolve(const Eigen::VectorXd& g) const;
     void buildBatched(const Matrix& P, Matrix& J, Matrix* K, const Eigen::MatrixXd* Vocc) const;
     void buildFP32(const Matrix& P, Matrix& J, Matrix* K, const Eigen::MatrixXd* Vocc) const;
+    /// Stored FP64 tensor, kernel blocked (Claude Generated, Nov 2026): J and K from the density factor V (first npos
+    /// columns sign +, the rest sign -); the classic loop is the inline code of build().
+    /// With column-compact storage the same loop on the stored columns only (stageBatchCompact).
+    /// rec (Nov 21 2026, local RI-K selection build, column-compact dynamic schedule only): the block maxima of X are
+    /// recorded into it; nullptr (default) = the build as before.
+    void buildStoredBlocked(const Eigen::MatrixXd& V, int npos, Matrix& J, Matrix& K, LocalK* rec = nullptr) const;
+    // Local RI-K (Claude Generated, Nov 21 2026; qm_ri.cpp section 4g)
+    mutable std::shared_ptr<LocalK> m_lk;
+    std::string m_lk_note;
+    /// Tables that depend only on the setup (row blocks, aux groups); called at the end of setup().
+    void setupLocalK(const std::vector<int>& ao_atom, const std::vector<int>& auxfn_atom, const std::vector<int>& group_of, int ngroups,
+                     bool atom_blocks);
+    /// The local path of build(): selection build (dense, in local orbitals) or a local build. false = not applicable
+    /// for this call (nothing written; the caller runs the dense kernel), with the reason counted.
+    bool buildLocalK(const Matrix& P, const Eigen::MatrixXd& Vocc, Matrix& J, Matrix& K) const;
+    void localKSelect() const;
+    void localKKernel(const Matrix& P, const Eigen::MatrixXd& Lk, Matrix& J, Matrix& K) const;
+    /// Dense J and K of a setup with -qm.ri_k_local through the staged X step of the local kernel (Nov 23 2026); exact.
+    void localKDense(const Matrix& P, const Eigen::MatrixXd& V, int npos, Matrix& J, Matrix& K, LocalK* rec) const;
+    bool localKDenseUsed() const;
     // Local fit (Claude Generated, Oct 2026)
     Eigen::MatrixXd m_Jn;                            ///< local fit: Coulomb-normalised metric (domain blocks)
     std::vector<int> m_ao_atom;                      ///< atom of each active orbital function
@@ -337,6 +501,33 @@ private:
     /// Batched build with the local exchange fit (fit_radius > 0); false = not applicable for this density (indefinite
     /// P), the caller then runs the global batched build.
     bool buildBatchedLocal(const Matrix& P, Matrix& J, Matrix& K, const Eigen::MatrixXd* Vocc) const;
+    // Sparse fitted tensor (Claude Generated, Nov 2026, -qm.ri_sparse_threshold; qm_ri.cpp section 4c)
+    struct SparseTensor;
+    std::shared_ptr<SparseTensor> m_sp;
+    /// Sparse setup: B in column chunks of whole orbital tiles (raw rows, normalisation, B = L^-1 T per chunk), only
+    /// the kept tiles stored. Called by setup() after the metric factor; false with `why` (memory limit, layout).
+    bool setupSparse(const Eigen::VectorXd& dn, double& t_3c, long& blocks, long& skipped, std::string& why);
+    /// J and K from the kept tiles (density factor V, first npos columns sign +).
+    void buildSparse(const Eigen::MatrixXd& V, int npos, Matrix& J, Matrix& K) const;
+    /// J_p = sum_Q g_Q B^Q_p over the kept tiles, unpacked into the full n x n J.
+    void sparseCoulombFromG(const std::vector<double>& g, Matrix& J) const;
+    // Q-index compression (Claude Generated, Nov 2026, -qm.ri_qcomp_threshold; qm_ri.cpp section 4e)
+    /// m_T := U_k^T m_T (eigenvectors of the Gram matrix with eigenvalue > threshold), m_nfit := k; info for the stats.
+    void qcompProject(int threads, std::string& info);
+    int m_qcomp_k = 0;  ///< 0 = no compression, else the number of kept rows
+    // occ-RI-K (Claude Generated, Nov 2026, -qm.ri_occ_threshold; qm_ri.cpp section 4d)
+    /// J and K from the tiles with K from the localised factor of P; false (nothing written) for a density that has no
+    /// Cholesky factor (npos != r: negative eigenvalues), the caller then runs buildSparse.
+    bool buildOccK(const Matrix& P, int npos, int r, Matrix& J, Matrix& K) const;
+    mutable long m_oc_calls = 0, m_oc_builds = 0, m_oc_indefinite = 0;
+    mutable double m_oc_fx = 0, m_oc_fk = 0, m_oc_ofrac = 0, m_oc_loc_ms = 0, m_oc_x_ms = 0, m_oc_k_ms = 0;
+    mutable bool m_oc_sel_frozen = false;            ///< localisation U, factor and X selections fixed (smooth Fock matrix)
+    mutable Eigen::MatrixXd m_oc_U;                  ///< reference local orbitals W (n x r) of L = P W (W^T P W)^-1/2
+    mutable Eigen::MatrixXd m_oc_Pprev;              ///< density of the last build (freeze test)
+    mutable std::vector<std::vector<char>> m_oc_omark;            ///< [orbital tile][orbital] factor block kept
+    mutable std::vector<std::vector<std::vector<int>>> m_oc_sel;  ///< [work item][orbital] kept orbital tiles of X
+    mutable long m_oc_sweeps = 0, m_oc_frozen_builds = 0;
+    std::vector<std::vector<int>> m_oc_atom_aos;     ///< active orbital functions per atom (localisation)
 };
 
 // ---------------------------------------------------------------------------
@@ -387,6 +578,19 @@ private:
 }  // namespace qmri
 
 namespace qmint {
+/// @brief Localisers of qm_lmp2.cpp for the selection build of the local RI-K (-qm.ri_k_loc pm_mulliken | boys;
+/// Claude Generated, Nov 21 2026). L (n x o, columns orthonormal in the metric S) is rotated in place; the return value
+/// is the number of Jacobi sweeps (negative = not converged). Defined in qm_lmp2.cpp (thin wrappers around
+/// pmLocalizeFast and jacobiLocalize, whose arithmetic is unchanged); declared here so that qm_ri.cpp does not include
+/// the LMP2 header.
+///   Pipek-Mezey (Mulliken):  maximise sum_A sum_s (Q^A_ss)^2,  Q^A_st = 1/2 sum_{mu in A} (L_mu,s (S L)_mu,t + L_mu,t (S L)_mu,s)
+///   Foster-Boys:             maximise sum_c sum_s <s|r_c|s>^2  (c = x, y, z; equivalent to the smallest sum of spreads)
+int localizePMMulliken(Eigen::MatrixXd& L, const Eigen::MatrixXd& S, const std::vector<std::vector<int>>& atom_aos, int threads);
+int localizeBoys(Eigen::MatrixXd& L, const Eigen::MatrixXd Dip[3], int threads);
+/// @brief Dipole matrices <mu|x|nu>, <mu|y|nu>, <mu|z|nu> (origin 0, Bohr) in the active orbital basis (Q: the
+/// cartesian -> spherical transform, empty for a cartesian basis). false with a reason when the overlap that comes
+/// out of the same integral code differs from S by more than 1e-8 (self-check, as LMP2 does). Claude Generated (Nov 21 2026).
+bool activeDipoleMatrices(const std::vector<GTO::Orbital>& basis, const Matrix& Q, const Matrix& S, Eigen::MatrixXd Dip[3], std::string& why);
 /// @brief Exchange part only, -1/8 sum (P_ml P_ns + P_ms P_nl) (mn|ls)^A, of the exact two-electron RHF
 /// gradient (Eh/Bohr): the same canonical-quartet kernel as gradientTwoElectron. Used by the RI-J
 /// gradient (Coulomb fitted, exchange exact). Defined in qm_integrals.cpp; declared here so that

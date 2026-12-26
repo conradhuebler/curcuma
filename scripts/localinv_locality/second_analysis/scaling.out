@@ -1,0 +1,92 @@
+-- graphene li8-10: N, kappa exact, kappa Ritz, Jacobi kappa exact, Jacobi Ritz, iters li, iters Jacobi, spec_li, eigA
+   (66, 1.1325835162545945, 1.1105481262849595, 11.754279087162043, 11.637391812635988, 6, 20) [0.9191, 1.041] [0.291, 7.822]
+   (194, 1.4961009084027654, 1.2264753473136532, 20.816639862307795, 20.725397508604654, 7, 29) [0.9236, 1.3818] [0.289, 13.403]
+   (444, 2.0432958050375185, 1.582513820102776, 32.03902716566388, 31.918340090766947, 8, 38) [0.9226, 1.8851] [0.288, 20.319]
+   (1052, 2.9600596240027506, 2.946457538169849, 49.98406238042838, 49.72743921323263, 11, 47) [0.9224, 2.7305] [0.287, 31.364]
+   (1916, 3.8966929623751043, 3.8315249415299064, 67.93653296273364, 67.5325599844723, 12, 56) [0.9223, 3.5941] [0.287, 42.405]
+   power law kappa_li exact ~ N^0.371 (all 5 points, max |log residual| 0.063); last 3 points: N^0.441;  expected for kappa ~ L: N^0.500
+   power law kappa_li Ritz ~ N^0.389 (all 5 points, max |log residual| 0.211); last 3 points: N^0.613;  expected for kappa ~ L: N^0.500
+   power law kappa_Jacobi exact ~ N^0.521 (all 5 points, max |log residual| 0.005); last 3 points: N^0.514;  expected for kappa ~ L: N^0.500
+   power law iters li ~ N^0.216 (all 5 points, max |log residual| 0.078); last 3 points: N^0.284;  expected for kappa ~ L: N^0.500
+   power law iters Jacobi ~ N^0.303 (all 5 points, max |log residual| 0.038); last 3 points: N^0.264;  expected for kappa ~ L: N^0.500
+   linear kappa = 0.437 + 0.0783 N^(1/2); residuals [ 0.059 -0.032 -0.044 -0.017  0.032]
+   iters li = -2.45 + 1.87 ln N; residuals [ 0.61 -0.4  -0.95  0.43  0.31]
+-- graphene li10-12: N, kappa exact, kappa Ritz, Jacobi kappa exact, Jacobi Ritz, iters li, iters Jacobi, spec_li, eigA
+   (66, 1.1001052878410142, 1.089564230309823, 11.754279087162043, 11.637391812635988, 5, 20) [0.9277, 1.0205] [0.291, 7.822]
+   (194, 1.2291329272128637, 1.094565163616919, 20.816639862307795, 20.725397508604654, 6, 29) [0.9174, 1.1276] [0.289, 13.403]
+   (444, 1.5658010520547756, 1.2669977131651644, 32.03902716566388, 31.918340090766947, 7, 38) [0.9158, 1.4339] [0.288, 20.319]
+   (1052, 2.161785624183795, 1.671941298712411, 49.98406238042838, 49.72743921323263, 8, 47) [0.9151, 1.9782] [0.287, 31.364]
+   (1916, 2.7849596696333423, 2.098669903879603, 67.93653296273364, 67.5325599844723, 9, 56) [0.9145, 2.5468] [0.287, 42.405]
+   power law kappa_li exact ~ N^0.282 (all 5 points, max |log residual| 0.100); last 3 points: N^0.392;  expected for kappa ~ L: N^0.500
+   power law kappa_li Ritz ~ N^0.199 (all 5 points, max |log residual| 0.115); last 3 points: N^0.343;  expected for kappa ~ L: N^0.500
+   power law kappa_Jacobi exact ~ N^0.521 (all 5 points, max |log residual| 0.005); last 3 points: N^0.514;  expected for kappa ~ L: N^0.500
+   power law iters li ~ N^0.173 (all 5 points, max |log residual| 0.009); last 3 points: N^0.171;  expected for kappa ~ L: N^0.500
+   power law iters Jacobi ~ N^0.303 (all 5 points, max |log residual| 0.038); last 3 points: N^0.264;  expected for kappa ~ L: N^0.500
+   linear kappa = 0.608 + 0.0486 N^(1/2); residuals [ 0.097 -0.056 -0.067 -0.023  0.049]
+   iters li = -0.07 + 1.18 ln N; residuals [ 0.14 -0.12 -0.1  -0.11  0.18]
+-- graphene li4-6: N, kappa exact, kappa Ritz, Jacobi kappa exact, Jacobi Ritz, iters li, iters Jacobi, spec_li, eigA
+   (66, 2.047632609406084, 1.5626559169392833, 11.754279087162043, 11.637391812635988, 9, 20) [0.8155, 1.6698] [0.291, 7.822]
+   (194, 3.1729244066419264, 3.0939981525666713, 20.816639862307795, 20.725397508604654, 12, 29) [0.8059, 2.557] [0.289, 13.403]
+   (444, 4.557689198113836, 4.462220903986026, 32.03902716566388, 31.918340090766947, 14, 38) [0.803, 3.6597] [0.288, 20.319]
+   (1052, 6.78083427580824, 6.616906831296675, 49.98406238042838, 49.72743921323263, 17, 47) [0.8016, 5.4357] [0.287, 31.364]
+   (1916, 9.016180597020965, 8.78397746179879, 67.93653296273364, 67.5325599844723, 20, 56) [0.8012, 7.2235] [0.287, 42.405]
+   power law kappa_li exact ~ N^0.441 (all 5 points, max |log residual| 0.020); last 3 points: N^0.466;  expected for kappa ~ L: N^0.500
+   power law kappa_li Ritz ~ N^0.503 (all 5 points, max |log residual| 0.078); last 3 points: N^0.463;  expected for kappa ~ L: N^0.500
+   power law kappa_Jacobi exact ~ N^0.521 (all 5 points, max |log residual| 0.005); last 3 points: N^0.514;  expected for kappa ~ L: N^0.500
+   power law iters li ~ N^0.231 (all 5 points, max |log residual| 0.027); last 3 points: N^0.243;  expected for kappa ~ L: N^0.500
+   power law iters Jacobi ~ N^0.303 (all 5 points, max |log residual| 0.038); last 3 points: N^0.264;  expected for kappa ~ L: N^0.500
+   linear kappa = 0.450 + 0.1955 N^(1/2); residuals [ 0.01   0.    -0.011 -0.009  0.01 ]
+   iters li = -4.66 + 3.17 ln N; residuals [ 0.38 -0.04 -0.66 -0.39  0.71]
+-- graphene li6-8: N, kappa exact, kappa Ritz, Jacobi kappa exact, Jacobi Ritz, iters li, iters Jacobi, spec_li, eigA
+   (66, 1.1423678088412608, 1.1055565100216538, 11.754279087162043, 11.637391812635988, 6, 20) [0.9217, 1.0529] [0.291, 7.822]
+   (194, 1.5084941629683877, 1.2203231870504474, 20.816639862307795, 20.725397508604654, 7, 29) [0.9163, 1.3823] [0.289, 13.403]
+   (444, 2.019045795675099, 1.561261752883154, 32.03902716566388, 31.918340090766947, 8, 38) [0.9141, 1.8456] [0.288, 20.319]
+   (1052, 2.873662386973566, 2.6075836693583523, 49.98406238042838, 49.72743921323263, 10, 47) [0.9128, 2.6232] [0.287, 31.364]
+   (1916, 3.7472932918077873, 3.667430718752102, 67.93653296273364, 67.5325599844723, 12, 56) [0.9127, 3.4201] [0.287, 42.405]
+   power law kappa_li exact ~ N^0.355 (all 5 points, max |log residual| 0.056); last 3 points: N^0.422;  expected for kappa ~ L: N^0.500
+   power law kappa_li Ritz ~ N^0.365 (all 5 points, max |log residual| 0.185); last 3 points: N^0.585;  expected for kappa ~ L: N^0.500
+   power law kappa_Jacobi exact ~ N^0.521 (all 5 points, max |log residual| 0.005); last 3 points: N^0.514;  expected for kappa ~ L: N^0.500
+   power law iters li ~ N^0.204 (all 5 points, max |log residual| 0.058); last 3 points: N^0.276;  expected for kappa ~ L: N^0.500
+   power law iters Jacobi ~ N^0.303 (all 5 points, max |log residual| 0.038); last 3 points: N^0.264;  expected for kappa ~ L: N^0.500
+   linear kappa = 0.503 + 0.0735 N^(1/2); residuals [ 0.042 -0.019 -0.034 -0.015  0.025]
+   iters li = -1.85 + 1.74 ln N; residuals [ 0.57 -0.3  -0.74 -0.24  0.72]
+-- diamond li10-12: N, kappa exact, kappa Ritz, Jacobi kappa exact, Jacobi Ritz, iters li, iters Jacobi, spec_li, eigA
+   (235, 1.0552621061688316, 1.0442411827216878, 20.21137833475791, 20.208865514787057, 5, 34) [0.9604, 1.0134] [0.291, 22.733]
+   (741, 1.2082504061526629, 1.207438719012107, 43.98860088667985, 43.882587661783475, 7, 47) [0.9477, 1.145] [0.282, 48.392]
+   (2035, 1.4427582376680421, 1.4406187259291783, 84.44457607955827, 83.82757921091559, 9, 63) [0.9431, 1.3607] [0.284, 94.09]
+   (4407, None, 1.6822012734756193, None, 139.18824999658764, 10, 78) None None
+   (9137, None, 1.9629027908844143, None, 227.34938505086055, 10, 96) None None
+   power law kappa_li exact ~ N^0.144 (all 3 points, max |log residual| 0.021); last 3 points: N^0.144;  expected for kappa ~ L: N^0.333
+   power law kappa_li Ritz ~ N^0.173 (all 5 points, max |log residual| 0.028); last 3 points: N^0.206;  expected for kappa ~ L: N^0.333
+   power law kappa_Jacobi exact ~ N^0.663 (all 3 points, max |log residual| 0.011); last 3 points: N^0.663;  expected for kappa ~ L: N^0.333
+   power law iters li ~ N^0.197 (all 5 points, max |log residual| 0.100); last 3 points: N^0.071;  expected for kappa ~ L: N^0.333
+   power law iters Jacobi ~ N^0.284 (all 5 points, max |log residual| 0.004); last 3 points: N^0.280;  expected for kappa ~ L: N^0.333
+   linear kappa = 0.679 + 0.0598 N^(1/3); residuals [ 0.007 -0.012  0.005]
+   iters li = -2.65 + 1.46 ln N; residuals [-0.31  0.01  0.54  0.41 -0.65]
+-- diamond li4-6: N, kappa exact, kappa Ritz, Jacobi kappa exact, Jacobi Ritz, iters li, iters Jacobi, spec_li, eigA
+   (235, 3.813126735088201, 3.6764564985339536, 20.21137833475791, 20.208865514787057, 15, 34) [0.8156, 3.1101] [0.291, 22.733]
+   (741, 6.239971128726969, 5.855121198694914, 43.98860088667985, 43.882587661783475, 19, 47) [0.7937, 4.953] [0.282, 48.392]
+   (2035, 11.38359612206759, 11.166627055079312, 84.44457607955827, 83.82757921091559, 25, 63) [0.8145, 9.2719] [0.284, 94.09]
+   (4407, None, 18.104426892134263, None, 139.18824999658764, 31, 78) None None
+   (9137, None, 28.689728811676712, None, 227.34938505086055, 39, 96) None None
+   power law kappa_li exact ~ N^0.505 (all 3 points, max |log residual| 0.059); last 3 points: N^0.505;  expected for kappa ~ L: N^0.333
+   power law kappa_li Ritz ~ N^0.571 (all 5 points, max |log residual| 0.105); last 3 points: N^0.628;  expected for kappa ~ L: N^0.333
+   power law kappa_Jacobi exact ~ N^0.663 (all 3 points, max |log residual| 0.011); last 3 points: N^0.663;  expected for kappa ~ L: N^0.333
+   power law iters li ~ N^0.262 (all 5 points, max |log residual| 0.032); last 3 points: N^0.296;  expected for kappa ~ L: N^0.333
+   power law iters Jacobi ~ N^0.284 (all 5 points, max |log residual| 0.004); last 3 points: N^0.280;  expected for kappa ~ L: N^0.333
+   linear kappa = -3.782 + 1.1753 N^(1/3); residuals [ 0.342 -0.614  0.272]
+   iters li = -22.20 + 6.45 ln N; residuals [ 1.97 -1.44 -1.95 -0.94  2.36]
+-- waterbox li8-10: N, kappa exact, kappa Ritz, Jacobi kappa exact, Jacobi Ritz, iters li, iters Jacobi, spec_li, eigA
+   (192, 1.05839496845383, 1.0547812550897988, 2.2896182328732118, 2.280592653479291, 6, 14) [0.9811, 1.0384] [0.266, 16.586]
+   (648, 1.0925576683198777, 1.0745067523581273, 2.350296124519316, 2.3330262035852254, 6, 14) [0.9805, 1.0712] [0.261, 36.121]
+   (1536, 1.1214680056811372, 1.1100850270369462, 2.3953309278905133, 2.375185509799112, 7, 15) [0.9796, 1.0986] [0.259, 63.582]
+   (3000, 1.1503824951261286, 1.1403597242904433, 2.4229351104502737, 2.3919756688622797, 7, 15) [0.9777, 1.1248] [0.258, 98.749]
+   (5184, None, 1.1350447714858953, None, 2.377157324463688, 7, 15) None None
+   (8232, None, 1.161681382722755, None, 7.4937434372990985, 7, 17) None None
+   power law kappa_li exact ~ N^0.030 (all 4 points, max |log residual| 0.003); last 3 points: N^0.033;  expected for kappa ~ L: N^0.333
+   power law kappa_li Ritz ~ N^0.026 (all 6 points, max |log residual| 0.010); last 3 points: N^0.018;  expected for kappa ~ L: N^0.333
+   power law kappa_Jacobi exact ~ N^0.021 (all 4 points, max |log residual| 0.001); last 3 points: N^0.020;  expected for kappa ~ L: N^0.333
+   power law iters li ~ N^0.050 (all 6 points, max |log residual| 0.057); last 3 points: N^0.000;  expected for kappa ~ L: N^0.333
+   power law iters Jacobi ~ N^0.043 (all 6 points, max |log residual| 0.060); last 3 points: N^0.120;  expected for kappa ~ L: N^0.333
+   linear kappa = 0.999 + 0.0106 N^(1/3); residuals [-0.002  0.002  0.001 -0.001]
+   iters li = 4.26 + 0.32 ln N; residuals [ 0.04 -0.35  0.37  0.15 -0.03 -0.18]

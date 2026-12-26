@@ -66,10 +66,11 @@ const std::vector<std::string> kScfAll = { "scf_threshold", "scf_max_iterations"
 const std::vector<std::string> kQmScf = { "scf_max_iterations", "scf_threshold", "scf_convergence", "scf_energy_threshold",
                                           "scf_gradient_threshold", "scf_gradient_threshold_tight", "scf_mode",
                                           "scf_diis_start", "scf_diis_subspace", "scf_damping", "scf_allow_unconverged",
-                                          "scf_guess", "scf_early_screening", "scf_early_switch", "scf_warm_start",
+                                          "scf_guess", "scf_guess_idempotent", "scf_early_screening", "scf_early_switch", "scf_warm_start",
                                           "scf_extrapolation", "scf_extrapolation_order", "scf_verified_stop", "reference",
                                           "uhf_guess_mix", "scf_level_shift", "scf_level_shift_off",
-                                          "scf_stability", "scf_stability_max_follow" };
+                                          "scf_stability", "scf_stability_max_follow",
+                                          "wf_save", "wf_save_interval", "wf_orbitals", "wf_restart" };
 
 std::vector<std::string> without(std::vector<std::string> v, const std::string& name)
 {
@@ -109,9 +110,12 @@ const std::vector<MethodParamGroup> kGroups = {
     { "qm_gpu_xc", "GPU (-gpu cuda)", "qm", { "gpu_xc", "gpu_xc_max_memory_mb", "gpu_xc_block_points" }, {},
       "Kohn-Sham exchange-correlation on the device." },
     { "qm_ri", "Density fitting (RI-J / RI-JK)", "qm", { "ri", "ri_aux", "ri_metric", "ri_metric_cutoff", "ri_max_memory_mb", "gpu_ri",
-                                                          "gpu_ri_fit", "gpu_ri_grad", "ri_storage", "ri_batch_mb", "gpu_ri_stream",
-                                                          "gpu_ri_chunk_mb", "ri_mixed_precision", "ri_fp32_switch", "ri_fit_radius" }, {},
+                                                          "gpu_ri_fit", "gpu_ri_grad", "ri_storage", "ri_kernel", "ri_schedule", "ri_fit_solve", "ri_3c_kernel", "ri_colcompact", "ri_rank_tile", "ri_row_blocks", "ri_batch_mb", "gpu_ri_stream",
+                                                          "gpu_ri_chunk_mb", "gpu_ri_kernel", "gpu_ri_emulation", "ri_mixed_precision", "ri_fp32_switch", "ri_fit_radius", "ri_sparse_threshold",
+                                                          "ri_occ_threshold", "ri_qcomp_threshold", "ri_k_local", "ri_k_tau", "ri_k_select_iter", "ri_k_loc", "ri_k_blocks", "ri_k_polish" }, {},
       "-qm.ri off (default) is the exact reference; j/jk is a method variant with a fitting error." },
+    { "qm_pbc", "Periodic cell (hf, lda, pbe, b3lyp, tpss, scan)", "qm", { "pbc_omega", "pbc_precision", "pbc_charged", "pbc_virial", "pbc_virial_step", "pbc_storage", "pbc_k_screen", "gpu_pbc_emulation", "gpu_pbc_real_share" }, {},
+      "With a unitcell: Gamma-point RHF/UHF and RKS/UKS (lda, pbe, b3lyp), RI-JK with -qm.ri_aux, exxdiv ewald, energy, gradient and virial (docs/QM_PERIODIC_2026-11.md)." },
     { "qm_cosx", "Seminumerical exchange (COSX / RIJCOSX)", "qm", { "exchange_method", "cosx_grid", "cosx_fit_overlap", "cosx_threshold" }, {},
       "-qm.exchange_method exact (default) is the reference; cosx is an approximation with a grid error (docs/QM_COSX.md); energy only, closed shell, CPU." },
     { "qm_grid", "Grid / DFT", "qm", { "grid", "grid_radial", "grid_partition", "grid_radii_adjust" }, {}, "" },
@@ -132,7 +136,7 @@ const std::vector<MethodParamGroup> kGroups = {
                                                "lmp2_residual_threshold", "lmp2_max_iter", "lmp2_diis", "lmp2_check",
                                                "lmp2_max_memory_mb", "lmp2_fit", "lmp2_fit_domain", "lmp2_fit_radius", "lmp2_ao_cut" }, {}, "" },
     // force fields
-    { "gfnff_all", "", "gfnff", {}, {}, "Module gfnff (also reached as -eeq_solver.<name>). GPU switches apply only with -gpu cuda|rocm." },
+    { "gfnff_all", "", "gfnff", {}, {}, "Module gfnff (also reached as -eeq_solver.<name>). GPU switches apply only with -gpu cuda|rocm; the device EEQ ignores eeq_fp32, eeq_matrix_free and eeq_extrapolation, and ROCm ignores cuda_eeq_fp32 and gpu_d4_fp32 (warning, stop under -gpu_strict)." },
     { "gfnff_external", "Provider (Fortran GFN-FF)", "gfnff_external", {}, {}, "Read by the external Fortran GFN-FF wrapper (USE_GFNFF builds)." },
     { "forcefield_all", "", "forcefield", {}, {},
       "Module forcefield (ForceFieldGenerator). Not every parameter applies to every force field (h4/hh: hydrogen-bond corrections). "
@@ -165,10 +169,16 @@ const std::map<std::string, std::set<std::string>> kLegacyKeys = {
 // The catalog. One row per method as the user sees it; every MethodFactory name exactly once.
 // ---------------------------------------------------------------------------------------------
 const std::string kAI = "native, AI-generated, machine-tested (not TESTED)";
+const std::string kQmWip = "WIP (work in progress): native, AI-generated, machine-tested only (not TESTED); check against an external program";
 const std::string kExt = "external library; curcuma wrapper AI-generated";
-const std::string kQmRestr = "closed shell only (open-shell input, -spin > 0, is an error); elements H-Rn (built-in def2 sets, def2-ECP for Rb-Rn via -qm.ecp; ECP matrix and gradient on -gpu cuda on the device, -qm.gpu_ecp); s-g shells, on -gpu cuda also f/g in the ERI, J/K and gradient kernels (Nov 2026)";
+// QM_PERIODIC P0 (Claude Generated, Nov 2026): every native QM wrapper refuses a unit cell (QMMethod::refusePeriodicCell)
+const std::string kQmNoCell = "; a periodic cell (unitcell/lattice in the input) is an error, no lattice sums (docs/QM_PERIODIC_2026-11.md)";
+const std::string kQmRestr = "closed shell only (open-shell input, -spin > 0, is an error); elements H-Rn (built-in def2 sets, def2-ECP for Rb-Rn via -qm.ecp; ECP matrix and gradient on -gpu cuda on the device, -qm.gpu_ecp); s-g shells, on -gpu cuda also f/g in the ERI, J/K and gradient kernels (Nov 2026)" + kQmNoCell;
 // stage 5b (Nov 2026): hf, hf-3c, lda, pbe, b3lyp also run unrestricted
-const std::string kQmRestrOpen = "open shell (UHF/UKS) via -spin (unpaired electrons) or -qm.reference uhf, no ROHF; -gpu cuda: J/K, V_xc and gradient on the device, SCF loop on the host (counted fallback qm_uhf_scf, -qm.gpu_scf off avoids it), no AO screening on the UKS path; elements H-Rn (built-in def2 sets, def2-ECP for Rb-Rn via -qm.ecp; ECP matrix and gradient on -gpu cuda on the device, -qm.gpu_ecp); s-g shells, on -gpu cuda also f/g in the ERI, J/K and gradient kernels (Nov 2026)";
+const std::string kQmRestrOpenNoCellText = "open shell (UHF/UKS) via -spin (unpaired electrons) or -qm.reference uhf, no ROHF; -gpu cuda: J/K, V_xc and gradient on the device, SCF loop on the host (counted fallback qm_uhf_scf, -qm.gpu_scf off avoids it), no AO screening on the UKS path; elements H-Rn (built-in def2 sets, def2-ECP for Rb-Rn via -qm.ecp; ECP matrix and gradient on -gpu cuda on the device, -qm.gpu_ecp); s-g shells, on -gpu cuda also f/g in the ERI, J/K and gradient kernels (Nov 2026)";
+const std::string kQmRestrOpen = kQmRestrOpenNoCellText + kQmNoCell;
+// K1 (Nov 2026): lda, pbe, b3lyp with a cell (the -d4 names still refuse it)
+const std::string kQmKsCell = "; an orthorhombic periodic cell gives the Gamma-point RKS/UKS energy and gradient on curcuma's periodic grid (RI-J/K, exxdiv ewald for the exact exchange; the -d4 names refuse a cell; docs/QM_PERIODIC_2026-11.md)";
 
 const std::vector<std::string> kUlyssesOnly = { "ugfn2", "mndod", "rm1", "pm3pddg", "mndopddg", "pm3bp",
     "pm6-d3h4x", "am1-d3h4x", "pm3-d3h4x", "mndo-d3h4x", "mndod-d3h4x", "rm1-d3h4x", "pm3pddg-d3h4x", "mndopddg-d3h4x", "pm3bp-d3h4x",
@@ -203,40 +213,41 @@ const std::vector<MethodCatalogEntry> kCatalog = {
       "when this row is removed (native rows win)",
       "docs/MNDO_INTEGRALS.md", "scf", { "scf_all" },
       { { "am1", "AM1 parameters" }, { "mndo", "MNDO parameters" }, { "pm6", "PM6 parameters, no reference test" } } },
-    { { "hf" }, "native ab-initio QM", "native (QMEngine, QMMethod)", kAI, "analytic", "cuda",
+    { { "hf" }, "native ab-initio QM", "native (QMEngine, QMMethod)", kQmWip, "analytic", "cuda",
       "Restricted (closed shell) or unrestricted (open shell, -spin > 0) Hartree-Fock in a Gaussian basis (default def2-SVP).",
-      kQmRestrOpen, "docs/NATIVE_QM_IMPLEMENTATION.md", "qm", plus(kQmBase, { "qm_dispersion", "qm_cosx" }),
+      kQmRestrOpenNoCellText + "; an orthorhombic periodic cell gives the Gamma-point RHF/UHF energy and gradient (RI-JK, exxdiv ewald, charged cells with -qm.pbc_charged background, virial (pressure, barostats), docs/QM_PERIODIC_2026-11.md)",
+      "docs/NATIVE_QM_IMPLEMENTATION.md", "qm", plus(kQmBase, { "qm_dispersion", "qm_cosx", "qm_pbc" }),
       { { "hf-3c", "HF/MINIX + D3(BJ) + gCP + SRB" }, { "orca-hf-3c", "ORCA's HF-3c (external)" } } },
-    { { "lda" }, "native ab-initio QM", "native (QMEngine, QMMethod)", kAI, "analytic", "cuda",
+    { { "lda" }, "native ab-initio QM", "native (QMEngine, QMMethod)", kQmWip, "analytic", "cuda",
       "Kohn-Sham LDA (RKS, or UKS for -spin > 0): Slater exchange + VWN correlation (-qm.vwn_variant).",
-      kQmRestrOpen, "docs/DFT_ROADMAP/WP5_lda_vwn5.md", "qm", plus(kKsBase, { "qm_vwn", "qm_dispersion" }), {} },
-    { { "pbe", "pbe-d4" }, "native ab-initio QM", "native (QMEngine, QMMethod)", kAI, "analytic", "cuda (D4 term on the CPU)",
+      kQmRestrOpenNoCellText + kQmKsCell, "docs/DFT_ROADMAP/WP5_lda_vwn5.md", "qm", plus(kKsBase, { "qm_vwn", "qm_dispersion", "qm_pbc" }), {} },
+    { { "pbe", "pbe-d4" }, "native ab-initio QM", "native (QMEngine, QMMethod)", kQmWip, "analytic", "cuda (D4 term on the CPU)",
       "Kohn-Sham PBE GGA (RKS, or UKS for -spin > 0); pbe-d4 adds native DFT-D4 (EEQ charges, ATM).",
-      kQmRestrOpen, "docs/DFT_ROADMAP/WP6_pbe_gga.md", "qm", plus(kKsBase, { "qm_dispersion" }),
+      kQmRestrOpenNoCellText + kQmKsCell, "docs/DFT_ROADMAP/WP6_pbe_gga.md", "qm", plus(kKsBase, { "qm_dispersion", "qm_pbc" }),
       { { "pbe-d4", "+ native D4 (also -qm.dispersion d4)" } } },
-    { { "b3lyp", "b3lyp-d4" }, "native ab-initio QM", "native (QMEngine, QMMethod)", kAI, "analytic", "cuda (D4 term on the CPU)",
+    { { "b3lyp", "b3lyp-d4" }, "native ab-initio QM", "native (QMEngine, QMMethod)", kQmWip, "analytic", "cuda (D4 term on the CPU)",
       "Kohn-Sham B3LYP hybrid (RKS, or UKS for -spin > 0; VWN per -qm.vwn_variant, default vwn5 as ORCA); b3lyp-d4 adds native DFT-D4.",
-      kQmRestrOpen, "docs/DFT_ROADMAP/WP7_b3lyp_hybrid.md", "qm", plus(kKsBase, { "qm_vwn", "qm_dispersion", "qm_cosx" }),
+      kQmRestrOpenNoCellText + kQmKsCell, "docs/DFT_ROADMAP/WP7_b3lyp_hybrid.md", "qm", plus(kKsBase, { "qm_vwn", "qm_dispersion", "qm_cosx", "qm_pbc" }),
       { { "b3lyp-d4", "+ native D4" } } },
-    { { "tpss", "scan", "tpss-d4", "scan-d4" }, "native ab-initio QM", "native (QMEngine, QMMethod)", kAI, "analytic",
+    { { "tpss", "scan", "tpss-d4", "scan-d4" }, "native ab-initio QM", "native (QMEngine, QMMethod)", kQmWip, "analytic",
       "cuda (D4 term on the CPU)",
       "Closed-shell Kohn-Sham meta-GGAs TPSS and SCAN; -d4 adds native DFT-D4.",
-      kQmRestr + "; meta-GGA energies need fine grids (SCAN about -qm.grid 400x590 for 1e-6 Eh)",
-      "docs/DFT_ROADMAP/WP11_meta_gga.md", "qm", plus(kKsBase, { "qm_dispersion" }),
+      kQmRestr.substr(0, kQmRestr.size() - kQmNoCell.size()) + "; meta-GGA energies need fine grids (SCAN about -qm.grid 400x590 for 1e-6 Eh); tpss/scan with an orthorhombic periodic cell: closed-shell Gamma-point RKS energy, gradient and virial on the periodic grid (the -d4 names refuse a cell; docs/QM_PERIODIC_2026-11.md)",
+      "docs/DFT_ROADMAP/WP11_meta_gga.md", "qm", plus(kKsBase, { "qm_dispersion", "qm_pbc" }),
       { { "scan", "SCAN meta-GGA" }, { "tpss-d4", "+ native D4" }, { "scan-d4", "+ native D4" } } },
-    { { "hf-3c", "hf3c" }, "native ab-initio QM", "native (HF3CMethod on QMEngine)", kAI, "analytic", "cuda (HF part; D3, gCP, SRB on the CPU)",
+    { { "hf-3c", "hf3c" }, "native ab-initio QM", "native (HF3CMethod on QMEngine)", kQmWip, "analytic", "cuda (HF part; D3, gCP, SRB on the CPU)",
       "HF-3c composite: HF/MINIX + D3(BJ) + gCP + short-range basis correction (Sure, Grimme 2013).",
       "closed shell, or open shell with UHF/MINIX (-spin > 0, -gpu cuda as hf: SCF loop on the host; D3, gCP, SRB spin independent); elements H-Rn (MINIX and MINIX-ECP as ORCA 6.1 composes them, gCP/SRB via effective atomic numbers; "
       "compared with ORCA on 21 molecules up to Pb and Ce, see the doc); basis fixed to MINIX, -qm.ecp to MINIX-ECP, "
-      "-qm.ri ignored (all warn)",
+      "-qm.ri ignored (all warn)" + kQmNoCell,
       "docs/NATIVE_QM_IMPLEMENTATION.md", "qm", { "qm_scf", "qm_cpu", "qm_gpu", "scf_all" },
       { { "orca-hf-3c", "ORCA's HF-3c (external)" } } },
-    { { "mp2", "scs-mp2", "sos-mp2" }, "native ab-initio QM", "native (MP2Method on QMEngine)", kAI, "analytic (exact-integral SCF only)", "cuda",
+    { { "mp2", "scs-mp2", "sos-mp2" }, "native ab-initio QM", "native (MP2Method on QMEngine)", kQmWip, "analytic (exact-integral SCF only)", "cuda",
       "Canonical closed-shell MP2 (and spin-scaled SCS/SOS) on the native RHF, exact integrals.",
       kQmRestr + "; RI SCF + MP2 gradient is an error", "docs/DFT_ROADMAP/WP10_korrelation_ri_mpn_ccsd.md", "qm",
       { "qm_basis", "qm_scf_correlated", "qm_cpu", "qm_gpu", "qm_ri", "qm_mp2", "scf_correlated" },
       { { "scs-mp2", "spin-component scaled" }, { "sos-mp2", "scaled opposite spin" }, { "ri-mp2", "density-fitted PT2" } } },
-    { { "ri-mp2", "scs-ri-mp2", "sos-ri-mp2" }, "native ab-initio QM", "native (MP2Method on QMEngine)", kAI, "none", "cuda",
+    { { "ri-mp2", "scs-ri-mp2", "sos-ri-mp2" }, "native ab-initio QM", "native (MP2Method on QMEngine)", kQmWip, "none", "cuda",
       "RI-MP2 (and SCS/SOS) on the native RHF; auxiliary basis -qm.ri_mp2_aux (default def2-universal-JKFIT, def2-<X>-RIFIT built in).",
       kQmRestr + "; default aux is a JK set used as correlation fitting basis (a method variant)",
       "docs/DFT_ROADMAP/WP10_korrelation_ri_mpn_ccsd.md", "qm",
@@ -244,7 +255,7 @@ const std::vector<MethodCatalogEntry> kCatalog = {
       { { "scs-ri-mp2", "spin-component scaled" }, { "sos-ri-mp2", "scaled opposite spin" } } },
     { { "b2plyp", "b2plyp-d3bj", "b2plyp-d4", "b2gp-plyp", "b2gp-plyp-d3bj", "b2gp-plyp-d4", "dsd-blyp", "dsd-blyp-d3bj",
         "dsd-pbep86", "dsd-pbep86-d3bj", "dsd-pbeb95-d3bj", "revdsd-pbep86", "revdsd-pbep86-d4" },
-      "native ab-initio QM", "native (DoubleHybridMethod on QMEngine)", kAI, "analytic", "cuda (D3/D4 on the CPU)",
+      "native ab-initio QM", "native (DoubleHybridMethod on QMEngine)", kQmWip, "analytic", "cuda (D3/D4 on the CPU)",
       "Double hybrids: hybrid Kohn-Sham SCF plus scaled PT2 (c_os, c_ss) on the KS orbitals; -d3bj / -d4 add dispersion.",
       kQmRestr + "; frozen core by default (-qm.frozen_core auto)",
       "docs/DFT_ROADMAP/WP12_doppelhybride.md", "qm",
@@ -253,20 +264,23 @@ const std::vector<MethodCatalogEntry> kCatalog = {
       { { "b2gp-plyp", "B2GP-PLYP" }, { "dsd-blyp", "DSD-BLYP" }, { "dsd-pbep86", "DSD-PBEP86 (P86 LDA part: -qm.p86_lda)" },
         { "dsd-pbeb95-d3bj", "DSD-PBEB95 with D3(BJ)" }, { "revdsd-pbep86", "revDSD-PBEP86" },
         { "*-d3bj", "+ D3(BJ), two-body" }, { "*-d4", "+ native D4 (b2plyp, b2gp-plyp, revdsd-pbep86)" } } },
-    { { "ccsd" }, "native ab-initio QM", "native (CCSDMethod on QMEngine)", kAI, "none", "SCF part only (cuda); CCSD on the CPU",
+    { { "ccsd" }, "native ab-initio QM", "native (CCSDMethod on QMEngine)", kQmWip, "none", "SCF part only (cuda); CCSD on the CPU",
       "Canonical closed-shell CCSD on the native RHF, exact integrals.",
       kQmRestr + "; -qm.ri is an error; tested on H, C, N, O only",
       "docs/DFT_ROADMAP/WP10_korrelation_ri_mpn_ccsd.md", "qm",
       { "qm_basis", "qm_scf_correlated", "qm_cpu", "qm_gpu", "qm_cc", "scf_correlated" }, {} },
-    { { "lmp2", "local-ri-mp2" }, "native ab-initio QM", "native (LMP2Method on QMEngine)", kAI, "none", "SCF part only (cuda); LMP2 on the CPU",
+    { { "lmp2", "local-ri-mp2" }, "native ab-initio QM", "native (LMP2Method on QMEngine)", kQmWip, "none", "SCF part only (cuda); LMP2 on the CPU",
       "Local PNO-based RI-MP2 (Pipek-Mezey/Boys orbitals, PAO domains, PNO truncation).",
       kQmRestr + "; tested on H, C, O only", "docs/DFT_ROADMAP/WP10_korrelation_ri_mpn_ccsd.md", "qm",
       { "qm_basis", "qm_scf_correlated", "qm_cpu", "qm_gpu", "qm_ri", "qm_lmp2", "scf_correlated" },
       {} },
-    { { "gfnff", "gfnff-fast" }, "native force field", "native (GFN-FF port, FFWorkspace)", kAI, "analytic", "cuda, rocm",
+    { { "gfnff", "gfnff-fast" }, "native force field", "native (GFN-FF port, FFWorkspace)", kAI, "analytic", "cuda, rocm, sycl",
       "GFN-FF generic force field (Spicher, Grimme 2020), port of the reference; default method of every capability.",
-      "energy depends on atom numbering like the reference (Known Issue #34); force field accuracy",
-      "docs/GFNFF_STATUS.md", "", { "gfnff_all" },
+      "energy depends on atom numbering like the reference (Known Issue #34); force field accuracy; skewed cells: CPU, CUDA and ROCm "
+      "(-gfnff.gpu_periodic true), MD and isotropic NPT",
+      // route_scope "gfnff" (Nov 2026, from devel/methods): a flat name several modules register (solvent, solvent_model,
+      // solvent_state) reaches the gfnff scope with -method gfnff, as it reaches "xtb" with -method gfn2.
+      "docs/GFNFF_STATUS.md", "gfnff", { "gfnff_all" },
       { { "gfnff-fast", "frozen charges and CN after setup" }, { "xtb-gfnff", "external Fortran GFN-FF / xtb" } } },
     { { "uff", "uff-d3", "qmdff" }, "native force field", "native (ForceFieldMethod, ForceFieldGenerator)", "native, AI-maintained, machine-tested",
       "analytic", "no",
@@ -314,7 +328,7 @@ const std::vector<std::string> kKnobColumns = { "gfn1/gfn2", "pm3/am1/mndo/pm6",
                                                 "mp2, ri-mp2, ccsd, lmp2, double hybrids", "tblite-*, ipea1, xtb-gfn*", "Ulysses",
                                                 "gfnff, uff, qmdff, cg, eht, d3, d4, orca" };
 const std::vector<ScfKnobRow> kKnobs = {
-    { "scf_threshold", { "max|dq_shell|, 1e-5", "||dP||_F, 1e-6", "||dP||_F, 1e-4 (one of 3 tests, -qm.scf_convergence)",
+    { "scf_threshold", { "max|dq_shell|, 2e-5", "||dP||_F, 1e-6", "||dP||_F, 1e-4 (one of 3 tests, -qm.scf_convergence)",
                          "as hf", "as hf", "not supported (warning)", "not supported (warning)", "n/a (warning)" } },
     { "scf_max_iterations", { "150", "100", "100", "100", "100", "-> max_iterations", "-> max_iterations", "n/a (warning)" } },
     { "scf_mode", { "auto=broyden; diis|plain|level-shift", "auto=diis; plain; else error", "auto=diis; adiis|plain|level-shift; else error",

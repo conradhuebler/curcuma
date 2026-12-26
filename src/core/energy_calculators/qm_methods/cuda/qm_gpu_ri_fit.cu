@@ -15,6 +15,14 @@
 // pinned staging buffer: while the device solves chunk i, the host packs chunk i+1 and unpacks
 // chunk i-1 (OpenMP memcpy of the strided rows). T is overwritten with B; nothing stays on the device.
 // FP64 only. The result differs from the host solve only in the summation order (last bits).
+//
+// -qm.gpu_ri_emulation (Claude Generated, Nov 2026; docs/QM_RI_GPU_2026-11.md): cuBLAS 13 does not emulate TRSM, so the
+// emulated solve is blocked, right-looking, by blocks of kSolveBlock aux rows J:
+//   X_J := X_J L_JJ^-T                (native DTRSM, w x b)
+//   X_R -= X_J L_RJ^T, R = rows > J   (one emulated DGEMM, w x |R| x b)
+// The same solve; measured 3.1-4.0x the DTRSM rate on an RTX 5090 (bench in the doc), max|d| 2.7e-15 of 4.7.
+
+#include "qm_gpu_emulation.cuh"
 
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
@@ -66,14 +74,39 @@ void unpackChunk(double* T, long ncol, int N, long c0, long w, const double* X, 
     for (int P = 0; P < N; ++P) std::memcpy(T + (size_t)P * ncol + c0, X + (size_t)P * w, sizeof(double) * (size_t)w);
 }
 
+/// Rows per block of the emulated solve (Claude Generated, Nov 2026; 512 measured faster than 1024, doc).
+constexpr int kSolveBlock = 512;
+
+/// X (w x N, column-major) := X L^-T. emu false: one DTRSM (the Oct 2026 call); true: blocked, see the file header.
+bool solveChunk(cublasHandle_t h, bool emu, int w, int N, const double* L, double* X)
+{
+    const double one = 1.0, mone = -1.0;
+    if (!emu)
+        return cublasDtrsm(h, CUBLAS_SIDE_RIGHT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_T, CUBLAS_DIAG_NON_UNIT, w, N, &one, L, N, X, w)
+            == CUBLAS_STATUS_SUCCESS;
+    bool ok = true;
+    for (int J0 = 0; ok && J0 < N; J0 += kSolveBlock) {
+        const int b = std::min(kSolveBlock, N - J0), rest = N - J0 - b;
+        ok = cublasSetMathMode(h, CUBLAS_DEFAULT_MATH) == CUBLAS_STATUS_SUCCESS
+            && cublasDtrsm(h, CUBLAS_SIDE_RIGHT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_T, CUBLAS_DIAG_NON_UNIT, w, b, &one,
+                           L + (size_t)J0 * N + J0, N, X + (size_t)J0 * w, w) == CUBLAS_STATUS_SUCCESS;
+        if (ok && rest > 0)
+            ok = qmgpu_emu::setEmulation(h)
+                && cublasDgemm(h, CUBLAS_OP_N, CUBLAS_OP_T, w, rest, b, &mone, X + (size_t)J0 * w, w, L + (size_t)J0 * N + J0 + b, N, &one,
+                               X + (size_t)(J0 + b) * w, w) == CUBLAS_STATUS_SUCCESS;
+    }
+    cublasSetMathMode(h, CUBLAS_DEFAULT_MATH);
+    return ok;
+}
+
 } // namespace
 
 // In place T := L^-1 T (T: N x ncol row-major host array, L: N x N lower triangular, COLUMN-major).
 // Returns 1 on success; 0 with a reason. On failure *touched says whether part of T was already
 // overwritten (then T is lost and the caller must rebuild it; otherwise it can solve on the host).
 // Claude Generated (Oct 2026).
-extern "C" int curcuma_cuda_qm_ri_lower_solve(double* T, int N, long ncol, const double* L, int device, int host_threads,
-                                              int* touched, char* why, int whylen)
+static int lowerSolveImpl(double* T, int N, long ncol, const double* L, int device, int host_threads, int emulation, int* touched,
+                          char* why, int whylen)
 {
     if (touched) *touched = 0;
     if (!T || !L || N <= 0 || ncol <= 0) { setWhyFit(why, whylen, "empty RI tensor"); return 0; }
@@ -102,6 +135,8 @@ extern "C" int curcuma_cuda_qm_ri_lower_solve(double* T, int N, long ncol, const
         }
     }
     if (cudaMemcpy(r.dL, L, l_b, cudaMemcpyHostToDevice) != cudaSuccess) { setWhyFit(why, whylen, "metric upload failed"); return 0; }
+    std::string emu_note;
+    const bool emu = qmgpu_emu::decideEmulation(emulation, device, r.h, emu_note);
     const double one = 1.0;
     const long nchunks = (ncol + w - 1) / w;
     long pending_c0[2] = { -1, -1 }, pending_w[2] = { 0, 0 };
@@ -123,11 +158,8 @@ extern "C" int curcuma_cuda_qm_ri_lower_solve(double* T, int N, long ncol, const
             setWhyFit(why, whylen, "chunk upload failed");
             return 0;
         }
-        if (cublasSetStream(r.h, r.s[k]) != CUBLAS_STATUS_SUCCESS
-            || cublasDtrsm(r.h, CUBLAS_SIDE_RIGHT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_T, CUBLAS_DIAG_NON_UNIT, (int)wb, N, &one, r.dL, N,
-                           r.dX[k], (int)wb)
-                != CUBLAS_STATUS_SUCCESS) {
-            setWhyFit(why, whylen, "cublasDtrsm failed");
+        if (cublasSetStream(r.h, r.s[k]) != CUBLAS_STATUS_SUCCESS || !solveChunk(r.h, emu, (int)wb, N, r.dL, r.dX[k])) {
+            setWhyFit(why, whylen, emu ? "blocked emulated metric solve failed" : "cublasDtrsm failed");
             return 0;
         }
         if (cudaMemcpyAsync(r.hX[k], r.dX[k], bytes, cudaMemcpyDeviceToHost, r.s[k]) != cudaSuccess) {
@@ -140,4 +172,17 @@ extern "C" int curcuma_cuda_qm_ri_lower_solve(double* T, int N, long ncol, const
     if (!drain(0) || !drain(1)) { setWhyFit(why, whylen, "device metric solve failed (stream)"); return 0; }
     if (cudaGetLastError() != cudaSuccess) { setWhyFit(why, whylen, "CUDA error after the metric solve"); return 0; }
     return 1;
+}
+
+extern "C" int curcuma_cuda_qm_ri_lower_solve(double* T, int N, long ncol, const double* L, int device, int host_threads,
+                                              int* touched, char* why, int whylen)
+{
+    return lowerSolveImpl(T, N, ncol, L, device, host_threads, 0, touched, why, whylen);
+}
+
+// The same solve with -qm.gpu_ri_emulation (0 off, 1 on, 2 auto). Claude Generated (Nov 2026).
+extern "C" int curcuma_cuda_qm_ri_lower_solve_v2(double* T, int N, long ncol, const double* L, int device, int host_threads,
+                                                 int emulation, int* touched, char* why, int whylen)
+{
+    return lowerSolveImpl(T, N, ncol, L, device, host_threads, emulation, touched, why, whylen);
 }

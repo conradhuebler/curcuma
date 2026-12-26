@@ -29,7 +29,9 @@
 #include "src/core/energy_calculators/ff_methods/forcefield.h"
 
 #include "src/core/energy_calculators/ff_methods/ff_workspace.h"  // Claude Generated (Mar 2026): Unified workspace
+#include "src/tools/cell_geometry.h"  // PBCUtils::CellGeometry, skewed cells (Dec 2026)
 #include "src/core/energy_calculators/ff_methods/eeq_solver.h"  // EEQ charge calculation (Dec 2025 - Phase 3)
+#include "src/core/energy_calculators/ff_methods/gfnff_cutoffs.h"  // Claude Generated (Dec 2026, LG0a): one cutoff set
 #include "src/core/energy_calculators/ff_methods/huckel_solver.h"  // Full Hückel calculation (Jan 2026 - Phase 1)
 #include "src/core/energy_calculators/dispersion/d4param_generator.h"  // Claude Generated (Feb 15, 2026): D4 for dc6dcn gradient
 #include "src/core/energy_calculators/ff_methods/alpb_solvation.h"  // Claude Generated (Mar 2026): ALPB solvation
@@ -79,9 +81,10 @@ using json = nlohmann::json;
  *
  * Formula (C++ 0-based): lin = min(i,j) + max(i,j)*(max(i,j)+1)/2
  */
-inline int lin(int i, int j) {
-    int imax = std::max(i, j);
-    int imin = std::min(i, j);
+inline std::int64_t lin(int i, int j) {
+    // Claude Generated (Dec 2026): 64-bit result; imax*(imax+1) overflowed int for imax > 46340.
+    const std::int64_t imax = std::max(i, j);
+    const std::int64_t imin = std::min(i, j);
     return imin + imax * (imax + 1) / 2;
 }
 
@@ -170,6 +173,7 @@ struct GFNFFEnergyReport {
     double bond = 0, angle = 0, dihedral = 0, inversion = 0, stors = 0;
     double dispersion = 0, bonded_rep = 0, nonbonded_rep = 0;
     double coulomb = 0, hbond = 0, xbond = 0, atm = 0, batm = 0;
+    double disp_tail = 0;  ///< Nov 2026 (A3c): homogeneous D4 tail, printed only when non-zero (periodic cell)
     // Claude Generated (May 2026, HB-investigation): per-case HB diagnostic split.
     // hbond = case1 + case2 + case3 + case4. Counts compare against Fortran nhb1/nhb2.
     double hbond_case1 = 0, hbond_case2 = 0, hbond_case3 = 0, hbond_case4 = 0;
@@ -296,16 +300,25 @@ PARAM(accuracy, String, "normal", "Accepted for compatibility, but no code reads
         "enum=loose|normal|medium|high")
 PARAM(allow_unconverged_charges, Bool, false, "A failed EEQ solve always falls back to Phase-1 or uniform charges; true reports this as a warning instead of an error. The GPU path ignores it.", "EEQ", {})
 PARAM(skip_phase2, Bool, false, "Use the Phase-1 topology charges as final charges and skip the geometry-dependent Phase-2 EEQ solve. Faster, less accurate.", "EEQ", {})
-PARAM(solve_method, String, "auto", "EEQ linear solver: auto, cholesky, ppcg, pcg, lu, ldlt or batched (inexact). auto takes ppcg from eeq_ppcg_min_atoms and eeq_ppcg_min_nfrag on, else cholesky. See EEQ_SOLVER_CONTROL.md.", "EEQ", {})
+PARAM(solve_method, String, "auto", "EEQ linear solver: auto, cholesky, ppcg, pcg, lu, ldlt or sytrf (batched is disabled: wrong energies). sytrf is the solve of the Fortran reference (dsytrf + dsytrs, uplo U, on the augmented matrix); auto never takes it. auto takes ppcg from eeq_ppcg_min_atoms and eeq_ppcg_min_nfrag on, else cholesky. See EEQ_SOLVER_CONTROL.md.", "EEQ", {})
 PARAM(solve, String, "auto", "Older name of solve_method; a non-auto solve_method wins when both are given.", "EEQ", {})
 PARAM(eeq_ppcg_min_atoms, Int, 500, "auto takes ppcg only from this many atoms on; smaller systems use the exact cholesky solve.", "EEQ", {})
 PARAM(eeq_ppcg_min_nfrag, Int, 1, "auto takes ppcg only with at least this many fragments. 0: auto never takes it; solve_method ppcg still runs it.", "EEQ", {})
+PARAM(eeq_ewald_dense_max_atoms, Int, 1000, "Periodic cell with coulomb_ewald: solve_method auto builds the dense Ewald EEQ matrix (cholesky) up to this many atoms (0 with pme, whose energy needs the matrix-free operator) and uses the matrix-free pcg (Jacobi, warm start) above. An explicit cholesky/lu/ldlt is always dense, pcg always matrix-free; ppcg is redirected to pcg, batched refused.", "EEQ", {})
+PARAM(eeq_ewald_precond, String, "block", "Periodic cell, matrix-free pcg (P1): preconditioner. block = per fragment (cut into chunks of at most eeq_ewald_precond_block atoms) the inverse of the non-periodic Gaussian EEQ block erf(r/sqrt(alp_i+alp_j))/r at minimum-image distance; jacobi = the exact diagonal of the Ewald matrix (the B3 choice).", "EEQ", {})
+PARAM(eeq_ewald_tol, Double, 1e-9, "Periodic cell, matrix-free pcg (P1): relative residual tolerance |P r| <= tol*(|b|+1) of the periodic EEQ solve (the non-periodic ppcg keeps eeq_ppcg_tol). 1e-9 is the largest tolerance with max gradient error <= 1e-8 Eh/Bohr and energy error <= 1e-9 Eh per atom against 1e-14 on the P1 test boxes (docs/WP-PERIODIC-NONBONDED.md, P1).", "EEQ", {})
+PARAM(eeq_ewald_extrapolation, String, "aspc", "Periodic cell, matrix-free pcg (P1): start vector from the converged charges of the last steps: aspc (Kolafa predictor, fixed-step MD), gauss (polynomial fit, irregular steps) or none (last charges, the B3 choice). The converged charges do not depend on it beyond eeq_ewald_tol.", "EEQ", {})
+PARAM(eeq_ewald_extrapolation_order, Int, 1, "Order of eeq_ewald_extrapolation: aspc k uses k+2 steps, gauss the polynomial degree.", "EEQ", {})
+PARAM(eeq_ewald_precond_block, Int, 32, "Periodic pcg with eeq_ewald_precond block: largest dense block in atoms; larger fragments are cut into consecutive chunks of their atom list.", "EEQ", {})
 PARAM(eeq_ppcg_tol, Double, 1e-12, "Relative residual tolerance of the CPU ppcg solve, |P r| <= tol*(|b|+1). The GPU ppcg uses pcg_tolerance as an absolute tolerance instead.", "EEQ", {})
 PARAM(eeq_ppcg_max_iter, Int, 500, "Iteration cap of ppcg on CPU and GPU; a CPU solve that does not converge uses the exact cholesky solve for that step.", "EEQ", {})
 PARAM(eeq_ppcg_precond, String, "localinv", "ppcg preconditioner: 'localinv' (sparse local inverse, fewer iterations, costs a build) or 'diag' (Jacobi). If localinv is not positive definite the solve uses diag with a warning.", "EEQ", {"ppcg_precond"})
 PARAM(eeq_localinv_radius_bohr, Double, 8.0, "localinv: keep the inverse entries of atom pairs within this distance (Bohr).", "EEQ", {})
 PARAM(eeq_localinv_ext_bohr, Double, 10.0, "localinv: radius (Bohr) of the block inverted per atom, at least eeq_localinv_radius_bohr. The build cost grows with the cube of the atoms inside it.", "EEQ", {})
 PARAM(eeq_localinv_rebuild_bohr, Double, 1.0, "localinv: rebuild once an atom moved more than this (Bohr) since the last build; 0 rebuilds at every solve. A stale preconditioner changes the iteration count, not the charges.", "EEQ", {})
+PARAM(eeq_fp32, Bool, false, "CPU projected-PCG EEQ (Phase 2): keep the dense EEQ matrix only in FP32 storage (half the memory and half the bytes per matvec). Entries are formed in FP64 and rounded once; the CG runs on the FP32 matrix and is corrected once with the true residual from a matrix-free FP64 product. Changes results (charges within about 1e-10 e of FP64 on the tested systems); off = FP64 matrix as before. Small systems take the projected PCG only with solve_method ppcg. Measurement variants: docs/GFNFF_CPU_EEQ_FP32_2026-12-15.md", "EEQ", {})
+PARAM(eeq_matrix_free, Bool, false, "CPU projected-PCG EEQ (Phase 2): store no EEQ matrix at all (saves about 4 N^2 bytes, 9.8 GB at 50k atoms); every CG product, the Jacobi diagonal, the local-inverse blocks and the plausibility check form the matrix elements from coordinates and EEQ parameters in FP64. Charges equal to the stored FP64 path within rounding (another summation order of the products). Faster at many threads on large systems, slower at 1 thread. Wins over eeq_fp32. A direct-solver fallback forms the full matrix for that step. Small systems take the projected PCG only with solve_method ppcg. docs/GFNFF_CPU_EEQ_FP32_2026-12-15.md", "EEQ", {})
+PARAM(eeq_localinv_clamp, Bool, true, "localinv: when a guard rejects the local inverse (S = C G C^T not positive definite, or the CG finds it indefinite), add the negative row sums of G to its diagonal and retry once before the solve falls back to Jacobi. CPU ppcg only; the CUDA and ROCm builds do not use it. false restores the plain fallback.", "EEQ", {})
 PARAM(max_pcg_iterations, Int, 100, "Iteration cap of the pcg solver on the CPU; the GPU pcg uses 200 unless this is given.", "EEQ", {})
 PARAM(pcg_tolerance, Double, 1e-10, "Residual tolerance of the pcg solver; on the GPU also the absolute tolerance of ppcg.", "EEQ", {})
 PARAM(pcg_large_threshold, Int, 500, "Atom count above which the pcg solver uses the large-system cap and tolerance (pcg_large_system_*).", "EEQ", {})
@@ -315,15 +328,16 @@ PARAM(pcg_large_system_tol_factor, Double, 1e-6, "pcg above pcg_large_threshold 
 PARAM(eeq_max_iterations, Int, -1, "Older name: a value > 0 sets max_pcg_iterations; -1 leaves it alone.", "EEQ", {})
 PARAM(eeq_tolerance, Double, -1.0, "Older name: a value > 0 sets pcg_tolerance; -1 leaves it alone.", "EEQ", {})
 PARAM(eeq_accuracy, Double, 1e-6, "Older name of pcg_large_system_tol_factor, which it sets; larger is faster and less accurate.", "EEQ", {})
-PARAM(eeq_batched_max_error_eh, Double, 1e-6, "batched solver: warn when the estimated energy error of the dropped inter-fragment coupling exceeds this (Eh). 0 skips the estimate.", "EEQ", {})
-PARAM(eeq_distance_cutoff, Double, 0.0, "Drop EEQ matrix elements beyond this distance (Bohr); 0 keeps all, as the reference. A cutoff makes the charges inconsistent with the full Coulomb energy and spoils MD energy conservation.", "EEQ", {})
-PARAM(eeq_distance_cutoff_auto, Bool, false, "After Phase 1, set the EEQ cutoff to 30 Bohr when the system is one fragment with all |q| < 0.5 e. An explicit eeq_distance_cutoff wins.", "EEQ", {})
+PARAM(eeq_batched_max_error_eh, Double, 1e-6, "No effect since Dec 23, 2026 (batched is disabled). batched solver: warn when the estimated energy error of the dropped inter-fragment coupling exceeds this (Eh). 0 skips the estimate.", "EEQ", {})
+PARAM(eeq_distance_cutoff, Double, 0.0, "Hard cutoff (Bohr) of the EEQ matrix AND the Coulomb pair energy (same radius, consistent forces, energy not smooth); 0 keeps all pairs, as the reference. Only above 200 atoms; refused for smaller systems, where the matrix is never cut.", "EEQ", {})
+PARAM(eeq_distance_cutoff_auto, Bool, false, "After Phase 1, cut the EEQ matrix at 30 Bohr when the system is one fragment with all |q| < 0.5 e. It does not cut the Coulomb energy, so above 200 atoms (where it would act) it is refused; use eeq_distance_cutoff 30 instead. An explicit eeq_distance_cutoff wins.", "EEQ", {})
 PARAM(eeq_refactor_eps_bohr, Double, 0.0, "Reuse the Cholesky factor of the EEQ matrix until an atom moved more than this (Bohr), corrected by eeq_refine_iters steps. 0 factorises at every call (exact).", "EEQ", {})
 PARAM(eeq_refactor_force_every, Int, 0, "With eeq_refactor_eps_bohr > 0: refactorise at least every N calls; 0 = on displacement only.", "EEQ", {})
 PARAM(eeq_refine_iters, Int, 1, "With a reused Cholesky factor: iterative-refinement steps per solve, O(N^2) each; more steps leave a smaller charge error. 0 = none.", "EEQ", {})
 PARAM(eeq_matrix_rebuild_eps_bohr, Double, 0.0, "Reuse the off-diagonal EEQ Coulomb matrix while atoms moved less than this (Bohr) and the CN changed less than 0.05. 0 rebuilds it at every call.", "EEQ", {})
-PARAM(eeq_extrapolation, String, "none", "Start guess of the pcg solver from earlier steps: 'none' (last solution), 'aspc' (fixed-step MD) or 'gauss' (polynomial fit). The converged charges are unchanged.", "EEQ", {})
+PARAM(eeq_extrapolation, String, "none", "Start guess of the pcg solver and of the Phase-2 ppcg (CPU) from earlier steps: 'none' (last solution), 'aspc' (fixed-step MD) or 'gauss' (polynomial fit). Same stopping test, so the charges change only within the solver tolerance.", "EEQ", {})
 PARAM(eeq_extrapolation_order, Int, 3, "Order of eeq_extrapolation: for 'aspc' the predictor order k (k+2 steps), for 'gauss' the polynomial degree.", "EEQ", {})
+PARAM(eeq_extrapolation_max_step_bohr, Double, 0.5, "ppcg with eeq_extrapolation: the history is dropped (start from the last solution) when an atom moved more than this (Bohr) since the last solve.", "EEQ", {})
 PARAM(use_iterative_refinement, Bool, false, "Repeat the Phase-2 EEQ solve until the charges change less than convergence_threshold or max_iterations is reached. false: one solve.", "EEQ", {})
 PARAM(max_iterations, Int, 50, "Most Phase-2 repetitions with use_iterative_refinement; no effect otherwise.", "EEQ", {})
 PARAM(convergence_threshold, Double, 1e-6, "use_iterative_refinement: stop once the largest charge change between two Phase-2 solves is below this (e).", "EEQ", {})
@@ -341,7 +355,7 @@ PARAM(frag_charge_max_placements, Int, 6, "ensemble: most integer charge placeme
 PARAM(frag_charge_variant_memory_mb, Int, 8192, "ensemble: memory budget (MB) for the charge variants held at once; above it fewer placements and corners are kept, with a warning. See FRAG_CHARGE_MODEL.md.", "Fragment charge", {})
 PARAM(frag_charge_enumerate, Bool, false, "ensemble, validation only: enumerate all charge distributions instead of the bounded selection, which gives the same placements. Refused above 2 million distributions.", "Fragment charge", {})
 PARAM(frag_charge_autodetect, Bool, false, "Charged system of exactly two fragments: try both charge placements and keep the lower EEQ energy. Off because the reference never does this and it can pick the wrong fragment.", "Fragment charge", {})
-PARAM(charge_groups, String, "", "Charge groups inside ONE connected molecule (with several fragments: every group a union of whole fragments): path of a JSON file {\"groups\": [{\"atoms\": [0, 1, ...], \"charge\": 1.0}, ...]} (0-based atom indices), the word auto, or the word ionpairs. Each group gets its own EEQ constraint sum(q_i) = charge, the atoms outside all groups form one more group with the remaining charge (total charge minus the group charges); with the file key \"rest\": \"per_fragment\" every fragment must instead be covered by groups completely or not at all, each uncovered fragment (e.g. a water molecule) becomes its own group with charge 0 and the group charges must sum to the total charge (solvated polymers, docs/POLYMERBUILD_CHARGE.md). Lets a polyelectrolyte keep its charge on the ammonium groups instead of spreading it over the chain. auto perceives onium centres (N with 4, O with 3 neighbours; closed shell, no metal or over-coordinated partner, molecule charge >= +1) and makes one +1 group of all atoms within charge_group_radius bonds of each; overlapping groups or more centres than the molecule charge reject the whole mode with a warning. ionpairs (EXPERIMENTAL, Oct 2026) acts on NEUTRAL closed-shell systems of several fragments: a fragment with onium centres (N with 4 / O with 3 partners, no metal or over-coordinated partner) is a cation with +ionpair_charge per centre; the fragments without a centre whose neutral electron count is odd are the anions (-ionpair_charge each; a fragment with an even count, e.g. a neutral host or solvent molecule, cannot be a closed-shell mono-ion and stays neutral); their number must equal the number of centres, otherwise the system is ambiguous and nothing happens (warning). The groups are whole fragments with fixed formal charges (one EEQ constraint per fragment, neutral fragments 0), perceived once per instance: intended for stable ion pairs, NOT for proton-transfer transition states or complexes with a shared proton (the formal charges are then wrong), and not for MD with bond breaking. Charged systems, one fragment, no centre: no effect. Off by default (reference behaviour). Topology cache is bypassed. GPU: runs on the CUDA device EEQ (no fallback since Oct 31, 2026); ROCm falls back to the CPU method (untested there).", "Charge", {})
+PARAM(charge_groups, String, "", "Charge groups inside ONE connected molecule (with several fragments: every group a union of whole fragments): path of a JSON file {\"groups\": [{\"atoms\": [0, 1, ...], \"charge\": 1.0}, ...]} (0-based atom indices), the word auto, or the word ionpairs. Each group gets its own EEQ constraint sum(q_i) = charge, the atoms outside all groups form one more group with the remaining charge (total charge minus the group charges); with the file key \"rest\": \"per_fragment\" every fragment must instead be covered by groups completely or not at all, each uncovered fragment (e.g. a water molecule) becomes its own group with charge 0 and the group charges must sum to the total charge (solvated polymers, docs/POLYMERBUILD_CHARGE.md). Lets a polyelectrolyte keep its charge on the ammonium groups instead of spreading it over the chain. auto perceives onium centres (N with 4, O with 3 neighbours; closed shell, no metal or over-coordinated partner, molecule charge >= +1) and makes one +1 group of all atoms within charge_group_radius bonds of each; overlapping groups or more centres than the molecule charge reject the whole mode with a warning. ionpairs (EXPERIMENTAL, Oct 2026) acts on NEUTRAL closed-shell systems of several fragments: a fragment with onium centres (N with 4 / O with 3 partners, no metal or over-coordinated partner) is a cation with +ionpair_charge per centre; the fragments without a centre whose neutral electron count is odd are the anions (-ionpair_charge each; a fragment with an even count, e.g. a neutral host or solvent molecule, cannot be a closed-shell mono-ion and stays neutral); their number must equal the number of centres, otherwise the system is ambiguous and nothing happens (warning). The groups are whole fragments with fixed formal charges (one EEQ constraint per fragment, neutral fragments 0), perceived once per instance: intended for stable ion pairs, NOT for proton-transfer transition states or complexes with a shared proton (the formal charges are then wrong), and not for MD with bond breaking. Charged systems, one fragment, no centre: no effect. Off by default (reference behaviour). Topology cache is bypassed. GPU: runs on the CUDA device EEQ (no fallback since Oct 31, 2026) and on the ROCm device EEQ (since Nov 24, 2026).", "Charge", {})
 PARAM(charge_group_radius, Int, 2, "charge_groups auto: a group holds every atom within this many bonds of its onium centre (2 = the centre, its partners and their partners, e.g. the hydrogens of an ammonium head group).", "Charge", {})
 PARAM(ionpair_charge, Double, 1.0, "EXPERIMENTAL (Oct 2026), charge_groups ionpairs: charge per onium centre on a cation fragment (1.0 = formal charge); every anion fragment gets the negative of it. The parity check always uses the formal integer charges.", "Charge", {})
 PARAM(ionpair_aromatic, Bool, false, "EXPERIMENTAL (Oct 2026), only with charge_groups ionpairs: also count aromatic cation rings as cationic centres - an isolated 5- or 6-membered ring of C and N only (ring C with exactly 3 partners, ring N with 2 or 3), every exocyclic partner H or a C with 4 partners, no fused ring, Hueckel count (C 1, N with 2 partners 1, N with 3 partners 2) equal to 7, e.g. imidazolium and pyridinium; pyrrole, imidazole and pyridine count 6 and stay neutral. Closed-shell systems only. Off by default.", "Charge", {})
@@ -371,34 +385,149 @@ PARAM(hb_accuracy, Double, 0.1, "Accuracy of the HB search thresholds, 200 and 4
 PARAM(hb_thr1_bohr2, Double, 0.0, "Override hbthr1, the A-B distance-squared cutoff of the HB search (Bohr^2); 0 derives it from hb_accuracy.", "HB/XB", {})
 PARAM(hb_thr2_bohr2, Double, 0.0, "Override hbthr2, the A-H-B sum-of-squares cutoff of the HB search (Bohr^2); 0 derives it from hb_accuracy.", "HB/XB", {})
 PARAM(hb_update_rmsd_bohr, Double, 0.3, "Rebuild the HB/XB lists once sqrt(sum d^2)/N since the last build exceeds this (Bohr), as the reference; 0.3 is the reference value.", "HB/XB", {})
-PARAM(hb_update_force_every, Int, 10, "Also rebuild the HB/XB lists every N energy calls, since the displacement trigger rarely fires in large systems. 0 = trigger only, 1 = every call.", "HB/XB", {})
+PARAM(hb_update_force_every, Int, 10, "Also rebuild the HB/XB lists every N energy calls, since the displacement trigger rarely fires in large systems. 0 = trigger only, 1 = every call. For NVE use 1: with 10 the total energy drifts (docs/GFNFF_PME.md).", "HB/XB", {})
+PARAM(hb_scale, Double, 1.0, "Diagnostic factor on the GFN-FF hydrogen-bond energy (case 1-4 triples, energy, gradient and virial); 1.0 is the reference; any other value deviates from the reference parametrisation. Not scaled: HB detection, HB-CN modulation of the X-H bond strength, halogen bonds. CPU only (-gpu falls back to the CPU).", "HB/XB", {})
+PARAM(repulsion_scale, Double, 1.0, "Diagnostic factor on the GFN-FF repulsion energy (bonded and non-bonded exponential repulsion, energy, gradient and virial); 1.0 is the reference; any other value deviates from the reference parametrisation. CPU only (-gpu falls back to the CPU).", "Advanced", {})
+PARAM(dispersion_scale, Double, 1.0, "Diagnostic factor on the GFN-FF D4 dispersion: pair term with its dC6/dCN force, and with a cell the homogeneous tail (E6 and E8, its dE/dCN force, its virial and the pressure_lrc correction); energy, gradient and virial. The ATM three-body term and BATM are not scaled. 1.0 is the reference; any other value deviates from the reference parametrisation. CPU only (-gpu falls back to the CPU).", "Dispersion", {})
+PARAM(coulomb_scale, Double, 1.0, "Diagnostic factor on the whole GFN-FF electrostatic energy component (pair term or Ewald real/reciprocal, self term -q chi + q^2 (gam + ...)/2, Ewald self/background terms, the chi(CN) chain rule); energy, gradient and virial. The EEQ charges stay unchanged (a scaled functional has the same minimum). Refused with an implicit solvent. 1.0 is the reference; any other value deviates from the reference parametrisation. CPU only (-gpu falls back to the CPU).", "Coulomb", {})
 PARAM(hb_min_pair_energy_eh, Double, 1e-9, "Drop unbound (case 1) H-bond candidates with exact |E_HB| below this (Eh); donor-bonded cases and the serial small-system search keep all. 0 keeps all.", "HB/XB", {})
 PARAM(xb_min_pair_energy_eh, Double, 1e-9, "Drop halogen-bond candidates whose exact |E_XB| is below this (Eh). 0 keeps all.", "HB/XB", {})
 PARAM(hb_parallel_min_pairs, Int, 500, "Run the H-bond detection on the thread pool above this many A-B pairs; 0 = always, -1 = never.", "HB/XB", {})
 // ---- Dispersion ----
-PARAM(dispersion_cutoff_bohr, Double, 0.0, "Cutoff (Bohr) of the D4 dispersion pair list; 0 keeps all pairs, as the reference. A cutoff also widens the CN-derivative range to match.", "Dispersion", {})
+PARAM(dispersion_cutoff_bohr, Double, 0.0, "Cap (Bohr) of the D4 dispersion pair list; 0 means the default radii: list built at 60 Bohr, pairs evaluated up to 50 Bohr (not all pairs). Values above 50/60 change nothing; a value <= 50 is the evaluation radius and the list is built at that value + 5 Bohr (Verlet skin). With a periodic cell, 0 reduces the 50 Bohr evaluation radius to just below L_min/2 (the part beyond it is added by dispersion_tail); an explicit value must be below L_min/2.", "Dispersion", {})
+PARAM(dispersion_tail, Bool, true, "Periodic cell only: add the long-range D4 tail beyond the evaluation radius for homogeneous density (g(r) = 1), from the current CN, with its force through dE/dCN; reported as 'Dispersion tail'. No effect without a cell. false leaves the pair term cut at the evaluation radius.", "Dispersion", {})
+PARAM(pressure_lrc, Bool, true, "Periodic cell with dispersion_tail only: the reported pressure (MD column P, barostat) adds the long-range correction of the D4 pairs crossing the evaluation radius, tr Xi_lrc = 3 E6_tail + 5 E8_tail (homogeneous estimator g(r) = 1, not a derivative of the model energy). false: pressure from the model-energy derivative alone (behaviour before Nov 9, 2026). No effect on energies and forces.", "Dispersion", {})
+PARAM(pressure_hb_crossing, Bool, true, "Periodic cell only: the reported pressure (MD column P, barostat) adds the crossing term of the sharp HB/XB search radii, the triples that enter or leave the lists under a volume change (statistical shell estimator, not a derivative of the model energy; about -31 bar on liquid water). false: pressure without it (behaviour before Nov 23, 2026). No effect on energies and forces.", "HB/XB", {})
+PARAM(pressure_crossing_shell, Double, 0.03, "Width of the shell inside the HB/XB search radii, relative to the radius, from which pressure_hb_crossing extrapolates the energy density of the triples linearly to the radius (0 < value < 0.5). Smaller: more noise per step; larger: bias from the curvature (measured on water: unbiased within 1 bar for 0.01-0.05).", "HB/XB", {})
 PARAM(dispersion_c6_update, Bool, true, "Recompute the D4 pair C6 from the current CN at each new geometry, so MD and optimisation agree with single points. false keeps C6 of the setup geometry.", "Dispersion", {})
 PARAM(disp_c6_fused, Bool, true, "CPU: evaluate each D4 pair's C6 and dC6/dCN inside the dispersion energy loop instead of storing them per pair every step (same values bit for bit, less memory traffic). false for the stored per-pair path.", "Dispersion", {})
 PARAM(disp_half_contraction, Bool, true, "Faster per-atom contraction for the D4 C6 and dC6/dCN; it changes the summation order (energies agree to about 1e-10 Eh). false for the plain contraction.", "Dispersion", {})
 // ---- Electrostatics ----
-PARAM(coulomb_r_cut, Double, 0.0, "Hard per-pair cutoff (Bohr) of the GFN-FF electrostatics; 0 = none, as the reference. A cutoff makes the energy discontinuous and truncates the 1/r sum.", "Coulomb", {})
+PARAM(coulomb_r_cut, Double, 0.0, "Refused when > 0 (Dec 2026): it cut only the Coulomb pair energy, not the EEQ matrix, so the forces were not dE/dx. Use eeq_distance_cutoff (cuts both, above 200 atoms) or no cutoff (0, the reference).", "Coulomb", {})
 PARAM(coulomb_implicit, Bool, true, "CPU: evaluate the Coulomb pairs on the fly from per-atom data instead of storing an N^2/2 pair list; same energies. Not used with eeq_distance_cutoff > 0.", "Coulomb", {})
-PARAM(farfield_shortcut, Bool, true, "CPU Coulomb energy and EEQ matrix: use 1/r for erf(g r)/r where g r >= 6.5, where erf is exactly 1.0 in FP64. Bit-identical in the cases checked; false evaluates erf everywhere.", "Coulomb", {})
+PARAM(coulomb_ewald, Bool, true, "Periodic cell only (CPU): the GFN-FF Coulomb pair term q_i q_j erf(g_ij r)/r is summed over all periodic images by Ewald summation (point-charge Ewald plus the real-space Gaussian correction -erfc(g_ij r)/r, charged cells with neutralising background and Gaussian background term) and the Phase-2 EEQ charges are solved with the same Ewald matrix (B3), so energy, charges and gradient are consistent. No effect without a cell; incompatible with eeq_distance_cutoff, coulomb_r_cut and an implicit solvent. false = plain distances in Coulomb and EEQ (emergency exit, not periodic).", "Coulomb", {})
+PARAM(ewald_tolerance, Double, 1e-8, "coulomb_ewald: per-term tolerance eps that sets the splitting parameter alpha = sqrt(-ln eps)/r_cut and k_max = 2 alpha sqrt(-ln eps) (ewald.h). Overridden by ewald_alpha.", "Coulomb", {})
+PARAM(pme, Bool, false, "Periodic cell with coulomb_ewald: evaluate the reciprocal part of the Ewald sum by smooth particle-mesh Ewald (CPU, and CUDA or ROCm with gpu_periodic), for large boxes. With ewald_r_cut 0 the real-space radius becomes 18 Bohr. Process-wide setting. Experimental, see docs/GFNFF_PME.md.", "Periodic", {})
+PARAM(pme_spacing, Double, 1.0, "pme: largest mesh spacing in Bohr (the mesh is rounded up to an FFT-friendly size). Smaller is more accurate.", "Periodic", {})
+PARAM(pme_order, Int, 6, "pme: order of the B-spline charge assignment, 4 to 12. Higher is more accurate.", "Periodic", {})
+PARAM(gpu_d4_fp32, Bool, false, "CUDA: per-pair arithmetic of the D4 dispersion kernel in FP32 (coordinate differences, cutoff test in FP64, sums in fixed point). Applies to the compact pair list (no barostat). Changes results slightly, see docs/GFNFF_PME.md.", "GPU", {})
+PARAM(dev_bonddump, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_BONDDUMP.", "Developer", {})
+PARAM(dev_coulomb_rowwise, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GFNFF_COULOMB_ROWWISE.", "Developer", {})
+PARAM(dev_d4_compact, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GFNFF_D4_COMPACT.", "Developer", {})
+PARAM(dev_d4_compact_build, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_D4_COMPACT_BUILD.", "Developer", {})
+PARAM(dev_d4_rows, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GFNFF_D4_ROWS.", "Developer", {})
+PARAM(dev_dc6dcn_tables, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_DC6DCN_TABLES.", "Developer", {})
+PARAM(dev_disp_share, String, "", "Developer option (SYCL): share of the compact D4 list for the helper devices of gpu_split_devices, 0 to 1. Empty = 1, all of it on the helpers.", "Developer", {})
+PARAM(dev_disp_split, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GFNFF_DISP_SPLIT.", "Developer", {})
+PARAM(dev_eeq_cpu_share, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_EEQ_CPU_SHARE.", "Developer", {})
+PARAM(dev_eeq_cpu_share_timing, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_EEQ_CPU_SHARE_TIMING.", "Developer", {})
+PARAM(dev_eeq_cpu_threads, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_EEQ_CPU_THREADS.", "Developer", {})
+PARAM(dev_eeq_f32_acc, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_EEQ_F32_ACC.", "Developer", {})
+PARAM(dev_eeq_fp32_free, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_EEQ_FP32_FREE.", "Developer", {})
+PARAM(dev_eeq_fp32_matvec, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_EEQ_FP32_MATVEC.", "Developer", {})
+PARAM(dev_eeq_fp32_maxfree, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_EEQ_FP32_MAXFREE.", "Developer", {})
+PARAM(dev_eeq_fp32_packed, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_EEQ_FP32_PACKED.", "Developer", {})
+PARAM(dev_eeq_fp32_rho, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_EEQ_FP32_RHO.", "Developer", {})
+PARAM(dev_eeq_fp32_variant, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_EEQ_FP32_VARIANT.", "Developer", {})
+PARAM(dev_eeq_gpu_force_reject, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_EEQ_GPU_FORCE_REJECT.", "Developer", {})
+PARAM(dev_eeq_gpu_free, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_EEQ_GPU_FREE.", "Developer", {})
+PARAM(dev_eeq_mixed, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_EEQ_MIXED.", "Developer", {})
+PARAM(dev_eeq_no_reuse, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GFNFF_EEQ_NO_REUSE.", "Developer", {})
+PARAM(dev_eeq_p1_test_min_atoms, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_EEQ_P1_TEST_MIN_ATOMS.", "Developer", {})
+PARAM(dev_eeq_p1_trace, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_EEQ_P1_TRACE.", "Developer", {})
+PARAM(dev_ewald_cells, String, "", "Developer option: 0 = build the CUDA and ROCm device Ewald real-space pair list of a periodic cell by the all-pairs search instead of the cell list (same list). Former environment variable CURCUMA_GFNFF_EWALD_CELLS.", "Developer", {})
+PARAM(dev_ewald_device_fail, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GFNFF_EWALD_DEVICE_FAIL.", "Developer", {})
+PARAM(dev_ewald_profile, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GFNFF_EWALD_PROFILE.", "Developer", {})
+PARAM(dev_gpu_disp_sort, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GPU_DISP_SORT.", "Developer", {})
+PARAM(dev_gpu_leak, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GFNFF_GPU_LEAK.", "Developer", {})
+PARAM(dev_gpu_resident_hbq, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GFNFF_GPU_RESIDENT_HBQ.", "Developer", {})
+PARAM(dev_hb_cells, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GFNFF_HB_CELLS.", "Developer", {})
+PARAM(dev_hb_dump, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_HB_DUMP.", "Developer", {})
+PARAM(dev_huckeldump, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_HUCKELDUMP.", "Developer", {})
+PARAM(dev_hybdiff, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_HYBDIFF.", "Developer", {})
+PARAM(dev_invdbg, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GFNFF_INVDBG.", "Developer", {})
+PARAM(dev_lgfnff_grid_min_atoms, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_LGFNFF_GRID_MIN_ATOMS.", "Developer", {})
+PARAM(dev_listhash, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GFNFF_LISTHASH.", "Developer", {})
+PARAM(dev_cell_general, Bool, false, "Developer option (test hook, Dec 2026): treat a rectangular periodic cell as a general (skewed) one: fractional-rounding minimum image, perpendicular widths, the skewed-cell code of every term. Equal to the default path to rounding (ctest pbc_triclinic T3), not bitwise. docs/GFNFF_TRICLINIC.md.", "Developer", {})
+PARAM(dev_cell_reduce, Bool, true, "Developer option (test hook, Dec 2026): false skips the lattice reduction of a skewed cell; the minimum image then uses the input basis, exact only while every cutoff is below half its smallest perpendicular width (the cutoff check uses that basis). docs/GFNFF_TRICLINIC.md.", "Developer", {})
+PARAM(dev_localinv_dump, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Path prefix: dump the first local-inverse build of the process for the locality analysis (scripts/localinv_locality/). Former environment variable CURCUMA_LOCALINV_DUMP.", "Developer", {})
+PARAM(dev_localinv_host_build, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_LOCALINV_HOST_BUILD.", "Developer", {})
+PARAM(dev_cuda_row_lists, String, "", "Developer option (CUDA, Dec 2026), lists without a cell: bit mask of the lists built one row per warp with spheres around 32 atoms first (SYCL technique; same lists): 1 CN pairs, 2 D4 rows, 4 repulsion rows, 8 H-bond donor-acceptor pairs, 16 hydrogens near each atom (then the H-bond detection of the cell path). Empty = all (31), 0 = the former kernels.", "Developer", {})
+PARAM(dev_cuda_eeq_loads, String, "", "Developer option (CUDA, Dec 2026): 0 = the former k_eeq_free_reduce and k_li_csr_spmv. Empty = the versions with eight loads in flight (SYCL technique); same bits.", "Developer", {})
+PARAM(dev_cuda_eeq_free_rel, String, "", "Developer option (CUDA, Dec 2026): 0 = the former FP32 product without a stored matrix (dev_eeq_gpu_free 1) with FP64 coordinate differences per element. Empty = coordinates relative to the tile in FP32, no FP64 per element (SYCL technique); changes the rounding of the approximate CG matrix only.", "Developer", {})
+PARAM(dev_cuda_soa_forces, String, "", "Developer option (CUDA, Dec 2026): 0 = the former D4 (compact list) and non-bonded repulsion kernels. Empty = forces on the atoms j in three separate fixed-point arrays, repulsion force on i summed per warp (SYCL technique); same gradient bits.", "Developer", {})
+PARAM(dev_cuda_coulomb_xe, String, "", "Developer option (CUDA, Dec 2026, opt-in): 1 = Coulomb tiles with the far pairs (erf = 1) in FP32 pairs (two floats, about 46 bits) and near pairs evaluated afterwards in FP64 (SYCL technique). Changes the last bits of the Coulomb energy and gradient; one device only.", "Developer", {})
+PARAM(dev_cuda_sphere_margin, String, "", "Developer option (CUDA, Dec 2026, negative control only): scale of the safety margin of the sphere test of the row-per-warp lists (dev_cuda_row_lists). Empty = 1 (default). A value far below 1 (-20000) shrinks the search radius below the pair cutoff and loses pairs; ctest gfnff_gpu_tuned_sphere checks that the list hash catches it.", "Developer", {})
+PARAM(dev_cuda_hb_shared, String, "", "Developer option (CUDA, Dec 2026): 0 = the former H-bond kernel. Empty = forces on A and H summed in the warp before the atomic (SYCL add_grad_shared); same gradient bits.", "Developer", {})
+PARAM(dev_li_fp32, String, "", "Developer option (SYCL): 0 = factorise the blocks of the local-inverse preconditioner in FP64. Empty = FP32 together with cuda_eeq_fp32; the solution is checked in FP64 either way.", "Developer", {})
+PARAM(dev_li_split, String, "", "Developer option (SYCL): 0 = build the local-inverse preconditioner on the first device only. Empty = on all devices of gpu_split_devices.", "Developer", {})
+PARAM(dev_li_threads, String, "", "Developer option, CUDA and SYCL: threads per atom block of the EEQ local-inverse build (multiple of 32 up to 1024), empty = 128 on CUDA, 256 on SYCL. Changes the time only, the best value depends on the GPU.", "Developer", {})
+PARAM(dev_localinv_test_indefinite, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_LOCALINV_TEST_INDEFINITE.", "Developer", {})
+PARAM(dev_localinv_test_reject, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_LOCALINV_TEST_REJECT.", "Developer", {})
+PARAM(dev_memcp, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GFNFF_MEMCP.", "Developer", {})
+PARAM(dev_nbdiag, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_NBDIAG.", "Developer", {})
+PARAM(dev_phase, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GFNFF_PHASE.", "Developer", {})
+PARAM(dev_pibo_dump, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_PIBO_DUMP.", "Developer", {})
+PARAM(dev_ppcg_gpu_timing, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_PPCG_GPU_TIMING.", "Developer", {})
+PARAM(dev_ppcg_iters, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_PPCG_ITERS.", "Developer", {})
+PARAM(dev_ppcg_matvec_block, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_PPCG_MATVEC_BLOCK.", "Developer", {})
+PARAM(dev_profile, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GFNFF_PROFILE.", "Developer", {})
+PARAM(dev_rocm_coul_tile, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_ROCM_COUL_TILE.", "Developer", {})
+PARAM(dev_rocm_disp_fused, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_ROCM_DISP_FUSED.", "Developer", {})
+PARAM(dev_rocm_fail_dc6tab, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_ROCM_FAIL_DC6TAB.", "Developer", {})
+PARAM(dev_rocm_fail_repdev, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_ROCM_FAIL_REPDEV.", "Developer", {})
+PARAM(dev_rocm_hb_gather, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_ROCM_HB_GATHER.", "Developer", {})
+PARAM(dev_rocm_hb_light, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. 0 = the light H-bond kernel k_hbonds_c12 (cases 1 and 2, ROCm, no cell) is not used.", "Developer", {})
+PARAM(dev_rocm_spheres, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. 0 = list rebuilds without a cell search all pairs (ROCm), not the spheres around 32 consecutive atoms.", "Developer", {})
+PARAM(dev_rocm_d4_pairs, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. 0 = the compact D4 gradient kernel of ROCm (no cell) works in FP64, not in FP32 pairs.", "Developer", {})
+PARAM(dev_rocm_coul_pairs, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. 0 = the implicit Coulomb tiles of ROCm form the far pairs in FP64, not in FP32 pairs.", "Developer", {})
+PARAM(dev_rocm_nm_pairs, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. 0 = the FP64 product of rocm_eeq_no_matrix forms every entry in FP64, not the far entries in FP32 pairs.", "Developer", {})
+PARAM(dev_ws_parts_per_thread, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. CPU GFN-FF with several threads: number of partitions per thread (1 to 16; empty = 4 from 4000 atoms on, else 1); threads take the partitions from a counter, so slower cores take fewer. The partitions are summed in index order: the result depends on threads x this value, not on the schedule.", "Developer", {})
+PARAM(dev_cpu_recip, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. 1 = CPU pair loops form one quotient for the three gradient components instead of three divisions (D4 compact list); the last bit of the gradient changes.", "Developer", {})
+PARAM(dev_rocm_lean_step, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_ROCM_LEAN_STEP.", "Developer", {})
+PARAM(dev_rocm_rep_dump, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_ROCM_REP_DUMP.", "Developer", {})
+PARAM(dev_rocm_rep_gather, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_ROCM_REP_GATHER.", "Developer", {})
+PARAM(dev_rocm_single_stream, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_ROCM_SINGLE_STREAM.", "Developer", {})
+PARAM(dev_rocm_split_same_device, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_ROCM_SPLIT_SAME_DEVICE.", "Developer", {})
+PARAM(dev_stepphase, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GFNFF_STEPPHASE.", "Developer", {})
+PARAM(dev_vram, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GFNFF_VRAM.", "Developer", {})
+PARAM(eeq_p1_sparse, String, "", "Phase-1 (topological) EEQ by sparse solves, for large systems: 2 = on for large systems, 0 = dense. Empty = built-in choice. Former CURCUMA_EEQ_P1_SPARSE.", "Performance", {})
+PARAM(dev_rocm_eeq_dense_check_log, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_ROCM_EEQ_DENSE_CHECK_LOG.", "Developer", {})
+PARAM(dev_rocm_eeq_fp32, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_ROCM_EEQ_FP32.", "Developer", {})
+PARAM(dev_rocm_eeq_fp32_delta, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_ROCM_EEQ_FP32_DELTA.", "Developer", {})
+PARAM(dev_rocm_eeq_small, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_ROCM_EEQ_SMALL.", "Developer", {})
+PARAM(dev_rocm_fail_schur, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_ROCM_FAIL_SCHUR.", "Developer", {})
+PARAM(dev_rep_cells, String, "", "Developer option: 0 = build the CUDA non-bonded repulsion pair list of a periodic cell by the all-pairs search instead of the cell list.", "Developer", {})
+PARAM(dev_cn_cells, String, "", "Developer option: 0 = build the CUDA coordination-number pair list of a periodic cell by the all-pairs search instead of the cell list.", "Developer", {})
+PARAM(ewald_r_cut, Double, 0.0, "coulomb_ewald: real-space cutoff (Bohr) of the Ewald sum; 0 = automatic, min(L_min/2, max(17.5 sqrt(L_min/40), r_g)) (prefactor 15 before P1) with r_g = 6 sqrt(2 max alp_i) the radius beyond which every Gaussian correction erfc(g_ij r) is below 2e-17. The loop radius is max(ewald_r_cut, r_g) and must stay below L_min/2.", "Coulomb", {})
+PARAM(ewald_kernel_cache_mb, Double, 1024.0, "coulomb_ewald (P1): memory cap in MB of the real-space kernel values stored once per geometry (16 bytes per pair) and shared by the periodic EEQ iterations and the Coulomb energy; above it the kernel is evaluated in every matrix-vector product (slower, same numbers). 0 = never store.", "Coulomb", {})
+PARAM(ewald_alpha, Double, 0.0, "coulomb_ewald: splitting parameter alpha (1/Bohr); 0 = from ewald_tolerance and the cutoff. An explicit value keeps k_max = 2 alpha sqrt(-ln ewald_tolerance). For alpha-independence tests.", "Coulomb", {})
+PARAM(farfield_shortcut, Bool, true, "CPU Coulomb energy and EEQ matrix: use 1/r for erf(g r)/r where g r >= 6.5 (CPU and GPU), where erf is exactly 1.0 in FP64. Bit-identical in the cases checked; false evaluates erf everywhere. The CUDA and ROCm Coulomb and EEQ kernels honour it, with the same threshold (coulomb_farfield.h); the periodic Ewald hybrid does not use these kernels.", "Coulomb", {})
 // ---- Pair lists ----
 PARAM(nb_cell_list_min_atoms, Int, 800, "From this atom count on, non-bonded neighbours (repulsion, HB/XB, cutoff Coulomb) come from a cell list; below, all pairs are scanned. 0 = always the cell list.", "Pair lists", {"hb_cell_list_min_atoms"})
 PARAM(nonbonded_skin_bohr, Double, 2.0, "Verlet skin (Bohr) of the repulsion and cutoff Coulomb lists, rebuilt once an atom moved more than skin/2 (exact). Active from nb_cell_list_min_atoms on; 0 uses nonbonded_rebuild_every.", "Pair lists", {})
+PARAM(list_fast_rebuild, Bool, true, "Periodic cell: rebuild the pair and H-bond lists (every barostat step) by the faster routes of L1 (cell-list D4 coordination number, ...) whose lists and values equal the full rebuild bit for bit; false runs the former full rebuilds. CUDA, also without a cell: the device D4 pair list is written in its final order by the row build (same list, no sort buffers, lower device-memory peak); false sorts as before.", "Pair lists", {})
+PARAM(d4_cn_cell_list, Bool, true, "Without a periodic cell: the coordination number of every D4 dispersion list rebuild comes from a cell list (pairs within twice the largest covalent-radius sum; farther pairs add exactly zero) instead of all N^2 pairs, with the same bits. 6200 atoms: 128 ms per rebuild on one core with the full pass. false runs the full pass. With a cell list_fast_rebuild decides.", "Pair lists", {})
 PARAM(nonbonded_rebuild_every, Int, 1, "With nonbonded_skin_bohr 0: rebuild the repulsion and cutoff Coulomb lists every N energy calls; 1 is always safe. See GFNFF_PAIR_LIST_REFRESH.md.", "Pair lists", {})
 // ---- Implicit solvation (use the dotted -gfnff.solvent; the flat -solvent is shared) ----
-PARAM(solvent, String, "none", "Implicit solvent for native GFN-FF ALPB, such as water or dmso; 'none' = gas phase, and the EEQ charges feel the solvent. Use -gfnff.solvent, since the flat -solvent is shared.", "Solvation", {})
+PARAM(solvent, String, "none", "Implicit solvent for native GFN-FF ALPB, such as water or dmso; 'none' = gas phase, and the EEQ charges feel the solvent. Names are case-insensitive and accept the xtb aliases; an unknown solvent is an error. Use -gfnff.solvent, since the flat -solvent is shared.", "Solvation", {})
 PARAM(solvent_model, String, "alpb", "Solvation model. GFN-FF has ALPB only, as the reference: 'gbsa' (or code 2) runs ALPB with a warning.", "Solvation", {})
+PARAM(solvent_state, String, "gsolv", "Reference state of the solvation free energy, as xtb --gfnff --alpb water [state]: 'gsolv' (default), 'bar1M' or 'reference'. Case-insensitive; anything else is an error.", "Solvation", {})
 // ---- Deliberate deviations from the reference (docs/KNOWN_ISSUES_ARCHIVE.md switch table) ----
 PARAM(nh_linear_fix, Bool, true, "Keep a 2-coordinate N-H nitrogen from becoming sp by the angle-only rule (> 160 deg), which lets stretched N-H geometries optimise into a too deep artefact. false = reference rule.", "Reference", {})
 PARAM(storsion_reference_loop_bug, Bool, false, "Reproduce the reference loop bug that evaluates only the last C#C triple-bond torsion; curcuma sums all of them. true only to match reference totals.", "Reference", {})
 // Claude Generated (Oct 2026): opt-in correction of the Coulomb TERM 1b chain rule at CN = 0 (FFWorkspace::postProcess).
-PARAM(cn_zero_guard, Bool, false, "Gradient-only correction of the Coulomb chain-rule term dE/dCN_i = -q_i*cnf_i/(2*sqrt(CN_i) + 1e-16) (TERM 1b, gfnff_engrad.F90) for an atom whose coordination number is exactly 0. For an isolated atom (e.g. Cl- without any neighbour within reach of the erf counting function) 0.5*(1+erf(x)) rounds to exactly 0 in FP64 while its analytic derivative exp(-x^2) does not, so the reference formula multiplies a tiny dCN/dR by q*cnf*1e16 and produces a spurious force (measured 3.9e-3 Eh/Angstrom on the Cl of (AB)3 + Cl-). The energy uses sqrt(max(CN,0)) and is constant there, so the correct derivative is 0. true sets that term to 0 when CN_i <= 0 (exact test, no threshold: for CN > 0 the formula is the derivative of the energy actually evaluated). Never changes the energy; changes the gradient only for structures with an atom at CN = 0. Since Oct 31, 2026 the guard is always applied when a fragment-charge override is active (-gfnff.charge_groups file|auto|ionpairs, frag_charge_model ensemble variants), because those put a full charge on an isolated counter-ion (measured 0.93 / -1.02 Eh/Angstrom on a Cl- with rest per_fragment groups, pdmaema-ab2-h2-water24-cl2.grad-defect); this parameter only decides whether the guard is also applied with the reference charge model. Default false = reference formula there (an isolated atom of a neutral system has q = 0, so the term is 0 either way). GPU: CUDA applies the same test in k_coulomb_postprocess (no fallback since Oct 31, 2026); ROCm falls back to the CPU method (kernel compiled, untested).", "Advanced", {})
+PARAM(cn_zero_guard, Bool, false, "Gradient-only correction of the Coulomb chain-rule term dE/dCN_i = -q_i*cnf_i/(2*sqrt(CN_i) + 1e-16) (TERM 1b, gfnff_engrad.F90) for an atom whose coordination number is exactly 0. For an isolated atom (e.g. Cl- without any neighbour within reach of the erf counting function) 0.5*(1+erf(x)) rounds to exactly 0 in FP64 while its analytic derivative exp(-x^2) does not, so the reference formula multiplies a tiny dCN/dR by q*cnf*1e16 and produces a spurious force (measured 3.9e-3 Eh/Angstrom on the Cl of (AB)3 + Cl-). The energy uses sqrt(max(CN,0)) and is constant there, so the correct derivative is 0. true sets that term to 0 when CN_i <= 0 (exact test, no threshold: for CN > 0 the formula is the derivative of the energy actually evaluated). Never changes the energy; changes the gradient only for structures with an atom at CN = 0. Since Oct 31, 2026 the guard is always applied when a fragment-charge override is active (-gfnff.charge_groups file|auto|ionpairs, frag_charge_model ensemble variants), because those put a full charge on an isolated counter-ion (measured 0.93 / -1.02 Eh/Angstrom on a Cl- with rest per_fragment groups, pdmaema-ab2-h2-water24-cl2.grad-defect); this parameter only decides whether the guard is also applied with the reference charge model. Default false = reference formula there (an isolated atom of a neutral system has q = 0, so the term is 0 either way). GPU: CUDA (since Oct 31, 2026) and ROCm (since Nov 24, 2026) apply the same test in k_coulomb_postprocess, no fallback.", "Advanced", {})
 PARAM(hh_repulsion_bpair, Bool, true, "Classify H...H 1,3/1,4 repulsion from the bond-pair table, as the reference. false uses a BFS bond count, which can depend on the atom order.", "Reference", {})
 PARAM(amideh_acidity_order_bug, Bool, false, "Reproduce the reference atom-order bug in the amide-H donor acidity, which makes the H-bond depend on whether N precedes its H. true only to match reference totals.", "Reference", {})
 PARAM(dispersion_atm, Bool, false, "Add a D4 three-body (ATM) term over bonded triples. The reference dispersion is pairwise, so it is off.", "Reference", {})
+// Claude Generated (Nov 2026): atom-order switches, docs/GFNFF_ORDER_DEPENDENCE.md. inversion_sort_xtb defaults to
+// xtb since Nov 24, 2026 (operator decision, pprcht ssort is a translation bug); dgam_pi_membership stays = both references.
+PARAM(inversion_sort_xtb, Bool, true, "Sort the three neighbours of an inversion centre by distance with the selection sort of xtb (gfnff_ini2.F90 ssort). Default true since Nov 24, 2026: xtb is the correct implementation; the ssort of the pprcht port stops early (exit instead of go to), leaves some input orders unsorted and makes the inversion energy depend on the atom numbering and jump at distance ties (docs/GFNFF_ORDER_DEPENDENCE.md). false restores the pprcht behaviour, bit-compatible with the pprcht port before Nov 2026; use it for comparisons against pprcht.", "Reference", {})
+PARAM(dgam_pi_membership, Bool, false, "EEQ hardness correction of nitrogen (dgam, -0.14 pi / -0.16 amide): test true pi membership. Default false keeps pprcht and xtb, which test the compact pi list by atom index, so the Coulomb energy depends on the atom numbering.", "Reference", {})
+// Claude Generated (Nov 2026): diagnostic switches for the two metal-bond rules of gfnff_ini.f90, both on as in the reference.
+PARAM(eta_bond_promotion, Bool, true, "Metal-eta bonds (transition metal bonded to an eta-coordinated pi ligand atom) get bond type 6: bstren(6) = 0.78 and the r0 shift eta_shift*nb(20,metal) (gfnff_ini.f90:1122-1123, 1252-1253). false keeps them M-X (bond type 5). Diagnostic: only true reproduces the reference.", "Reference", {})
+PARAM(tmtm_mchar_attenuation, Bool, true, "Transition metal-transition metal bonds: bond strength times (1 - min(2*mchar_i + 2*mchar_j, 0.5)), mchar = metallic character (gfnff_ini.f90:1195-1197). false omits the factor. Diagnostic: only true reproduces the reference.", "Reference", {})
 // ---- GPU ----
 PARAM(gpu_block_size, Int, 0, "GPU kernel block size: 0 adaptive, else 32, 64, 128, 256 or 512.", "GPU", {})
 PARAM(gpu_cn_pair_regen, Bool, true, "GPU: rebuild the CN-derivative pair list when the topology displacement check fires. false builds it once.", "GPU", {})
@@ -413,23 +542,52 @@ PARAM(gpu_staged_list_upload, Bool, true, "GPU MD: convert rebuilt pair lists on
 PARAM(gpu_coulomb_implicit, Bool, true, "GPU: enumerate the Coulomb pairs on the device instead of uploading an N^2/2 host list. Not used with eeq_distance_cutoff > 0.", "GPU", {})
 PARAM(gpu_disp_pairs_on_device, Bool, true, "GPU: build the D4 dispersion pair list on the device, in the host order. false builds it on the host.", "GPU", {})
 PARAM(gpu_rep_pairs_on_device, Bool, true, "GPU: rebuild the repulsion pair list on the device when the skin rule fires; only for distance-filtered lists (nb_cell_list_min_atoms). false builds it on the host.", "GPU", {})
+PARAM(gpu_periodic, Bool, false, "CUDA and ROCm GFN-FF with a periodic cell (opt-in): local terms (CN, D4 pair term and tail, repulsion, bonded terms, HB/XB) on the device with the minimum image. With coulomb_ewald true (default) the periodic hybrid: Ewald Coulomb and periodic EEQ as on the CPU (operator and Ewald sum on the device, see gpu_ewald_device); with coulomb_ewald false a minimum-image Coulomb sum and a non-periodic EEQ. false = every periodic cell runs on the CPU.", "GPU", {})
+PARAM(gpu_ewald_device, Bool, true, "CUDA and ROCm periodic hybrid (gpu_periodic, coulomb_ewald): Ewald pair sum (energy, gradient, virial) and the operator of the periodic pcg EEQ on the device. false = both on the host (the S2 hybrid), for comparison. Device failures fall back to the host, counted.", "GPU", {})
 PARAM(eeq_mixed_precision, Bool, false, "GPU EEQ: factor the matrix in FP32 and refine to FP64 accuracy, for FP64-weak cards. Opt-in; few-fragment paths only.", "GPU", {})
 PARAM(eeq_mixed_precision_iters, Int, 2, "Refinement steps of eeq_mixed_precision, at least 1.", "GPU", {})
 PARAM(gpu_block_jacobi_max_frag_atoms, Int, 300, "GPU pcg: fragments larger than this get the diagonal instead of the dense block-Jacobi preconditioner, whose build grows steeply with size. See EEQ_SOLVER_CONTROL.md.", "GPU", {})
 PARAM(gpu_block_jacobi_max_nfrag, Int, 400, "GPU pcg: above this many fragments no block-Jacobi preconditioner is built (one host round trip per fragment); the diagonal Jacobi is used.", "GPU", {})
-PARAM(gpu_split_devices, String, "auto", "CUDA: GPUs to split one molecule over (Coulomb tiles, ppcg EEQ). 'auto' = the -gpu_devices pool or all, unless pinned or a batch worker; a list like '0,1'; 'none'.", "GPU", {})
+PARAM(gpu_split_devices, String, "auto", "CUDA: GPUs to split one molecule over (Coulomb tiles, ppcg EEQ). 'auto' = the -gpu_devices pool or all, unless pinned or a batch worker; a list like '0,1'; 'none'. ROCm: only with rocm_multi_gpu_split true. SYCL: only when set to a list or 'auto'; with cuda_eeq_fp32 true the FP32 matrix is spread over the GPUs.", "GPU", {})
 PARAM(gpu_split_min_atoms, Int, 1000, "CUDA: use the multi-GPU split from this many atoms on.", "GPU", {})
 PARAM(gpu_split_eeq_min_atoms, Int, 4000, "CUDA: split the EEQ over several GPUs from this many atoms on; below, the peer latency outweighs the gain. See MULTI_GPU.md.", "GPU", {})
 PARAM(gpu_eeq_mixed_precision, Bool, true, "CUDA multi-GPU EEQ: PCG matvec on an FP32 copy, restarted from the FP64 residual until the FP64 tolerance is met. false (or CURCUMA_EEQ_MIXED=0) = FP64.", "GPU", {})
+PARAM(cuda_eeq_fp32, String, "auto", "true, false or auto (SYCL true, CUDA false). CUDA and SYCL, projected-PCG EEQ: keep the dense EEQ matrix only in FP32 storage (half the memory of the largest device buffer, no cuBLAS stack: more atoms per card). Entries are formed in FP64 and rounded once; the CG runs on the FP32 matrix and is corrected once with the true residual from a matrix-free FP64 product (charges equal to FP64 within 1e-10 e on the tested systems). Changes results within the solver tolerance; false = FP64 matrix. ROCm ignores it. Measurement variants: docs/GFNFF_GPU_EEQ_FP32_2026-12-15.md", "GPU", {})
 PARAM(gpu_eeq_mixed_rho, Double, 1e-5, "gpu_eeq_mixed_precision: each FP32 round stops at this fraction of its starting residual. Larger values need more FP64 restarts.", "GPU", {})
 PARAM(rocm_dc6dcn_tables, Bool, false, "ROCm: per-pair C6 and dC6/dCN from per-atom partner tables (the CUDA scheme) instead of the fused gather, which is faster. CURCUMA_DC6DCN_TABLES=0|1 overrides it.", "GPU", {})
 PARAM(rocm_device_schur, Bool, true, "ROCm: do the Schur step of the dense EEQ solve on the device, so only nfrag + nfrag^2 numbers reach the host. false does it on the host.", "GPU", {})
 PARAM(rocm_fixed_point, Bool, true, "ROCm: sum forces, dE/dCN, energies and CN in 64-bit fixed point, so repeated runs are bitwise identical. false uses FP64 atomics.", "GPU", {})
+// Claude Generated (Dec 3, 2026): ROCm kernel switches, environment variables until Dec 3, 2026. Read by
+// GFNFFHipComputationalMethod::readRocmOptions (qm_methods/gfnff_hip_method.h); fallbacks = RocmGfnffOptions members.
+PARAM(rocm_coul_fast, Bool, true, "ROCm: Coulomb tiles with the rsqrt far field (CUDA form). false runs the former tile kernel (different last bits).", "GPU", {})
+PARAM(rocm_disp_half, Bool, true, "ROCm with rocm_fixed_point: D4 gradient gather over each pair once, partner terms by fixed-point atomics. false runs the full-row gather (the kernel the multi-GPU D4 split compares against).", "GPU", {})
+PARAM(rocm_gather_shfl, Bool, true, "ROCm: wave-shuffle reductions in the repulsion, H-bond slot and half-list D4 gathers (same sums as the LDS tree). false runs the LDS-tree kernels.", "GPU", {})
+PARAM(rocm_hb_waves8, Bool, false, "ROCm, no cell: launch the H-bond kernel with waves_per_eu 8. Inactive by measurement (no gain in an MD step); kept for tests.", "GPU", {})
+PARAM(rocm_eeq_dense_check, Int, 1, "ROCm: FP64 residual check of the dense device EEQ solve; a solve with |b - Aq|/|b| > 1e-9 is replaced by the CPU EEQ (counted fallback). 0 = off, 1 = on, 2 = on and every check rejects (test hook).", "GPU", {})
+PARAM(rocm_solver_lock, Bool, false, "ROCm: serialise the rocSOLVER calls of all workers of the process. Process-wide: true from any ROCm method (gfnff or xtb scope) switches it on until the process ends. Does not make several workers per device safe.", "GPU", {})
+// Claude Generated (Dec 2026, P4): stream overlap of the GFN-FF step on ROCm (docs/ROCM_STREAM_OVERLAP_2026-12-05.md).
+PARAM(rocm_eeq_event_order, Bool, true, "ROCm, with gpu_eeq_overlap: the device projected-PCG EEQ waits on an event after the EEQ right-hand side is built on the workspace main stream, instead of a blocking copy on the null stream that waits for every stream. Same charges bit for bit. false keeps the null-stream copy.", "GPU", {})
+PARAM(rocm_disp_early, Bool, true, "ROCm, with gpu_dispersion_overlap, 500 atoms and more (worker streams): launch the D4 gradient gather on the pairwise stream right after dc6dcn, parallel to the EEQ solve, instead of after it; same bits with rocm_fixed_point. Below 500 atoms (one stream) it is always launched early. false keeps the launch after the EEQ.", "GPU", {})
+PARAM(rocm_eeq_matfree, Bool, true, "ROCm, projected-PCG EEQ (500 atoms and more) with the FP32 matvec: the CG product A p forms the matrix entries on the fly in FP32 instead of rocblas_ssymv on a stored FP32 copy of A (no N^2 FP32 copy). Changes the charges in the last bits; convergence is still tested on the FP64 residual. Standalone: 0.21 instead of 0.43 ms per product at 7320 atoms.", "GPU", {})
+// Claude Generated (Dec 2026): ROCm counterpart of cuda_eeq_fp32 (docs/ROCM_EEQ_NOMATRIX_2026-12.md).
+PARAM(rocm_eeq_no_matrix, Bool, false, "ROCm, projected-PCG EEQ: keep no N x N matrix (8 N^2 bytes, 4.3 GiB at 24000 atoms). Every product forms the matrix entries on the fly: the CG product in FP32 (rocm_eeq_matfree kernels), the residual that decides convergence in FP64; the local-inverse blocks from the entries as well. Changes the charges in the last digits. Dense solves (Cholesky/LU below eeq_ppcg_min_atoms, sytrf) still allocate the matrix (with a warning); the multi-GPU EEQ split is not used.", "GPU", {})
+PARAM(rocm_multi_gpu_split, Bool, false, "ROCm: allow -gpu_split_devices to split the projected-PCG EEQ, the Coulomb tiles and the D4 dispersion of one molecule over several GPUs. Unverified: never run with more than one device. false = one device; an explicit device list is then refused with a counted fallback.", "GPU", {})
 PARAM(eeq_rocm_cpu_fragment_threshold, Int, 16, "ROCm: from this fragment count on, a stalled device EEQ falls back to the CPU; giving the key explicitly forces the exact CPU EEQ there. 0 = always the device.", "GPU", {})
+PARAM(dispersion, Bool, true, "Include the D4 dispersion term (GFN-FF uses D4, Spicher & Grimme 2020). false switches it off.", "Terms", {})
+PARAM(hbond, Bool, true, "Include the hydrogen-bond term. false switches it off.", "Terms", {})
+PARAM(repulsion, Bool, true, "Include the bonded and non-bonded repulsion term. false switches it off.", "Terms", {})
+PARAM(coulomb, Bool, true, "Include the Coulomb term. false switches it off.", "Terms", {})
+PARAM(use_simplified_pbo, Bool, false, "Use the simplified pi bond order instead of the full Hueckel treatment.", "Topology", {})
+PARAM(cache_topology, Bool, true, "Store the Phase-1 topology in <input>.topo.json and reuse it. false recomputes it every run.", "Topology", {})
+PARAM(print_timing, Bool, true, "Print the initialisation timing at verbosity >= 1.", "Output", {})
 END_PARAMETER_DEFINITION
 
 class GFNFF {
 public:
+    /// Claude Generated (Dec 16, 2026, lgfnff LG0a): every GFN-FF distance cutoff, read once from the
+    /// parameters (constructors, setParameters); the only source for the CPU lists, the EEQ solver and the GPU wrappers.
+    const GFNFFCutoffs& cutoffs() const { return m_cutoffs; }
+
     /// Test hook: #EEQ PCG solves that used the multi-step warm-start extrapolation
     /// (eeq_extrapolation). 0 with the default 'none'. Claude Generated.
     long eeqPcgExtrapolationCount() const {
@@ -494,7 +652,7 @@ public:
 
         // Bond classification
         std::vector<int> bond_types;                             // Per-bond type (1-7)
-        std::vector<double> pi_bond_orders;                      // Triangular lin(i,j) format
+        PiBondOrderTable pi_bond_orders;                         // addressed by lin(i,j); sparse since Dec 2026 (huckel_solver.h)
 
         // Cached EEQ element parameters (performance optimization)
         std::vector<double> eeq_chi;                             // Electronegativity per atom
@@ -528,7 +686,7 @@ public:
      */
     struct GFNFFDynamicState {
         Vector coordination_numbers;                             // D3 CN (geometry-dependent)
-        Eigen::MatrixXd distance_matrix;                         // N×N distances in Bohr (only for initial topology, not per-step)
+        Eigen::MatrixXd distance_matrix;                         // unused since Nov 2026 (A4c): the topology forms its distances on the fly; kept empty
     };
 
     /**
@@ -610,17 +768,6 @@ public:
         // Atomic charges (EEQ)
         Eigen::VectorXd charges;  ///< Phase-2 EEQ charges
 
-        /**
-         * @brief Export to JSON for serialization
-         * @return JSON object with all energy components
-         */
-        json toJSON() const;
-
-        /**
-         * @brief Import from JSON for restart
-         * @param j JSON object with results
-         */
-        void fromJSON(const json& j);
     };
 
     /**
@@ -744,7 +891,11 @@ public:
 
     /**
      * @brief Get bond orders (Wiberg bond orders)
-     * @return Vector of bond orders
+     * @return Zero vector of length N(N-1)/2 (GFN-FF computes no Wiberg orders)
+     *
+     * Claude Generated (Dec 2026): built on demand. The former member m_bond_orders held the same
+     * zero vector permanently (2.5 GB at 25k atoms) and was never written after its allocation;
+     * the return value (length fixed at InitialiseMolecule, empty before) is unchanged.
      */
     Vector BondOrders() const;
 
@@ -1008,12 +1159,6 @@ public:
     EEQGPUParams prepareEEQParametersForGPU(const Vector& cn) const;
 
     /**
-     * @brief Get EEQ distance cutoff from parameters (Bohr).
-     * Used by GPU path to match CPU matrix conditioning behavior.
-     */
-    double getEEQDistanceCutoff() const;
-
-    /**
      * @brief Forward gfnff-level solver parameters to eeq_solver sub-config.
      * Handles: solve, eeq_max_iterations, eeq_tolerance, eeq_accuracy, eeq_distance_cutoff.
      */
@@ -1154,7 +1299,7 @@ public:
      *
      * The size-dependent RMSD formula of shouldUpdateHBXB() is deliberately NOT used (it is a
      * port-fidelity question of its own, see TODO.md); the trigger here is a true per-atom
-     * maximum. When `dispersion_cutoff_bohr` shrinks the skin to zero (cutoff <= 50 Bohr)
+     * maximum. A user `dispersion_cutoff_bohr` <= 50 Bohr keeps a skin of 5 Bohr; without a skin
      * the list falls back to the `nonbonded_rebuild_every` step count.
      *
      * The generator is reused, NOT recreated: the workspace holds a pointer into its dC6/dCN
@@ -1225,6 +1370,59 @@ public:
      * compared against (see updateDispersionPairsIfNeeded()).
      */
     static double maxAtomDisplacement(const Eigen::MatrixXd& a, const Eigen::MatrixXd& b);
+    /**
+     * @brief Wrap-safe variant (WP-PERIODIC-NONBONDED A3b) - Claude Generated (Nov 2026)
+     *
+     * With an active cell each per-atom displacement b_i - a_i is taken as its minimum image, so an
+     * atom (or a whole fragment, SimpleMD::applyPeriodicBoundaryConditions) moved by a lattice vector
+     * counts as not moved. This is exact for the skin test: the minimum-image pair distance d(x) is
+     * 1-Lipschitz in each atom position and invariant under lattice shifts, hence
+     * |d(b) - d(a)| <= |mic(b_i - a_i)| + |mic(b_j - a_j)|, and the minimum-image displacement never
+     * exceeds the true (unwrapped) one. Valid while no atom moves more than L_min/2 - skin/2 between
+     * two calls (the reference is reset at every rebuild). Inactive cell: the function above.
+     */
+    static double maxAtomDisplacement(const Eigen::MatrixXd& a, const Eigen::MatrixXd& b,
+                                      const PBCUtils::CellGeometry& cell);
+
+    /**
+     * @brief The two radii of the D4 pair list, one source of truth - Claude Generated (Nov 2026, A3b)
+     *
+     * eval: radius of the kernel (GFNFFDispersion::r_cut); build: radius of the list (Verlet
+     * list, skin = build - eval). eval min(50, dispersion_cutoff_bohr); build 60, or with a user
+     * cutoff GFNFFCutoffs::d4BuildBohr() (cutoff + 5 up to 50, Dec 2026). With a cell and no user cutoff
+     * (dispersion_cutoff_bohr <= 0) the evaluation radius is reduced to just below L_min/2 when 50
+     * is not below it (capped = true), and the build radius to eval + 10 (the default skin). A user
+     * cutoff is never reduced; one >= L_min/2 is refused by configurePeriodicCell().
+     * Read by applyDispersionCutoff(), dispersionSkinBohr(), activeCutoffsBohr(), the generator.
+     */
+    struct D4RadiiBohr {
+        double eval = 50.0;
+        double build = 60.0;
+        bool capped = false;           ///< eval reduced to L_min/2 (no user cutoff)
+        double eval_uncapped = 50.0;   ///< eval before the reduction
+        bool user_cutoff = false;      ///< dispersion_cutoff_bohr > 0
+    };
+    D4RadiiBohr dispersionRadiiBohr() const;
+    /// Claude Generated (Nov 2026, A3c): true when the homogeneous D4 tail is evaluated (cell, dispersion on,
+    /// dispersion_tail true, CPU D4 generator present)
+    bool dispersionTailActive() const;
+    /// Claude Generated (Nov 2026, A3b): number of D4 pair-list rebuilds since set-up (diagnostic, tests)
+    long dispersionRebuildCount() const { return m_disp_rebuild_count; }
+    /// Claude Generated (Nov 2026, N2): number of updateCell() calls on this instance (diagnostic, tests)
+    int cellUpdateCount() const { return m_cell_update_count; }
+    /// Claude Generated (Nov 2026, GPU_PERIODIC_GAPS A1): the GPU wrapper, after its host list decisions of a step
+    /// (HB/XB, repulsion, D4, Coulomb), clears the rebuild flag set by updateCell()/freezeCutoffsForCellChanges(), as
+    /// GFNFF::Calculation does after its own list updates.
+    void acknowledgeListsRebuilt() { m_lists_rebuild_pending = false; }
+    /// Claude Generated (Nov 2026, A1): PARAM pressure_lrc (V-LRC), for the GPU hybrid virial
+    bool pressureLrc() const { return m_pressure_lrc; }
+    /// Claude Generated (Nov 2026, HB-X): PARAMs pressure_hb_crossing / pressure_crossing_shell, for the GPU hybrid virial
+    bool pressureHBCrossing() const { return m_pressure_hb_crossing; }
+    double pressureCrossingShell() const { return m_pressure_crossing_shell; }
+    /// HB/XB search thresholds hbthr1, hbthr2 (Bohr^2) as the detection derives them (XB A-B radius = hbthr2)
+    void hbSearchThresholds(double& thr1, double& thr2) const;
+    /// Claude Generated (Nov 2026, A4a): number of non-bonded repulsion list rebuilds since set-up (diagnostic, tests)
+    long repulsionRebuildCount() const { return m_rep_rebuild_count; }
 
     // Claude Generated (Apr 2026): Timing accessors for GPU orchestrator
     double getParamGenTimeMs() const { return m_param_gen_time_ms; }
@@ -1335,6 +1533,8 @@ public:
 
     // Getters for CN/EEQ results (valid after prepareCNAndEEQ)
     const Vector& getLastCN() const { return m_last_cn; }
+    /// Nov 2026 (B3): the EEQ solver (periodic-path diagnostics in tests); nullptr before construction.
+    const EEQSolver* eeqSolver() const { return m_eeq_solver.get(); }
     const Vector& getLastCharges() const { return m_charges; }
 
     // F-Q4 (Claude Generated): true iff the most recent InitialiseMolecule/Calculation
@@ -1391,6 +1591,32 @@ public:
     };
     const Vector& getLastCNF() const { return m_last_cnf; }
     FFWorkspace* getWorkspace() const { return m_workspace.get(); }
+
+    // Periodic Coulomb by Ewald summation (Claude Generated, Nov 2026, WP-PERIODIC-NONBONDED B2)
+    /// true when a cell is active and coulomb_ewald is set: the workspace sums the Coulomb pair term by Ewald.
+    bool coulombEwaldActive() const { return m_cell_bohr.active && m_coulomb_ewald; }
+    /// Claude Generated (Nov 2026, S1): the coulomb_ewald option as read from the parameters (before any cell is
+    /// known); MethodFactory::periodicCellNeedsCpu() and the GPU wrapper decide the periodic GPU release with it.
+    bool coulombEwaldRequested() const { return m_coulomb_ewald; }
+    /// Claude Generated (Nov 2026, S1): PARAM gpu_periodic (opt-in for the CUDA GFN-FF path with a cell).
+    bool gpuPeriodicRequested() const { return m_gpu_periodic; }
+    /// Claude Generated (Dec 2026, triclinic stage 1): the engine cell runs the general (skewed) code path.
+    bool hasSkewedCell() const { return m_cell_bohr.active && !m_cell_bohr.ortho; }
+    /// Claude Generated (Dec 2026, triclinic stage 4): the reduced engine cell (Bohr) the GPU wrapper uploads; the user
+    /// cell (getUnitCellBohr) is a different basis whenever the reduction matrix M is not the identity.
+    const PBCUtils::CellGeometry& engineCellBohr() const { return m_cell_bohr; }
+    /// true when the Phase-2 EEQ runs with the periodic Ewald matrix (cell and coulomb_ewald).
+    bool periodicEEQActive() const;
+    /// Claude Generated (Nov 2026, GPU_PERIODIC_GAPS A2/S3): hand the device Ewald back end (CUDA hybrid, owned by the
+    /// GPU wrapper) to the periodic EEQ solver (pcg operator) and the workspace (evaluateEwaldCoulomb); nullptr = CPU.
+    void setEwaldDeviceOps(curcuma::ewald::EwaldDeviceOps* dev);
+    /// dE_pair/dq_i of the periodic Coulomb pair energy (fixed charges) after Calculation() with
+    /// setWantCoulombPotentials(true); empty otherwise. Input for the periodic EEQ (B3).
+    void setWantCoulombPotentials(bool v);
+    Vector coulombPotentials() const;
+    /// Claude Generated (Nov 2026, A4c): element factor of the bond criterion (fat table), read by the periodic topology
+    /// test to enumerate images independently; 1.0 outside 1..86.
+    static double bondDetectionElementFactor(int z) { return (z >= 1 && z <= 86) ? fat[z] : 1.0; }
 
     /**
      * @brief Record the energy of every hydrogen-bond triple at each evaluation.
@@ -1454,6 +1680,14 @@ public:
     // propagate them to FFWorkspaceGPU before launching kernels.
     bool staticCNFrozen() const { return m_static_cn && m_static_state_captured; }
     bool staticChargesFrozen() const { return m_static_charges && m_static_state_captured; }
+    /// true while captureStaticCNFromDevice has still to be called (static_cn or static_charges set, not yet handled)
+    bool staticCNRequested() const { return (m_static_cn || m_static_charges) && !m_static_device_handled; }
+    /// Claude Generated (Dec 20, 2026): static_cn on the device path. The normal GPU path never calls prepareCNAndEEQ after the
+    /// topology build, the only place that captured the frozen state, so static_cn was silently ignored there. The GPU wrapper
+    /// calls this after the first completed step with the CN of that step (m_last_cn = cn, state captured); the device then
+    /// skips its CN, Gaussian-weight and dC6/dCN kernels and the CN chain rule (setStaticFlags). With static_charges the charges
+    /// of that step (already in m_charges) are frozen too: the wrapper then skips the Phase-2 solve and the upload.
+    void captureStaticCNFromDevice(const Vector& cn);
 
     // WP-P1 (May 2026): last per-phase timings (ms) for MD diagnostics JSONL dump.
     const PrepTiming& getLastPrepTiming() const { return m_last_prep_timing; }
@@ -1468,10 +1702,6 @@ public:
 
     // Claude Generated (March 2026): Phase 2 GPU dc6dcn — expose D4 internals
     D4ParameterGenerator* getD4Generator() { return m_d4_generator.get(); }
-
-    // Claude Generated (Apr 2026): P1a — Delegate CN-change threshold check to D4ParameterGenerator
-    bool canSkipD4GaussianWeightsUpdate(const std::vector<double>& cn) const;
-    void recordD4CNValues(const std::vector<double>& cn);
 
     /**
      * @brief Set external CN values (from GPU computation).
@@ -1517,9 +1747,9 @@ public:
     /// Packed lower-triangular index for atom pair (i, j) with i != j.
     /// 0-based: idx = i*(i+1)/2 + j  for i > j.
     /// Caller responsible for i != j; diagonal not stored in packed form.
-    static inline int triIdx(int i, int j) noexcept {
+    static inline std::int64_t triIdx(int i, int j) noexcept {
         if (j > i) { int t = i; i = j; j = t; }
-        return i * (i + 1) / 2 + j;
+        return static_cast<std::int64_t>(i) * (i + 1) / 2 + j;   // 64-bit (Dec 2026)
     }
 
 private:
@@ -1598,7 +1828,8 @@ private:
      * Used for extra torsion filtering (btyp < 5 excludes metal bonds)
      */
     int classifyBondType(int atom_i, int atom_j, int hyb_i, int hyb_j,
-                         bool is_metal_i, bool is_metal_j) const;
+                         bool is_metal_i, bool is_metal_j,
+                         const std::vector<std::vector<int>>& neighbor_lists) const;
 
     /**
      * @brief Validate molecular structure for GFN-FF
@@ -1618,29 +1849,6 @@ private:
      * @return JSON array of torsion parameters
      */
     json generateGFNFFTorsions() const;
-
-    /**
-     * @brief Generate GFN-FF triple bond torsion (sTors_eg) parameters
-     *
-     * Claude Generated (March 2026): specialized torsion for sp-sp systems
-     * Reference: external/gfnff/src/gfnff_ini.f90:2308 (specialTorsList)
-     *
-     * @return JSON array of triple bond torsion parameters
-     */
-    json generateGFNFFSTorsions() const;
-
-    /**
-     * @brief Generate GFN-FF inversion/out-of-plane parameters
-     *
-     * Claude Generated (2025): Inversion term implementation
-     * Reference: external/gfnff/src/gfnff_helpers.f90:427-510 (omega, domegadr)
-     *
-     * Implements out-of-plane bending potentials for sp² centers (planarity constraints).
-     * See docs/theory/GFNFF_INVERSION_THEORY.md for scientific background.
-     *
-     * @return JSON array of inversion parameters
-     */
-    json generateGFNFFInversions() const;
 
     // =================================================================================
     // NATIVE STRUCT GENERATORS (March 2026 — Phase 2 architecture cleanup)
@@ -1688,7 +1896,12 @@ private:
         std::vector<GFNFFRepulsion>* reuse_nonbonded = nullptr) const;
 
     /// Generate dispersion pair parameters as native GFNFFDispersion structs + ATM triples + method name
-    std::tuple<std::vector<GFNFFDispersion>, std::vector<ATMTriple>, std::string> generateDispersionPairsNative() const;
+    /// @param compact_out Dec 2026 (H18): if set and d4CompactBuildWanted(), the D4 pairs go there (returned list empty)
+    std::tuple<std::vector<GFNFFDispersion>, std::vector<ATMTriple>, std::string> generateDispersionPairsNative(
+        D4CompactPairList* compact_out = nullptr) const;
+    /// Claude Generated (Dec 2026, H18): the D4 list may be built directly in compact form for the CPU workspace
+    /// (no GPU parameter cache, no cell, no host-skip, fused per-pair C6 on, no pair cutoff filter).
+    bool d4CompactBuildWanted() const;
 
     /// Claude Generated (Sep 2026): user `dispersion_cutoff_bohr` (0 = none), top-level or gfnff scope
     double dispersionCutoffBohr() const;
@@ -1698,8 +1911,84 @@ private:
     double dispersionSkinBohr() const;
     /// Claude Generated (Sep 2026): Verlet skin of the repulsion / explicit-Coulomb lists (nonbonded_skin_bohr)
     double nonbondedSkinBohr() const;
+    /**
+     * @brief Periodic cell set-up and cell-size check (WP-PERIODIC-NONBONDED A1) - Claude Generated (Nov 2026)
+     *
+     * Without a cell (m_has_pbc false) this only resets m_cell_bohr and the non-periodic
+     * path stays unchanged. With a cell: refuses a non-orthorhombic cell and every active cutoff
+     * that is not below L_min/2 (D4 evaluation radius, since A3b not the build radius, and reduced to
+     * L_min/2 when no dispersion_cutoff_bohr is set; repulsion incl. Verlet skin, CN list
+     * and CN-derivative range, HB/XB search radii, coulomb_r_cut if set, reactive bond scan).
+     * Coulomb and EEQ without a cutoff are not checked (needs Ewald, out of A1 scope).
+     * @throws std::runtime_error with the names, values and L_min/2 in Bohr
+     */
+    void configurePeriodicCell();
+    /// Claude Generated (Nov 2026, B3): with a cell and coulomb_ewald, fix the Ewald parameters (m_ewald_params),
+    /// check the incompatible options and hand the periodic matrix to the EEQ solver; clears it otherwise.
+    void configurePeriodicEwald();
+    /// P1 (Nov 2026): ewald_kernel_cache_mb in bytes (cap of the stored real-space kernel)
+    size_t ewaldKernelCapBytes() const;
+    /// Claude Generated (Nov 2026, A3c): evaluate the homogeneous D4 tail for the current CN weights and hand
+    /// energy and dE/dCN to the workspace (clears it when dispersionTailActive() is false). Called right
+    /// before m_workspace->calculate() in calculationSingle().
+    void updateDispersionTail(bool gradient);
+    /// Claude Generated (Nov 2026, A1): (name, radius in Bohr) of every cutoff in use; checked by configurePeriodicCell().
+    std::vector<std::pair<std::string, double>> activeCutoffsBohr() const;
+    /// Claude Generated (Nov 2026, A4c): x_i - x_j in Bohr from m_geometry_bohr, minimum image with a cell (one
+    /// branch per call; the O(N^2) loops of the bond detection and the reactive scan branch once per call instead).
+    Eigen::RowVector3d pairVectorBohr(int i, int j) const
+    {
+        Eigen::RowVector3d d = m_geometry_bohr.row(i) - m_geometry_bohr.row(j);
+        if (m_cell_bohr.active)
+            PBCUtils::minimumImage(m_cell_bohr, d(0), d(1), d(2));
+        return d;
+    }
+    /**
+     * @brief Reassembled geometry for the topology build with a periodic cell - Claude Generated (Nov 2026, A4c)
+     *
+     * Every connected component of the current bond list (getCachedBondList(), minimum-image distances) is placed
+     * as one intact molecule: its lowest-index atom keeps its position, every bonded neighbour is put at the
+     * minimum image next to the atom it was reached from (breadth first). The result differs from m_geometry_bohr
+     * by whole lattice vectors per atom, so every minimum-image quantity (CN, D4, repulsion, HB/XB, bonded terms)
+     * is unchanged, while the plain-distance topology code (hybridisation angles, neighbour sets, angle/torsion/
+     * inversion generation, Phase-1 EEQ) sees intact molecules. A component whose bonds close around the cell
+     * (a chain bonded to its own image) has no such placement: error with the offending bond. Without a cell the
+     * input is returned unchanged.
+     * @return false with the message in error when a component winds around the cell
+     */
+    bool unwrapFragmentsForTopology(GeoGradMatrix& unwrapped_bohr, std::string& error) const;
+    /**
+     * @brief Swap the reassembled geometry in for the topology build - Claude Generated (Nov 2026, A4c)
+     *
+     * Constructed at the start of generateGFNFFParameterSet(): with an active cell it replaces m_geometry_bohr and
+     * m_geometry by the result of unwrapFragmentsForTopology() and restores both in the destructor (also on an
+     * exception). The bond list is detected on the input geometry first (minimum image, it defines the placement) and
+     * once more on the reassembled geometry inside the build (same set, lattice shifts do not change the minimum image).
+     * Reference geometries recorded during the build (pair-list skins, HB trigger) hold the reassembled copy; their
+     * triggers take minimum-image displacements, so the restored input counts as unmoved. Without a cell: no-op.
+     */
+    struct TopologyGeometryScope {
+        explicit TopologyGeometryScope(GFNFF& ff);
+        ~TopologyGeometryScope();
+        TopologyGeometryScope(const TopologyGeometryScope&) = delete;
+        TopologyGeometryScope& operator=(const TopologyGeometryScope&) = delete;
+        GFNFF& m_ff;
+        bool m_swapped = false;
+        GeoGradMatrix m_saved_bohr, m_saved_ang;
+    };
+    /// Claude Generated (Nov 2026, A2): range of the per-step CN in Bohr; CN-derivative range with a cell.
+    double cnDerivativeRangeBohr() const;
+    /// Claude Generated (Nov 2026, A2): CN threshold in Bohr^2 for cn_cutoff_bohr = 0, reference cnthr(cn_accuracy).
+    double cnThresholdSqBohr() const;
     /// Claude Generated (Sep 2026): electrostatics pair cutoff in Bohr; coulomb_r_cut <= 0 (default) = none, as the reference
     double coulombRCutBohr() const;
+
+    // Periodic Coulomb by Ewald summation (Claude Generated, Nov 2026, WP-PERIODIC-NONBONDED B2); public part at getWorkspace()
+    /// Radius r_g = 6 sqrt(2 max alp_i) beyond which the Gaussian correction is below 2e-17 (ewald.h);
+    /// from the topology's charge-corrected alpeeq when available, else from the element table alpha^2.
+    double ewaldGaussianRadiusBohr() const;
+    /// Ewald parameters of this instance: ewald_alpha / ewald_tolerance / ewald_r_cut, loop radius max(r_cut, r_g).
+    curcuma::ewald::EwaldParameters ewaldParameters() const;
     /// Claude Generated (Sep 2026): true if the repulsion list is cell-list built (distance-filtered),
     /// false if the O(N^2) build stores every pair (N < nb_cell_list_min_atoms) and so cannot go stale
     bool repulsionListIsDistanceFiltered() const;
@@ -1734,21 +2023,7 @@ private:
     double estimateXBStrength(int A, int X, int B,
                                double acidity_X, double q_X, double q_B) const;
 
-    /// Generate BATM triple parameters as native GFNFFBatmTriple structs
-    std::vector<GFNFFBatmTriple> generateBatmTriplesNative(const TopologyInfo& topo_info) const;
-
     // Phase 4.2: GFN-FF pairwise non-bonded parameter generation (Claude Generated 2025)
-
-    /**
-     * @brief Extract D3/D4 configuration from main GFN-FF config
-     * @param method Dispersion method: "d3" or "d4"
-     * @return ConfigManager for D3/D4 parameter generator
-     *
-     * Claude Generated (December 2025): Configuration helper
-     * Extracts relevant parameters (s6, s8, a1, a2) from main config
-     * and creates ConfigManager for D3ParameterGenerator or D4ParameterGenerator.
-     */
-    ConfigManager extractDispersionConfig(const std::string& method) const;
 
     /**
      * @brief Get covalent radius for element
@@ -1959,29 +2234,6 @@ private:
     double calculateDihedralAngle(int i, int j, int k, int l) const;
 
     /**
-     * @brief Calculate derivatives of dihedral angle w.r.t. atomic positions
-     *
-     * Claude Generated (2025): Analytical gradient for torsions
-     * Reference: external/gfnff/src/gfnff_engrad.F90 (dphidr subroutine)
-     *
-     * Computes ∂φ/∂x_i, ∂φ/∂x_j, ∂φ/∂x_k, ∂φ/∂x_l for chain rule in gradient.
-     * Critical for analytical force calculation in molecular dynamics.
-     *
-     * @param i Index of first atom
-     * @param j Index of second atom
-     * @param k Index of third atom
-     * @param l Index of fourth atom
-     * @param phi Current dihedral angle (from calculateDihedralAngle)
-     * @param dda Output: ∂φ/∂x_i (3D vector)
-     * @param ddb Output: ∂φ/∂x_j (3D vector)
-     * @param ddc Output: ∂φ/∂x_k (3D vector)
-     * @param ddd Output: ∂φ/∂x_l (3D vector)
-     */
-    void calculateDihedralGradient(int i, int j, int k, int l, double phi,
-                                     Vector& dda, Vector& ddb,
-                                     Vector& ddc, Vector& ddd) const;
-
-    /**
      * @brief Calculate damping function for torsion potential
      *
      * Claude Generated (2025): Distance-dependent damping
@@ -2030,49 +2282,6 @@ private:
      * @return Out-of-plane angle in radians [-π/2, π/2]
      */
     double calculateOutOfPlaneAngle(int i, int j, int k, int l) const;
-
-    /**
-     * @brief Calculate derivatives of out-of-plane angle w.r.t. atomic positions
-     *
-     * Claude Generated (2025): Analytical gradient for inversions
-     * Reference: external/gfnff/src/gfnff_helpers.f90:450-510 (domegadr subroutine)
-     *
-     * Computes ∂ω/∂x_i, ∂ω/∂x_j, ∂ω/∂x_k, ∂ω/∂x_l for chain rule in gradient.
-     * Critical for analytical force calculation in geometry optimization.
-     *
-     * @param i Index of central atom
-     * @param j Index of first plane atom
-     * @param k Index of second plane atom
-     * @param l Index of third plane atom
-     * @param omega Current out-of-plane angle (from calculateOutOfPlaneAngle)
-     * @param grad_i Output: ∂ω/∂x_i (3D vector)
-     * @param grad_j Output: ∂ω/∂x_j (3D vector)
-     * @param grad_k Output: ∂ω/∂x_k (3D vector)
-     * @param grad_l Output: ∂ω/∂x_l (3D vector)
-     */
-    void calculateInversionGradient(int i, int j, int k, int l, double omega,
-                                     Vector& grad_i, Vector& grad_j,
-                                     Vector& grad_k, Vector& grad_l) const;
-
-    /**
-     * @brief Get GFN-FF inversion parameters for atom quartet
-     *
-     * Claude Generated (2025): Topology-aware inversion parameter assignment
-     *
-     * Assigns inversion parameters based on:
-     * - Hybridization of central atom i (sp² → needs inversion)
-     * - Element type (C, N, O, B different barriers)
-     * - Pi-system membership (aromatics → higher barriers)
-     *
-     * @param z_i Atomic number of central atom (out-of-plane)
-     * @param z_j Atomic number of plane atom j
-     * @param z_k Atomic number of plane atom k
-     * @param z_l Atomic number of plane atom l
-     * @param hyb_i Hybridization of central atom i (1=sp, 2=sp², 3=sp³)
-     * @return GFN-FF inversion parameters
-     */
-    GFNFFInversionParams getGFNFFInversionParameters(int z_i, int z_j, int z_k, int z_l,
-                                                      int hyb_i) const;
 
     // =================================================================================
     // Advanced GFN-FF Parameter Generation (for future implementation)
@@ -2296,7 +2505,7 @@ private:
      * The exp(-0.005*en^8) factor is extremely stiff (en=2.0 -> 0.28, en=3.0 -> ~0),
      * so it acts as a near-hard electronegativity switch around en ~ 2.4.
      *
-     * NOTE: uses GFNFFParameters::gfnff_en (Fortran param%en), NOT the rab_en table.
+     * NOTE: uses GFNFFParameters::en_gfnff (Fortran param%en), NOT the en_rab_gfnff table.
      *
      * @return mchar per atom (size m_atomcount)
      */
@@ -2332,11 +2541,12 @@ private:
      *
      * @param ii Atom index
      * @param nb Neighbour list to search (pass nb_hc for Fortran parity)
-     * @param distance_matrix Interatomic distances
      * @return CN of the closest non-metal neighbour, or 0 if there is none
+     *
+     * Nov 2026 (A4c): distances formed from m_geometry_bohr on the fly (the former dense N x N matrix had
+     * no other reader; 240 MB at 5475 atoms). Same expression as the matrix entry, bitwise equal.
      */
-    int nnNearestNoM(int ii, const std::vector<std::vector<int>>& nb,
-                     const Eigen::MatrixXd& distance_matrix) const;
+    int nnNearestNoM(int ii, const std::vector<std::vector<int>>& nb) const;
 
     /**
      * @brief Fortran-faithful hybridization assignment
@@ -2350,14 +2560,13 @@ private:
      * Also WRITES itag: sets +1 for carbenes and NO2 nitrogen (consumed by Hueckel/HB),
      * on top of the -1 eta tags already set by computeEtaCoordination().
      *
-     * @param topo Topology holding nb_full / nb_hc / nb_nometal / distance_matrix
+     * @param topo Topology holding nb_full / nb_hc / nb_nometal
      * @param nbdum The eta-aware per-atom mixture
      * @param itag In/out tag vector (-1 eta in, +1 carbene/NO2 out)
      * @return Hybridization per atom (0 none/octahedral, 1 sp, 2 sp2, 3 sp3, 5 hypervalent)
      */
     std::vector<int> determineHybridizationFortran(const GFNFFTopology& topo,
                                                    const std::vector<std::vector<int>>& nbdum,
-                                                   const Eigen::MatrixXd& distance_matrix,
                                                    std::vector<int>& itag) const;
 
     /**
@@ -2387,9 +2596,9 @@ private:
      * @param pi_fragments Pi-system fragment IDs
      * @param charges EEQ atomic charges (needed for full Hückel)
      * @param geometry_bohr N×3 geometry matrix in Bohr (P2a: replaces distance matrix)
-     * @return Vector of π-bond orders in triangular format (access via lin(i,j))
+     * @return π-bond orders addressed by lin(i,j) (sparse table, Dec 2026; unwritten pairs read 0)
      */
-    std::vector<double> calculatePiBondOrders(
+    PiBondOrderTable calculatePiBondOrders(
         const std::vector<std::pair<int,int>>& bond_list,
         const std::vector<int>& hybridization,
         const std::vector<int>& pi_fragments,
@@ -2402,38 +2611,9 @@ private:
     // Advanced parameter structures (EEQParameters already defined above at line 298)
     // TopologyInfo now defined at line 51 (public section) for use in function signatures
 
-    /**
-     * @brief Get EEQ parameters for specific atom with environment corrections
-     * @param atom_idx Atom index
-     * @param topo_info Topology information
-     * @return EEQ parameters for this atom
-     */
-    EEQParameters getEEQParameters(int atom_idx, const TopologyInfo& topo_info) const;
-
     // =================================================================================
     // Two-Phase EEQ System Methods (Session 5, December 2025)
     // =================================================================================
-
-    /**
-     * @brief Phase 1: Calculate topology charges using base EEQ parameters
-     *
-     * Solves EEQ using ONLY base parameters without any corrections:
-     * - chi = -chi_base (NO dxi corrections)
-     * - gamma = gam_base (NO dgam corrections)
-     * - alpha = alp_base^2 (NO dalpha corrections)
-     *
-     * These topology charges (qa) are then used in Phase 2 to calculate
-     * the correction terms (dxi, dgam, dalpha).
-     *
-     * @param cn Coordination numbers
-     * @param hyb Hybridization states
-     * @param rings Ring information
-     * @return Topology charges (qa) from base EEQ
-     *
-     * Reference: Fortran gfnff_ini.f90:405-421
-     */
-    Vector calculateTopologyCharges(const Vector& cn, const std::vector<int>& hyb,
-                                     const std::vector<int>& rings) const;
 
     /**
      * @brief Calculate dxi (electronegativity) corrections
@@ -2473,23 +2653,6 @@ private:
      * Reference: Fortran gfnff_ini.f90:694-707
      */
     Vector calculateDalpha(const Vector& qa_charges) const;
-
-    /**
-     * @brief Phase 2: Calculate final charges with all corrections applied
-     *
-     * Solves second EEQ with corrected parameters:
-     * - chi = -chi_base + dxi [+ amide correction]
-     * - gamma = gam_base + dgam
-     * - alpha = (alp_base + dalpha)^2
-     *
-     * Also applies special amide hydrogen correction: chi -= 0.02
-     *
-     * @param topo Topology information with all corrections calculated
-     * @return Final EEQ charges (q) to be used for force field calculations
-     *
-     * Reference: Fortran gfnff_ini.f90:694-707
-     */
-    Vector calculateFinalCharges(const TopologyInfo& topo) const;
 
 public:
     // =================================================================================
@@ -2534,6 +2697,59 @@ public:
      * @return Dispersion correction energy or 0 if not calculated
      */
     double DispersionEnergy() const;
+    /// Claude Generated (Nov 2026, A3c): homogeneous long-range D4 tail (0 without a cell or with dispersion_tail false)
+    double DispersionTailEnergy() const;
+
+    // === Atomic virial (Claude Generated, Nov 2026, WP-PERIODIC-NONBONDED N1) ===
+    /// Request Xi_ab = -dE/d(eps_ab) (Eh; affine strain of cell and atoms at fixed fractional coordinates) with every
+    /// gradient call. Available for the periodic CPU path only: a cell with the Ewald Coulomb/EEQ (coulomb_ewald),
+    /// no ensemble charge blend, no implicit solvent, no ATM; otherwise throws (initialised instance) or the first
+    /// Calculation() does. Off by default: the kernels then run their non-virial instantiations.
+    void setWantVirial(bool v);
+    bool wantVirial() const { return m_want_virial; }
+    /// Empty when the virial can be computed on this instance, else the reason (for callers that want to report it).
+    std::string virialUnavailableReason() const;
+    /// B1 (Nov 24, 2026, Claude Generated, ROCm parity): a GPU wrapper whose backend has no device virial (the ROCm
+    /// periodic hybrid) names the reason here; virialUnavailableReason() then returns it, so setWantVirial(true)
+    /// (compute_pressure, barostat) refuses at set-up. Kept in m_parameters: no new member, the plugin ABI is unchanged.
+    void setBackendVirialUnavailable(const std::string& why) { m_parameters["_backend_virial_unavailable"] = why; }
+    /// True when the last Calculation(true) produced the virial on the CPU workspace (false: not requested, no cell,
+    /// energy-only call, or the GPU hybrid that evaluates the local terms elsewhere).
+    bool virialValid() const;
+    /// Xi (3x3, Eh) of the last gradient call; zero unless virialValid(). Pressure: P = (2 K + tr Xi) / (3 V).
+    Eigen::Matrix3d virial() const;
+    /// Per-term split of the same tensor (nullptr unless virialValid()).
+    const FFVirialComponents* virialComponents() const;
+    /// Volume of the orthorhombic cell in Bohr^3 (0 without a cell).
+    double cellVolumeBohr3() const;
+
+    /**
+     * @brief Change the periodic cell of an initialised instance between two energy calls (barostat) - Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED N2)
+     *
+     * The caller scales the atom positions itself (SimpleMD: all positions by mu, then this call with the cell
+     * scaled by mu; the next UpdateMolecule()/Calculation() sees both). Keeps consistent: m_unit_cell (A),
+     * m_cell_bohr, the workspace cell, the Ewald sums of the workspace and of the EEQ solver (new lattice
+     * and k vectors at the FIXED alpha, r_cut and k_max of m_ewald_params; n_max per axis follows L), the shared
+     * Ewald geometry data (invalidated), the D4 generator cell, the D4 tail (reads the cell per call), and every
+     * pair list / HB-XB detection (forced rebuild at the next Calculation(), see m_lists_rebuild_pending). The
+     * topology, its charges and the EEQ warm-start history are kept. Every active cutoff is checked against the
+     * new L_min/2 first; a violated check leaves the instance unchanged and throws std::runtime_error with the
+     * cutoff name, its value and L_min/2 in Bohr.
+     */
+    void updateCell(const Eigen::Matrix3d& cell_angstrom);
+    /**
+     * @brief Freeze every evaluation radius at an absolute value before the cell starts to change - Claude Generated (Nov 2026, N2)
+     *
+     * The atomic virial (N1) is the strain derivative at fixed cutoff radii, so a barostat must not let the D4
+     * evaluation radius follow L/2 (dispersionRadiiBohr() without a user cutoff). The frozen D4 radius is
+     * min(current, nextafter(L_min/2 (1 + density_gain)^(-1/3))) so that the density may rise by density_gain
+     * before the D4 radius alone would stop the run (the part beyond it is covered by the homogeneous tail, A3c);
+     * repulsion (20), HB/XB search radii and the Ewald r_cut (m_ewald_params) are absolute already. Forces a pair
+     * list rebuild (the stamped per-pair r_cut changes). Throws without a cell or before the set-up.
+     */
+    void freezeCutoffsForCellChanges(double density_gain = 0.15);
+    /// N2: the largest active cutoff (Bohr) and its name: the cell must keep L_min > 2 x this value.
+    std::pair<std::string, double> largestActiveCutoffBohr() const;
 
     /**
      * @brief Get Coulomb electrostatic energy component
@@ -2557,6 +2773,11 @@ public:
 
     // Claude Generated (April 2026): PBC accessors for GPU path
     bool hasPBC() const { return m_has_pbc; }
+    /// Claude Generated (Nov 2026, S0): copy of the Ewald parameters in force (alpha, r_cut, k_max in atomic units), as
+    /// fixed by configurePeriodicEwald() and shared by the EEQ matrix and the Coulomb energy; all zero when the Ewald
+    /// sum is inactive. For the GPU port (stage S3), so that host and device use the same parameters. Not to be
+    /// confused with the private ewaldParameters(), which recomputes them from the options.
+    curcuma::ewald::EwaldParameters activeEwaldParameters() const { return m_ewald_params; }
     Eigen::Matrix3d getUnitCellBohr() const {
         constexpr double ANG2BOHR = CurcumaUnit::Length::ANGSTROM_TO_BOHR;
         return m_unit_cell * ANG2BOHR;
@@ -2619,30 +2840,6 @@ public:
     // =================================================================================
     // TWO-PHASE EEQ SYSTEM (Claude Generated November 2025, Session 5)
     // =================================================================================
-
-    /**
-     * @brief Phase 1: Calculate topology-aware base charges (qa) via EEQ
-     *
-     * The two-phase EEQ system separates charge calculation into:
-     * 1. TOPOLOGY PHASE: Base charges from atomic properties (electronegativity, hardness)
-     *    using coordination-dependent parameters
-     * 2. CORRECTION PHASE: Apply dxi, dgam, dalpha corrections for refined accuracy
-     *
-     * Reference: angewChem 2020, GFN-FF parameter set
-     *   - chi[z]: Electronegativity for element z
-     *   - gam[z]: Chemical hardness for element z
-     *   - alp[z]: Damping parameter for erf(γ*r)/r Coulomb
-     *   - cnf[z]: Coordination number correction factor
-     *
-     * Extended Hückel Theory (EHT) approximation:
-     *   qa_i = -χ_i - J_ii + Σ_j(1/(2*J_ij) - 1/(2*r_ij))
-     *
-     * @param topo_info TopologyInfo structure with coordination numbers, hybridization
-     * @return true if Phase 1 charges calculated successfully
-     *
-     * Output written to: topo_info.topology_charges (qa in Hartree)
-     */
-    bool calculateTopologyCharges(TopologyInfo& topo_info) const;
 
     /**
      * @brief Calculate dxi (electronegativity) corrections for Phase 2
@@ -2743,30 +2940,6 @@ public:
     }
 
     /**
-     * @brief Phase 2: Calculate final refined charges by solving corrected EEQ
-     *
-     * Iteratively solves EEQ with corrections:
-     *   qa_i_final = qa_i + dxi_i + (dgam correction)
-     *   Then re-solve EEQ with modified parameters
-     *
-     * The correction application is:
-     * 1. Modify electronegativity: χ'_i = χ_i + dxi_i
-     * 2. Recalculate Coulomb matrix with corrected polarizabilities: α'_i = α_i + dalpha_i
-     * 3. Re-solve the linear EEQ system to consistency
-     *
-     * Convergence: Typically 1-2 iterations for <0.01 e change per atom
-     *
-     * @param topo_info TopologyInfo with topology_charges, dxi, dalpha corrections
-     * @param max_iterations Maximum iterations for EEQ convergence (default: 10)
-     * @param convergence_threshold Threshold for charge change (default: 1e-5 Hartree)
-     * @return true if Phase 2 refinement successful
-     *
-     * Output written to: topo_info.eeq_charges (final qa in Hartree)
-     */
-    bool calculateFinalCharges(TopologyInfo& topo_info, int max_iterations = 10,
-                               double convergence_threshold = 1e-5) const;
-
-    /**
      * @brief Set external charges (for testing/validation)
      * @param charges Atomic partial charges to use instead of EEQ-calculated charges
      *
@@ -2838,7 +3011,7 @@ private:
     GeoGradMatrix m_gradient; ///< Gradient in Hartree/Bohr — WP-G: RowMajor
     std::vector<int> m_atoms; ///< Atomic numbers (Z values)
     int m_charge = 0; ///< Total molecular charge
-    int m_spin = 0; ///< Spin multiplicity
+    int m_spin = 0; ///< Unpaired electrons (multiplicity - 1), as Molecule::Spin()
 
     // GFN-FF specific
     json m_parameters; ///< GFN-FF parameters
@@ -2940,6 +3113,7 @@ private:
     bool m_static_charges = false;          ///< If true, skip Phase-2 EEQ after first successful call
     bool m_static_cn = false;               ///< If true, skip CN/dcn/D4-weight recompute after first call
     bool m_static_state_captured = false;   ///< Becomes true once initial CN/charges have been captured
+    bool m_static_device_handled = false;   ///< captureStaticCNFromDevice ran (captured or warned); the device wrapper stops asking
 
     // WP-S3 (May 2026): runtime state of the EEQ cutoff auto-detection
     bool m_eeq_cutoff_auto_active = false;  ///< true if applyEEQCutoffAutoIfRequested set 30 Bohr
@@ -2958,10 +3132,13 @@ private:
     // Claude Generated (April 2026): Periodic Boundary Conditions
     bool m_has_pbc = false;                                              ///< PBC active flag
     Eigen::Matrix3d m_unit_cell = Eigen::Matrix3d::Identity();          ///< Unit cell (Angstrom, from Mol)
+    /// Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A1): orthorhombic cell in Bohr, set by
+    /// configurePeriodicCell() and handed to the FFWorkspace; inactive without a cell.
+    PBCUtils::CellGeometry m_cell_bohr;  ///< Dec 2026 (triclinic stage 1): reduced engine cell, any shape
 
     double m_energy_total; ///< Total energy in Hartree
     Vector m_charges; ///< Atomic partial charges
-    Vector m_bond_orders; ///< Wiberg bond orders
+    Eigen::Index m_bond_order_count = 0; ///< length of the zero vector BondOrders() returns (N(N-1)/2, set at init; Dec 2026)
 
     // Geometry change detector for intelligent caching
     mutable GeometryChangeDetector m_geometry_tracker;
@@ -3043,6 +3220,34 @@ private:
     bool m_skip_host_disp_pairs = false;  ///< WP-A: GPU builds D4 pairs; skip host O(N^2) loop
     bool m_implicit_coulomb_pairs = false; ///< GPU enumerates Coulomb pairs; skip host list
     bool m_print_timing = true;     ///< Print init timing summary at verbosity >= 1
+    bool m_dispersion_tail = true;  ///< Nov 2026 (A3c): PARAM dispersion_tail (periodic cell only)
+    bool m_pressure_lrc = true;     ///< Nov 2026 (V-LRC): PARAM pressure_lrc (virial component tail_lrc)
+    bool m_pressure_hb_crossing = true;     ///< Nov 2026 (HB-X): PARAM pressure_hb_crossing (virial hb_crossing/xb_crossing)
+    double m_pressure_crossing_shell = 0.03; ///< Nov 2026 (HB-X): PARAM pressure_crossing_shell (relative shell width)
+    bool m_want_virial = false;     ///< Nov 2026 (N1): atomic virial requested (setWantVirial)
+    GFNFFCutoffs m_cutoffs;  ///< Dec 2026 (LG0a): see cutoffs(); refreshed by refreshCutoffs()
+    /// Claude Generated (Dec 2026, LG0a): re-read m_cutoffs from m_parameters and hand the EEQ cutoff to the solver
+    void refreshCutoffs();
+    bool m_cutoffs_frozen = false;  ///< Nov 2026 (N2): dispersionRadiiBohr() returns m_frozen_d4 (freezeCutoffsForCellChanges)
+    D4RadiiBohr m_frozen_d4;        ///< Nov 2026 (N2): the frozen D4 radii
+    bool m_lists_rebuild_pending = false;  ///< Nov 2026 (N2): rebuild every pair list and the HB/XB lists at the next Calculation() (set by updateCell / freeze, cleared in calculationSingle)
+    int m_cell_update_count = 0;    ///< Nov 2026 (N2): number of updateCell() calls (diagnostic, tests)
+    bool m_atm_enabled_for_virial_check() const;  ///< N1: dispersion_atm read for virialUnavailableReason()
+    bool m_coulomb_ewald = true;    ///< Nov 2026 (B2/B3): PARAM coulomb_ewald (periodic cell only; default true since B3)
+    bool m_gpu_periodic = false;    ///< Nov 2026 (S1): PARAM gpu_periodic (CUDA GFN-FF with a cell, opt-in; ABI version 2)
+    curcuma::ewald::EwaldParameters m_ewald_params;  ///< Nov 2026 (B3): parameters shared by the EEQ matrix and the Coulomb energy, set in configurePeriodicEwald()
+    int m_eeq_ewald_dense_max = 1000;  ///< Nov 2026 (B3): PARAM eeq_ewald_dense_max_atoms
+    double m_ewald_tolerance = 1e-8;  ///< Nov 2026 (B2): PARAM ewald_tolerance
+    double m_ewald_r_cut = 0.0;       ///< Nov 2026 (B2): PARAM ewald_r_cut, 0 = automatic
+    bool m_pme = false;               ///< Dec 2026: PARAM pme
+    bool m_dev_cell_general = false;  ///< Dec 2026 (triclinic stage 1): PARAM dev_cell_general
+    bool m_dev_cell_reduce = true;    ///< Dec 2026 (triclinic stage 1): PARAM dev_cell_reduce
+    double m_pme_spacing = 1.0;       ///< Dec 2026: PARAM pme_spacing (Bohr)
+    int m_pme_order = 6;              ///< Dec 2026: PARAM pme_order
+    std::shared_ptr<curcuma::ewald::PmeHostOps> m_pme_host;  ///< Dec 19, 2026: host PME of this instance (null without pme); shared with the EEQ solver and the workspace
+    double m_ewald_alpha = 0.0;       ///< Nov 2026 (B2): PARAM ewald_alpha, 0 = from the tolerance
+    double m_ewald_kernel_cache_mb = 1024.0;  ///< Nov 2026 (P1): PARAM ewald_kernel_cache_mb
+    std::shared_ptr<curcuma::ewald::EwaldGeometryCache> m_ewald_cache;  ///< Nov 2026 (P1): geometry data shared by the EEQ solver and the workspace
 
     // Claude Generated (April 2026): Timing for consolidated summary
     double m_param_gen_time_ms = 0.0;       ///< Parameter generation time (generateGFNFFParameterSet) for summary
@@ -3222,6 +3427,18 @@ private:
     mutable int             m_shared_dist_N = 0;
     mutable bool            m_shared_dist_too_close = false; ///< any r_ij < 1e-10 Bohr in m_shared_srab
 
+    // Claude Generated (Dec 2026, large-system profiling): verbosity-3 profile of the last Calculation()
+    // (timing and allocation sizes only; no numerical path reads these).
+    double m_prof_disp_build_ms = 0.0, m_prof_rep_build_ms = 0.0, m_prof_coul_build_ms = 0.0;
+    bool   m_prof_disp_built = false, m_prof_rep_built = false, m_prof_coul_built = false;
+    long   m_prof_calls = 0;
+    bool   m_memory_balance_printed = false;
+    /// One line GFNFFPROF per Calculation() (verbosity >= 3): EEQ sub-phases, list builds, term CPU sums, RSS.
+    void printProfileLine(double t_calc_ms, double srab_ms, double d4list_ms, double lists_ms, double hbxb_ms,
+                          double ws_ms, const PrepTiming& prep) const;
+    /// Allocation table of the large buffers (verbosity >= 3, once per instance after the first Calculation()).
+    void printMemoryBalance() const;
+
     // Conversion factors
     static constexpr double HARTREE_TO_KCAL = 627.5094740631;
     // Sep 2026: were 0.5291772105638411 (~CODATA 2014) while m_geometry_bohr is built with
@@ -3290,7 +3507,7 @@ private:
  * - generateTopologyAwareBonds()     → JSON["bonds"]
  * - generateTopologyAwareAngles()    → JSON["angles"]
  * - generateGFNFFTorsions()          → JSON["dihedrals"]
- * - generateGFNFFInversions()        → JSON["inversions"]
+ * - generateInversionsNative()       → std::vector<Inversion>
  * - generateGFNFFDispersionPairs()   → JSON["gfnff_dispersions"]
  * - generateGFNFFRepulsionPairs()    → JSON["gfnff_repulsions"]
  * - generateGFNFFCoulombPairs()      → JSON["gfnff_coulombs"]

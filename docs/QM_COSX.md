@@ -148,6 +148,8 @@ Observations:
 
 ## Timings (4 vCPU)
 
+Larger systems on 24 threads and an RTX 5090 (HF and B3LYP, alkanes to C64H130, water clusters, def2-TZVP): [QM_EXCHANGE_BENCHMARK_2026-11.md](QM_EXCHANGE_BENCHMARK_2026-11.md). COSX stays slower than exact there too.
+
 HF, `-qm.threads 4` on the 4 vCPU of this machine (idle apart from the run), `-qm.scf_threshold 1e-6`, def2-universal-JFIT
 for RI-J, def2-universal-JKFIT for RI-JK. Seconds per Fock build (J and K), in brackets the wall time of the whole run
 (s). "stored (auto)" is `-qm.scf_direct auto -qm.eri_max_memory_mb 6000`: the stored tensor for benzene/SVP and

@@ -35,7 +35,7 @@ progress is self-documenting and a closed gap cannot silently re-open.
 
 | File | Role |
 |---|---|
-| `test_cases/sqm_reference/molecules/*.xyz` | 12 test molecules (H2, He2, LiH, H2O, CH4, NH3, C6H6, HCN, acetic_acid_dimer, caffeine, triose, complex) |
+| `test_cases/sqm_reference/molecules/*.xyz` | 16 test molecules (H2, He2, LiH, H2O, CH4, NH3, C6H6, HCN, acetic_acid_dimer, caffeine, triose, complex, H2S, PH3, SiH4, HCl) |
 | `test_cases/sqm_reference/reference_data/<mol>_<method>.ref.json` | committed tblite references (24 files) |
 | `test_cases/sqm_reference/dump_tblite_reference.cpp` | compact reference generator (USE_TBLITE build only) |
 | `test_cases/sqm_reference/validate_sqm.py` | runs `curcuma`, gates total energy vs reference at 1e-8 |
@@ -51,7 +51,7 @@ carry the `energy_components` block (see WP3).
 
 ```bash
 cd release && make -j4
-ctest -L gfn2_validation --output-on-failure   # 11 pass + 1 xfail (complex) -> green
+ctest -L gfn2_validation --output-on-failure   # 15 pass + 1 xfail (complex) -> green
 ctest -L gfn1_validation --output-on-failure   # 12 xfail -> green
 ```
 
@@ -76,6 +76,8 @@ done
 ```
 
 ## Measured residuals (2026-05-30 baseline)
+
+> Status Dec 2026: the series has grown from 12 to 16 molecules (H2S, PH3, SiH4, HCl added; `test_cases/sqm_reference/CMakeLists.txt`). Open at 1e-8 Eh against tblite: GFN2 `complex`; GFN1 `He2` and `complex` (the `_GFN1_XFAIL`/`_GFN2_XFAIL` lists there). The tables below are the 12-molecule baseline of 2026-05-30.
 
 `dE = E_native − E_tblite`, in Hartree. "≤1e-8" = matches to all 8 printed digits.
 
@@ -137,6 +139,23 @@ localized per energy container in WP3 and closed in WP2.
 - **Not tested**: open-shell, charged species, elements beyond the set
   (H/C/N/O/Li/He), solvation, excited states, numerical stability across all
   geometries.
+
+## Comparing with the xtb 6.7.1 binary
+
+tblite is the target (above). Where xtb 6.7.1 and tblite differ, curcuma follows tblite by default and has
+opt-in switches; `-scf_criterion xtb` is the one xtb-compatible mode and selects the D4 cutoffs with it:
+
+| Switch | Effect | Set by `-scf_criterion xtb` |
+|---|---|---|
+| `-scf_criterion xtb`, `-scf_accuracy` | xtb's convergence rule (RMS SCC residual / sqrt(nat), `acc`) | itself |
+| `-xtb.d4_atm_cutoff 40` | D4 three-body cutoff (tblite 25) | yes, unless given |
+| `-xtb.d4_pair_cutoff 72` | D4 two-body cutoff (tblite 50); xtb's energy uses 72, its gradient 60, curcuma 72 for both | yes, unless given |
+| `-xtb.sto6g_legacy_4sp true` | xtb's STO-6G 4s/4p (K, Ca, Ge-Kr only) | no (changes the basis, not the comparison rule) |
+
+With `-scf_criterion xtb` curcuma meets xtb within ~1-2 uEh per 1000 atoms on peo201-chain (1410 atoms, n = 1,
+CPU and CUDA) and within 0.6-1.1 uEh per 1000 atoms on 600-7320-atom PEO/water systems with the same cutoffs;
+the rest is an electronic xtb/tblite split (Known Issue #47). xtb's own `acc 1` is not converged to 1e-6 Eh on
+these systems; compare with `--acc 0.01` and `-scf_accuracy 0.01`.
 
 ## Caveats
 

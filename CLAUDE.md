@@ -103,7 +103,7 @@ Every new method or capability added by AI must include in its CLAUDE.md:
 - **Complex Architecture Documentation**: Factory patterns, dispatchers, and multi-step workflows require comprehensive inline documentation following docs/ARCHITECTURE_DOCUMENTATION.md standards
 - **Finite-difference gate for energy methods (MANDATORY, Jul 2026)**: Any method that returns a gradient must pass an FD check of the **fully assembled** surface (`-dump_gradient` vs. central differences on `-sp` energies), not of its components. Component-level unit tests cannot see a unit or convention break at an integration seam: a Delta-ML gradient exact to 1e-11 in isolation was still 1.89x wrong once added to a base method reporting Eh/Bohr instead of Eh/Angstrom, and the error was invisible in every energy.
 - **BMT output compatibility (MANDATORY)**: Every capability that writes output files MUST route them through `outputPath()` (CurcumaMethod subclasses) or `BMTUtils::outputPath()` (standalone handlers). Hardcoded CWD paths are not permitted. Verify with `-no_bmt` (legacy) and default BMT mode before merging.
-- **No UTF symbols in terminal output**: Do not use Unicode box-drawing characters, emoji, arrows (->), checkmarks, or any non-ASCII symbols in fmt::print/std::cout output. Use plain ASCII only. Reason: breaks output in many terminal emulators, log files, and remote shells. CurcumaLogger colored output is exempt (uses ANSI codes, not Unicode).
+- **Output symbols**: no box-drawing characters, emoji or checkmarks in output. Letters with diacritics (u-umlaut, e-acute, A with ring) are plain UTF-8 and allowed. Symbols such as sigma, degree, plus-minus, Greek letters, superscripts and arrows go through the `SYM_*` macros of `src/core/output_symbols.h` (Unicode by default, ASCII with `-DCURCUMA_UNICODE_OUTPUT=OFF`); see [docs/OUTPUT_SYMBOLS.md](docs/OUTPUT_SYMBOLS.md). PARAM help texts follow the same rule: symbols as `SYM_*` macros between the string literals (`"Eh/Å" SYM_SQ`), which the parameter generator passes through.
 
 #### Parameter Definition Standards (MANDATORY for new capabilities)
 - **ALL new capabilities MUST use Parameter Registry System** - no static JSON configurations
@@ -144,14 +144,16 @@ numbers: [docs/KNOWN_ISSUES_ARCHIVE.md](docs/KNOWN_ISSUES_ARCHIVE.md).
 > no capability's default; it stays the default only of `ForceFieldGenerator`'s own `method` parameter, which selects
 > the force field that class builds (uff | uff-d3 | qmdff | cg).
 
+> **Native ab-initio QM is WIP** (Dec 2026): [docs/QM_STATUS.md](docs/QM_STATUS.md).
+
 > ⚠️ **All native QM/FF methods are 🤖 AI-implemented and ⚙️ machine-tested only. None is ✅ TESTED.** Validate against an
 > external reference before research use.
 
 | Method | Status / what was checked | Docs |
 |---|---|---|
-| `gfn2` native | 11/12 `sqm_reference` at 1e-8 vs tblite (231-atom `complex` open); GMTKN55 vs xtb 6.7.1 within 0.017 kcal/mol (D4 ATM cutoff split, `-xtb.d4_atm_cutoff 40.0` removes it); open shell, d-shell, MOR41 95/95 < 1e-6 Eh vs tblite | SQM_VALIDATION.md, SCF_MODES.md, SQM_DSHELL_WP.md |
+| `gfn2` native | 15/16 `sqm_reference` at 1e-8 vs tblite (231-atom `complex` open); GMTKN55 vs xtb 6.7.1 within 0.017 kcal/mol (D4 ATM cutoff split, `-xtb.d4_atm_cutoff 40.0` removes it; `-scf_criterion xtb` sets ATM 40 / pair 72 Bohr, peo201 within ~2 uEh of xtb, #47); open shell, d-shell, MOR41 95/95 < 1e-6 Eh vs tblite | SQM_VALIDATION.md, SCF_MODES.md, SQM_DSHELL_WP.md |
 | `gfn1` native | 14/16 `sqm_reference` at 1e-8 (He2, `complex` open); halogen-bond term; residual 0.011 kcal/mol is the xtb/tblite STO-6G split (`-xtb.sto6g_legacy_4sp true`) | SQM_WP2_gfn1_accuracy.md |
-| `gfnff` native | port of GFN-FF; vs pprcht/gfnff over every structure: MOR41 and GMTKN55 max 0.07 kcal/mol (Known Issue #25); S30L-CI max 0.58, from the deliberate sTors deviation (0.05 with `-gfnff.storsion_reference_loop_bug true`, #12); vs xtb differs where xtb and pprcht differ (#6, #21) | GFNFF_STATUS.md, S30L_GFNNF_VALIDATION.md |
+| `gfnff` native | port of GFN-FF; vs pprcht/gfnff over every structure: MOR41 and GMTKN55 max 0.07 kcal/mol (Known Issue #25, with `-gfnff.inversion_sort_xtb false`); S30L-CI max 0.58, from the deliberate sTors deviation (0.05 with `-gfnff.storsion_reference_loop_bug true`, #12); inversion sort follows xtb since Nov 24, 2026 (#34 d); vs xtb differs where xtb and pprcht differ (#6, #21) | GFNFF_STATUS.md, S30L_GFNNF_VALIDATION.md |
 | `hf` / `hf-3c` / `lda`/`pbe`/`b3lyp` / `tpss`/`scan` / `mp2` / `ri-mp2` / `lmp2` / `ccsd` native | native RHF/RKS (`QMEngine`, `-qm.*`), MP2 (with gradient), RI-MP2, PNO-RI-MP2, RCCSD (energies), CUDA for HF/KS-DFT/MP2/RI; times: QM_TIMING_ORCA_PYSCF_2026-10.md; `hf` vs ORCA 6.1 <=4e-9 Eh; `hf-3c` vs ORCA <=7e-8 Eh; HF gradient <=2e-10 Eh/Bohr; `lda`/`pbe`/`b3lyp` vs PySCF same grid <=3e-11 Eh, gradient <=4e-11 Eh/Bohr (-md untested); `tpss`/`scan` vs PySCF <=1.4e-11/9.7e-12 (SCAN grid-sensitive), CUDA; closed shell, H-Rn | NATIVE_QM_IMPLEMENTATION.md, QM_GPU_ROADMAP.md, WP11_meta_gga.md |
 | double hybrids `b2plyp`, `b2gp-plyp`, `dsd-blyp`, `dsd-pbep86`, `revdsd-pbep86` (+ `-d3bj`, `-d4` names) native | hybrid KS + c_os/c_ss RI-PT2 on KS orbitals, D3(BJ) for `-d3bj`, D4 for `-d4`, `pbe/b3lyp/tpss/scan-d4` (vs dftd4 <=1e-17 Eh, CPU); KS/PT2 parts vs PySCF same grid <=1.5e-11 Eh, vs ORCA 6.1 matched <=4e-8 Eh (small molecules); analytic gradient (Z-vector with f_xc), `-opt` works: vs FD <=1.7e-10 Eh/Bohr, vs ORCA <=1.8e-6; defaults: frozen core, P86 on VWN5 (`-qm.p86_lda pz81`); CUDA except the host PT2 intermediates of the gradient | DFT_ROADMAP/WP12_doppelhybride.md |
 | `pm3`/`am1`/`mndo` native | 21/21 tests vs Ulysses (< 4 µEh) | MNDO_INTEGRALS.md |
@@ -162,20 +164,30 @@ numbers: [docs/KNOWN_ISSUES_ARCHIVE.md](docs/KNOWN_ISSUES_ARCHIVE.md).
 
 - **Open shell native QM** (Nov 2026): UHF/UKS for `hf`/`hf-3c`/`lda`/`pbe`/`b3lyp` with `-spin <unpaired>`, CPU only; vs PySCF <=1.6e-12 Eh (UKS same grid 1.5e-11), ORCA <=1.7e-9 Eh, gradients <=5e-12 Eh/Bohr; meta-GGA, double hybrids, MP2/CCSD/LMP2 reject open shell: [stage 5b](docs/NATIVE_QM_IMPLEMENTATION.md#stage-5b-open-shell-uhf-and-uks-nov-2-2026).
 - **SCF robustness native QM** (Nov 2026, 🤖, ⚙️, opt-in): `-qm.scf_level_shift`, `-qm.scf_stability check|follow` (RHF -> RHF/UHF, UHF internal; follow can switch to UHF), host loops, vs PySCF: [QM_SCF_LEVEL_SHIFT_STABILITY_2026-11.md](docs/QM_SCF_LEVEL_SHIFT_STABILITY_2026-11.md).
-- **Seminumerical exchange** (Nov 2026, opt-in `-qm.exchange_method cosx`, with `-qm.ri j` = RIJCOSX): closed-shell hf/b3lyp, CPU, energy only, an approximation (HF <= 76 micro-Eh at the default grid on small molecules); slower than exact direct J/K and RI-JK in every measured case on 4 cores: [QM_COSX.md](docs/QM_COSX.md).
-- **GPU** (`-gpu cuda|rocm|vulkan`; `-gpu auto` was removed Oct 26, 2026): runtime `dlopen` plugins, CPU-only runs need none. CUDA (run on H200, RTX 5090, RTX 5080, RTX A4500, GTX 1660) and ROCm (Radeon 890M gfx1150 only) for gfn1/gfn2/gfnff, Vulkan opt-in. Multi-GPU, tuning flags, ROCm build unverified: [SQM_GPU.md](docs/SQM_GPU.md), [MULTI_GPU.md](docs/MULTI_GPU.md), [GPU_TUNING.md](docs/GPU_TUNING.md), [GPU_PLUGIN_STARTUP.md](docs/GPU_PLUGIN_STARTUP.md). GPU fallbacks are counted; `-gpu_strict true` exits at the first.
+- **Periodic native HF/DFT** (Nov 2026, 🤖, ⚙️): `hf`, `lda`, `pbe`, `b3lyp`, `tpss`, `scan` with an orthorhombic `unitcell` = Gamma-point RHF/RKS, UHF/UKS (`-spin`), charged only with `-qm.pbc_charged background`, RI-JK, exxdiv ewald, own grid, vs PySCF <= 1e-10 Eh, gradient (FD <= 1e-7 Eh/A), semi-numerical virial (barostats); `-gpu cuda`: setup fit, J/K, gradient partly on the device (section GPU); Gamma only (finite-size error: section K); opt-in factorised exchange `-qm.pbc_k_screen 1e-10` (S1); other native QM methods refuse a cell: [QM_PERIODIC_2026-11.md](docs/QM_PERIODIC_2026-11.md).
+- **Seminumerical exchange** (Nov 2026, opt-in `-qm.exchange_method cosx`, with `-qm.ri j` = RIJCOSX): closed-shell hf/b3lyp, CPU, energy only, an approximation (HF <= 76 micro-Eh at the default grid on small molecules); slower than exact direct J/K in every measured case (4 cores; 24 cores up to C64H130/SVP, C32H66/TZVP) and than RI-JK except C64H130/SVP: [QM_COSX.md](docs/QM_COSX.md), [QM_EXCHANGE_BENCHMARK_2026-11.md](docs/QM_EXCHANGE_BENCHMARK_2026-11.md).
+- **GPU** (`-gpu cuda|rocm|vulkan`; `-gpu auto` was removed Oct 26, 2026): runtime `dlopen` plugins, CPU-only runs need none. CUDA (run on H200, RTX 5090, RTX 5080, RTX A4500, GTX 1660) and ROCm (Radeon 890M gfx1150, RX 9060 XT gfx1200) for gfn1/gfn2/gfnff, Vulkan opt-in. Multi-GPU, tuning flags: [SQM_GPU.md](docs/SQM_GPU.md), [MULTI_GPU.md](docs/MULTI_GPU.md), [GPU_TUNING.md](docs/GPU_TUNING.md), [GPU_PLUGIN_STARTUP.md](docs/GPU_PLUGIN_STARTUP.md). GPU fallbacks are counted; `-gpu_strict true` exits at the first.
+- **Intel GPUs** (Dec 2026, 🤖, ⚙️ two Arc Pro B70): `gfnff` with `-gpu sycl` (`-DUSE_SYCL=ON`), built from the CUDA kernels by `scripts/cuda2sycl.py`; two GPUs for one molecule with `-gfnff.gpu_split_devices 0,1`; FP32 EEQ matrix by default (`-gfnff.cuda_eeq_fp32 false` = FP64); no gfn1/gfn2/QM; one process per card; shared `.cu` changes not compiled with nvcc: [GFNFF_SYCL.md](docs/GFNFF_SYCL.md).
+- **ROCm parity** (Nov 2026, 🤖 ⚙️ on one RX 9060 XT gfx1200, plugin ABI 29): periodic GFN-FF hybrid, device Ewald, virial, NPT; periodic gfn1/gfn2 with device integrals (G1b, S/H0 by shell pair) and resident GFN2 loop (R2-R4); spin polarisation, also with screened integrals (ROCm default `auto` since Nov 30, 2026). Not on ROCm: multi-device eigensolver (refused), A1r; GFN-FF EEQ/Coulomb/D4 split opt-in, never run on two GPUs. CUDA side of shared changes not compiled: [ROCM_PARITY_PLAN_2026-11.md](docs/ROCM_PARITY_PLAN_2026-11.md), [GPU_PARITY_CUDA_ROCM.md](docs/GPU_PARITY_CUDA_ROCM.md).
 - **Native QM open shell on CUDA** (stage 6a, Nov 2026): UHF/UKS J/K (one two-density pass), V_xc and every gradient part on the device, SCF loop on the host (counted `qm_uhf_scf`); RTX 5090 only: [QM_GPU_ROADMAP.md 4.4](docs/QM_GPU_ROADMAP.md#44-open-shell-uhf-and-uks-on-the-device-nov-2026-stage-6a).
+- **GFN-FF at large N** (Dec 2026, 🤖, ⚙️ one machine, n = 1-5): default path -24 to -28 % step time, -68 to -76 % memory at 7k-25k atoms; 100k atoms run on the CPU (29 s per step, 53 GB peak; the base crashes above 46340); CUDA MD to 38070 atoms (54990 with opt-in `cuda_eeq_fp32`); opt-ins `eeq_matrix_free`, `eeq_fp32`, `eeq_extrapolation`; H7b is class B; GMTKN55, S30L-CI, ROCm not re-run: [GFNFF_LARGE_SYSTEMS_2026-12.md](docs/GFNFF_LARGE_SYSTEMS_2026-12.md); `lgfnff`: [LGFNFF_DESIGN_2026-12-16.md](docs/LGFNFF_DESIGN_2026-12-16.md).
+- **GFN-FF PME, NVE** (Dec 2026, 🤖, ⚙️ water boxes, one RTX 5090): `-gfnff.pme true`, `-gfnff.gpu_d4_fp32 true`; **for NVE equilibrate first and set `-gfnff.hb_update_force_every 1`**; GFN-FF has no `CURCUMA_*` variables any more, only `-gfnff.dev_*`: [GFNFF_PME.md](docs/GFNFF_PME.md).
 - **Prebuilt binaries**: AVX2/AVX512 AppImages, GPU plugins as separate archives of the same level (manual runs only), Windows zip: [RELEASE_BINARIES.md](docs/RELEASE_BINARIES.md).
 - **Performance table** per machine, backend and method: [PERFORMANCE_TABLE.md](docs/PERFORMANCE_TABLE.md), made by `scripts/perf_table.py`.
-- **SCF** (native xTB): Broyden default; shared knobs in module `scf`; `-scf_guess h0|eeq|fragments`; NaN or unconverged SCF is an error (`-scf_allow_unconverged true`); `-scf_extrapolation aspc|gauss`; `-large_system_mode fragments|dc|sparse`; threads `-threads N`: [SCF_MODES.md](docs/SCF_MODES.md), [SQM_LARGE_SYSTEMS.md](docs/SQM_LARGE_SYSTEMS.md), [SQM_THREADING.md](docs/SQM_THREADING.md). Opt-in `-scf_precond frag` (CPU loop and the resident CUDA loop for GFN1 and GFN2; neutral closed shell): fragment Broyden seed with guard, fewer iterations (AI): [SCF_PRECOND.md](docs/SCF_PRECOND.md).
-- **Solvation**: TBLite (CPCM/GB/ALPB), Ulysses GBSA, native gfn1/gfn2 ALPB+GBSA (≤1e-8 Eh vs tblite), native GFN-FF ALPB (≤1e-8 Eh vs xtb 6.7.1); native CPCM pending: [SOLVATION.md](docs/SOLVATION.md), [SQM_SOLVATION_WP.md](docs/SQM_SOLVATION_WP.md).
+- **SCF** (native xTB): Broyden default; shared knobs in module `scf`; `-scf_guess h0|eeq|fragments`; NaN or unconverged SCF is an error (`-scf_allow_unconverged true`); `-scf_extrapolation aspc|gauss`; `-large_system_mode fragments|dc|sparse`; threads `-threads N`: [SCF_MODES.md](docs/SCF_MODES.md), [SQM_LARGE_SYSTEMS.md](docs/SQM_LARGE_SYSTEMS.md), [SQM_THREADING.md](docs/SQM_THREADING.md). Opt-in `-scf_precond frag` (CPU loop, resident CUDA/ROCm loops, GFN1 and GFN2; neutral closed shell): fragment Broyden seed with guard, fewer iterations (AI): [SCF_PRECOND.md](docs/SCF_PRECOND.md).
+- **Spin polarisation** (`-xtb.spin_polarization true` with `-spin N > 0`, native gfn1/gfn2, Broyden only; 🤖, ⚙️): tblite model, alpha/beta Fock matrices, constants of tblite v0.8.0 (licence and literature reference open); O2 triplet below the singlet; energies vs tblite <= 2.8e-8 Eh, gradients <= 4e-8 Eh/Bohr; `-gpu cuda|rocm` on the host-driven device loop (GPU = CPU to 1e-13 Eh; ROCm Nov 24, 2026, one RX 9060 XT; ROCm screened storage on the pattern, three systems), Vulkan and large-system modes are errors: [SPIN_POLARISATION.md](docs/SPIN_POLARISATION.md).
+- **Solvation**: TBLite (CPCM/GB/ALPB), Ulysses GBSA, native gfn1/gfn2 ALPB+GBSA (≤1e-8 Eh vs tblite), native GFN-FF ALPB (≤1e-8 Eh vs xtb 6.7.1); native gfn1/gfn2 ddCOSMO `-xtb.solvent_model cosmo` (🤖, ⚙️; ≤3e-8 Eh vs xtb 6.7.1 --cosmo, 20 cases) and tblite's CPCM `-solvent_model cpcm` on the same solver (🤖, ⚙️; ≤8e-10 Eh vs tblite 0.4.0 --cpcm, 24 cases); CPCM-X `-solvent_model cpcmx`, `-sp` only (🤖, ⚙️; ≤5e-8 Eh vs xtb 6.7.1 --cpcmx, 56 cases; solvent database read at run time, `-xtb.cpcmx_db`): [SOLVATION.md](docs/SOLVATION.md), [SQM_SOLVATION_WP.md](docs/SQM_SOLVATION_WP.md).
 - **Optimisation**: LBFGS and others, constraints; default `auto` optimiser can abort on a high-symmetry system whose only active mode is totally symmetric (use `-opt.optimizer lbfgs`).
+- **Held atoms and bond lengths** (Dec 2026, 🤖, ⚙️ butane only): `-hold_atoms` (MD: infinite mass, exact; Opt: gradient zeroed) and `-hold_bonds` (MD: RATTLE, exact; Opt: stiff spring `hold_bond_force`, ANCOpt only up to k = 10) for `-md` and `-opt`: [docs/HOLD_ATOMS_BONDS.md](docs/HOLD_ATOMS_BONDS.md).
 - **ConfSearch details** (dual-method, restart, seeding, reporting, ConfGen, release pass, `-seed_vary`, MTD screen): `docs/CONFSEARCH_*.md`, notes in [CONFSEARCH_DEVELOPMENT_NOTES.md](docs/CONFSEARCH_DEVELOPMENT_NOTES.md), measured levers and the Oct 2026 review in [CONFSEARCH_POTENTIAL_REVIEW.md](docs/CONFSEARCH_POTENTIAL_REVIEW.md). Long-form bullets: [CAPABILITY_NOTES_2026.md](docs/CAPABILITY_NOTES_2026.md).
 - **ConfSearch / ConfScan / RMSD**: ConfScan filter protocol for structures with topological symmetry (energy, rotational constants, Vietoris-Rips barcodes, permutation reuse): preprint [ChemRxiv 10.26434/chemrxiv.15009180/v1](https://chemrxiv.org/doi/full/10.26434/chemrxiv.15009180/v1); dual-method (`-md_method`, `-opt_method`), restartable (`-restart`), MTD screen: [CONFSEARCH_DUAL_METHOD.md](docs/CONFSEARCH_DUAL_METHOD.md), [CONFSEARCH_RESTART.md](docs/CONFSEARCH_RESTART.md), [CONFSEARCH_MTD_SCREEN.md](docs/CONFSEARCH_MTD_SCREEN.md).
-- **MD**: SimpleMD, temperature ramps/regions ([TEMPERATURE_RAMP.md](docs/TEMPERATURE_RAMP.md)), step-rejecting integrator `-adaptive_step` (off by default), PLUMED `-mtd`. **MD times recorded before `ef462fcf` (Sep 2026) must be multiplied by 1.9516.** Large-system MD: [MD_LARGE_SYSTEMS.md](docs/MD_LARGE_SYSTEMS.md).
+- **MD**: SimpleMD, temperature ramps/regions ([TEMPERATURE_RAMP.md](docs/TEMPERATURE_RAMP.md)), step-rejecting integrator `-adaptive_step` (off by default), PLUMED `-mtd`, isotropic NPT barostat for the periodic CPU GFN-FF `-barostat berendsen|crescale` ([NPT.md](docs/NPT.md); skewed GFN-FF cells on CPU and CUDA since Dec 23, 2026, 🤖 ⚙️, [GFNFF_TRICLINIC.md](docs/GFNFF_TRICLINIC.md)). **MD times recorded before `ef462fcf` (Sep 2026) must be multiplied by 1.9516.** Large-system MD: [MD_LARGE_SYSTEMS.md](docs/MD_LARGE_SYSTEMS.md).
+- **PLUMED**: biased runs before Oct 30, 2026 are invalid (bias sign reversed, kB instead of kB*T), see [PLUMED_HELP.md](docs/PLUMED_HELP.md).
+- **NEB-MD** (`-nebmd`, Oct 2026, AI-generated, machine-tested, validated on ethane/GFN-FF only): CI-NEB, string stage, constrained path-CV mean force, basin barrier + TST rate, `-nebmd.pipeline` - [docs/NEB_MD.md](docs/NEB_MD.md)
+- **MD output** (AI-generated, machine-tested; human production testing pending): per-step status file `<basename>.md.csv` ([MD_CSV_OUTPUT.md](docs/MD_CSV_OUTPUT.md)); PLUMED `FILE=` paths routed into `Basename.plumed_files/` ([PLUMED_HELP.md](docs/PLUMED_HELP.md)), `-no_plumed_redirect` disables.
 - **Counter-ions**: `-ionize` replaces solvent molecules by monovalent ions to a target charge (🤖, ⚙️ constructed water box only): [IONIZE.md](docs/IONIZE.md).
 - **Trajectory properties**: `-trajprops` streams a long trajectory frame by frame (R_g, hydrogen bonds, g(r), SASA, each with block error; 🤖, ⚙️; literature references unchecked, see TODO.md): [TRAJPROPS.md](docs/TRAJPROPS.md).
-- **GFN-FF hydrogen-bond energies per triple**: `GFNFF::setRecordHBondEnergies` / `hydrogenBondEnergies()`, CPU workspace (🤖, ⚙️) and CUDA/ROCm device workspace (🤖, compiled, never run on a GPU): [HBOND_ENERGIES.md](docs/HBOND_ENERGIES.md); opt-in log during MD `-hb_log_frequency`.
+- **GFN-FF hydrogen-bond energies per triple**: `GFNFF::setRecordHBondEnergies` / `hydrogenBondEnergies()`, CPU workspace (🤖, ⚙️), CUDA device workspace (🤖, ⚙️ one RTX 5080, Nov 18, 2026) and ROCm device workspace (🤖, compiled, never run on a GPU): [HBOND_ENERGIES.md](docs/HBOND_ENERGIES.md); opt-in log during MD `-hb_log_frequency`.
 - **Other**: `-interaction` (E(AB)-E(A)-E(B), S30L modes), NEB, trajectory analysis (parallel, TrajectoryWriter), scattering, Hessian, persistent diagram, orbitals.
 - **Built-in basis sets** (native QM): every def2 orbital and fitting set and def2-ECP (all BSE elements), MINIX H-Ne; the engine runs H-Rn with s-g shells (f/g Nov 1 2026, [stage 3](docs/NATIVE_QM_IMPLEMENTATION.md#stage-3-f-and-g-shells-nov-1-2026); CUDA f/g kernels: [stage 6b](docs/QM_GPU_ROADMAP.md#45-f-and-g-shells-on-the-device-nov-2026-stage-6b)) and def2-ECP for Rb-Rn ([stage 4](docs/NATIVE_QM_IMPLEMENTATION.md#stage-4-elements-beyond-ne-and-def2-ecp-nov-1-2026)); a file in the search path wins; data and license: [THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md).
 - **ECP on CUDA** (Nov 2026, `-qm.gpu_ecp`): def2-ECP matrix and gradient on the device, radial order still decided by the host test (🤖, ⚙️ RTX 5090): [QM_GPU_ROADMAP 4.6](docs/QM_GPU_ROADMAP.md#46-ecp-matrix-and-ecp-gradient-on-the-device-nov-2026).
@@ -201,9 +213,9 @@ Older (2025) work: `AIChangelog.md` and git history.
 
 ##### **Method Resolution (New)**
 ```cpp
-// New MethodFactory system (replaces old SwitchMethod)
+// MethodFactory system (replaces old SwitchMethod)
 std::unique_ptr<ComputationalMethod> method = 
-    MethodFactory::createMethod("gfn2", config);
+    MethodFactory::create("gfn2", config);
 double energy = method->calculateEnergy();
 ```
 
@@ -212,12 +224,12 @@ double energy = method->calculateEnergy();
 - **xtb-gfn1/xtb-gfn2**: External GFN — TBLite (USE_TBLITE) → XTB binary (USE_XTB), like `xtb-gfnff`
 - **tblite-gfn1/tblite-gfn2**: TBLite explicitly (forces that backend)
 - **eht**: Native only (always available, no dependencies)
-- **pm3**: Native only (H, C, N, O supported, no dependencies)
+- **pm3**: Native only (30 elements, `getPM3Params()` in `nddo_params.cpp`; no dependencies)
 - **uff/qmdff**: ForceField wrapper with parameter generation
-- **gfnff**: Native C++ GFN-FF (always available, ✅ **COMPLETE**)
+- **gfnff**: Native C++ GFN-FF (always available; 🤖 AI-implemented, ⚙️ machine-tested, see the method table)
 - **xtb-gfnff**: Fortran/XTB GFN-FF — ExternalGFNFF (USE_GFNFF) → XTB (USE_XTB)
 
-#### Force Field System (`src/core/forcefield.h/cpp`)
+#### Force Field System (`src/core/energy_calculators/ff_methods/forcefield.h/cpp`)
 Modern force field engine with:
 - **Threading** via the single `FFWorkspace` engine (the legacy `ForceFieldThread` engine was removed Sep 2026)
 - **Universal parameter caching** - automatic save/load as JSON
@@ -227,12 +239,12 @@ Modern force field engine with:
 #### QM Interface (`src/core/energy_calculators/qm_methods/interface/abstract_interface.h`)
 Unified interface for all quantum mechanical methods:
 ```cpp
-class QMInterface {
-    virtual bool InitialiseMolecule() = 0;
-    virtual double Calculation(bool gradient, bool verbose) = 0;
-    virtual bool hasGradient() const = 0;
-    virtual Vector Charges() const = 0;
-    virtual Vector BondOrders() const = 0;
+class QMInterface {  // abstract_interface.h; only Calculation() is pure
+    virtual bool InitialiseMolecule(...);          // several overloads
+    virtual double Calculation(bool gradient = false) = 0;
+    virtual Vector Charges() const;                // default: empty
+    virtual Vector BondOrders() const;             // default: empty
+    virtual bool hasGradient() const;              // default: false
 };
 ```
 
@@ -327,10 +339,11 @@ ctest -R "cli_rmsd_01" --verbose
   - Code, changelog and bug history stay in this repository; method knowledge, campaign records and project status go to the vault. Cross-project agent rules: `~/.claude/CLAUDE.md`.
 - **Prioritized TODO list**: [TODO.md](TODO.md). **Module docs**: each `src/` subdirectory has a CLAUDE.md.
 - **Status and validation**: [docs/GFNFF_STATUS.md](docs/GFNFF_STATUS.md), [docs/SQM_VALIDATION.md](docs/SQM_VALIDATION.md), [docs/GMTKN55_VALIDATION.md](docs/GMTKN55_VALIDATION.md), [docs/MOR41_VALIDATION.md](docs/MOR41_VALIDATION.md), [docs/S30L_GFNNF_VALIDATION.md](docs/S30L_GFNNF_VALIDATION.md), [docs/GRADIENT_VALIDATION.md](docs/GRADIENT_VALIDATION.md); technical debt: [docs/TECHNICAL_DEBT.md](docs/TECHNICAL_DEBT.md).
+- **Periodic cells**: native GFN1/GFN2 [docs/WP-PERIODIC-XTB.md](docs/WP-PERIODIC-XTB.md), GFN-FF [docs/WP-PERIODIC-NONBONDED.md](docs/WP-PERIODIC-NONBONDED.md), NPT [docs/NPT.md](docs/NPT.md), GPU gaps [docs/GPU_PERIODIC_GAPS.md](docs/GPU_PERIODIC_GAPS.md).
 - **rev-gfnff backlog**: places where GFN-FF could be better than the reference, each checked against an external reference (r2SCAN-3c, GFN2, DLPNO, experiment): [docs/REV_GFNFF_TODO.md](docs/REV_GFNFF_TODO.md). Port fidelity stays the default.
 - **Regression check before/after a change**: `scripts/refset_regression.py` runs MOR41/GMTKN55 through two curcuma binaries (reference built from a worktree) and reports which energies moved; `scripts/scan_convergence.py` separates real changes from non-converged SCF. See [docs/REGRESSION_CHECK.md](docs/REGRESSION_CHECK.md).
 - **Benchmark sets**: `scripts/fetch_testset.py` fetches MOR41 and GMTKN55 on demand (S30L is manual/paywalled); `scripts/gmtkn55_compare.py` caches energies in `_run/energies.json` and reuses them unless `--recompute` is passed (see Validation Traps); `scripts/testset_perf.py` benchmarks wall-clock. See [docs/TESTSET_RETRIEVAL.md](docs/TESTSET_RETRIEVAL.md), [docs/GMTKN55_VALIDATION.md](docs/GMTKN55_VALIDATION.md).
-- **EEQ solver**: `-gfnff.solve_method auto|cholesky|ppcg|pcg|lu|ldlt|batched` (flat `-solve_method`; old `-eeq_solver.<name>` still works and wins), same names on CPU and `-gpu cuda`, `auto` switches to ppcg at 500 atoms (`eeq_ppcg_min_atoms`; local-inverse preconditioner by default, `-gfnff.eeq_ppcg_precond diag` restores Jacobi), unknown name = error, verbosity 1 names the running path: [docs/EEQ_SOLVER_CONTROL.md](docs/EEQ_SOLVER_CONTROL.md). Benchmark: `scripts/eeq_solver_benchmark.py <library id> --curcuma BIN [--xtb xtb]`, [docs/EEQ_SOLVER_BENCHMARK.md](docs/EEQ_SOLVER_BENCHMARK.md).
+- **EEQ solver**: `-gfnff.solve_method auto|cholesky|ppcg|pcg|lu|ldlt|sytrf|batched` (flat `-solve_method`; old `-eeq_solver.<name>` works and wins), same names on CPU and `-gpu cuda`, `sytrf` = Fortran-reference solve, `auto` switches to ppcg at 500 atoms (`eeq_ppcg_min_atoms`; local-inverse preconditioner by default, `diag` restores Jacobi), unknown name = error, verbosity 1 names the path: [docs/EEQ_SOLVER_CONTROL.md](docs/EEQ_SOLVER_CONTROL.md). Benchmark: `scripts/eeq_solver_benchmark.py <library id> --curcuma BIN [--xtb xtb]`, [docs/EEQ_SOLVER_BENCHMARK.md](docs/EEQ_SOLVER_BENCHMARK.md).
 - **Before merging a branch with compute or performance changes**: skill `/pre-merge-check` (user-level, source in the vault `_artefacts/skills/pre-merge-check/`, project profile profil-curcuma in the same vault folder): parity matrix across backends (CPU, CUDA, ROCm, Vulkan), dead code, merge risks, acceptance (bitwise md5 incl. MD diagnostics, GPU against its own scatter, full `make` + `ctest -j1`). Method note: vault `Wissen/Merge-Prüfung vor dem Merge - Parität und Altlasten.md`.
 - **S30L-CI** (manually supplied, not in `fetch_testset.py`): 30 host-guest complexes with explicit counterions, `test_cases/s30lci_test_set/` (per-structure dirs gitignored, `reference_s30lci`/`README` tracked), run via `scripts/s30lci_gfnff_compare.py`.
 
@@ -367,7 +380,7 @@ before committing, or enable the hook with `git config core.hooksPath scripts/gi
 - **Review before committing**: Always check `git diff` and `git status` to avoid accidental commits
 - **Build before commit**: Ensure `make -j4` succeeds and no compiler warnings/errors exist
 - **Commit message format**: Start with action verb (Fix, Add, Improve, Refactor), follow with brief description
-- **Include Co-Author info**: All commits include Claude contribution notes with proper attribution
+- **Include Co-Author info**: All commits include Claude contribution notes with proper attribution. The `Co-Authored-By` trailer names the model that did the work (an Opus agent that implements signs as Opus; an agent that only merges does not take the credit). A wrong model in an unpushed or pushed commit is not worth a rewrite.
 - **Test artifacts stay local**: Build outputs and temporary test files are ignored by .gitignore
 - **Branch names**: `feature/<topic>` for new capabilities, `fix/<topic>` for bug fixes; `<topic>` is 2-4 lowercase ASCII words in kebab-case naming the subject, no dates or issue numbers (e.g. `feature/gfnff-solvation`, `fix/bmt-dir-collision`)
 - **Why the scheme matters**: `.github/workflows/ccpp.yml` builds `feature/**` and `fix/**` automatically and publishes each as its own `ci-<branch>` prerelease — a branch outside the scheme has to be added to the workflow by hand
@@ -377,8 +390,6 @@ before committing, or enable the hook with `git config core.hooksPath scripts/gi
 ## Standards
 
 ### Universal Logging System (`src/core/curcuma_logger.h/.cpp`)
-**✅ FULLY IMPLEMENTED** across all computational methods
-
 #### **Verbosity Levels**
 - **Level 0**: **Silent Mode** - Zero output (critical for optimization/MD)
 - **Level 1**: **Minimal Results** - Final energies, convergence status
@@ -408,11 +419,11 @@ before committing, or enable the hook with `git config core.hooksPath scripts/gi
 - **Educational**: Clear naming and comprehensive documentation
 - **Migration**: Replace scattered constants with centralized functions
 
-### JSON Controller System (`src/main.cpp`, CLI2Json)
+### JSON Controller System (`src/core/cli_parser.cpp`, CLI2Json; golden test `cli_parser_golden`)
 - **Consistent Parameter Passing**: All methods use `controller["methodname"]` subdocuments
-- **Examples**: `Hessian(controller["hessian"])`, `QMDFFFit(controller["qmdfffit"])`, `ModernOptimizer(..., controller["opt"])`
+- **Examples**: `ConfigManager("hessian", controller)` (`hessian.cpp`), `ConfigManager("docking", controller)` (`docking.cpp`)
 - **CLI Arguments**: Automatically split into controller subdocuments via `CLI2Json()`
-- **Structure**: `controller[keyword][parameter]` - e.g. `controller["opt"]["verbosity"]`, `controller["hessian"]["MaxIter"]`
+- **Structure**: `controller[keyword][parameter]` - e.g. `controller["opt"]["verbosity"]`, `controller["hessian"]["finite_diff_step"]`
 - **Global Parameters**: `verbosity`, `threads`, `method`, `gpu` are additionally duplicated at top-level
 - **Flat-flag auto-routing (2026)**: Any registered PARAM is reachable by its flat name (`-cn_cutoff_bohr 5.5` routes to `controller["gfnff"]["cn_cutoff_bohr"]` because the registry records ownership). Same-name in the active command's module wins; several owners and none matching the command: routed to the module of the selected `-method` if it owns the name (`MethodFactory::parameterScopeForMethod`, test `cli_sqm_15`), else warn and stay. Dotted form `-<module>.<param>` always works for disambiguation. Unregistered/legacy flags stay in the command module (unchanged).
 - **Sub-scopes must be forwarded explicitly (MANDATORY, Jul 2026)**: a capability that builds a narrower config for its `EnergyCalculator` must forward the method sub-scopes (`EnergyCalculator::isMethodScope()`, list in `MethodFactory::methodParameterScopes()`) and write settings the sub-method reads into the module sub-document, not only flat keys. Otherwise `-gfnff.*`/`-deltaml.*` work from `-sp` and vanish from `-md`, and `-activelearn` samples on the default `uff`. The CLI auto-routing does not exist for code.
@@ -429,23 +440,25 @@ Learned during the Jul - Sep 2026 GFN-FF / xTB validation (evidence per item in
 - **Characterise a set by every structure, never a sample** (#23, #24).
 - **Caches fake results.** `gmtkn55_compare.py` reuses `_run/energies.json` (drop the keys or `--recompute`); GFN-FF writes `<basename>.topo.json` next to the input, so delete it before re-measuring and use a fresh directory per structure when file names repeat (#11, #28). Cache keys must carry every input the content depends on (#21c).
 - **Check that the build happened.** Test `make`'s exit status, not a grep for "error"; a changed default argument in a header may not trigger a rebuild (#15, #30).
-- **Hardcoded fallbacks are the defaults** for `GFNFF::GFNFF(const json&)`: changing a PARAM default in `gfnff.h` alone has no runtime effect (#31).
+- **Hardcoded fallbacks are the defaults** for `GFNFF::GFNFF(const json&)`: changing a PARAM default in `gfnff.h` alone has no runtime effect (#31). Test `gfnff_param_fallbacks` fails when a literal fallback and its PARAM default differ.
 - **Element-indexed tables: check the length first.** Three 15-entry-short tables were undefined behaviour for Z >= 72 (#22).
 - **No numerical path may depend on the print level** (#38) or on atom order (#34); per-structure benchmarks cannot see reused-calculator bugs (#32).
 - **Gradients**: validate against a central finite difference of curcuma's own energy with Angstrom displacements (`gradient_unit_contract`); the `getGradient()` contract is Eh/Angstrom (#28). A converged SCF criterion must cover everything the mixer mixes (#29).
 - **Deliberate deviations from a reference** are opt-in/out switches, listed with defaults in the archive's switch table (`-xtb.sto6g_legacy_4sp`, `-xtb.d4_atm_cutoff`, `-gfnff.storsion_reference_loop_bug`, `-gfnff.frag_charge_model reference`, ...).
+- **Deviation from the port source pprcht by default**: inversion neighbour sort = xtb since Nov 24, 2026 (pprcht `ssort` translation bug, #34 d); compare against pprcht with `-gfnff.inversion_sort_xtb false`.
 
 ## Open Items
 
 Complete table with sources: [docs/KNOWN_ISSUES_ARCHIVE.md](docs/KNOWN_ISSUES_ARCHIVE.md#open-items). New bug reports go to the archive
 and `AIChangelog.md`, not into this file; only open items and traps stay here.
 
-- GFN-FF energy depends on atom numbering in pprcht and curcuma (911/2557 GMTKN55+MOR41 structures; REV_GFNFF_TODO #12) (#34)
-- ROCm: `-scf_mixed_precision false` ignored (G2-13), wave32 assumption (F-17) (#37)
-- Bit-identical results only at a fixed CPU thread count; the CUDA GFN1/GFN2 SCF and GFN-FF charge/force path are bitwise reproducible since Oct 17, 2026, the ROCm ones (gfx1200 only, `-gfnff.rocm_fixed_point`, `-xtb.rocm_fixed_point`) since Oct 25, 2026 (the multi-GPU EEQ split equals the single-GPU result only to 1e-12, independent of the GPU count; [GPU_REPRODUCIBILITY.md](docs/GPU_REPRODUCIBILITY.md), #36)
+- GFN-FF energy depends on atom numbering in pprcht and curcuma (911/2557 GMTKN55+MOR41 structures; REV_GFNFF_TODO #12) (#34); inversion part fixed by default since Nov 24, 2026, dgam and charged multi-fragment parts open
+- ROCm: wave32 assumption (F-17) (#37); with a cell and `-gfnff.gpu_periodic true` a refused combination is an error, not a counted CPU fallback (`MethodFactory::periodicCellNeedsCpu` has no backend check, open decision)
+- Bit-identical results only at a fixed CPU thread count; the CUDA GFN1/GFN2 SCF and GFN-FF charge/force path are bitwise reproducible since Oct 17, 2026, the ROCm ones (gfx1200 only, `-gfnff.rocm_fixed_point`, `-xtb.rocm_fixed_point`) since Oct 25, 2026, except while a second process uses rocSOLVER on the same GPU (wrong `potrf`/`sygvd` results, [ROCM_PARITY_N.md](docs/ROCM_PARITY_N.md)) (the multi-GPU EEQ split equals the single-GPU result only to 1e-12, independent of the GPU count; [GPU_REPRODUCIBILITY.md](docs/GPU_REPRODUCIBILITY.md), #36)
 - `shouldUpdateHBXB()` RMSD trigger off by `sqrt(natoms)` (ported from the reference, left); D4 ATM C6 frozen at setup (#33)
-- `DC13/c20bowl` Coulomb -6.29 kcal/mol, not root-caused (#14); gfn1/gfn2 gradients vs xtb at exactly coincident coordinates (#28)
+- gfn1/gfn2 gradients vs xtb at exactly coincident coordinates (#28)
 - Charge placement (#31) untested for periodic systems, GPU runtime, many fragments; `-DUSE_PORTABLE_MATH` unconfirmed on Windows (#7)
 - `-hold_polar_h` (#44): restraint unit bug fixed Oct 2026 (earlier `-hold_polar_h` results carry it); in the ConfSearch RELAX step k = 5 converges (1/41 unsuccessful, n = 2 seeds), a plain `-opt` probe was slower (4/12); whether a weaker k still prevents proton transfer is untested (no tautomers arise at 600 K even without restraints); ANCOPT still scales the gradient by 1.889
 - Verbosity cannot be scoped across `CxxThreadPool` workers (#3); ConfSearch wide-hill MTD blow-up ([CONFSEARCH_ROADMAP.md](docs/CONFSEARCH_ROADMAP.md))
+- GPU gaps for periodic simulations with pressure (ROCm: periodic GFN1 resident loop runs in 3 cells and R4 device-only multipole matrices are reached by the code conditions, not confirmed by a log line (Dec 5, 2026, n = 1 per cell, docs/ROCM_P12_2026-12-05.md), A1r not ported, L1 measured on one water box only): [docs/GPU_PERIODIC_GAPS.md](docs/GPU_PERIODIC_GAPS.md)
 - GFN-FF is a force field: 60-70 kcal/mol from DLPNO on MOR41 reactions (#6); accuracy work in [docs/REV_GFNFF_TODO.md](docs/REV_GFNFF_TODO.md)

@@ -23,6 +23,7 @@
 #include "json.hpp"
 
 class GFNFF;   ///< forward declaration for gfnffInstance(); no header dependency
+namespace curcuma { namespace xtb { class XTB; } }   ///< forward declaration for xtbInstance() (WP-PERIODIC-XTB G1)
 
 using json = nlohmann::json;
 
@@ -41,6 +42,10 @@ using json = nlohmann::json;
  * - Error handling and status reporting
  * 
  * Claude Generated: Big-Bang refactoring of EnergyCalculator architecture
+ *
+ * ABI (Nov 2026, S0): GPU plugins derive from this class in a separately built .so. Any change to its virtual
+ * functions or members must raise CURCUMA_GPU_PLUGIN_ABI_VERSION in gpu_plugin_abi.h, so that an old plugin is
+ * refused instead of calling the wrong vtable slot.
  */
 class ComputationalMethod {
 public:
@@ -124,6 +129,15 @@ public:
      * plugin emits, is what works across that boundary.
      */
     virtual GFNFF* gfnffInstance() const { return nullptr; }
+    /**
+     * @brief The native xTB engine behind this method, or nullptr (Claude Generated, Nov 2026, WP-PERIODIC-XTB G1).
+     *
+     * EnergyCalculator reaches the periodic virial and the cell update (setWantVirial/virial/updateCell) through
+     * it; the CPU wrapper NativeXtbMethod and the GPU adapters (XtbGpuAdapter, compiled into the plugins) answer
+     * with their engine. Virtual for the same reason as gfnffInstance(): a dynamic_cast across the plugin boundary
+     * does not resolve.
+     */
+    virtual curcuma::xtb::XTB* xtbInstance() const { return nullptr; }
 
     /**
      * @brief True if this method set up a molecule it should not calculate (Claude Generated, Oct 2026).
@@ -137,7 +151,19 @@ public:
     /// Reason shown with the counted GPU fallback when requestsCpuFallback() is true (empty: the default
     /// charge-rule text). Claude Generated (Oct 2026).
     virtual std::string cpuFallbackReason() const { return std::string(); }
-    
+
+    /**
+     * @brief True if the energy of the current molecule is periodic in its unit cell (Claude Generated, Nov 2026).
+     *
+     * Periodic means: moving one molecule by a lattice vector leaves energy and forces unchanged, because
+     * every term uses minimum-image distances or an Ewald sum. Only then is wrapping a molecule back into
+     * the cell pure bookkeeping (SimpleMD, wall_potential pbc; docs/WP-PERIODIC-NONBONDED.md A6). Today
+     * this holds only for the native CPU GFN-FF with a cell and coulomb_ewald (periodic EEQ active). A GPU
+     * GFN-FF with a cell is replaced by the CPU method in EnergyCalculator::setMolecule() (periodicCellNeedsCpu),
+     * so it answers through that method. Default false: no other method reads the cell.
+     */
+    virtual bool hasPeriodicEnergy() const { return false; }
+
     /**
      * @brief Copy gradient into pre-allocated target (avoids heap allocation).
      *

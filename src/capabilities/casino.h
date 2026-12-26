@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include "src/core/units.h"
 #include <chrono>
 #include <random>
 #include <vector>
@@ -43,6 +44,7 @@ MODULE_INFO("Monte Carlo sampling of conformational space.", "Dynamics", {"casin
 
     // Output options
     PARAM(output_file, String, "casino_trajectory.xyz", "Trajectory output file", "Output", {})
+    PARAM(checkpoint_file, String, "casino_checkpoint.json", "Restart file read by LoadRestartInformation().", "Output", {})
     PARAM(output_frequency, Int, 100, "Trajectory output frequency", "Output", {})
     PARAM(energy_frequency, Int, 10, "Energy output frequency", "Output", {})
 
@@ -93,35 +95,6 @@ struct CGParticleShape {
 
     CGParticleShape() : radii(1.0, 1.0, 1.0), orientation(0.0, 0.0, 0.0), type(SPHERE) {}
     bool isSpherical() const { return std::abs(radii[0] - radii[1]) < 1e-6 && std::abs(radii[1] - radii[2]) < 1e-6; }
-};
-
-// Default configuration for Casino Monte Carlo simulation - Claude Generated
-static const json CasinoJson = {
-    { "steps", 10000 },                    // Number of MC steps
-    { "temperature", 300.0 },              // Temperature in Kelvin
-    { "step_size", 0.1 },                  // Maximum displacement per move (Angstrom)
-    { "seed", 42 },                        // Random seed for reproducibility
-    { "output_frequency", 100 },           // Frequency for trajectory output
-    { "energy_frequency", 10 },            // Frequency for energy output
-    { "output_file", "casino_trajectory.xyz" }, // Output trajectory file
-    { "move_type", "mixed" },              // Move type: "translation", "rotation", "orientational", "pivot", "mixed"
-    { "move_strategy", "single_atom" },    // Move strategy: "all_atoms", "single_atom", "cg_aware", "chain_segment", "mixed_strategy"
-    { "acceptance_target", 0.5 },          // Target acceptance ratio
-    { "adaptive_step", true },             // Adaptive step size adjustment
-    { "pivot_moves", false },              // Enable pivot moves for polymer chains
-    { "orientational_moves", false },      // Enable orientational moves for CG particles
-    { "local_energy_updates", true },      // Use local energy updates for efficiency
-    { "bias_potential", false },           // Enable bias potential
-    { "umbrella_sampling", false },        // Enable umbrella sampling
-    { "metadynamics", false },             // Enable metadynamics
-    { "verbose", true },                   // Detailed output
-    // Restart and checkpointing options - Claude Generated
-    { "auto_restart", false },             // Automatically detect and load restart files
-    { "checkpoint_frequency", 1000 },      // Steps between checkpoints
-    { "checkpoint_file", "casino_checkpoint.json" }, // Checkpoint filename
-    { "max_checkpoints", 5 },              // Keep last N checkpoints
-    { "append_trajectory", true },         // Append to existing trajectory on restart
-    { "checkpoint_on_signal", true }       // Checkpoint on SIGTERM/SIGINT
 };
 
 /*! \brief Casino - Monte Carlo simulation for molecular systems - Claude Generated
@@ -179,36 +152,14 @@ public:
     void ReadControlFile() override {}
     void LoadControlJson() override {}
 
-    // ===== Restart System Methods - Claude Generated =====
-    /*! \brief Perform automatic checkpoint during simulation */
-    void performCheckpoint();
-
-    /*! \brief Detect and load restart files automatically */
-    bool detectAndLoadRestart();
-
     /*! \brief Validate restart file integrity */
     bool validateRestartFile(const std::string& filename);
-
-    /*! \brief Load restart data from specific file */
-    bool loadFromRestartFile(const std::string& filename);
-
-    /*! \brief Handle trajectory file continuation on restart */
-    void handleTrajectoryRestart();
-
-    /*! \brief Setup signal handlers for graceful shutdown */
-    void setupSignalHandlers();
 
     /*! \brief Export CG particle shapes to JSON */
     json exportCGShapes() const;
 
     /*! \brief Load CG particle shapes from JSON */
     void loadCGShapes(const json& cg_data);
-
-    /*! \brief Print restart system help */
-    void printRestartHelp() const;
-
-    /*! \brief Clean up old checkpoint files based on max_checkpoints setting */
-    void cleanupOldCheckpoints();
 
 private:
     /*! \brief Initialize Monte Carlo simulation */
@@ -309,12 +260,7 @@ private:
     MoveType m_current_move_type;
 
     // Restart and checkpointing parameters - Claude Generated
-    bool m_auto_restart;
-    int m_checkpoint_frequency;
     std::string m_checkpoint_file;
-    int m_max_checkpoints;
-    bool m_append_trajectory;
-    bool m_checkpoint_on_signal;
 
     // Random number generation
     std::mt19937 m_rng;
@@ -349,5 +295,5 @@ private:
     double m_orientational_step_size;                 // Step size for orientational moves
 
     // Physical constants
-    static constexpr double kB = 8.314462618e-3; // Boltzmann constant in kJ/(mol·K)
+    static constexpr double kB = CurcumaUnit::Constants::GAS_CONSTANT_KJ_MOL_K; // gas constant R in kJ/(mol K) (named kB: per mole)
 };

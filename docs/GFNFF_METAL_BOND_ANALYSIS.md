@@ -5,14 +5,12 @@
 > refined by `14fc648`, now at `gfnff_method.cpp:4925-4990`. Read this file for the root-cause
 > *analysis* only; its "what curcuma does" statements no longer describe the code.
 >
-> Do not cite "the `btyp>=5` metal branch is unimplemented" from this document. What actually
-> remains open in the metal bond path is narrower:
-> - **`btyp=6` (eta) never fires** — `topo.itag` is populated but the promotion is not wired
->   (`gfnff_method.cpp:4930-4936`), so eta bonds fall back to M-X (`bstren[5]=1.00` vs
->   `bstren[6]=0.78`) and the `eta_shift*nb(20)` r0 term (`gfnff_ini.f90:1252-1253`) is absent.
-> - **TM-TM `mchar` attenuation omitted** (`:4949-4951`); `gfnff_ini.f90:1195-1197` applies
->   `bstrength *= (1 - min(2*mchar_i + 2*mchar_j, 0.5))`. The "mchar not available in curcuma"
->   comment is stale — `topo.metallic_character` (`gfnff.h:335`) exists since `5afbb02`.
+> Do not cite "the `btyp>=5` metal branch is unimplemented" from this document. The two points this header
+> listed as open until Jul 2026 are **wired** (`MOR41_VALIDATION.md`, "eta (`btyp=6`) + TM-TM `mchar` wired"):
+> the eta promotion (`bstren(6)` = 0.78 and the `eta_shift*nb(20)` r0 term) and the TM-TM `mchar` attenuation, both in
+> `GFNFF::getGFNFFBondParameters` (`gfnff_method.cpp`), re-checked Nov 30, 2026 and switchable by
+> `-gfnff.eta_bond_promotion` and `-gfnff.tmtm_mchar_attenuation` ([GFNFF_THREEWAY_MOR41.md](GFNFF_THREEWAY_MOR41.md)).
+> What remains open: `classifyBondType` still never returns 6, so the stored bond types hold no eta bond.
 >
 > Post-fix status: MOR41 GFN-FF per-structure MAD **7.30** kcal/mol, max **37.80** (ED07),
 > 39/95 within 1 kcal/mol. See [MOR41_VALIDATION.md](MOR41_VALIDATION.md).

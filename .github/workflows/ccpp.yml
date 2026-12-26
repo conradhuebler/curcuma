@@ -15,6 +15,11 @@ on:
     paths-ignore: [ '**.md' ]
   # Lets any branch be built and published on demand without adding it to the list above.
   workflow_dispatch:
+    inputs:
+      gpu:
+        description: "Also build and publish the CUDA and ROCm plugins (about two hours more)"
+        type: boolean
+        default: true
 
 # The default GITHUB_TOKEN is read-only; creating a release and moving a tag needs write.
 permissions:
@@ -32,11 +37,13 @@ jobs:
   linux:
     uses: ./.github/workflows/linux-gpu.yml
     with:
-      gpu: ${{ github.event_name == 'workflow_dispatch' }}
+      gpu: ${{ github.event_name == 'workflow_dispatch' && inputs.gpu }}
 
   windows:
     runs-on: windows-latest
-    timeout-minutes: 90
+    # The MinGW build ran into 90 minutes since Dec 2026 (native QM module) and was cancelled
+    # before it finished; the last completed run was Oct 31.
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
 
@@ -45,8 +52,30 @@ jobs:
         with:
           platform: x64
 
+      # No BLAS/LAPACK here yet: with the OpenBLAS zip (scripts/ci/get_openblas_windows.sh, USE_BLAS)
+      # the build was cancelled at 180 minutes (85 %, Dec 10, 2026), but without it the next run was
+      # cancelled at 180 minutes too (master that morning: 138). To switch it on: Get OpenBLAS step +
+      # CURCUMA_CMAKE_EXTRA: ${{ env.OPENBLAS_CMAKE }}. The MSVC compile check below builds with OpenBLAS.
       - name: Build
         run: scripts/build_windows.bat
+
+      # Only the system directories on PATH: every other DLL (MinGW runtime) has to come from bin/,
+      # as on a machine without MinGW.
+      - name: Smoke test
+        shell: bash
+        run: |
+          set -uo pipefail
+          for m in gfnff gfn2; do
+            PATH="/c/Windows/system32:/c/Windows" OPENBLAS_VERBOSE=2 ./bin/curcuma.exe \
+              -sp test_cases/structures/medium/butane.anti.xyz -method $m > smoke.log 2>&1
+            rc=$?
+            grep -m1 -i "core:" smoke.log || true; tail -n 6 smoke.log
+            if [ $rc -ne 0 ]; then
+              echo "curcuma.exe -method $m failed ($rc) with only bin/ and the system directories"
+              ls bin; objdump -p bin/curcuma.exe | grep "DLL Name" || true
+              exit 1
+            fi
+          done
 
       - name: Collect artifact
         shell: bash
@@ -59,6 +88,55 @@ jobs:
           name: windows
           path: out/*
           if-no-files-found: error
+
+  # Compile check for the library consumers build it with: qurcuma links curcuma_core and
+  # curcuma_cap with MSVC on Windows and Apple Clang on macOS (options as in qurcuma's
+  # CMakeLists.txt). No artifact, not part of the release; it fails when GCC-only code lands.
+  portability:
+    name: compile (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: msvc
+            os: windows-latest
+          - name: macos-clang
+            os: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # qurcuma's Windows and macOS builds link OpenBLAS with USE_BLAS (Dec 2026), so the LAPACK
+      # code paths are compiled here too.
+      - name: Install OpenMP and OpenBLAS (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install libomp openblas
+          echo "OPENMP_ROOT=$(brew --prefix libomp)" >> "$GITHUB_ENV"
+          echo "OPENBLAS_CMAKE=-DUSE_BLAS=ON -DBLA_VENDOR=OpenBLAS -DCMAKE_PREFIX_PATH=$(brew --prefix openblas)" >> "$GITHUB_ENV"
+
+      - name: Get OpenBLAS (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: bash scripts/ci/get_openblas_windows.sh
+
+      - name: Configure
+        shell: bash
+        run: |
+          extra="${OPENBLAS_CMAKE}"
+          if [ "${RUNNER_OS}" = "macOS" ]; then extra="$extra -DOpenMP_ROOT=${OPENMP_ROOT}"; fi
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DUSE_XTB=OFF -DUSE_TBLITE=OFF -DUSE_GFNFF=OFF \
+            -DUSE_ULYSSES=OFF -DUSE_D3=OFF -DUSE_D4=OFF -DUSE_PCH=OFF -DHelper=OFF $extra 2>&1 | tee configure.log
+          grep -E "BLAS|LAPACK" configure.log || true
+
+      # make -k: report every failing file in one run (MSBuild does this by default).
+      - name: Build curcuma_core and curcuma_cap
+        shell: bash
+        run: |
+          keep=""
+          if [ "${RUNNER_OS}" = "macOS" ]; then keep="-- -k"; fi
+          cmake --build build --config Release --target curcuma_core curcuma_cap --parallel 3 $keep
 
   release:
     name: Publish prerelease
@@ -80,10 +158,14 @@ jobs:
         run: |
           set -eu
           if [ "${GITHUB_REF}" = "refs/heads/master" ]; then
-            # One numbered prerelease per master run, as before.
-            echo "tag=0.0.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
-            echo "name=Curcuma 0.0.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
-            echo "version=0.0.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+            # One numbered prerelease per master run. Since 0.1.0 the number is not GitHub's run number (it also counts the
+            # runs of the feature and fix branches and cannot be reset) but the count of the release tags 0.1.<n> on the
+            # remote: 0.1.0 is set by hand, the first master run after it publishes 0.1.1, then 0.1.2, ...
+            n="$(git ls-remote --tags origin 'refs/tags/0.1.*' | grep -c 'refs/tags/0\.1\.[0-9]*$' || true)"
+            while git ls-remote --exit-code --tags origin "refs/tags/0.1.${n}" >/dev/null 2>&1; do n=$((n + 1)); done
+            echo "tag=0.1.${n}" >> "$GITHUB_OUTPUT"
+            echo "name=Curcuma 0.1.${n}" >> "$GITHUB_OUTPUT"
+            echo "version=0.1.${n}" >> "$GITHUB_OUTPUT"
             echo "move_tag=false" >> "$GITHUB_OUTPUT"
           else
             # One prerelease per branch, its tag following the branch head.

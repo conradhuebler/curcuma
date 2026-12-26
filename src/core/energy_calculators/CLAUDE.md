@@ -9,6 +9,7 @@ Every energy method behind one interface. `EnergyCalculator` (`src/core/energyca
 - `method_factory.{h,cpp}` - table-driven registry (`methodTable()`, one `MethodDescriptor` per family)
 - `method_catalog.{h,cpp}` - per-method help and parameter declaration, the one source for `-help <method>` and flat-flag routing
 - `gpu_plugin.{h,cpp}` - runtime `dlopen` loader for `libcurcuma_{cuda,rocm,vulkan}.so` ([docs/GPU_PLUGIN_STARTUP.md](../../../docs/GPU_PLUGIN_STARTUP.md))
+- `gpu_plugin_abi.h` - `CURCUMA_GPU_PLUGIN_ABI_VERSION`: raise it with every change to `ComputationalMethod`, the plugin C entry points or shared class layouts; the loader refuses a plugin with another value
 - `qm_methods/` - native xTB/EHT/NDDO and external QM wrappers (own CLAUDE.md)
 - `ff_methods/` - FFWorkspace engine, GFN-FF, UFF/QMDFF/CG (own CLAUDE.md)
 - `dispersion/` - D4 data, charge model and evaluator (own CLAUDE.md)

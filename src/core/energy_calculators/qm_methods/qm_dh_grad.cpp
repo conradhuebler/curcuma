@@ -186,7 +186,7 @@ bool QMEngine::dhRIIntermediates(const qmint::MP2Options& opt, int nf, double c_
     ri = correlationRI(file, src, setup_ms, why);
     if (!ri) return false;
     res.t_ri_setup_ms = setup_ms;
-    const int nrows = (int)ri->tensor().rows();
+    const int nrows = ri->tensorRows();  // either tensor layout (Nov 19 2026)
     const size_t n2 = (size_t)n * n, ov = (size_t)o * v;
     const int N = ri->naux();
     // memory: X (rows x n^2), amplitudes t, T~, K (3 ov^2), Gamma/c/d (3 ov naux), G3 (naux x n(n+1)/2)

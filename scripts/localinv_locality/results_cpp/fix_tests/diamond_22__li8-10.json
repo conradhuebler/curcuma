@@ -1,0 +1,88 @@
+{
+ "prefix": "/home/conrad/src/claude_curcuma/localinv_runs/m1/diamond_22__li8-10/dump",
+ "N": 9137,
+ "nfrag": 1,
+ "R": 8,
+ "Rext": 10,
+ "cpp_ok": 0,
+ "cands": {
+  "cpp": {
+   "nnz_row": 44.247893181569445,
+   "lmin": NaN,
+   "iters": 0,
+   "converged": false,
+   "status": "rejected_S",
+   "S_min": NaN,
+   "lo": NaN,
+   "hi": NaN,
+   "kappa": null
+  },
+  "py": {
+   "nnz_row": 44.247893181569445,
+   "lmin": NaN,
+   "iters": 0,
+   "converged": false,
+   "status": "rejected_S",
+   "S_min": NaN,
+   "lo": NaN,
+   "hi": NaN,
+   "kappa": null
+  },
+  "shift": {
+   "nnz_row": 44.247893181569445,
+   "lmin": NaN,
+   "iters": 19,
+   "converged": true,
+   "status": "ok",
+   "S_min": NaN,
+   "lo": NaN,
+   "hi": NaN,
+   "kappa": null
+  },
+  "taper": {
+   "nnz_row": 44.247893181569445,
+   "lmin": NaN,
+   "iters": 45,
+   "converged": true,
+   "status": "ok",
+   "S_min": NaN,
+   "lo": NaN,
+   "hi": NaN,
+   "kappa": null
+  },
+  "fsai": {
+   "nnz_row": 129.29747181788332,
+   "lmin": NaN,
+   "iters": 16,
+   "converged": true,
+   "status": "ok",
+   "S_min": NaN,
+   "lo": NaN,
+   "hi": NaN,
+   "kappa": null
+  },
+  "blockjac6": {
+   "nnz_row": 5.761519098172267,
+   "lmin": NaN,
+   "iters": 81,
+   "converged": true,
+   "status": "ok",
+   "S_min": NaN,
+   "lo": NaN,
+   "hi": NaN,
+   "kappa": null
+  },
+  "blockjac10": {
+   "nnz_row": 24.08919776731969,
+   "lmin": NaN,
+   "iters": 75,
+   "converged": true,
+   "status": "ok",
+   "S_min": NaN,
+   "lo": NaN,
+   "hi": NaN,
+   "kappa": null
+  }
+ },
+ "jacobi_iters": 96
+}

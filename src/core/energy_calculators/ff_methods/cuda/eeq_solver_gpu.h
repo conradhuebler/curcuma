@@ -25,7 +25,9 @@
 
 #if defined(USE_CUDA) || defined(USE_ROCM)
 
+#include <cstddef>
 #include <memory>
+#include <utility>
 #include <vector>
 #include <string>
 
@@ -43,8 +45,17 @@ struct EEQSolverGPUImpl;
  */
 class EEQSolverGPU {
 public:
-    explicit EEQSolverGPU(int max_natoms);
+    /// @param fp32_matrix G3 (Dec 2026, Claude Generated; -gfnff.cuda_eeq_fp32, default false): the projected PCG keeps
+    ///        the dense matrix only in FP32 storage (N^2 floats instead of doubles); the FP64 matrix is then not
+    ///        allocated here, a dense direct path allocates it on first use. Changes results (class C); the variant
+    ///        is read from -gfnff.dev_eeq_fp32_variant (1, 2, 3), see eeq_solver_gpu.cu.
+    /// packed (Dec 2026): the projected PCG stores only the lower triangle, in 128 x 128 tiles (FP64 or FP32).
+    explicit EEQSolverGPU(int max_natoms, bool fp32_matrix = false, bool packed = false);
     ~EEQSolverGPU();
+
+    /// G3 (Dec 2026, Claude Generated): one line on the FP32 matrix mode (variant, matvec, FP64 matrix-free matvecs),
+    /// empty when the mode is off.
+    std::string fp32MatrixStatus() const;
 
     EEQSolverGPU(const EEQSolverGPU&) = delete;
     EEQSolverGPU& operator=(const EEQSolverGPU&) = delete;
@@ -65,6 +76,10 @@ public:
      */
     void setMixedPrecision(bool enabled, int refine_iters = 2);
 
+    /// `-gfnff.farfield_shortcut`: false evaluates erf for every pair of the EEQ matrix/matvec kernels (default: 1/r from
+    /// g r >= 6). The threshold is a device constant, process-wide per device. Claude Generated (Dec 19, 2026).
+    void setFarfieldShortcut(bool on);
+
     /**
      * @brief Split the projected-PCG EEQ solve (WP7-E) of ONE molecule over several GPUs.
      *
@@ -78,6 +93,10 @@ public:
      * @param min_atoms       use the split only from this many atoms on
      */
     void setSplitDevices(const std::vector<int>& helper_devices, int min_atoms);
+    /// FP32 matrix mode only (cuda_eeq_fp32): split the 128 x 128 tiles of the lower triangle over the devices of
+    /// setSplitDevices, 2 N^2 / n_gpu bytes each, instead of the FP64 column blocks. Claude Generated (Dec 2026); run on
+    /// two Intel GPUs (SYCL), never on CUDA, so only the SYCL wrapper calls it.
+    void setTileSplit(bool on);
     /**
      * @brief Mixed precision for the matvec of the split projected PCG (Claude Generated, Oct 2026).
      *
@@ -216,6 +235,11 @@ public:
     /// Step B (May 2026): leading minor index returned by cusolverDnDpotrf when
     /// the most recent Cholesky attempt failed. 0 if Cholesky succeeded.
     int getLastCholInfo() const;
+
+    /// F8 (Claude Generated, Dec 2026): true once after a dense solve failed the FP64 residual check
+    /// |b - A q|/|b| (ROCm, -gfnff.rocm_eeq_dense_check); clears the flag. The wrapper then takes the CPU EEQ
+    /// for this step. CUDA has no such check and always returns false.
+    bool consumeDenseResidualRejection();
 
     /**
      * @brief WP7-A: General Schur for nfrag > 1 (May 2026), full GPU-resident path.
@@ -377,6 +401,16 @@ public:
      */
     void requestLocalInverseDeviceBuild(double radius_bohr, double ext_bohr);
     /**
+     * @brief Row-sum clamp of the device-built local inverse (Claude Generated, Dec 2026; eeq_localinv_clamp).
+     *
+     * With `on` a device-built G that made the CG break down (rz <= 0 / pAp <= 0 / stall) or fail the true-residual
+     * check gets one repair before the Jacobi re-solve: G_ii += max(0, -s_i) with s_i the row sum of G
+     * (k_li_clamp_rowsums, one thread per row, fixed order), then the solve is repeated with the repaired G; after the
+     * first repair every later device build is clamped at once. Maths: LocalInversePreconditioner in eeq_solver.h.
+     * Default on. Not part of the host-built G (EEQSolver::buildLocalInverse has its own clamp_mode).
+     */
+    void setLocalInverseClamp(bool on);
+    /**
      * K3 (Oct 2026, Claude Generated): cudaEvent_t (as void*) recorded on the workspace main stream
      * after the solve inputs (coordinates, rhs_atoms) are written. When set, the WP7-E projected PCG
      * waits on this event instead of the legacy-stream barrier, which also waited for dc6dcn and every
@@ -400,12 +434,22 @@ public:
         long   build_failures = 0;      ///< rejected device builds (pivot <= 0, pattern error, test hook)
         long   runtime_fallbacks = 0;   ///< solves redone with Jacobi (host or device build)
         long   residual_fallbacks = 0;  ///< part of runtime_fallbacks: true-residual check failed
+        long   clamps = 0;              ///< Dec 2026: solves repaired by the row-sum clamp of the device-built G (no fallback)
         double last_build_ms = 0.0;     ///< wall time of the last device build (host clock, synchronised)
         double total_build_ms = 0.0;
         double last_true_residual_ratio = 0.0;  ///< |P(b - A q)| / tol of the last accepted device-build solve
         std::string last_why;           ///< reason of the last rejection or fallback
     };
     LocalInverseDeviceStats localInverseDeviceStats() const;
+
+    /**
+     * @brief Device buffers of this solver as (name, bytes) pairs, for the VRAM report of the GPU wrapper.
+     *
+     * Claude Generated (Dec 2026): read-only bookkeeping (CudaBuffer element counts times element size), no
+     * runtime call; used by GFNFFGpuMethodImpl::reportDeviceMemory (-gfnff.dev_vram=1 or verbosity >= 3).
+     * @param out appended to; one entry per buffer or buffer group, zero-sized ones included
+     */
+    void deviceMemoryReport(std::vector<std::pair<std::string, std::size_t>>& out) const;
 
     /**
      * @brief Batched per-fragment EEQ: independent N_f×N_f Cholesky + host Schur per fragment.
@@ -479,6 +523,40 @@ public:
         const double* d_rhs_atoms,
         const std::vector<double>& rhs_constraints,
         double cutoff_sq = 0.0);
+
+    /// Host LAPACK dsytrs (uplo 'U', one right-hand side) on a dsytrf factor: EEQSolver::hostSytrsUpper,
+    /// handed in by the wrapper so that the device TU needs no LAPACK of its own. Claude Generated (Nov 2026).
+    using HostSytrsFn = bool (*)(int n, const double* factor, const int* ipiv, double* rhs);
+
+    /**
+     * @brief The linear solve of the Fortran reference on the augmented EEQ system
+     *        (-eeq_solver.solve_method sytrf). Claude Generated (Nov 2026), AI-generated.
+     *
+     * Same semantics as the CPU sytrf (EEQSolver::dispatchSolve, solveAugmentedSytrfUpper): the
+     * augmented matrix [A C^T; C 0] of order M = N + nfrag is built on the device (column-major, both
+     * triangles, the element formula of the dense paths), factorised by Bunch-Kaufman LDL^T with
+     * uplo upper, and solved for the one right-hand side [b_atoms; Q_frag]. Refactorised on every call.
+     *   - CUDA: cusolverDnDsytrf (upper) + cusolverDnXsytrs (upper, nrhs 1) on the device.
+     *     compiled as a translation unit (nvcc 13.4), not linked into a plugin, NOT run (no CUDA device): see
+     *     docs/EEQ_SOLVER_CONTROL.md. `host_sytrs` is ignored.
+     *   - ROCm: rocsolver_dsytrf (upper) on the device; rocSOLVER has no sytrs, so the factor
+     *     (M x M) and the pivots are copied to the host and solved there with `host_sytrs`
+     *     (O(M^2) per call plus an M^2 download): a reference path, not a performance path.
+     * Needs uploadFragmentTopology() (0-based atom -> fragment map on the device) and keeps an
+     * M x M device matrix for the lifetime of the solver.
+     * On success: charges in d_rhs[0..N-1] (getDeviceChargesPtr()). Returns false on an invalid
+     * topology, a too large system (M*M > INT_MAX), info != 0, or (ROCm) host_sytrs == nullptr or
+     * host_sytrs failing (core without LAPACK).
+     */
+    bool solveWithDeviceRHSAndAugmentedSytrf(
+        int natoms, int nfrag,
+        const double* cx, const double* cy, const double* cz,
+        const double* d_alpha,
+        const double* d_gam,
+        const double* d_rhs_atoms,
+        const std::vector<double>& rhs_constraints,
+        double cutoff_sq,
+        HostSytrsFn host_sytrs);
 
 private:
     std::unique_ptr<EEQSolverGPUImpl> m_impl;

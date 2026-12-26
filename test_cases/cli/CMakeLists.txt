@@ -95,6 +95,7 @@ add_cli_test(curcumaopt 05_alias_singlepoint)
 add_cli_test(curcumaopt 06_opth_only)
 add_cli_test(curcumaopt 07_opt_multixyz)
 set_tests_properties(cli_curcumaopt_07_opt_multixyz PROPERTIES TIMEOUT 300 LABELS "curcumaopt;gfnff;multixyz")
+add_cli_test(curcumaopt 08_not_converged_report)
 
 # =============================================================================
 # GFN-FF Tests (2 scenarios)
@@ -110,6 +111,10 @@ set_tests_properties(cli_gfnff_05_frag_charge_ensemble PROPERTIES TIMEOUT 900 LA
 # charge distributions), index-free carrier, equality with the former enumeration, variant memory budget.
 add_cli_test(gfnff 08_frag_charge_many_fragments)
 set_tests_properties(cli_gfnff_08_frag_charge_many_fragments PROPERTIES TIMEOUT 600 LABELS "gfnff;frag_charge")
+
+# Claude Generated (Nov 2026): one GFN-FF metal table, Sn/Pb/Bi small-CN rule (Zn, Cd, Ga, Sn, Pb, Bi systems vs xtb 6.7.1).
+add_cli_test(gfnff 11_metal_type)
+set_tests_properties(cli_gfnff_11_metal_type PROPERTIES TIMEOUT 120 LABELS "gfnff")
 
 # Claude Generated (Oct 2026): EEQ solver control (auto thresholds, explicit names, alias, typo, GPU gap).
 add_cli_test(gfnff 06_eeq_solver_control)
@@ -239,6 +244,9 @@ set_tests_properties(cli_simplemd_14_gfnff_react_h_recombination PROPERTIES TIME
 add_cli_test(simplemd 15_gfnff_react_water_noevent)
 set_tests_properties(cli_simplemd_15_gfnff_react_water_noevent PROPERTIES TIMEOUT 300 LABELS "simplemd;gfnff;react")
 set_tests_properties(cli_simplemd_12_eeq_cutoff_auto PROPERTIES TIMEOUT 180 LABELS "simplemd;gfnff;eeq_cutoff")
+add_cli_test(simplemd 15_csv_output)
+set_tests_properties(cli_simplemd_15_csv_output PROPERTIES TIMEOUT 120 LABELS "simplemd;uff;csv")
+
 # Claude Generated (Jul 2026): RMSD-MTD strided-scheme regression tests (docs/RMSD_MTD_TEXTBOOK.md 6)
 add_cli_test(simplemd 13_rmsd_mtd_legacy_ab)
 set_tests_properties(cli_simplemd_13_rmsd_mtd_legacy_ab PROPERTIES TIMEOUT 300 LABELS "simplemd;gfnff;rmsd_mtd")
@@ -271,6 +279,35 @@ add_cli_test(confsearch 05_seed_cold_bias)
 set_tests_properties(cli_confsearch_05_seed_cold_bias PROPERTIES TIMEOUT 600 LABELS "confsearch;gfnff;seeding")
 
 # =============================================================================
+# NEB-MD Tests
+# =============================================================================
+
+add_cli_test(nebmd 01_gfnff_ethane)
+add_cli_test(nebmd 02_neb_optimize)
+set_tests_properties(cli_nebmd_01_gfnff_ethane cli_nebmd_02_neb_optimize
+    PROPERTIES TIMEOUT 300 LABELS "nebmd;gfnff")
+# Claude Generated 2026: scheme 'string' (finite-temperature string, stage 1)
+add_cli_test(nebmd 03_string_ethane)
+set_tests_properties(cli_nebmd_03_string_ethane PROPERTIES TIMEOUT 300 LABELS "nebmd;gfnff")
+# Claude Generated 2026: two-stage pipeline string -> path-CV mean force
+add_cli_test(nebmd 04_pipeline_ethane)
+set_tests_properties(cli_nebmd_04_pipeline_ethane PROPERTIES TIMEOUT 300 LABELS "nebmd;gfnff")
+# Claude Generated 2026: cv_histogram (reference G_ref(s) from a trajectory, synthetic input)
+add_cli_test(nebmd 05_cv_histogram)
+set_tests_properties(cli_nebmd_05_cv_histogram PROPERTIES TIMEOUT 120 LABELS "nebmd;gfnff")
+# Claude Generated 2026: path CV decoupled from the windows (cv_frames) and extended beyond the
+# path ends (cv_extend); basin-referenced barrier
+add_cli_test(nebmd 06_extended_cv)
+set_tests_properties(cli_nebmd_06_extended_cv PROPERTIES TIMEOUT 300 LABELS "nebmd;gfnff")
+# Claude Generated 2026: string stage aborts on a dead image (string_abort_on_dead), pipeline
+# does not start stage 2
+add_cli_test(nebmd 07_string_dead_abort)
+set_tests_properties(cli_nebmd_07_string_dead_abort PROPERTIES TIMEOUT 60 LABELS "nebmd;gfnff")
+# Claude Generated 2026: fe.csv split of the constrained mean force (gradE + metric + wall = dGds)
+add_cli_test(nebmd 08_fe_split)
+set_tests_properties(cli_nebmd_08_fe_split PROPERTIES TIMEOUT 300 LABELS "nebmd;gfnff")
+
+# =============================================================================
 # CG (Coarse Graining) Tests — disabled: -vtf command not implemented in main.cpp
 # =============================================================================
 
@@ -293,6 +330,16 @@ add_cli_test(analysis 02_scattering_options)
 add_cli_test(routing 01_flat_param_routing)
 add_cli_test(routing 02_roundtrip_replay)
 add_cli_test(routing 03_confsearch_param_routing)   # ConfSearch registry migration guard
+
+add_cli_test(routing 04_numeric_bool_flags)          # -write_trajectory 0|1 and other numeric Bool flags (Nov 2026)
+add_cli_test(routing 05_unknown_key_warning)         # unknown flags are reported, known ones are not (Nov 2026)
+# Claude Generated (Dec 2026): SCF state file of native GFN2 and native QM, docs/WAVEFUNCTION_IO.md
+add_cli_test(wavefunction 01_scf_state_file)
+if(USE_CUDA)   # device SCF loop of the native QM; skips (exit 77) without a device
+    add_cli_test(wavefunction 02_scf_state_file_gpu)
+    set_tests_properties(cli_wavefunction_02_scf_state_file_gpu PROPERTIES TIMEOUT 600 RESOURCE_LOCK "gpu" LABELS "gpu;qm_gpu" SKIP_RETURN_CODE 77)
+endif()
+add_cli_test(routing 06_annotation_warning)           # enum/min/max violations are reported (Nov 2026)
 add_cli_test(routing 04_qm_scf_routing)             # shared scf / qm flags for native hf, hf-3c (Oct 2026)
 add_cli_test(routing 05_method_help)                # -help <method>, -help methods, unread-parameter warning (Oct 31 2026)
 # Claude Generated (Oct 31 2026): every MethodFactory name and every registered parameter of a method module is declared
@@ -319,6 +366,7 @@ add_cli_test(errors 03_permission_denied)
 add_cli_test(errors 04_typo_method)
 add_cli_test(errors 05_method_not_compiled)
 add_cli_test(errors 06_list_methods)
+add_cli_test(errors 07_qm_periodic_refused)     # native QM + unitcell = error, never the vacuum energy (Nov 2026)
 
 # =============================================================================
 # SQM Method Validation Tests
@@ -343,6 +391,14 @@ add_cli_test(sqm 10_gfn2_optimization_smoke)       # gfn2 -opt anchor (gradient 
 add_cli_test(sqm 11_gfn2_provider_check)           # routing anchor — updated for AP 3 (native backend)
 add_cli_test(sqm 12_gfn2_scf_precond)              # -scf_precond frag: same energy, fewer SCF iterations, ignored for ions (Oct 2026)
 add_cli_test(sqm 15_flat_flag_routing)             # flat -electronic_temperature routed to the module of -method (Oct 2026)
+add_cli_test(sqm 16_scf_criterion_xtb)              # -scf_criterion xtb / -scf_accuracy: xtb 6.7.1 convergence rule (Nov 2026)
+add_cli_test(sqm 17_md_default_aspc)               # MD with native gfn1/gfn2 extrapolates SCC charges (aspc) by default (Nov 2026)
+add_cli_test(sqm 18_solvent_names_states)           # solvent names (case, xtb aliases), errors, reference states bar1M/reference (Nov 2026)
+add_cli_test(sqm 19_cosmo_solvation)                # native ddCOSMO vs xtb 6.7.1 --cosmo, FD gradient, errors (Nov 2026)
+add_cli_test(sqm 20_cpcm_solvation)                 # native CPCM vs tblite 0.4.0 --cpcm, FD gradient, errors (Nov 2026)
+add_cli_test(sqm 21_cpcmx_solvation)                # native CPCM-X vs xtb 6.7.1 --cpcmx and CPCM-X 1.1.0, errors (Nov 2026)
+add_cli_test(sqm 23_d4_cutoffs_xtb_mode)             # -scf_criterion xtb sets the GFN2 D4 cutoffs 40/72 Bohr unless given (Nov 2026, #47)
+add_cli_test(sqm 16_spin_polarization)             # -xtb.spin_polarization: triplet O2 energy/gradient against tblite 0.8.0, excluded modes error (Nov 2026)
 # -scf_precond frag on the device-resident CUDA loop (Oct 2026); exit 77 (skip) without a usable CUDA device.
 if(USE_CUDA)
     add_cli_test(sqm 13_gfn2_scf_precond_cuda)
@@ -352,6 +408,27 @@ if(USE_CUDA)
     add_cli_test(sqm 14_open_shell_cuda)
     set_tests_properties(cli_sqm_14_open_shell_cuda
         PROPERTIES TIMEOUT 300 RESOURCE_LOCK "gpu" LABELS "sqm;gpu;cli" SKIP_RETURN_CODE 77)
+    # Spin polarisation on the CUDA path against the CPU: O2 and Pt7, GFN1/GFN2, FP64 and mixed precision (Nov 2026).
+    add_cli_test(sqm 22_spin_polarization_cuda)
+    set_tests_properties(cli_sqm_22_spin_polarization_cuda
+        PROPERTIES TIMEOUT 600 RESOURCE_LOCK "gpu" LABELS "sqm;gpu;cli" SKIP_RETURN_CODE 77)
+endif()
+# Spin polarisation on the ROCm path against the CPU (A4, Nov 2026): twin of cli_sqm_22, plus -large_system_mode refused.
+if(USE_ROCM)
+    add_cli_test(sqm 23_spin_polarization_rocm)
+    set_tests_properties(cli_sqm_23_spin_polarization_rocm
+        PROPERTIES TIMEOUT 600 RESOURCE_LOCK "gpu" LABELS "sqm;gpu;rocm;cli" SKIP_RETURN_CODE 77)
+endif()
+
+# -scf_precond frag on the device-resident ROCm loop, GFN1/GFN2 (ROCm counterpart of cli_sqm_13, Nov 2026); exit 77 without a ROCm device.
+if(USE_ROCM)
+    add_cli_test(sqm 23_gfn2_scf_precond_rocm)
+    set_tests_properties(cli_sqm_23_gfn2_scf_precond_rocm
+        PROPERTIES TIMEOUT 300 RESOURCE_LOCK "gpu" LABELS "sqm;gpu;rocm;cli" SKIP_RETURN_CODE 77)
+    # Screened (sparse) integral storage on ROCm, GFN1/GFN2 against the dense run (A7, Nov 24, 2026); exit 77 without a device.
+    add_cli_test(sqm 24_gfn2_sparse_integrals_rocm)
+    set_tests_properties(cli_sqm_24_gfn2_sparse_integrals_rocm
+        PROPERTIES TIMEOUT 300 RESOURCE_LOCK "gpu" LABELS "sqm;gpu;rocm;cli" SKIP_RETURN_CODE 77)
 endif()
 
 # cli_sqm_04..07 are enabled since 2026-10-09: the native gfn1/gfn2 match the TBLite references (4e-9 Eh, OH radical 8e-4 Eh).
@@ -396,6 +473,8 @@ set_tests_properties(cli_deltaml_06_gpu_path PROPERTIES TIMEOUT 300 SKIP_RETURN_
 # Claude Generated (Oct 2026): -md.seed seeds the initial velocities; no seed keeps the legacy sequence.
 add_cli_test(simplemd 16_md_seed)
 set_tests_properties(cli_simplemd_16_md_seed PROPERTIES TIMEOUT 120 LABELS "simplemd;gfnff")
+add_cli_test(simplemd 17_hold_atoms_bonds)
+set_tests_properties(cli_simplemd_17_hold_atoms_bonds PROPERTIES TIMEOUT 120 LABELS "simplemd;curcumaopt;gfnff")
 
 message(STATUS "Added CLI test scenarios with build directory isolation")
 message(STATUS "  - Tests execute from: ${CMAKE_CURRENT_BINARY_DIR}/category/test_name")

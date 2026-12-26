@@ -15,12 +15,12 @@ const std::unordered_map<std::string, CitationData>& database()
     static const std::unordered_map<std::string, CitationData> db = {
         // === Curcuma itself ===
         { "curcuma", {
-            "Curcuma — Molecular Modelling Toolkit",
+            "Curcuma - Molecular Modelling Toolkit",
             "Hübler, C. Curcuma (DOI: 10.5281/zenodo.4302722)",
             "huebler2020curcuma",
             "@misc{huebler2020curcuma,\n"
             "  author = {Hübler, Conrad},\n"
-            "  title = {Curcuma — Simple Molecular Modelling Tool},\n"
+            "  title = {Curcuma - Simple Molecular Modelling Tool},\n"
             "  year = {2020},\n"
             "  doi = {10.5281/zenodo.4302722},\n"
             "  url = {https://github.com/conradhuebler/curcuma}\n"
@@ -98,7 +98,7 @@ const std::unordered_map<std::string, CitationData>& database()
 
         { "ipea1", {
             "Ionization Potential Extended Tight-Binding (Asgeirsson et al. 2017)",
-            "Asgeirsson, V. et al., Chem. Sci. 2017, 8, 4879–4895 (DOI: 10.1039/C7SC00601B)",
+            "Asgeirsson, V. et al., Chem. Sci. 2017, 8, 4879-4895 (DOI: 10.1039/C7SC00601B)",
             "asgeirsson2017ipea1",
             "@article{asgeirsson2017ipea1,\n"
             "  author = {Ásgeirsson, Vilhjálmur and Bauer, Christoph A. and Grimme, Stefan},\n"
@@ -113,20 +113,19 @@ const std::unordered_map<std::string, CitationData>& database()
 
         { "tblite", {
             "Tight-Binding Lite (Ehlert 2022)",
-            "Ehlert, S. TBLite library (DOI: 10.5281/zenodo.7511769, https://github.com/tblite/tblite)",
+            "Ehlert, S. TBLite library, https://github.com/tblite/tblite",
             "ehlert2022tblite",
             "@software{ehlert2022tblite,\n"
             "  author = {Ehlert, Sebastian},\n"
             "  title = {TBLite: Light-weight tight-binding framework},\n"
             "  year = {2022},\n"
-            "  doi = {10.5281/zenodo.7511769},\n"
             "  url = {https://github.com/tblite/tblite}\n"
             "}"
         }},
 
         { "eht", {
             "Extended Huckel Theory (Hoffmann 1963)",
-            "Hoffmann, R. J. Chem. Phys. 1963, 39, 1397–1412 (DOI: 10.1063/1.1734456)",
+            "Hoffmann, R. J. Chem. Phys. 1963, 39, 1397-1412 (DOI: 10.1063/1.1734456)",
             "hoffmann1963eht",
             "@article{hoffmann1963eht,\n"
             "  author = {Hoffmann, Roald},\n"
@@ -145,7 +144,7 @@ const std::unordered_map<std::string, CitationData>& database()
             "ulysses",
             "@software{ulysses,\n"
             "  author = {siriius},\n"
-            "  title = {Ulysses — Semi-empirical quantum chemistry library},\n"
+            "  title = {Ulysses - Semi-empirical quantum chemistry library},\n"
             "  year = {2024},\n"
             "  url = {https://gitlab.com/siriius/ulysses},\n"
             "  note = {Provides PM3, AM1, MNDO, MNDO/d, PM6, RM1, PDDG/PM3, PDDG/MNDO, and GFN2-xTB}\n"
@@ -155,7 +154,7 @@ const std::unordered_map<std::string, CitationData>& database()
         // === Semi-empirical methods (cited as sub-references of "ulysses") ===
         { "pm6", {
             "Parametric Method 6 (Stewart 2007)",
-            "Stewart, J. J. P. J. Mol. Model. 2007, 13, 1173–1213 (DOI: 10.1007/s00894-007-0233-4)",
+            "Stewart, J. J. P. J. Mol. Model. 2007, 13, 1173-1213 (DOI: 10.1007/s00894-007-0233-4)",
             "stewart2007pm6",
             "@article{stewart2007pm6,\n"
             "  author = {Stewart, James J. P.},\n"
@@ -170,7 +169,7 @@ const std::unordered_map<std::string, CitationData>& database()
 
         { "pm3", {
             "Parametric Method 3 (Stewart 1989)",
-            "Stewart, J. J. P. J. Comput. Chem. 1989, 10, 209–264 (DOI: 10.1002/jcc.540100208, 10.1002/jcc.540100209)",
+            "Stewart, J. J. P. J. Comput. Chem. 1989, 10, 209-264 (DOI: 10.1002/jcc.540100208, 10.1002/jcc.540100209)",
             "stewart1989pm3",
             "@article{stewart1989pm3a,\n"
             "  author = {Stewart, James J. P.},\n"
@@ -194,7 +193,7 @@ const std::unordered_map<std::string, CitationData>& database()
 
         { "am1", {
             "Austin Model 1 (Dewar et al. 1985)",
-            "Dewar, M. J. S. et al., J. Am. Chem. Soc. 1985, 107, 3902–3909 (DOI: 10.1021/ja00299a024)",
+            "Dewar, M. J. S. et al., J. Am. Chem. Soc. 1985, 107, 3902-3909 (DOI: 10.1021/ja00299a024)",
             "dewar1985am1",
             "@article{dewar1985am1,\n"
             "  author = {Dewar, Michael J. S. and Zoebisch, Eve G. and Healy, Eamonn F.\n"
@@ -210,7 +209,7 @@ const std::unordered_map<std::string, CitationData>& database()
 
         { "mndo", {
             "Modified Neglect of Diatomic Overlap (Dewar & Thiel 1977)",
-            "Dewar, M. J. S.; Thiel, W. J. Am. Chem. Soc. 1977, 99, 4899–4907 (DOI: 10.1021/ja00457a004)",
+            "Dewar, M. J. S.; Thiel, W. J. Am. Chem. Soc. 1977, 99, 4899-4907 (DOI: 10.1021/ja00457a004)",
             "dewar1977mndo",
             "@article{dewar1977mndo,\n"
             "  author = {Dewar, Michael J. S. and Thiel, Walter},\n"
@@ -225,7 +224,7 @@ const std::unordered_map<std::string, CitationData>& database()
 
         { "mndod", {
             "MNDO with d Orbitals (Thiel & Voityuk 1996)",
-            "Thiel, W.; Voityuk, A. A. J. Phys. Chem. 1996, 100, 616–626 (DOI: 10.1021/jp952148o)",
+            "Thiel, W.; Voityuk, A. A. J. Phys. Chem. 1996, 100, 616-626 (DOI: 10.1021/jp952148o)",
             "thiel1996mndod",
             "@article{thiel1996mndod,\n"
             "  author = {Thiel, Walter and Voityuk, Alexander A.},\n"
@@ -240,7 +239,7 @@ const std::unordered_map<std::string, CitationData>& database()
 
         { "rm1", {
             "Recife Model 1 (Rocha et al. 2006)",
-            "Rocha, G. B. et al., J. Comput. Chem. 2006, 27, 1101–1111 (DOI: 10.1002/jcc.20425)",
+            "Rocha, G. B. et al., J. Comput. Chem. 2006, 27, 1101-1111 (DOI: 10.1002/jcc.20425)",
             "rocha2006rm1",
             "@article{rocha2006rm1,\n"
             "  author = {Rocha, Gerd B. and Freire, Ricardo O. and Simas, Alfredo M.\n"
@@ -256,7 +255,7 @@ const std::unordered_map<std::string, CitationData>& database()
 
         { "pm3pddg", {
             "Pairwise Distance Directed Gaussian / PM3 (Repasky et al. 2002)",
-            "Repasky, M. P. et al., J. Comput. Chem. 2002, 23, 1601–1622 (DOI: 10.1002/jcc.10162)",
+            "Repasky, M. P. et al., J. Comput. Chem. 2002, 23, 1601-1622 (DOI: 10.1002/jcc.10162)",
             "repasky2002pddg",
             "@article{repasky2002pddg,\n"
             "  author = {Repasky, Matthew P. and Chandrasekhar, Jayaraman\n"
@@ -272,7 +271,7 @@ const std::unordered_map<std::string, CitationData>& database()
 
         { "mndopddg", {
             "Pairwise Distance Directed Gaussian / MNDO (Repasky et al. 2002)",
-            "Repasky, M. P. et al., J. Comput. Chem. 2002, 23, 1601–1622 (DOI: 10.1002/jcc.10162)",
+            "Repasky, M. P. et al., J. Comput. Chem. 2002, 23, 1601-1622 (DOI: 10.1002/jcc.10162)",
             "repasky2002pddg",
             "@article{repasky2002pddg,\n"
             "  author = {Repasky, Matthew P. and Chandrasekhar, Jayaraman\n"
@@ -308,7 +307,7 @@ const std::unordered_map<std::string, CitationData>& database()
             "ehlert2022sdftd3",
             "@software{ehlert2022sdftd3,\n"
             "  author = {Ehlert, Sebastian and Grimme, Stefan},\n"
-            "  title = {s-dftd3 — Simple reimplementation of the {DFT-D3} method},\n"
+            "  title = {s-dftd3 - Simple reimplementation of the {DFT-D3} method},\n"
             "  year = {2022},\n"
             "  url = {https://github.com/dftd3/simple-dftd3}\n"
             "}"
@@ -355,13 +354,12 @@ const std::unordered_map<std::string, CitationData>& database()
 
         { "dftd4", {
             "D4 Dispersion Library (Ehlert & Grimme 2024)",
-            "Ehlert, S.; Grimme, S. dftd4 library (DOI: 10.5281/zenodo.11614401, https://github.com/dftd4/dftd4)",
+            "Ehlert, S.; Grimme, S. dftd4 library, https://github.com/dftd4/dftd4",
             "ehlert2024dftd4",
             "@software{ehlert2024dftd4,\n"
             "  author = {Ehlert, Sebastian and Grimme, Stefan},\n"
-            "  title = {dftd4 — Generally applicable atomic-charge dependent London dispersion correction},\n"
+            "  title = {dftd4 - Generally applicable atomic-charge dependent London dispersion correction},\n"
             "  year = {2024},\n"
-            "  doi = {10.5281/zenodo.11614401},\n"
             "  url = {https://github.com/dftd4/dftd4}\n"
             "}"
         }},
@@ -384,7 +382,7 @@ const std::unordered_map<std::string, CitationData>& database()
         // === GFN-FF sub-references ===
         { "eeq", {
             "Electronegativity Equalization Method (Mortier, Ghosh, Shankar 1986)",
-            "Mortier, W. J.; Ghosh, S. K.; Shankar, S. J. Am. Chem. Soc. 1986, 108, 4315–4320 (DOI: 10.1021/ja00275a013)",
+            "Mortier, W. J.; Ghosh, S. K.; Shankar, S. J. Am. Chem. Soc. 1986, 108, 4315-4320 (DOI: 10.1021/ja00275a013)",
             "mortier1986eeq",
             "@article{mortier1986eeq,\n"
             "  author = {Mortier, Wilfried J. and Ghosh, Swapan K. and Shankar, Sambasivarao},\n"
@@ -426,7 +424,7 @@ const std::unordered_map<std::string, CitationData>& database()
 
         { "ghosh_islam", {
             "Chemical Hardness Parameters (Ghosh & Islam 2011)",
-            "Ghosh, D. C.; Islam, N. Int. J. Quantum Chem. 2011, 111, 40–51 (DOI: 10.1002/qua.22415)",
+            "Ghosh, D. C.; Islam, N. Int. J. Quantum Chem. 2011, 111, 40-51 (DOI: 10.1002/qua.22415)",
             "ghosh2011hardness",
             "@article{ghosh2011hardness,\n"
             "  author = {Ghosh, Dulal C. and Islam, Nazmul},\n"
@@ -490,7 +488,7 @@ const std::unordered_map<std::string, CitationData>& database()
 
         { "casimir_polder", {
             "Casimir-Polder Integration (Casimir & Polder 1948)",
-            "Casimir, H. B. G.; Polder, D. Phys. Rev. 1948, 73, 360–372 (DOI: 10.1103/PhysRev.73.360)",
+            "Casimir, H. B. G.; Polder, D. Phys. Rev. 1948, 73, 360-372 (DOI: 10.1103/PhysRev.73.360)",
             "casimir1948cp",
             "@article{casimir1948cp,\n"
             "  author = {Casimir, H. B. G. and Polder, D.},\n"
@@ -505,7 +503,7 @@ const std::unordered_map<std::string, CitationData>& database()
 
         { "alpb", {
             "Analytical Linearized Poisson-Boltzmann Solvation (Ehlert, Stahn, Spicher, Grimme 2021)",
-            "Ehlert, S.; Stahn, M.; Spicher, S.; Grimme, S. J. Chem. Theory Comput. 2021, 17, 4250–4261 (DOI: 10.1021/acs.jctc.1c00471)",
+            "Ehlert, S.; Stahn, M.; Spicher, S.; Grimme, S. J. Chem. Theory Comput. 2021, 17, 4250-4261 (DOI: 10.1021/acs.jctc.1c00471)",
             "ehlert2021alpb",
             "@article{ehlert2021alpb,\n"
             "  author = {Ehlert, Sebastian and Stahn, Marcel and Spicher, Sebastian\n"
@@ -521,7 +519,7 @@ const std::unordered_map<std::string, CitationData>& database()
 
         { "lebedev", {
             "Angular Quadrature Grid (Lebedev & Laikov 1999)",
-            "Lebedev, V. I.; Laikov, D. N. Doklady Mathematics 1999, 59, 477–481",
+            "Lebedev, V. I.; Laikov, D. N. Doklady Mathematics 1999, 59, 477-481",
             "lebedev1999grid",
             "@article{lebedev1999grid,\n"
             "  author = {Lebedev, V. I. and Laikov, D. N.},\n"
@@ -535,7 +533,7 @@ const std::unordered_map<std::string, CitationData>& database()
 
         { "still_gb", {
             "Generalized Born Model (Still et al. 1990)",
-            "Still, W. C. et al., J. Am. Chem. Soc. 1990, 112, 6127–6129 (DOI: 10.1021/ja00172a038)",
+            "Still, W. C. et al., J. Am. Chem. Soc. 1990, 112, 6127-6129 (DOI: 10.1021/ja00172a038)",
             "still1990gb",
             "@article{still1990gb,\n"
             "  author = {Still, W. Clark and Tempczyk, Anna and Hawley, Ronald C.\n"
@@ -551,7 +549,7 @@ const std::unordered_map<std::string, CitationData>& database()
 
         { "p16", {
             "P16 Kernel (Lange & Herbert 2012)",
-            "Lange, A. W.; Herbert, J. M. J. Chem. Theory Comput. 2012, 8, 1999–2011 (DOI: 10.1021/ct300111m)",
+            "Lange, A. W.; Herbert, J. M. J. Chem. Theory Comput. 2012, 8, 1999-2011 (DOI: 10.1021/ct300111m)",
             "lange2012p16",
             "@article{lange2012p16,\n"
             "  author = {Lange, Adrian W. and Herbert, John M.},\n"
@@ -564,9 +562,35 @@ const std::unordered_map<std::string, CitationData>& database()
             "}"
         }},
 
+        { "ddcosmo", {
+            "Domain-decomposition COSMO (Cances, Maday, Stamm 2013; Lipparini et al. 2013)",
+            "Cances, E.; Maday, Y.; Stamm, B. J. Chem. Phys. 2013, 139, 054111 (DOI: 10.1063/1.4816767); "
+            "Lipparini, F.; Stamm, B.; Cances, E.; Maday, Y.; Mennucci, B. J. Chem. Theory Comput. 2013, 9, 3637-3648 "
+            "(DOI: 10.1021/ct400280b)",
+            "cances2013ddcosmo",
+            "@article{cances2013ddcosmo,\n"
+            "  author = {Canc{\\`e}s, Eric and Maday, Yvon and Stamm, Benjamin},\n"
+            "  title = {Domain decomposition for implicit solvation models},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {2013},\n"
+            "  volume = {139},\n"
+            "  pages = {054111},\n"
+            "  doi = {10.1063/1.4816767}\n"
+            "}\n"
+            "@article{lipparini2013ddcosmo,\n"
+            "  author = {Lipparini, Filippo and Stamm, Benjamin and Canc{\\`e}s, Eric and Maday, Yvon and Mennucci, Benedetta},\n"
+            "  title = {Fast Domain Decomposition Algorithm for Continuum Solvation Models: Energy and First Derivatives},\n"
+            "  journal = {J. Chem. Theory Comput.},\n"
+            "  year = {2013},\n"
+            "  volume = {9},\n"
+            "  pages = {3637--3648},\n"
+            "  doi = {10.1021/ct400280b}\n"
+            "}"
+        }},
+
         { "cpcm_x", {
             "CPCM-X / ddCOSMO Implicit Solvation (Stahn, Ehlert, Grimme 2023)",
-            "Stahn, M.; Ehlert, S.; Grimme, S. J. Phys. Chem. A 2023, 127, 7036–7043 (DOI: 10.1021/acs.jpca.3c04382)",
+            "Stahn, M.; Ehlert, S.; Grimme, S. J. Phys. Chem. A 2023, 127, 7036-7043 (DOI: 10.1021/acs.jpca.3c04382)",
             "stahn2023cpcmx",
             "@article{stahn2023cpcmx,\n"
             "  author = {Stahn, Marcel and Ehlert, Sebastian and Grimme, Stefan},\n"
@@ -582,7 +606,7 @@ const std::unordered_map<std::string, CitationData>& database()
 
         { "obc2", {
             "Onufriev-Bashford-Case Born Radii Model (Onufriev, Bashford, Case 2004)",
-            "Onufriev, A.; Bashford, D.; Case, D. A. Proteins 2004, 55, 383–394 (DOI: 10.1002/prot.20033)",
+            "Onufriev, A.; Bashford, D.; Case, D. A. Proteins 2004, 55, 383-394 (DOI: 10.1002/prot.20033)",
             "onufriev2004obc2",
             "@article{onufriev2004obc2,\n"
             "  author = {Onufriev, Alexey and Bashford, Donald and Case, David A.},\n"
@@ -653,7 +677,7 @@ const std::unordered_map<std::string, CitationData>& database()
         // === Force Fields ===
         { "gfnff", {
             "GFN-FF Force Field (Spicher & Grimme 2020)",
-            "Spicher, S.; Grimme, S. Angew. Chem. Int. Ed. 2020, 59, 15665–15673 (DOI: 10.1002/anie.202004239)",
+            "Spicher, S.; Grimme, S. Angew. Chem. Int. Ed. 2020, 59, 15665-15673 (DOI: 10.1002/anie.202004239)",
             "spicher2020gfnff",
             "@article{spicher2020gfnff,\n"
             "  author = {Spicher, Sebastian and Grimme, Stefan},\n"
@@ -672,7 +696,7 @@ const std::unordered_map<std::string, CitationData>& database()
             "pracht2024gfnff",
             "@software{pracht2024gfnff,\n"
             "  author = {Pracht, Philipp and Grimme, Stefan and Spicher, Sebastian},\n"
-            "  title = {{GFN-FF} — General Force Field Fortran implementation},\n"
+            "  title = {{GFN-FF} - General Force Field Fortran implementation},\n"
             "  year = {2024},\n"
             "  url = {https://github.com/pprcht/gfnff}\n"
             "}"
@@ -680,7 +704,7 @@ const std::unordered_map<std::string, CitationData>& database()
 
         { "uff", {
             "Universal Force Field (Rappe et al. 1992)",
-            "Rappe, A. K. et al., J. Am. Chem. Soc. 1992, 114, 10024–10035 (DOI: 10.1021/ja00051a040)",
+            "Rappe, A. K. et al., J. Am. Chem. Soc. 1992, 114, 10024-10035 (DOI: 10.1021/ja00051a040)",
             "rappe1992uff",
             "@article{rappe1992uff,\n"
             "  author = {Rappe, Anthony K. and Casewit, C. J. and Colwell, K. S.\n"
@@ -696,7 +720,7 @@ const std::unordered_map<std::string, CitationData>& database()
 
         { "qmdff", {
             "Quantum Mechanically Derived Force Field (Grimme 2014)",
-            "Grimme, S. J. Chem. Theory Comput. 2014, 10, 4497–4514 (DOI: 10.1021/ct500573f)",
+            "Grimme, S. J. Chem. Theory Comput. 2014, 10, 4497-4514 (DOI: 10.1021/ct500573f)",
             "grimme2014qmdff",
             "@article{grimme2014qmdff,\n"
             "  author = {Grimme, Stefan},\n"
@@ -766,7 +790,7 @@ const std::unordered_map<std::string, CitationData>& database()
 
         { "lindh", {
             "Model Hessian for ANC Generation (Lindh et al. 1995)",
-            "Lindh, R. et al., Chem. Phys. Lett. 1995, 241, 423–428 (DOI: 10.1016/0009-2614(95)00646-L)",
+            "Lindh, R. et al., Chem. Phys. Lett. 1995, 241, 423-428 (DOI: 10.1016/0009-2614(95)00646-L)",
             "lindh1995hmf",
             "@article{lindh1995hmf,\n"
             "  author = {Lindh, Roland and Bernhardsson, Anders and Karlstrom, Gunnar\n"
@@ -782,7 +806,7 @@ const std::unordered_map<std::string, CitationData>& database()
 
         { "lanczos", {
             "Lanczos Algorithm for Eigenvalue Problems (Lanczos 1950)",
-            "Lanczos, C. J. Res. Natl. Bur. Stand. 1950, 45, 255–282 (DOI: 10.6028/jres.045.026)",
+            "Lanczos, C. J. Res. Natl. Bur. Stand. 1950, 45, 255-282 (DOI: 10.6028/jres.045.026)",
             "lanczos1950",
             "@article{lanczos1950,\n"
             "  author = {Lanczos, Cornelius},\n"
@@ -797,7 +821,7 @@ const std::unordered_map<std::string, CitationData>& database()
 
         { "diis", {
             "Direct Inversion in the Iterative Subspace (Pulay 1980)",
-            "Pulay, P. Chem. Phys. Lett. 1980, 73, 393–398 (DOI: 10.1016/0009-2614(80)80396-4)",
+            "Pulay, P. Chem. Phys. Lett. 1980, 73, 393-398 (DOI: 10.1016/0009-2614(80)80396-4)",
             "pulay1980diis",
             "@article{pulay1980diis,\n"
             "  author = {Pulay, Peter},\n"
@@ -812,7 +836,7 @@ const std::unordered_map<std::string, CitationData>& database()
 
         { "gdiis", {
             "Geometry Direct Inversion in the Iterative Subspace (Csaszar & Pulay 1984)",
-            "Csaszar, P.; Pulay, P. J. Mol. Struct. 1984, 114, 31–34 (DOI: 10.1016/S0022-2860(84)87198-7)",
+            "Csaszar, P.; Pulay, P. J. Mol. Struct. 1984, 114, 31-34 (DOI: 10.1016/S0022-2860(84)87198-7)",
             "csaszar1984gdiis",
             "@article{csaszar1984gdiis,\n"
             "  author = {Cs{\\'a}sz{\\'a}r, P{\\'a}l and Pulay, P{\\'e}ter},\n"
@@ -854,7 +878,7 @@ const std::unordered_map<std::string, CitationData>& database()
         // === Molecular alignment ===
         { "molalign", {
             "Near-Congruence Molecular Alignment (Vasquez-Perez et al. 2023)",
-            "Vásquez-Pérez, J. M. et al., J. Chem. Inf. Model. 2023, 63, 1157–1165 (DOI: 10.1021/acs.jcim.2c01187)",
+            "Vásquez-Pérez, J. M. et al., J. Chem. Inf. Model. 2023, 63, 1157-1165 (DOI: 10.1021/acs.jcim.2c01187)",
             "vasquezperez2023molalign",
             "@article{vasquezperez2023molalign,\n"
             "  author = {V{\\'a}squez-P{\\'e}rez, Jos{\\'e} Manuel and Z{\\'a}rate-Hern{\\'a}ndez, Luis {\\'A}ngel\n"
@@ -885,6 +909,38 @@ const std::unordered_map<std::string, CitationData>& database()
             "}"
         }},
 
+        // === Native GFN1-xTB / GFN2-xTB / GFN-FF (Huebler 2026) ===
+        // Claude Generated (Dec 2026): cited by the native xTB and GFN-FF methods
+        { "curcuma_reimpl", {
+            "Agentic reimplementation and validation of GFN1-xTB, GFN2-xTB and GFN-FF in curcuma (Huebler 2026)",
+            "Hübler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and Benchmarks in curcuma. ChemRxiv 2026 (preprint, DOI: 10.26434/chemrxiv.15013543/v1)",
+            "huebler2026reimpl",
+            "@misc{huebler2026reimpl,\n"
+            "  author = {H{\\\"u}bler, Conrad},\n"
+            "  title = {Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and Benchmarks in curcuma},\n"
+            "  year = {2026},\n"
+            "  howpublished = {ChemRxiv preprint},\n"
+            "  doi = {10.26434/chemrxiv.15013543/v1},\n"
+            "  url = {https://chemrxiv.org/doi/full/10.26434/chemrxiv.15013543/v1}\n"
+            "}"
+        }},
+
+        // === Projected-CG EEQ solver of GFN-FF (Huebler 2026) ===
+        // Claude Generated (Dec 2026): cited when the EEQ charges are solved with ppcg
+        { "eeq_ppcg", {
+            "Local-inverse constraint preconditioner for fragment-constrained charge equilibration in GFN-FF (Huebler 2026)",
+            "Hübler, C. A Local-Inverse Constraint Preconditioner for Fragment-Constrained Charge Equilibration in GFN-FF. ChemRxiv 2026 (preprint, DOI: 10.26434/chemrxiv.15013542/v1)",
+            "huebler2026eeqppcg",
+            "@misc{huebler2026eeqppcg,\n"
+            "  author = {H{\\\"u}bler, Conrad},\n"
+            "  title = {A Local-Inverse Constraint Preconditioner for Fragment-Constrained Charge Equilibration in {GFN-FF}},\n"
+            "  year = {2026},\n"
+            "  howpublished = {ChemRxiv preprint},\n"
+            "  doi = {10.26434/chemrxiv.15013542/v1},\n"
+            "  url = {https://chemrxiv.org/doi/full/10.26434/chemrxiv.15013542/v1}\n"
+            "}"
+        }},
+
         // === Molecular dynamics ===
         { "csvr", {
             "Canonical Sampling through Velocity Rescaling (Bussi et al. 2007)",
@@ -903,7 +959,7 @@ const std::unordered_map<std::string, CitationData>& database()
 
         { "berendsen", {
             "Berendsen Thermostat (Berendsen et al. 1984)",
-            "Berendsen, H. J. C. et al., J. Chem. Phys. 1984, 81, 3684–3690 (DOI: 10.1063/1.448118)",
+            "Berendsen, H. J. C. et al., J. Chem. Phys. 1984, 81, 3684-3690 (DOI: 10.1063/1.448118)",
             "berendsen1984thermostat",
             "@article{berendsen1984thermostat,\n"
             "  author = {Berendsen, H. J. C. and Postma, J. P. M. and van Gunsteren, W. F.\n"
@@ -914,6 +970,267 @@ const std::unordered_map<std::string, CitationData>& database()
             "  volume = {81},\n"
             "  pages = {3684--3690},\n"
             "  doi = {10.1063/1.448118}\n"
+            "}"
+        }},
+
+        // === Reaction paths / NEB ===
+        { "neb", {
+            "Nudged Elastic Band with improved tangent (Henkelman & Jonsson 2000)",
+            "Henkelman, G.; Jonsson, H., J. Chem. Phys. 2000, 113, 9978-9985 (DOI: 10.1063/1.1323224)",
+            "henkelman2000neb",
+            "@article{henkelman2000neb,\n"
+            "  author = {Henkelman, Graeme and J{\\'o}nsson, Hannes},\n"
+            "  title = {Improved tangent estimate in the nudged elastic band method for\n"
+            "           finding minimum energy paths and saddle points},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {2000},\n"
+            "  volume = {113},\n"
+            "  pages = {9978--9985},\n"
+            "  doi = {10.1063/1.1323224}\n"
+            "}"
+        }},
+
+        { "fire", {
+            "FIRE structural optimiser (Bitzek et al. 2006)",
+            "Bitzek, E. et al., Phys. Rev. Lett. 2006, 97, 170201 (DOI: 10.1103/PhysRevLett.97.170201)",
+            "bitzek2006fire",
+            "@article{bitzek2006fire,\n"
+            "  author = {Bitzek, Erik and Koskinen, Pekka and G{\\\"a}hler, Franz\n"
+            "            and Moseler, Michael and Gumbsch, Peter},\n"
+            "  title = {Structural relaxation made simple},\n"
+            "  journal = {Phys. Rev. Lett.},\n"
+            "  year = {2006},\n"
+            "  volume = {97},\n"
+            "  pages = {170201},\n"
+            "  doi = {10.1103/PhysRevLett.97.170201}\n"
+            "}"
+        }},
+
+        { "cineb", {
+            "Climbing-image NEB (Henkelman, Uberuaga & Jonsson 2000)",
+            "Henkelman, G.; Uberuaga, B. P.; Jonsson, H., J. Chem. Phys. 2000, 113, 9901 (DOI: 10.1063/1.1329672)",
+            "henkelman2000cineb",
+            "@article{henkelman2000cineb,\n"
+            "  author = {Henkelman, Graeme and Uberuaga, Blas P. and J{\\'o}nsson, Hannes},\n"
+            "  title = {A climbing image nudged elastic band method for finding saddle\n"
+            "           points and minimum energy paths},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {2000},\n"
+            "  volume = {113},\n"
+            "  pages = {9901--9904},\n"
+            "  doi = {10.1063/1.1329672}\n"
+            "}"
+        }},
+
+        { "fixman", {
+            "Metric (Fixman) term for constrained/curvilinear coordinates (Fixman 1974)",
+            "Fixman, M., Proc. Natl. Acad. Sci. USA 1974, 71, 3050-3053 (DOI: 10.1073/pnas.71.8.3050)",
+            "fixman1974metric",
+            "@article{fixman1974metric,\n"
+            "  author = {Fixman, Marshall},\n"
+            "  title = {Classical statistical mechanics of constraints: A theorem and\n"
+            "           application to polymers},\n"
+            "  journal = {Proc. Natl. Acad. Sci. USA},\n"
+            "  year = {1974},\n"
+            "  volume = {71},\n"
+            "  pages = {3050--3053},\n"
+            "  doi = {10.1073/pnas.71.8.3050}\n"
+            "}"
+        }},
+
+        { "denotter", {
+            "Constrained-MD free energy from the mean force (den Otter & Briels 1998)",
+            "den Otter, W. K.; Briels, W. J., J. Chem. Phys. 1998, 109, 4139-4146 (DOI: 10.1063/1.477019)",
+            "denotter1998meanforce",
+            "@article{denotter1998meanforce,\n"
+            "  author = {den Otter, W. K. and Briels, W. J.},\n"
+            "  title = {The calculation of free-energy differences by constrained\n"
+            "           molecular-dynamics simulations},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {1998},\n"
+            "  volume = {109},\n"
+            "  pages = {4139--4146},\n"
+            "  doi = {10.1063/1.477019}\n"
+            "}"
+        }},
+
+        { "pathcv", {
+            "Path collective variables (Branduardi, Gervasio & Parrinello 2007)",
+            "Branduardi, D.; Gervasio, F. L.; Parrinello, M., J. Chem. Phys. 2007, 126, 054103 (DOI: 10.1063/1.2432340)",
+            "branduardi2007pathcv",
+            "@article{branduardi2007pathcv,\n"
+            "  author = {Branduardi, Davide and Gervasio, Francesco Luigi and Parrinello, Michele},\n"
+            "  title = {From A to B in free energy space},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {2007},\n"
+            "  volume = {126},\n"
+            "  pages = {054103},\n"
+            "  doi = {10.1063/1.2432340}\n"
+            "}"
+        }},
+
+        { "wham", {
+            "Weighted Histogram Analysis Method (Kumar et al. 1992)",
+            "Kumar, S. et al., J. Comput. Chem. 1992, 13, 1011-1021 (DOI: 10.1002/jcc.540130812)",
+            "kumar1992wham",
+            "@article{kumar1992wham,\n"
+            "  author = {Kumar, Shankar and Rosenberg, John M. and Bouzida, Djamal\n"
+            "            and Swendsen, Robert H. and Kollman, Peter A.},\n"
+            "  title = {The weighted histogram analysis method for free-energy calculations\n"
+            "           on biomolecules. I. The method},\n"
+            "  journal = {J. Comput. Chem.},\n"
+            "  year = {1992},\n"
+            "  volume = {13},\n"
+            "  pages = {1011--1021},\n"
+            "  doi = {10.1002/jcc.540130812}\n"
+            "}"
+        }},
+
+        { "idpp", {
+            "Image-Dependent Pair Potential path interpolation (Smidstrup et al. 2014)",
+            "Smidstrup, S. et al., J. Chem. Phys. 2014, 140, 214106 (DOI: 10.1063/1.4878664)",
+            "smidstrup2014idpp",
+            "@article{smidstrup2014idpp,\n"
+            "  author = {Smidstrup, S{\\o}ren and Pedersen, Andreas and Stokbro, Kurt\n"
+            "            and J{\\'o}nsson, Hannes},\n"
+            "  title = {Improved initial guess for minimum energy path calculations},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {2014},\n"
+            "  volume = {140},\n"
+            "  pages = {214106},\n"
+            "  doi = {10.1063/1.4878664}\n"
+            "}"
+        }},
+
+        // Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED N2): stochastic cell rescaling barostat. Journal, volume,
+        // article number and arXiv id from the one web search of that work; the DOI is the standard JCP form of the
+        // article number and was not opened.
+        { "crescale", {
+            "Stochastic cell rescaling barostat (Bernetti and Bussi 2020)",
+            "Bernetti, M.; Bussi, G., J. Chem. Phys. 2020, 153, 114107 (DOI: 10.1063/5.0020514; arXiv:2006.09250)",
+            "bernetti2020crescale",
+            "@article{bernetti2020crescale,\n"
+            "  author = {Bernetti, Mattia and Bussi, Giovanni},\n"
+            "  title = {Pressure control using stochastic cell rescaling},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {2020},\n"
+            "  volume = {153},\n"
+            "  pages = {114107},\n"
+            "  doi = {10.1063/5.0020514}\n"
+            "}"
+        }},
+
+        // === Native QM: further method references (Claude Generated, Dec 2026; metadata checked against Crossref) ===
+        { "scf_stability", {
+            "Hartree-Fock stability analysis (Seeger & Pople 1977)",
+            "Seeger, R.; Pople, J. A. J. Chem. Phys. 1977, 66, 3045-3050 (DOI: 10.1063/1.434318)",
+            "seeger1977stability",
+            "@article{seeger1977stability,\n"
+            "  author = {Seeger, Rolf and Pople, John A.},\n"
+            "  title = {Self-consistent molecular orbital methods. XVIII. Constraints and stability in Hartree--Fock theory},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {1977},\n"
+            "  volume = {66},\n"
+            "  pages = {3045--3050},\n"
+            "  doi = {10.1063/1.434318},\n"
+            "}"
+        }},
+        { "level_shift", {
+            "SCF level shifting (Saunders & Hillier 1973)",
+            "Saunders, V. R.; Hillier, I. H. Int. J. Quantum Chem. 1973, 7, 699-705 (DOI: 10.1002/qua.560070407)",
+            "saunders1973levelshift",
+            "@article{saunders1973levelshift,\n"
+            "  author = {Saunders, V. R. and Hillier, I. H.},\n"
+            "  title = {A level-shifting method for converging closed shell Hartree--Fock wave functions},\n"
+            "  journal = {Int. J. Quantum Chem.},\n"
+            "  year = {1973},\n"
+            "  volume = {7},\n"
+            "  pages = {699--705},\n"
+            "  doi = {10.1002/qua.560070407},\n"
+            "}"
+        }},
+        { "sad_guess", {
+            "Superposition of atomic densities start (van Lenthe et al. 2006)",
+            "Van Lenthe, J. H.; Zwaans, R.; Van Dam, H. J. J.; Guest, M. F. J. Comput. Chem. 2006, 27, 926-932 (DOI: 10.1002/jcc.20393)",
+            "vanlenthe2006sad",
+            "@article{vanlenthe2006sad,\n"
+            "  author = {Van Lenthe, J. H. and Zwaans, R. and Van Dam, H. J. J. and Guest, M. F.},\n"
+            "  title = {Starting SCF calculations by superposition of atomic densities},\n"
+            "  journal = {J. Comput. Chem.},\n"
+            "  year = {2006},\n"
+            "  volume = {27},\n"
+            "  pages = {926--932},\n"
+            "  doi = {10.1002/jcc.20393},\n"
+            "}"
+        }},
+        { "cphf_derivatives", {
+            "Analytic HF second derivatives, coupled-perturbed HF (Pople et al. 1979)",
+            "Pople, J. A.; Krishnan, R.; Schlegel, H. B.; Binkley, J. S. Int. J. Quantum Chem. 1979, 16 (S13), 225-241 (DOI: 10.1002/qua.560160825)",
+            "pople1979derivative",
+            "@article{pople1979derivative,\n"
+            "  author = {Pople, J. A. and Krishnan, R. and Schlegel, H. B. and Binkley, J. S.},\n"
+            "  title = {Derivative studies in Hartree--Fock and M{\\o}ller--Plesset theories},\n"
+            "  journal = {Int. J. Quantum Chem.},\n"
+            "  year = {1979},\n"
+            "  volume = {16},\n"
+            "  pages = {225--241},\n"
+            "  doi = {10.1002/qua.560160825},\n"
+            "}"
+        }},
+        { "pbc_gdf", {
+            "Periodic range-separated Gaussian density fitting (Ye & Berkelbach 2021; the convention reproduced here)",
+            "Ye, H.-Z.; Berkelbach, T. C. J. Chem. Phys. 2021, 154, 131104 (DOI: 10.1063/5.0046617)",
+            "ye2021rsgdf",
+            "@article{ye2021rsgdf,\n"
+            "  author = {Ye, Hong-Zhou and Berkelbach, Timothy C.},\n"
+            "  title = {Fast periodic Gaussian density fitting by range separation},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {2021},\n"
+            "  volume = {154},\n"
+            "  pages = {131104},\n"
+            "  doi = {10.1063/5.0046617},\n"
+            "}"
+        }},
+        { "ewald1921", {
+            "Ewald lattice summation (1921)",
+            "Ewald, P. P. Ann. Phys. 1921, 369, 253-287 (DOI: 10.1002/andp.19213690304)",
+            "ewald1921",
+            "@article{ewald1921,\n"
+            "  author = {Ewald, P. P.},\n"
+            "  title = {Die Berechnung optischer und elektrostatischer Gitterpotentiale},\n"
+            "  journal = {Ann. Phys.},\n"
+            "  year = {1921},\n"
+            "  volume = {369},\n"
+            "  pages = {253--287},\n"
+            "  doi = {10.1002/andp.19213690304},\n"
+            "}"
+        }},
+        { "pbc_exxdiv", {
+            "Treatment of the exchange G=0 singularity (Paier et al. 2005)",
+            "Paier, J.; Hirschl, R.; Marsman, M.; Kresse, G. J. Chem. Phys. 2005, 122, 234102 (DOI: 10.1063/1.1926272)",
+            "paier2005exx",
+            "@article{paier2005exx,\n"
+            "  author = {Paier, Joachim and Hirschl, Robin and Marsman, Martijn and Kresse, Georg},\n"
+            "  title = {The Perdew--Burke--Ernzerhof exchange-correlation functional applied to the G2-1 test set using a plane-wave basis set},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {2005},\n"
+            "  volume = {122},\n"
+            "  pages = {234102},\n"
+            "  doi = {10.1063/1.1926272},\n"
+            "}"
+        }},
+        { "pbc_singularity", {
+            "Coulomb singularity in periodic exact exchange (Sundararaman & Arias 2013)",
+            "Sundararaman, R.; Arias, T. A. Phys. Rev. B 2013, 87, 165122 (DOI: 10.1103/PhysRevB.87.165122)",
+            "sundararaman2013",
+            "@article{sundararaman2013,\n"
+            "  author = {Sundararaman, Ravishankar and Arias, T. A.},\n"
+            "  title = {Regularization of the Coulomb singularity in exact exchange by Wigner--Seitz truncated interactions},\n"
+            "  journal = {Phys. Rev. B},\n"
+            "  year = {2013},\n"
+            "  volume = {87},\n"
+            "  pages = {165122},\n"
+            "  doi = {10.1103/PhysRevB.87.165122},\n"
             "}"
         }},
 
@@ -1046,13 +1363,15 @@ const std::unordered_map<std::string, CitationData>& database()
         }},
         { "min2015pdmaema", {
             "Reference setup: PDMAEMA coil-to-globule simulation (Min et al. 2015)",
-            "Min, S. et al., Soft Matter 2015 (DOI: 10.1039/c4sm02242d)",
+            "Min, S. H.; Kwak, S. K.; Kim, B.-S. Soft Matter 2015, 11, 2423-2433 (DOI: 10.1039/c4sm02242d)",
             "min2015atomistic",
             "@article{min2015atomistic,\n"
-            "  author = {Min, S. and others},\n"
+            "  author = {Min, Sa Hoon and Kwak, Sang Kyu and Kim, Byeong-Su},\n"
             "  title = {Atomistic simulation for coil-to-globule transition of poly(2-dimethylaminoethyl methacrylate)},\n"
             "  journal = {Soft Matter},\n"
             "  year = {2015},\n"
+            "  volume = {11},\n"
+            "  pages = {2423--2433},\n"
             "  doi = {10.1039/c4sm02242d}\n"
             "}"
         }},
@@ -1106,7 +1425,7 @@ const std::unordered_map<std::string, CitationData>& database()
         // Claude Generated (June 2026).
         { "aspc", {
             "Always Stable Predictor-Corrector charge extrapolation (Kolafa 2004)",
-            "Kolafa, J. J. Comput. Chem. 2004, 25, 335–342 (DOI: 10.1002/jcc.10385)",
+            "Kolafa, J. J. Comput. Chem. 2004, 25, 335-342 (DOI: 10.1002/jcc.10385)",
             "kolafa2004aspc",
             "@article{kolafa2004aspc,\n"
             "  author = {Kolafa, Jiri},\n"
@@ -1122,7 +1441,7 @@ const std::unordered_map<std::string, CitationData>& database()
 
         { "density_extrapolation", {
             "Least-squares (polynomial) SCF density/charge extrapolation (Pulay & Fogarasi 2004)",
-            "Pulay, P.; Fogarasi, G. Chem. Phys. Lett. 2004, 386, 272–278 (DOI: 10.1016/j.cplett.2004.01.069)",
+            "Pulay, P.; Fogarasi, G. Chem. Phys. Lett. 2004, 386, 272-278 (DOI: 10.1016/j.cplett.2004.01.069)",
             "pulay2004fockdynamics",
             "@article{pulay2004fockdynamics,\n"
             "  author = {Pulay, Peter and Fogarasi, Geza},\n"

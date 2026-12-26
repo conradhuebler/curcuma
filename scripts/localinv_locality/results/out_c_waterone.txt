@@ -1,0 +1,7 @@
+water side=4 ONEfrag N=192 nfrag=1  diag:38  li4/6:20 (dq=5.2e-12)  li6/8:14 (dq=5.5e-12)  li8/10:10 (dq=5.7e-12)  li10/12:8 (dq=5.3e-12)
+water side=5 ONEfrag N=375 nfrag=1  diag:43  li4/6:23 (dq=7.9e-12)  li6/8:16 (dq=7.4e-12)  li8/10:11 (dq=7.9e-12)  li10/12:9 (dq=7.8e-12)
+water side=6 ONEfrag N=648 nfrag=1  diag:49  li4/6:27 (dq=8.9e-12)  li6/8:19 (dq=9.1e-12)  li8/10:12 (dq=8.9e-12)  li10/12:10 (dq=9.1e-12)
+water side=7 ONEfrag N=1029 nfrag=1  diag:58  li4/6:31 (dq=7.7e-12)  li6/8:21 (dq=8.9e-12)  li8/10:14 (dq=8.5e-12)  li10/12:11 (dq=8.4e-12)
+water side=8 ONEfrag N=1536 nfrag=1  diag:64  li4/6:34 (dq=1.3e-11)  li6/8:23 (dq=1.2e-11)  li8/10:15 (dq=1.2e-11)  li10/12:12 (dq=1.1e-11)
+water side=10 ONEfrag N=3000 nfrag=1  diag:79  li4/6:41 (dq=1.3e-11)  li6/8:27 (dq=1.2e-11)  li8/10:17 (dq=1.2e-11)  li10/12:13 (dq=1.2e-11)
+water side=12 ONEfrag N=5184 nfrag=1  diag:90  li4/6:48 (dq=1.3e-11)  li6/8:33 (dq=1.2e-11)  li8/10:20 (dq=1.3e-11)  li10/12:15 (dq=1.3e-11)

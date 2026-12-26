@@ -1,0 +1,7 @@
+N=6200  moved atoms=1890  R/Rext=8/10  fragments equal=True
+A entries between unmoved atoms bitwise equal: True
+rows with distance to moved set > R+Rext (18): 2752, bitwise identical: 2752, changed: 0
+rows with Rext < distance <= R+Rext:                 741, changed: 584
+rows with distance <= Rext:                            817, changed: 817
+largest distance of a changed unmoved row: 17.316 bohr (bound R+Rext = 18)
+RESULT: dependence radius R+Rext confirmed on this pair

@@ -18,6 +18,7 @@
  */
 
 #pragma once
+#include "src/core/key_normalize.h"
 
 #include "src/core/units.h"
 #include <algorithm>
@@ -45,11 +46,11 @@ using json = nlohmann::json;
 const double pi = 3.14159265359;
 const double au = CurcumaUnit::Length::bohr_radius_or_legacy(0.52917721092); // Angstrom per Bohr; CODATA 2018 unless USE_LEGACY_UNIT_CONSTANTS (was CODATA 2010)
 const double amu2au = 1822.8884850;
-const double kb_Eh = 3.166811e-6; // Hartree
-const double kb_SI = 1.380649e-23; // SI
-const double kb_eV = 8.617333262e-5; // eV
+const double kb_Eh = CurcumaUnit::Constants::boltzmann_hartree_or_legacy(3.166811e-6); // Hartree/K; CODATA 2018, was 3.166811e-6
+const double kb_SI = CurcumaUnit::Constants::BOLTZMANN_SI; // SI
+const double kb_eV = CurcumaUnit::Constants::BOLTZMANN_EV_K; // eV
 const double fs2amu = 41.34137314;
-const double R = 8.31446261815324;
+const double R = 8.31446261815324; // J/(mol K), unchanged (not routed: 8.314462618 differs at 1e-10)
 const double atomic_mass = 1.66053906660e-27;
 const double T_Eh = 3.1577464e5;
 const double eV2Eh = 27.211386245988; // Hartree
@@ -192,13 +193,10 @@ inline T Json2KeyWord(const json& controller, std::string name)
 {
     T temp;
     bool found = false;
-    transform(name.begin(), name.end(), name.begin(), ::tolower);
-    // Claude Generated (Jun 2026): canonicalize hyphens to underscores for key matching
-    name.erase(std::remove(name.begin(), name.end(), '-'), name.end());
+    name = curcuma::normalizeKey(name);
     for (auto& el : controller.items()) {
         std::string key = el.key();
-        transform(key.begin(), key.end(), key.begin(), ::tolower);
-        key.erase(std::remove(key.begin(), key.end(), '-'), key.end());
+        key = curcuma::normalizeKey(key);
         if (key.compare(name) == 0) {
             temp = el.value();
             found = true;
@@ -216,12 +214,10 @@ inline json MergeJson(const json& reference, const json& patch)
     for (const auto& object : patch.items()) {
         bool found = false;
         std::string outer = object.key();
-        transform(outer.begin(), outer.end(), outer.begin(), ::tolower);
-        outer.erase(std::remove(outer.begin(), outer.end(), '-'), outer.end());
+        outer = curcuma::normalizeKey(outer);
         for (const auto& local : reference.items()) {
             std::string inner = local.key();
-            transform(inner.begin(), inner.end(), inner.begin(), ::tolower);
-            inner.erase(std::remove(inner.begin(), inner.end(), '-'), inner.end());
+            inner = curcuma::normalizeKey(inner);
             if (outer.compare(inner) == 0) {
                 result[local.key()] = object.value();
                 found = true;

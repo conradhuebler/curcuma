@@ -50,10 +50,27 @@ struct GFNFFCudaBackend {
     /// Device build of the local inverse (requestLocalInverseDeviceBuild). Claude Generated (Oct 2026,
     /// separate trait since ROCm has it too; on CUDA it was gated by has_device_schur, also true).
     static constexpr bool has_localinv_device_build = true;
+    /// Claude Generated (Dec 2026): row-sum clamp of the device-built local inverse (setLocalInverseClamp), see
+    /// LocalInversePreconditioner in eeq_solver.h. false on ROCm (not ported, no HIP compiler for the change).
+    static constexpr bool has_localinv_device_clamp = true;
     /// Multi-GPU split of one molecule (Coulomb tiles + EEQ PCG). Claude Generated (Sep 2026).
     static constexpr bool has_multi_gpu_split = true;
+    /// Claude Generated (Nov 2026, ROCM_PARITY_A6): false = the split above is a released path (no opt-in switch).
+    static constexpr bool has_multi_gpu_split_opt_in = false;
+    /// Claude Generated (Dec 2026): true = one molecule is split only with an explicit -gfnff.gpu_split_devices.
+    static constexpr bool multi_gpu_split_on_request = false;
+    /// Claude Generated (Dec 2026): cuda_eeq_fp32 with gpu_split_devices splits the FP32 tiles (setTileSplit).
+    static constexpr bool has_fp32_tile_split = false;
+    /// Claude Generated (Dec 2026): EEQ matrix of the projected PCG as packed lower triangle (EEQSolverGPU ctor).
+    static constexpr bool eeq_packed_matrix = false;
+    /// G3 (Dec 2026, Claude Generated): -gfnff.cuda_eeq_fp32, FP32 storage of the projected-PCG matrix (EEQSolverGPU ctor).
+    static constexpr bool has_eeq_fp32_matrix = true;
+    /// Claude Generated (Dec 2026): meaning of -gfnff.cuda_eeq_fp32 auto on this backend.
+    static constexpr bool eeq_fp32_default = false;
     /// K1 (Oct 2026): CN pair list as a Verlet list with skin (cnPairListStale(), setCNPairSkin()).
     static constexpr bool has_cn_pair_skin = true;
+    /// A16 (Nov 2026): the device CN uses the CPU CN range (setCNCutoffR2Max: cn_cutoff_bohr / cnthr).
+    static constexpr bool has_cn_cutoff = true;
     /// K2/K3 (Oct 2026): dispersion and the device EEQ solve overlap dc6dcn on own streams
     /// (recordEEQInputsReady(), launchDispersionGradientEarly(), EEQ setInputReadyEvent()).
     static constexpr bool has_stream_overlap = true;
@@ -68,6 +85,25 @@ struct GFNFFCudaBackend {
     static constexpr bool default_disp_pairs_on_device = true;
     /// Oct 2026: non-bonded repulsion list rebuilt on the device (generateNonbondedRepulsionOnGPU()).
     static constexpr bool has_device_repulsion_build = true;
+    /// Nov 2026 (S1): every local GFN-FF term, the device pair builders, the device H-bond detection and the D4
+    /// tail apply the minimum image of an orthorhombic cell (-gfnff.gpu_periodic, coulomb_ewald false only).
+    static constexpr bool has_periodic_local_terms = true;
+    /// Nov 2026 (S2/S3, A1-GPU, HB-X): the periodic hybrid (coulomb_ewald true): host periodic EEQ + Ewald Coulomb, device
+    /// Ewald operator, device virial and HB/XB crossing terms. Split from has_periodic_local_terms (A2, ROCm parity), the
+    /// CUDA code paths are the same as before the split.
+    static constexpr bool has_periodic_hybrid = true;
+    /// A1-GPU/HB-X (Nov 2026): device virial and HB/XB crossing kernels of the hybrid. Split from has_periodic_hybrid
+    /// (B1, ROCm parity, Nov 24, 2026: ROCm has the hybrid without the virial); the CUDA code paths are unchanged.
+    static constexpr bool has_periodic_virial = true;
+    /// Dec 2026 (triclinic stage 4, docs/GFNFF_TRICLINIC.md): skewed cells run on the device (reduced engine cell uploaded,
+    /// general minimum image, skewed device Ewald and PME); false = a skewed cell is an error.
+    static constexpr bool has_triclinic_cells = true;
+    /// Claude Generated (Dec 2026): a skewed cell may use the device D4 pair list (as on ROCm). The device list is compared with the
+    /// host generator (exact minimum image beyond w_min/2) by gate G6 of gfnff_gpu_pbc_triclinic.
+    static constexpr bool skew_d4_pairs_on_device = true;
+    /// Nov 2026 (GPU_PERIODIC_GAPS A2/S3): device Ewald sum of the periodic hybrid (GfnffEwaldGPU, cuda/ewald_gpu.cu);
+    /// defined in gfnff_gpu_method.cpp. nullptr on a device failure (the hybrid then keeps the host Ewald).
+    static std::unique_ptr<curcuma::ewald::EwaldDeviceOps> createEwaldDevice();
 
     /// 0 = never route the EEQ to the CPU PCG; the device Schur paths handle nfrag>1.
     static constexpr int default_eeq_cpu_fragment_threshold = 0;

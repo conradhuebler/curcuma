@@ -1,0 +1,4 @@
+alkane C14 in water side=6 N=620 nfrag=193  diag:27  li4/6:14 (dq=6.3e-12)  li6/8:10 (dq=1.1e-11)  li8/10:9 (dq=5.9e-12)  li10/12:7 (dq=6.0e-12)
+alkane C19 in water side=8 N=1499 nfrag=481  diag:29  li4/6:14 (dq=1.1e-11)  li6/8:11 (dq=1.0e-11)  li8/10:9 (dq=1.1e-11)  li10/12:7 (dq=1.9e-11)
+alkane C24 in water side=10 N=2954 nfrag=961  diag:30  li4/6:15 (dq=2.1e-11)  li6/8:11 (dq=2.1e-11)  li8/10:9 (dq=2.3e-11)  li10/12:8 (dq=2.1e-11)
+alkane C29 in water side=12 N=5129 nfrag=1681  diag:32  li4/6:15 (dq=2.8e-11)  li6/8:12 (dq=2.9e-11)  li8/10:10 (dq=2.8e-11)  li10/12:8 (dq=2.7e-11)

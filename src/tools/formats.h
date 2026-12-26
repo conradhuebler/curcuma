@@ -48,7 +48,7 @@ namespace Files {
 
 inline StringList SplitString(const std::string& string, const char* delim)
 {
-#pragma message("Has to be removed, as it is redudant")
+// Has to be removed, as it is redudant
     StringList elements;
     std::string element;
     for (const char& c : string) {
@@ -111,7 +111,6 @@ inline Mol XYZString2Mol(const std::string& coord)
             molecule.m_atoms.push_back(pair.first);
             molecule.m_geometry.conservativeResize(molecule.m_geometry.rows() + 1, molecule.m_geometry.cols());
             molecule.m_geometry.row(molecule.m_geometry.rows() - 1) = Eigen::Vector3d(pair.second[0], pair.second[1], pair.second[2]);
-            //            push_back(pair.second);
         }
         if (i - 1 == atoms) {
             break;
@@ -169,8 +168,6 @@ inline Mol XYZ2Mol(const std::string& filename)
             try {
                 auto pair = Line2Atoms(line);
                 molecule.m_atoms.push_back(pair.first);
-                // molecule.m_geometry.push_back(pair.second);
-                // molecule.m_geometry.conservativeResize(molecule.m_geometry.rows() +  1, molecule.m_geometry.cols());
                 molecule.m_geometry.row(molecule.m_atoms.size() - 1) = Eigen::Vector3d(pair.second[0], pair.second[1], pair.second[2]);
             } catch (const std::invalid_argument& arg) {
                 // Phase 1: Enhanced coordinate error context - Claude Generated 2025
@@ -232,7 +229,6 @@ inline Mol Coord2Mol(const std::string& filename)
                 vector[0] = std::stod(strings[0]) * au;
                 vector[1] = std::stod(strings[1]) * au;
                 vector[2] = std::stod(strings[2]) * au;
-                // molecule.m_geometry.push_back(vector);
                 molecule.m_geometry.conservativeResize(molecule.m_atoms.size(), molecule.m_geometry.cols());
                 molecule.m_geometry.row(molecule.m_geometry.rows() - 1) = Eigen::Vector3d(vector[0], vector[1], vector[2]);
             } catch (const std::invalid_argument& arg) {
@@ -267,7 +263,6 @@ inline Mol SDF2Mol(const std::string& filename)
         throw std::runtime_error(fmt::format("Failed to open file: {}", filename));
     }
     for (std::string line; getline(*file, line);) {
-        //if (readblock) {
         auto strings = SplitString(line, " ");
         if (strings.size() == 16) {
             try {
@@ -276,7 +271,6 @@ inline Mol SDF2Mol(const std::string& filename)
                 vector[0] = std::stod(strings[0]);
                 vector[1] = std::stod(strings[1]);
                 vector[2] = std::stod(strings[2]);
-                // molecule.m_geometry.push_back(vector);
                 molecule.m_geometry.conservativeResize(molecule.m_atoms.size(), molecule.m_geometry.cols());
                 molecule.m_geometry.row(molecule.m_geometry.rows() - 1) = Eigen::Vector3d(vector[0], vector[1], vector[2]);
             } catch (const std::invalid_argument& arg) {
@@ -315,7 +309,6 @@ inline Mol Mol22Mol(const std::string& filename)
                     vector[0] = std::stod(strings[2]);
                     vector[1] = std::stod(strings[3]);
                     vector[2] = std::stod(strings[4]);
-                    // molecule.m_geometry.push_back(vector);
                     molecule.m_geometry.conservativeResize(molecule.m_atoms.size(), molecule.m_geometry.cols());
                     molecule.m_geometry.row(molecule.m_geometry.rows() - 1) = Eigen::Vector3d(vector[0], vector[1], vector[2]);
                 } catch (const std::invalid_argument& arg) {
@@ -513,9 +506,9 @@ inline void WriteVTF(const std::string& filename, const Mol& mol)
     if (mol.m_has_pbc) {
         // Extract a, b, c from diagonal elements of the cell matrix (works for cubic cells)
         // For non-cubic cells, use the norms of cell vectors
-        Eigen::Vector3d a_vec = mol.m_unit_cell.row(0);
-        Eigen::Vector3d b_vec = mol.m_unit_cell.row(1);
-        Eigen::Vector3d c_vec = mol.m_unit_cell.row(2);
+        Eigen::Vector3d a_vec = mol.m_unit_cell.col(0); // lattice vectors are columns (Dec 2026)
+        Eigen::Vector3d b_vec = mol.m_unit_cell.col(1); // lattice vectors are columns (Dec 2026)
+        Eigen::Vector3d c_vec = mol.m_unit_cell.col(2); // lattice vectors are columns (Dec 2026)
 
         double a = a_vec.norm();
         double b = b_vec.norm();
@@ -531,7 +524,7 @@ inline void WriteVTF(const std::string& filename, const Mol& mol)
         double beta = beta_rad * 180.0 / M_PI;
         double gamma = gamma_rad * 180.0 / M_PI;
 
-        file << fmt::format("unitcell {:.4f} {:.4f} {:.4f} {:.2f} {:.2f} {:.2f}\n",
+        file << fmt::format("unitcell {:.6f} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f}\n",
                            a, b, c, alpha, beta, gamma);
     }
 
@@ -577,9 +570,9 @@ inline void WriteVTFTrajectory(const std::string& filename, const std::vector<Mo
 
     // Write unit cell if present (from first frame)
     if (first_mol.m_has_pbc) {
-        Eigen::Vector3d a_vec = first_mol.m_unit_cell.row(0);
-        Eigen::Vector3d b_vec = first_mol.m_unit_cell.row(1);
-        Eigen::Vector3d c_vec = first_mol.m_unit_cell.row(2);
+        Eigen::Vector3d a_vec = first_mol.m_unit_cell.col(0); // lattice vectors are columns (Dec 2026)
+        Eigen::Vector3d b_vec = first_mol.m_unit_cell.col(1); // lattice vectors are columns (Dec 2026)
+        Eigen::Vector3d c_vec = first_mol.m_unit_cell.col(2); // lattice vectors are columns (Dec 2026)
 
         double a = a_vec.norm();
         double b = b_vec.norm();
@@ -593,7 +586,7 @@ inline void WriteVTFTrajectory(const std::string& filename, const std::vector<Mo
         double beta = beta_rad * 180.0 / M_PI;
         double gamma = gamma_rad * 180.0 / M_PI;
 
-        file << fmt::format("unitcell {:.4f} {:.4f} {:.4f} {:.2f} {:.2f} {:.2f}\n",
+        file << fmt::format("unitcell {:.6f} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f}\n",
                            a, b, c, alpha, beta, gamma);
     }
 
@@ -669,24 +662,5 @@ inline Molecule LoadMol(const std::string& filename)
         return Molecule();
     }
 }
-/*
-inline void xyz2allxyz(const std::string& xyzfile)
-{
-    std::string allxyz = xyzfile;
-    allxyz.erase(allxyz.end() - 3, allxyz.end());
-
-    std::ofstream input;
-    input.open(allxyz + "allxyz", std::ios_base::app);
-    FileIterator file(xyzfile);
-    while (!file.AtEnd()) {
-        Molecule mol = file.Next();
-        input << mol.XYZString();
-        if (!file.AtEnd())
-            input << ">" << std::endl;
-    }
-    //input << "\n";
-    input.close();
-}
-*/
 
 }

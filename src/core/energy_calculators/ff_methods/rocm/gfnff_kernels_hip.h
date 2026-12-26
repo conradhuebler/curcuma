@@ -19,15 +19,18 @@
 
 #include <hip/hip_runtime.h>
 #include "gfnff_soa_hip.h"
+#include "../coulomb_farfield.h"
 
 // ============================================================================
-// Launch bounds for optimal GPU occupancy (Phase 6: March 2026)
+// Launch bounds (Phase 6: March 2026; HIP semantics corrected Dec 2, 2026, P6 / K6)
 //
-// GFNFF_KERNEL_BOUNDS: 512 threads, min 2 blocks/SM for good occupancy
-// - Targets compute capability 6.0+ (Pascal and newer)
-// - Balance between register pressure and occupancy
-// - Allows dynamic block sizing via getLaunchConfig() for better throughput
-// - 512 threads gives better occupancy on modern GPUs (RTX 3080, A100, etc.)
+// HIP translates __launch_bounds__(T, M) into amdgpu_flat_work_group_size(1, T) plus amdgpu_waves_per_eu(M)
+// (/opt/rocm/include/hip/amd_detail/amd_hip_runtime.h, ROCm 7.2.4): M is a minimum number of waves per SIMD,
+// not CUDA's "minimum blocks per SM". GFNFF_KERNEL_BOUNDS therefore means at most 512 threads per workgroup
+// and at least 2 waves per SIMD, which allows up to 256 VGPRs per lane on gfx1200 (k_hbonds uses 205 to 217).
+// The bounds were taken over from CUDA and were not tuned for AMD. A kernel without bounds gets a maximum
+// workgroup size of 1024 threads; for the 64-lane gathers __launch_bounds__(64) left the gfx1200 ISA unchanged
+// apart from three equivalent address instructions (docs/ROCM_OCCUPANCY_2026-12-02.md).
 // ============================================================================
 #define GFNFF_KERNEL_BOUNDS __launch_bounds__(512, 2)
 // Light kernel bound for simple element-wise kernels (k_build_eeq_rhs, k_zero, etc.)
@@ -37,12 +40,13 @@
 #define D4_MAX_ELEM 118
 #define D4_MAX_REF  7
 
-/// Far-field threshold of the erf-damped Coulomb pair: gamma_ij r >= 6, tested as r^2 >= 36 (alp_i + alp_j).
+/// Far-field threshold of the erf-damped Coulomb pair: gamma_ij r >= 6.5 (6.0 until Dec 19, 2026), tested as
+/// r^2 >= 42.25 (alp_i + alp_j); one value for CPU, CUDA and ROCm (coulomb_farfield.h).
 /// Claude Generated (Oct 2026). Not a cutoff: HIP erf(x) is exactly 1.0 for x >= 6 in FP64 (0 of 3e8 sampled
 /// points in [6, 9] differ, gfx1200; between 5.9007 and 6.0 it is not yet 1.0, so the threshold stays at 6) and
 /// the Gaussian of the force is below exp(-36) = 2.3e-16. The pair is then q_i q_j / r (matrix element 1 / r).
 /// Same switch as CUDA GFNFF_COUL_FARFIELD_X2 (cuda/gfnff_kernels.cuh).
-#define GFNFF_COUL_FARFIELD_GAMMA_R 6.0
+#define GFNFF_COUL_FARFIELD_GAMMA_R (curcuma_coulomb_farfield::kGammaR)   // 6.5, shared with CPU and CUDA since Dec 19, 2026 (was 6.0)
 
 // ============================================================================
 // Pairwise kernels: 1 thread = 1 pair
@@ -88,6 +92,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_repulsion(
 );
 
 /// Mixed-precision variant: FP32 intermediates, FP64 accumulation
+/// INACTIVE (2026-12-05): never launched (setMixedPrecision has no caller); switch: none. Deletion candidate K15.
 __global__ GFNFF_KERNEL_BOUNDS void k_repulsion_mixed(
     int n,
     const int*    __restrict__ idx_i,
@@ -155,6 +160,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_bonds(
 /// GFN-FF angle bending (cosine + distance damping)
 /// E = fc * (cos(theta) - cos(theta0))^2 * damp_ij * damp_jk
 /// Reference: Fortran gfnff_engrad.F90:857-916
+template <bool PBC>   // A2 (Nov 2026): false = former kernel, true = image frame of the cell (CUDA S1)
 __global__ GFNFF_KERNEL_BOUNDS void k_angles(
     int n,
     const int*    __restrict__ idx_i,
@@ -176,6 +182,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_angles(
 /// GFN-FF dihedral torsions (Fourier + distance damping, standard + extra)
 /// E = V * (1 + cos(n*(phi - phi0) + pi)) * damp
 /// Reference: Fortran gfnff_engrad.F90:1041-1122
+template <bool PBC>   // A2 (Nov 2026): false = former kernel, true = image frame of the cell (CUDA S1)
 __global__ GFNFF_KERNEL_BOUNDS void k_dihedrals(
     int n,
     const int*    __restrict__ idx_i,
@@ -201,6 +208,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_dihedrals(
 /// GFN-FF out-of-plane inversions
 /// E = fc * (1 - cos(omega)) * damp  or  fc * (cos(omega) - cos(omega0))^2 * damp
 /// Reference: Fortran gfnff_ini.f90 inversion potential
+template <bool PBC>   // A2 (Nov 2026): false = former kernel, true = image frame of the cell (CUDA S1)
 __global__ GFNFF_KERNEL_BOUNDS void k_inversions(
     int n,
     const int*    __restrict__ idx_i,
@@ -230,6 +238,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_inversions(
 
 /// Triple bond torsions: E = -erefhalf * cos(2φ) + erefhalf
 /// Reference: ff_workspace_gfnff.cpp:calcSTorsions, Fortran gfnff_engrad.F90:3454
+template <bool PBC>   // A2 (Nov 2026): false = former kernel, true = image frame of the cell (CUDA S1)
 __global__ GFNFF_KERNEL_BOUNDS void k_storsions(
     int n,
     const int*    __restrict__ idx_i,
@@ -263,6 +272,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_batm(
 );
 
 /// Mixed-precision variant of k_batm: FP32 intermediates, FP64 accumulation
+/// INACTIVE (2026-12-05): never launched (setMixedPrecision has no caller); switch: none. Deletion candidate K15.
 __global__ GFNFF_KERNEL_BOUNDS void k_batm_mixed(
     int n,
     const int*    __restrict__ idx_i,
@@ -280,6 +290,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_batm_mixed(
 );
 
 /// Mixed-precision variant of k_xbonds: FP32 intermediates, FP64 accumulation
+/// INACTIVE (2026-12-05): never launched (setMixedPrecision has no caller); switch: none. Deletion candidate K15.
 __global__ GFNFF_KERNEL_BOUNDS void k_xbonds_mixed(
     int n,
     const int*    __restrict__ idx_i,
@@ -325,6 +336,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_atm(
 
 /// Halogen bonds (3-body A-X...B): distance damped electrostatic
 /// Reference: ff_workspace_gfnff.cpp:calcHalogenBonds, Fortran rbxgfnff_eg
+template <bool PBC>   // A2 (Nov 2026): false = former kernel, true = image frame of the cell (CUDA S1)
 __global__ GFNFF_KERNEL_BOUNDS void k_xbonds(
     int n,
     const int*    __restrict__ idx_i,     ///< donor A
@@ -354,7 +366,12 @@ __global__ void k_gather_hb_charges(
 
 /// Hydrogen bonds (3-body A-H...B): multi-case with neighbor damping
 /// Reference: ff_workspace_gfnff.cpp:calcHydrogenBonds, Fortran abhgfnff_eg*
-__global__ GFNFF_KERNEL_BOUNDS void k_hbonds(
+// P6 (Dec 2, 2026, Claude Generated): WPE = amdgpu_waves_per_eu of the launch bounds; 2 (= GFNFF_KERNEL_BOUNDS) is
+// the former kernel, k_hbonds<false, 8> caps the VGPRs at 192 (4 spilled) for occupancy 8 instead of 7
+// (-gfnff.rocm_hb_waves8, docs/ROCM_OCCUPANCY_2026-12-02.md). Written as the attributes __launch_bounds__(512, WPE)
+// expands to: the macro form with a template argument crashed hipcc (ROCm 7.2.4); both declarations carry them.
+template <bool PBC, int WPE = 2>   // A2 (Nov 2026): false = former kernel, true = image frame of the cell (CUDA S1)
+__global__ __attribute__((amdgpu_flat_work_group_size(1, 512), amdgpu_waves_per_eu(WPE))) void k_hbonds(
     int n,
     const int*    __restrict__ idx_i,     ///< donor A
     const int*    __restrict__ idx_j,     ///< hydrogen H
@@ -388,7 +405,8 @@ __global__ GFNFF_KERNEL_BOUNDS void k_hbonds(
     const double* __restrict__ Qs_B,      ///< [n] same for -q_B
     double*                    grad,
     double*                    energy,
-    double*       __restrict__ e_triple   ///< [n] per-triple energy in device order, nullptr = off (Oct 2026)
+    double*       __restrict__ e_triple,  ///< [n] per-triple energy in device order, nullptr = off (Oct 2026)
+    int skip_fast                         ///< Dec 2026: 1 = entries of k_hbonds_c12 (cases 1, 2) are done there
 );
 
 /// Claude Generated (Oct 2026): non-bonded repulsion as a per-atom gather over a directed-edge CSR

@@ -1,0 +1,4 @@
+# Structures from test_cases/structures (id, optionally 'as <file name>'); see structures/README.md
+water as water.xyz
+water-cation as water_cation.xyz
+caffeine as caffeine.xyz

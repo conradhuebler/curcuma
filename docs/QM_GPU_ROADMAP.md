@@ -685,6 +685,9 @@ bytes; device K unpacks per row block with the `unpackPairs` kernel in `cuda/qm_
 limit on the 32 GB card n <= ~1155-1195 (estimated), C40H82 (n=970, 16.9 GB) now runs on the card, 146 -> 62 s.
 Tables, energies, what was not tested:
 [WP10 doc, "Skalierung RI-JK" and "Gepackter 3-Index-Tensor"](DFT_ROADMAP/WP10_korrelation_ri_mpn_ccsd.md#skalierung-ri-jk-okt-2026).
+Nov 28 2026 (AI-generated, machine-tested, RTX 5090 only): opt-in column-compact device tensor (`-qm.gpu_ri_kernel
+compact`), cuBLAS FP64 emulation of the exchange GEMMs and of the blocked setup solve (`-qm.gpu_ri_emulation`); local
+RI-K stays CPU (counted fallback): [QM_RI_GPU_2026-11.md](QM_RI_GPU_2026-11.md).
 
 ## 4. Kohn-Sham DFT on the GPU (Oct 2026)
 

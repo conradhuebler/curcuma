@@ -30,8 +30,10 @@
 #include "d4param_generator.h"
 #include "src/core/energy_calculators/ff_methods/gfnff_parameters.h"  // GFNFFDispersion
 #include "src/core/global.h"
+#include "src/tools/pbc_utils.h"
 
 #include <Eigen/Dense>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -90,6 +92,10 @@ public:
     // up to floating-point reassociation. Per-pair reads of the generator (weightedC6Gfn2,
     // dc6dcn) are const and thread-safe.
     void setThreads(int n) { m_threads = (n < 1) ? 1 : n; }
+    /// Native GFN2 -xtb.fast_cpu lever atm (Claude Generated Nov 27, 2026; default since Nov 30, 2026): the molecular ATM damping power
+    /// (r0/r)^(alpha/3) as the product of three per-pair powers (one std::pow per neighbour pair, not per triple).
+    /// Not bit-identical (rounding level).
+    void setFastPow(bool on) { m_fast_pow = on; }
 
     // ---------- per-pair (ForceFieldThread style) ----------
     //
@@ -169,6 +175,37 @@ public:
                       Vector& dEdCN_out,
                       double cutoff_bohr = 25.0);
 
+    // ---------- periodic image sums (WP-PERIODIC-XTB P1, Claude Generated Nov 2026) ----------
+    //
+    // computeEnergyAndGradientPeriodic: the per-reference GFN2 pair term (per_reference_charge
+    // must be set) summed over every lattice image (j, T) with |x_i - x_j - T| < images.cutoff,
+    // pairs j <= i, the self images (i, i, T != 0) with 1/2 per translation: dftd4
+    // damping/rational.f90 get_dispersion_energy/derivs with `trans`. Outputs as in
+    // computeEnergyAndGradient (gradient Eh/Bohr, dE/dCN, dE/dq; all overwritten). The generator
+    // must hold the periodic CN (GenerateParameters after setPrecomputedCovalentCN) and the charges
+    // (setTopologyCharges). Serial.
+    double computeEnergyAndGradientPeriodic(const std::vector<int>& atoms,
+                                            const Matrix& geometry_bohr,
+                                            const PBCUtils::LatticeImageList& images,
+                                            bool with_gradient,
+                                            Matrix& gradient_out,
+                                            Vector& dEdCN_out,
+                                            Vector& dEdq_out,
+                                            bool with_dEdq = false,
+                                            Eigen::Matrix3d* virial_out = nullptr);
+    // computeATMPeriodic: dftd4 damping/atm.f90 get_atm_dispersion_energy/derivs with `trans`
+    // (iat, jat <= iat, T_j, kat <= jat, T_k; triple_scale on the atom indices). Accumulates
+    // (+=) into gradient_out and dEdCN_out like computeATM. Serial.
+    double computeATMPeriodic(const std::vector<int>& atoms,
+                              const Matrix& geometry_bohr,
+                              const PBCUtils::LatticeImageList& images,
+                              bool with_gradient,
+                              Matrix& gradient_out,
+                              Vector& dEdCN_out,
+                              Eigen::Matrix3d* virial_out = nullptr);
+    // virial_out (P4, both functions): Xi_ab -= sum (dE/dd_a) d_b over every image pair / triple edge incl. the
+    // self images, i.e. -dE/d(eps_ab) at fixed fractional coordinates, added (+=) into the given 3x3 (Eh).
+
     // ---------- CUDA hook (not used in this AP) ----------
     //
     const D4Params& params() const { return m_params; }
@@ -178,10 +215,21 @@ public:
     // cache rationale on m_pairs_cache below.
     void invalidatePairCache() { m_pairs_cached = false; }
 
+    /// Wall time (ms) of the reference-weight and C6 set-up of the last computeATMPeriodic call (verbosity-3
+    /// profile only, no numerical effect). Claude Generated (Nov 2026).
+    double lastAtmSetupMs() const { return m_last_atm_setup_ms; }
+
 private:
     // The unified single-pair formula (see header comment).
     // Returns disp_sum = s6·t6 + s8·r4r2ij·t8 so callers can reuse it.
     inline double evalDispSum(double t6, double t8, double r4r2ij) const;
+
+    // Stage T (WP-PERIODIC-XTB, Claude Generated Nov 2026): fixed-block runner for the periodic loops. The
+    // block count depends only on the atom count, worker t takes the blocks t, t + T, ...; the callers keep
+    // one accumulator set per block and reduce in block order, so energies, gradients, dE/dCN and dE/dq are
+    // the same for every thread count (and run to run). Serial when m_threads <= 1.
+    void runBlocks(int nblocks, const std::function<void(int)>& f);
+    static int periodicBlockCount(int nat) { return nat < 32 ? nat : 32; }
 
     D4ParameterGenerator* m_data;  // non-owning
     D4Params m_params;
@@ -199,7 +247,9 @@ private:
     // WP2-extension intra-evaluator parallelism (Claude Generated). m_pool is created
     // lazily for m_threads>1; reused across SCF iterations and geometry steps.
     int m_threads = 1;
+    bool m_fast_pow = false;   // setFastPow(): ATM damping power from a per-pair table (native GFN2 default since Nov 30, 2026)
     std::unique_ptr<CxxThreadPool> m_pool;
+    double m_last_atm_setup_ms = 0.0;
 };
 
 }  // namespace curcuma::dispersion

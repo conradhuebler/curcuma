@@ -1,0 +1,34 @@
+== diamond_9__li6-8 N=741: population H 0.308 surfC 0.259 intC 0.433; mean row sum -0.01646; interior-C mean row sum -0.12355, surface C -0.07942, H +0.18732
+  lambda -5.3053e-02: weight H 0.121 surfC 0.162 intC 0.717; <v|1>^2 0.890; sum of <v|x,y,z>^2 0.000; weight depth>6 bohr 0.483 (population 0.225); participation ratio 0.663
+  lambda +2.3222e-02: weight H 0.200 surfC 0.245 intC 0.556; <v|1>^2 0.000; sum of <v|x,y,z>^2 0.875; weight depth>6 bohr 0.278 (population 0.225); participation ratio 0.495
+  lambda +2.3546e-02: weight H 0.198 surfC 0.245 intC 0.557; <v|1>^2 0.000; sum of <v|x,y,z>^2 0.872; weight depth>6 bohr 0.279 (population 0.225); participation ratio 0.503
+  lambda +2.3871e-02: weight H 0.197 surfC 0.245 intC 0.558; <v|1>^2 0.000; sum of <v|x,y,z>^2 0.869; weight depth>6 bohr 0.280 (population 0.225); participation ratio 0.494
+  lambda +1.1441e-01: weight H 0.271 surfC 0.323 intC 0.406; <v|1>^2 0.000; sum of <v|x,y,z>^2 0.000; weight depth>6 bohr 0.156 (population 0.225); participation ratio 0.417
+== diamond_13__li6-8 N=2035: population H 0.220 surfC 0.197 intC 0.583; mean row sum -0.04545; interior-C mean row sum -0.12139, surface C -0.07545, H +0.18254
+  lambda -8.2457e-02: weight H 0.052 surfC 0.075 intC 0.872; <v|1>^2 0.836; sum of <v|x,y,z>^2 0.000; weight depth>6 bohr 0.731 (population 0.384); participation ratio 0.569
+  lambda -3.7999e-02: weight H 0.094 surfC 0.128 intC 0.778; <v|1>^2 0.000; sum of <v|x,y,z>^2 0.805; weight depth>6 bohr 0.566 (population 0.384); participation ratio 0.452
+  lambda -3.7977e-02: weight H 0.094 surfC 0.128 intC 0.778; <v|1>^2 0.000; sum of <v|x,y,z>^2 0.805; weight depth>6 bohr 0.566 (population 0.384); participation ratio 0.454
+  lambda -3.7936e-02: weight H 0.094 surfC 0.128 intC 0.778; <v|1>^2 0.000; sum of <v|x,y,z>^2 0.804; weight depth>6 bohr 0.567 (population 0.384); participation ratio 0.453
+  lambda +1.6738e-02: weight H 0.139 surfC 0.179 intC 0.682; <v|1>^2 0.000; sum of <v|x,y,z>^2 0.000; weight depth>6 bohr 0.431 (population 0.384); participation ratio 0.413
+== diamond_13__li8-10 N=2035: population H 0.220 surfC 0.197 intC 0.583; mean row sum +0.02005; interior-C mean row sum -0.03596, surface C -0.02330, H +0.20716
+  lambda -7.4293e-03: weight H 0.056 surfC 0.078 intC 0.866; <v|1>^2 0.842; sum of <v|x,y,z>^2 0.000; weight depth>6 bohr 0.726 (population 0.384); participation ratio 0.572
+  lambda +2.9274e-02: weight H 0.101 surfC 0.135 intC 0.764; <v|1>^2 0.000; sum of <v|x,y,z>^2 0.818; weight depth>6 bohr 0.553 (population 0.384); participation ratio 0.463
+  lambda +2.9285e-02: weight H 0.101 surfC 0.135 intC 0.764; <v|1>^2 0.000; sum of <v|x,y,z>^2 0.818; weight depth>6 bohr 0.553 (population 0.384); participation ratio 0.465
+  lambda +2.9293e-02: weight H 0.101 surfC 0.135 intC 0.764; <v|1>^2 0.000; sum of <v|x,y,z>^2 0.818; weight depth>6 bohr 0.553 (population 0.384); participation ratio 0.463
+  lambda +7.4859e-02: weight H 0.149 surfC 0.188 intC 0.663; <v|1>^2 0.000; sum of <v|x,y,z>^2 0.000; weight depth>6 bohr 0.414 (population 0.384); participation ratio 0.415
+== diamond_22__li6-8 N=9137: population H 0.141 surfC 0.132 intC 0.727; mean row sum -0.07682; interior-C mean row sum -0.12290, surface C -0.08170, H +0.16631
+  lambda -1.0699e-01: weight H 0.015 surfC 0.023 intC 0.962; <v|1>^2 0.766; sum of <v|x,y,z>^2 0.000; weight depth>6 bohr 0.917 (population 0.583); participation ratio 0.480
+  lambda -8.8350e-02: weight H 0.029 surfC 0.043 intC 0.929; <v|1>^2 0.000; sum of <v|x,y,z>^2 0.712; weight depth>6 bohr 0.847 (population 0.583); participation ratio 0.396
+  lambda -8.8326e-02: weight H 0.028 surfC 0.043 intC 0.929; <v|1>^2 0.000; sum of <v|x,y,z>^2 0.711; weight depth>6 bohr 0.847 (population 0.583); participation ratio 0.396
+  lambda -8.8298e-02: weight H 0.028 surfC 0.043 intC 0.929; <v|1>^2 0.000; sum of <v|x,y,z>^2 0.711; weight depth>6 bohr 0.847 (population 0.583); participation ratio 0.396
+  lambda -6.4961e-02: weight H 0.044 surfC 0.066 intC 0.890; <v|1>^2 0.000; sum of <v|x,y,z>^2 0.000; weight depth>6 bohr 0.776 (population 0.583); participation ratio 0.368
+== diamond_22__li8-10 N=9137: population H 0.141 surfC 0.132 intC 0.727; mean row sum -0.00423; interior-C mean row sum -0.03910, surface C -0.02699, H +0.19761
+  lambda -2.7975e-02: weight H 0.015 surfC 0.023 intC 0.963; <v|1>^2 0.760; sum of <v|x,y,z>^2 0.000; weight depth>6 bohr 0.919 (population 0.583); participation ratio 0.469
+  lambda -1.2440e-02: weight H 0.029 surfC 0.043 intC 0.928; <v|1>^2 0.000; sum of <v|x,y,z>^2 0.710; weight depth>6 bohr 0.848 (population 0.583); participation ratio 0.394
+  lambda -1.2430e-02: weight H 0.029 surfC 0.043 intC 0.928; <v|1>^2 0.000; sum of <v|x,y,z>^2 0.709; weight depth>6 bohr 0.848 (population 0.583); participation ratio 0.393
+  lambda -1.2420e-02: weight H 0.029 surfC 0.043 intC 0.928; <v|1>^2 0.000; sum of <v|x,y,z>^2 0.709; weight depth>6 bohr 0.848 (population 0.583); participation ratio 0.394
+  lambda +6.8537e-03: weight H 0.046 surfC 0.065 intC 0.889; <v|1>^2 0.000; sum of <v|x,y,z>^2 0.000; weight depth>6 bohr 0.762 (population 0.583); participation ratio 0.369
+diamond_22 li4-6: lattice const 6.741 bohr, row sum +0.34337 (symbol at k=0, lower band: +0.34337, upper +3.3675); min over k of lower band +0.34337 at |k|a/2pi=0.000; fraction of k with negative symbol 0.0000; after clamp (diag += max(0,-rowsum)): min +0.34337
+diamond_22 li6-8: lattice const 6.741 bohr, row sum -0.12485 (symbol at k=0, lower band: -0.12485, upper +3.4029); min over k of lower band -0.12485 at |k|a/2pi=0.000; fraction of k with negative symbol 0.0067; after clamp (diag += max(0,-rowsum)): min +0.00000
+diamond_22 li8-10: lattice const 6.741 bohr, row sum -0.04294 (symbol at k=0, lower band: -0.04294, upper +3.3180); min over k of lower band -0.04294 at |k|a/2pi=0.000; fraction of k with negative symbol 0.0016; after clamp (diag += max(0,-rowsum)): min -0.00000
+diamond_22 li10-12: lattice const 6.741 bohr, row sum +0.00344 (symbol at k=0, lower band: +0.00344, upper +3.3463); min over k of lower band +0.00344 at |k|a/2pi=0.000; fraction of k with negative symbol 0.0000; after clamp (diag += max(0,-rowsum)): min +0.00344

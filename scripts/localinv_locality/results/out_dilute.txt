@@ -1,0 +1,36 @@
+
+=== dilute water lattice 343 mol, spacing 8 A (vacuum gaps): N=1029 nfrag=343 corr=True min(gam+dgam)=-0.4724 min A_ii=0.8913
+  eig(A): min=0.29558 max=20.077 kappa=67.9
+  ||P_G(G=A^-1) - (PAP)^+||_max = 5.77e-15  (||K||_max=2.179)
+  eig(A on null(C)): min=0.30506 max=0.5477 kappa=1.8
+  decay A^-1: r-bin[bohr]  max|M_ij|  median|M_ij|
+      2-  5  8.291e-02  7.506e-02
+     11- 14  4.776e-02  2.197e-02
+     14- 17  3.007e-02  8.795e-03
+     17- 20  1.950e-02  8.599e-03
+     20- 23  1.399e-02  4.035e-03
+     23- 26  9.443e-03  3.258e-03
+     26- 29  7.909e-03  1.948e-03
+     29- 32  6.988e-03  1.603e-03
+     32- 35  4.845e-03  1.046e-03
+     35- 38  3.471e-03  7.057e-04
+     38- 41  2.607e-03  5.647e-04
+     41- 44  3.112e-03  4.306e-04
+  decay K=(PAP)^+: r-bin[bohr]  max|M_ij|  median|M_ij|
+      2-  5  3.782e-01  3.782e-01
+     11- 14  6.716e-03  1.925e-03
+     14- 17  5.474e-03  1.324e-03
+     17- 20  4.011e-03  7.908e-04
+     20- 23  1.701e-03  4.732e-04
+     23- 26  1.444e-03  3.419e-04
+     26- 29  8.608e-04  2.440e-04
+     29- 32  7.714e-04  1.752e-04
+     32- 35  5.205e-04  1.233e-04
+     35- 38  3.913e-04  9.883e-05
+     38- 41  2.988e-04  9.530e-05
+     41- 44  2.731e-04  6.162e-05
+  diag           |E|2=2.284e+00 |E|inf=3.377e+00 rho=max|eig(GA)-1|=21.264 bound|E|inf*lmax=67.80 eig(GA)=[0.325,22.264] k(GA)=68.53 | null(C): [0.334,0.615] kappa=1.84 | minEig(G)=1.084e+00 k(S)=1.0 
+  li 4/6         |E|2=5.589e-01 |E|inf=7.887e-01 rho=max|eig(GA)-1|=10.004 bound|E|inf*lmax=15.83 eig(GA)=[0.812,11.004] k(GA)=13.55 | null(C): [0.991,1.012] kappa=1.02 | minEig(G)=5.362e-01 k(S)=1.0 nnz/row=3 block=3
+  li 6/8         |E|2=5.589e-01 |E|inf=7.887e-01 rho=max|eig(GA)-1|=10.004 bound|E|inf*lmax=15.83 eig(GA)=[0.812,11.004] k(GA)=13.55 | null(C): [0.991,1.012] kappa=1.02 | minEig(G)=5.362e-01 k(S)=1.0 nnz/row=3 block=3
+  li 8/10        |E|2=5.589e-01 |E|inf=7.887e-01 rho=max|eig(GA)-1|=10.004 bound|E|inf*lmax=15.83 eig(GA)=[0.812,11.004] k(GA)=13.55 | null(C): [0.991,1.012] kappa=1.02 | minEig(G)=5.362e-01 k(S)=1.0 nnz/row=3 block=3
+  li 10/12       |E|2=5.597e-01 |E|inf=7.878e-01 rho=max|eig(GA)-1|=10.017 bound|E|inf*lmax=15.82 eig(GA)=[0.813,11.017] k(GA)=13.55 | null(C): [0.991,1.012] kappa=1.02 | minEig(G)=5.362e-01 k(S)=1.0 nnz/row=3 block=3

@@ -153,6 +153,20 @@ public:
 
     int iterations() const { return m_iter; }
 
+    /// Complete history, for the SCF state file (wavefunction I/O, Claude Generated). The step hook is not part of it.
+    struct State {
+        int iter = 0;
+        Vector vin_last, F_last;
+        std::vector<Vector> dF, u;
+        std::vector<double> w;
+    };
+    State state() const { return { m_iter, m_vin_last, m_F_last, m_dF, m_u, m_w }; }
+    void setState(const State& s)
+    {
+        m_iter = s.iter; m_vin_last = s.vin_last; m_F_last = s.F_last;
+        m_dF = s.dF; m_u = s.u; m_w = s.w;
+    }
+
     /**
      * @brief Optional replacement of the scalar step alpha*F (Claude Generated, Oct 2026).
      *

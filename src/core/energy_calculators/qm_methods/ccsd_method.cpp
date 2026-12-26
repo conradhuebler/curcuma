@@ -64,6 +64,10 @@ bool CCSDMethod::setMolecule(const Mol& mol)
 {
     m_molecule = mol;
     m_error = false;
+    if (QMMethod::refusePeriodicCell(mol, "ccsd", m_error_message)) {  // QM_PERIODIC P0 (Nov 2026)
+        m_error = true;
+        return false;
+    }
     m_engine->resetForNewMolecule();  // a reused object must not keep the old molecule
     if (!m_engine->QMInterface::InitialiseMolecule(mol)) {
         m_error = true;

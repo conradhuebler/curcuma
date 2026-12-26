@@ -367,10 +367,12 @@ bool QMEngine::runSCF()
     // Two-electron part: stored tensor (built once here) or integral-direct. WP10: RI-JK needs
     // neither (no 4-index tensor, full builds only); RI-J keeps the exact path for the exchange.
     const bool ri_jk = riActive() && m_ri_mode == "jk";
+    if (!riLocalKValidate()) return false;  // -qm.ri_k_local (Nov 21 2026): refusals before any setup
     if (riActive() && !ensureRI()) return false;
     // COSX (Nov 2026): RIJCOSX needs no 4-index quantity; COSX with exact J keeps the CPU tensor / direct path for J
     const bool cosx = cosxActive();
-    const bool no_exact = ri_jk || (cosx && riActive());
+    // QM_PERIODIC P2 (Nov 2026): the periodic path has its own fitted J/K (buildJK -> periodicBuildJK), no exact tensor
+    const bool no_exact = ri_jk || (cosx && riActive()) || m_pbc;
     if (cosx && !ensureCosx()) return false;
     // WP5: Kohn-Sham functional -> grid of this geometry (built once, cached until the geometry changes)
     if (isKohnSham()) {
@@ -380,6 +382,7 @@ bool QMEngine::runSCF()
     const bool direct = !no_exact && useDirectSCF();
     if (direct) qmcite::directScf();
     if (m_scf_mode == "adiis") CitationRegistry::cite("adiis");
+    if (m_scf_level_shift > 0.0) qmcite::levelShift();
     if (!no_exact && !direct && (cosx || !ensureGpuJK())) {  // KS: J only, from the same tensor
         const qmint::ERITensor& eri = eriActive();  // builds (and caches) on first call
         if (eri.n() != n) {
@@ -390,6 +393,10 @@ bool QMEngine::runSCF()
     }
     m_direct_quartets = 0;
 
+    // Wavefunction I/O (Claude Generated, Dec 2026): read wf_restart once; the guess below picks the density up.
+    m_wf_stopped = false;
+    if (!wfLoadRestart()) return false;
+
     const bool use_diis = (m_scf_mode != "plain");   // diis | adiis (other names are rejected by the constructor)
     // Fraction of the OLD density kept per step: plain mode 1 - scf_damping (default 0.5, the value before Oct 27 2026)
     const double damping = use_diis ? 0.0 : 1.0 - m_scf_damping;
@@ -397,17 +404,36 @@ bool QMEngine::runSCF()
     // Initial guess (m_scf_guess): SAD (default) or the bare core Hamiltonian
     // (zero density -> first Fock = H).
     m_density = buildInitialGuess();
+    // Idempotent start density (Claude Generated, Nov 8 2026; -qm.scf_guess_idempotent, see wantIdempotentGuess):
+    // cold starts only; the orbital factor is handed to the RI-JK build of the first iteration (riOccFactor).
+    bool idempotent_guess = false;
+    if (!m_last_warm_start && wantIdempotentGuess()) {
+        Eigen::MatrixXd Cocc;
+        double lam_occ = 0.0, lam_virt = 0.0;
+        const Matrix Pi = projectIdempotent(m_density, n_occ, Cocc, lam_occ, lam_virt);
+        if (Pi.size() != 0) {
+            idempotent_guess = true;
+            m_density = Pi;
+            if (riActive() && m_ri_mode == "jk") {
+                m_ri_occ_factor = std::sqrt(2.0) * Cocc;
+                m_ri_occ_density = m_density;
+            }
+            if (CurcumaLogger::get_verbosity() >= 3)
+                CurcumaLogger::param("SCF guess", fmt::format("idempotent projection of the {} density (natural occupations: lowest "
+                                                              "kept {:.4f}, highest dropped {:.4f})", m_scf_guess, lam_occ, lam_virt));
+        }
+    }
     if (CurcumaLogger::get_verbosity() >= 3)
         CurcumaLogger::param("SCF guess",
-                             fmt::format("{} (Tr(PS) = {:.6f})", m_last_warm_start ? "warm start" : m_scf_guess,
-                                         m_density.cwiseProduct(m_S).sum()));
+                             fmt::format("{}{} (Tr(PS) = {:.6f})", m_last_warm_start ? "warm start" : m_scf_guess,
+                                         idempotent_guess ? ", idempotent" : "", m_density.cwiseProduct(m_S).sum()));
 
     // Q-G4: device-resident loop (same iterations on device matrices); -1 = not usable or a
     // device error, then the host loop below runs from the same start density.
     // KS (WP5): the device loop needs V_xc on the device (GPU KS-DFT, Oct 2026: -qm.gpu_xc); without it the host
     // loop runs (J/K and V_xc may still come from the device).
     // Level shift (Nov 2026): host loop only; the device loop is skipped and counted (as its other fallbacks)
-    const bool device_loop_wanted = !riActive() && !cosx && gpuRequested() && m_gpu_scf != "off" && m_gpu_scf != "false"
+    const bool device_loop_wanted = !riActive() && !cosx && !m_pbc && gpuRequested() && m_gpu_scf != "off" && m_gpu_scf != "false"
         && !m_gpu_scf_failed;
     if (device_loop_wanted && m_scf_level_shift > 0.0)
         curcuma::reportGpuFallback("qm_scf", "-qm.scf_level_shift runs in the host SCF loop only");
@@ -469,6 +495,7 @@ bool QMEngine::runSCF()
 
         // Fock from the current density (F = H + J - 1/2 K, spin-summed convention).
         const auto t_f0 = std::chrono::steady_clock::now();
+        riLocalKBeginIteration(iter + 1);  // -qm.ri_k_local (Nov 21 2026): dense builds before -qm.ri_k_select_iter
         Matrix fock = fockFromDensity(m_density);
         t_fock_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_f0).count();
 
@@ -490,7 +517,8 @@ bool QMEngine::runSCF()
         if (use_diis && iter >= m_diis_start) {
             // FP32 RI builds (mixed precision) and FP32 direct builds (Q-G5) count as non-full: dropped
             // when the SCF switches to FP64
-            const int slot = diis.push(cadence.since_full == 0 && !riLowPrecision() && !cadence.fp32);
+            // -qm.ri_k_polish (Nov 22 2026): a Fock matrix with the truncated exchange is tagged like an incremental one
+            const int slot = diis.push(cadence.since_full == 0 && !riLowPrecision() && !cadence.fp32 && !riLocalKApprox());
             diis.setLastError(store.push(slot, fock, m_density, m_S, m_X, m_threads));
             grad_norm = store.e[slot].norm();
             Eigen::MatrixXd G, M;
@@ -507,7 +535,8 @@ bool QMEngine::runSCF()
         // Verified stop: this full build of P_n meets every condition -> P_n, F(P_n) and the orbitals C_(n-1)
         // that P_n was built from are the result; no further diagonalisation and no final build.
         if (!shifted_prev
-            && vstop.accept(conv, cadence.since_full == 0 && !cadence.early && !cadence.fp32 && !riLowPrecision())) {
+            && vstop.accept(conv, cadence.since_full == 0 && !cadence.early && !cadence.fp32 && !riLowPrecision() && !riLocalKApprox())) {
+            riLocalKAccepted();  // -qm.ri_k_polish: later builds of this geometry stay dense
             m_scf_last_dE = conv.dE;
             m_scf_last_grad = conv.grad;
             m_direct_thr_now = -1.0;
@@ -567,7 +596,8 @@ bool QMEngine::runSCF()
                                               shifted_now ? fmt::format(", level shift {:.2f}", lshift.b) : std::string()));
 
         // Never converged on an FP32 RI build (mixed precision): the FP32 noise floor is not the FP64 fixed point
-        if (conv.converged(delta_P) && !cadence.early && !cadence.fp32 && !riLowPrecision()) {
+        if (conv.converged(delta_P) && !cadence.early && !cadence.fp32 && !riLowPrecision() && !riLocalKApprox()) {
+            riLocalKAccepted();  // -qm.ri_k_polish: the final build and later ones of this geometry are dense
             if (shifted_now) {
                 // Level shift (ScfLevelShift): the returned orbitals, orbital energies and density come from the
                 // unshifted (extrapolated) Fock matrix of this iteration, as in the run without shift.
@@ -608,6 +638,15 @@ bool QMEngine::runSCF()
             diis.dropIncrementalEntries();
             conv.resetEnergy();
         }
+        // -qm.ri_k_polish (Claude Generated, Nov 22 2026; QMEngine::riLocalKApprox): the test is met on a build with the
+        // truncated exchange -> dense builds from the next iteration on, until the same test holds with them.
+        if (conv.converged(delta_P) && riLocalKStartPolish(iter + 1)) {
+            // Measured (urea3-water8, tight test, tau 1e-6 / 1e-5; doc section 11.4): 3 / 4 dense iterations when the
+            // Fock matrices of the local builds leave the DIIS subspace, 12 / 13 when they stay; switching earlier
+            // (|g| < 1e-4, 1e-3) needs 6-8 dense iterations. So: switch at convergence, restart the subspace.
+            diis.dropIncrementalEntries();
+            conv.resetEnergy();  // the energy of the truncated exchange is not comparable with the dense one
+        }
         if (cadence.observe(delta_P)) {
             reportIncrementalStall(iter, cadence.best_dP, m_eri_screening);
             diis.dropIncrementalEntries();  // keep only Fock matrices from full builds
@@ -620,9 +659,21 @@ bool QMEngine::runSCF()
         // Density update: damped (plain) or direct (diis -- the extrapolation
         // already smoothed the Fock). Reuses NDDO's update form.
         m_density = damping * m_density + (1.0 - damping) * density_new;
+
+        // Wavefunction I/O: m_density is now the input of the next iteration. Only with wf_save does the SCF look for the
+        // 'stop' file (written by Ctrl-C).
+        if (!m_wf_save.empty()) {
+            if (wfStopRequested()) {
+                wfWrite(iter + 1, false, &m_density, nullptr, nullptr, false);
+                return false;
+            }
+            if (m_wf_interval > 0 && (iter + 1) % m_wf_interval == 0)
+                wfWrite(iter + 1, false, &m_density, nullptr, nullptr, false);
+        }
     }
 
     // Ran out of iterations: keep the last density/Fock for diagnostics.
+    if (!m_wf_save.empty()) wfWrite(m_scf_iterations, false, &m_density, nullptr, nullptr, false);
     m_direct_thr_now = -1.0;
     m_direct_fp32_now = false;
     m_fock = buildFock(m_density);
@@ -665,6 +716,7 @@ void QMEngine::finishConvergedSCF(const Matrix& C, const Vector& eps, int n_occ,
 
     // Store the MO spectrum for wrapper compatibility (QMDriver slots).
     m_mo = C;
+    if (!m_wf_save.empty()) { m_energies = eps; wfWrite(iterations, true, &m_density, nullptr, nullptr, false); }
     // Keep the occupied orbitals for the next geometry's warm start.
     m_warm_C = C.leftCols(n_occ);
     m_warm_atoms = m_atoms;
@@ -686,9 +738,9 @@ void QMEngine::finishConvergedSCF(const Matrix& C, const Vector& eps, int n_occ,
     // Diagnostic (Q-G4): -opt and batch -sp silence the method, so the loop choice and warm start
     // are not visible there; CURCUMA_QM_SCF_TRACE=1 prints one ASCII line per converged SCF.
     if (const char* tr = std::getenv("CURCUMA_QM_SCF_TRACE"); tr && tr[0] == '1')
-        fmt::print(stderr, "QM SCF trace: loop={} n={} iterations={} start={} E_elec={:.10f}\n",
+        fmt::print(stderr, "QM SCF trace: loop={} n={} iterations={} start={} E_elec={:.10f}{}\n",
                    device_stats.empty() ? "host" : "device", m_nbf, iterations,
-                   m_last_warm_start ? "warm" : m_scf_guess, m_e_elec);
+                   m_last_warm_start ? "warm" : m_scf_guess, m_e_elec, riLocalKTrace());
 
     if (CurcumaLogger::get_verbosity() >= 2) {
         CurcumaLogger::success(fmt::format(
@@ -920,6 +972,18 @@ int QMEngine::runSCFDevice(int n_occ, bool direct, bool use_diis, double damping
         }
         vstop.afterStep(conv, delta_P, direct && !cadence.early && !cadence.fp32);
         if (!dev.acceptDensity(damping)) return fail("density update");
+
+        // Wavefunction I/O (Claude Generated, Dec 2026): the density that the next iteration starts from is downloaded only
+        // when it is written (interval, 'stop' file); wf_restart needs nothing here (the loop starts from the host density).
+        if (!m_wf_save.empty()) {
+            const bool stop = wfStopRequested();
+            if (stop || (m_wf_interval > 0 && (iter + 1) % m_wf_interval == 0)) {
+                Matrix Pw(n, n);
+                if (!dev.downloadDensity(false, Pw.data())) return fail("density download for wf_save");
+                wfWrite(iter + 1, false, &Pw, nullptr, nullptr, false);
+                if (stop) { m_density = Pw; return 0; }
+            }
+        }
     }
 
     // Ran out of iterations: as the host loop, last density/Fock for diagnostics.
@@ -929,6 +993,7 @@ int QMEngine::runSCFDevice(int n_occ, bool direct, bool use_diis, double damping
     Matrix P(n, n);
     if (!dev.downloadDensity(false, P.data())) return fail("density download");
     m_density = P;
+    if (!m_wf_save.empty()) wfWrite(m_scf_iterations, false, &m_density, nullptr, nullptr, false);
     m_fock = buildFock(m_density);
     m_e_elec = 0.5 * m_density.cwiseProduct(m_H + m_fock).sum();
     return 0;
@@ -1154,9 +1219,30 @@ Matrix QMEngine::buildExtrapolatedGuess() const
     Eigen::MatrixXd P = Eigen::MatrixXd::Zero(m_nbf, m_nbf);
     for (int j = 0; j < w.size(); ++j) P.noalias() += w(j) * Eigen::MatrixXd(m_dens_hist[j]);
     if (!P.allFinite()) return Matrix();
-    const Eigen::MatrixXd Xc(m_X), Sc(m_S);
+    double lam_occ = 0.0, lam_virt = 0.0;
+    Eigen::MatrixXd Cocc;
+    const Matrix Pi = projectIdempotent(Matrix(P), n_occ, Cocc, lam_occ, lam_virt);
+    if (Pi.size() == 0 || !(lam_occ - lam_virt > 1.0)) return Matrix();
+    if (CurcumaLogger::get_verbosity() >= 3)
+        CurcumaLogger::param("SCF guess", fmt::format("{} extrapolation over {} densities (natural occupations: "
+                                                      "lowest occupied {:.4f}, highest virtual {:.4f})",
+                                                      m_scf_extrapolation, static_cast<int>(w.size()), lam_occ, lam_virt));
+    CurcumaLogger::citation(m_scf_extrapolation == "aspc" ? "aspc" : "density_extrapolation");
+    return Pi;
+}
+
+// Claude Generated (Nov 8 2026; the operations of buildExtrapolatedGuess of Oct 27 2026, unchanged bit for bit):
+// projection of a symmetric density P onto an idempotent closed-shell density in the current metric: natural
+// orbitals of M = (S X)^T P (S X) (X = S^-1/2, so S X = S^1/2), the n_occ largest occupations kept, C = X V_occ,
+// P' = 2 C C^T (Tr(P' S) = N exactly). Cocc = C (n x n_occ), lam_occ / lam_virt = lowest kept / highest dropped
+// occupation. Empty when the eigensolver fails or n_occ is not below the basis size. Used by the density
+// extrapolation and by -qm.scf_guess_idempotent (docs/QM_RI_SPEED_2026-11.md).
+Matrix QMEngine::projectIdempotent(const Matrix& P, int n_occ, Eigen::MatrixXd& Cocc, double& lam_occ, double& lam_virt) const
+{
+    if (n_occ <= 0 || m_X.size() == 0 || P.rows() != m_nbf || P.cols() != m_nbf) return Matrix();
+    const Eigen::MatrixXd Pc(P), Xc(m_X), Sc(m_S);
     const Eigen::MatrixXd SX = gemmThreaded(Sc, false, Xc, m_threads);
-    const Eigen::MatrixXd PSX = gemmThreaded(P, false, SX, m_threads);
+    const Eigen::MatrixXd PSX = gemmThreaded(Pc, false, SX, m_threads);
     Eigen::MatrixXd M = gemmThreaded(SX, true, PSX, m_threads);
     M = 0.5 * (M + M.transpose());
     Eigen::VectorXd lam;
@@ -1164,22 +1250,44 @@ Matrix QMEngine::buildExtrapolatedGuess() const
     if (!curcuma::eigsolver::solveSymmetric(M, lam, V, m_threads)) return Matrix();
     const int m = static_cast<int>(lam.size());
     if (m <= n_occ) return Matrix();
-    const double lam_occ = lam(m - n_occ), lam_virt = lam(m - n_occ - 1);  // ascending order
-    if (!(lam_occ - lam_virt > 1.0)) return Matrix();
+    lam_occ = lam(m - n_occ);       // ascending order
+    lam_virt = lam(m - n_occ - 1);
     const Eigen::MatrixXd Vo = V.rightCols(n_occ);
     const Eigen::MatrixXd CoT = gemmThreaded(Vo, true, Xc.transpose(), m_threads);  // (X V_occ)^T
     const Eigen::MatrixXd Ph = gemmThreaded(CoT, true, CoT, m_threads);
-    if (CurcumaLogger::get_verbosity() >= 3)
-        CurcumaLogger::param("SCF guess", fmt::format("{} extrapolation over {} densities (natural occupations: "
-                                                      "lowest occupied {:.4f}, highest virtual {:.4f})",
-                                                      m_scf_extrapolation, static_cast<int>(w.size()), lam_occ, lam_virt));
-    CurcumaLogger::citation(m_scf_extrapolation == "aspc" ? "aspc" : "density_extrapolation");
+    Cocc = CoT.transpose();
     return Matrix(Ph + Ph.transpose());  // = 2 C_occ C_occ^T
+}
+
+// Claude Generated (Nov 8 2026): -qm.scf_guess_idempotent. The superposed atomic start density (sad/atom) is not
+// idempotent: its eigen-factor has 2-2.3 times n_occ columns, and an RI-JK exchange build costs in proportion to that
+// rank (the first build cost 2.2 steady-state builds at C32H66/def2-SVP, 2.6 at C64H130). Projected onto its n_occ
+// most occupied natural orbitals the first build takes the orbital factor like every later one. The SCF fixed point
+// is the same; only the path changes. auto = RI-JK exchange of Hartree-Fock only; true = every path; false = off.
+// Kohn-Sham is excluded from auto (Claude Generated, Nov 23 2026; docs/QM_B3LYP_RI_CONVERGENCE_2026-11.md): the
+// n_occ most occupied natural orbitals of a superposed atomic density are an ionic density (urea3-water8: Mulliken
+// charge C +1.4, O -0.9; the cut falls between occupations 0.55 and 0.44 on aaa-bglc.conf76), and the first B3LYP
+// Fock matrix of it has a HOMO-LUMO gap of 0.01-0.04 Eh (0.14-0.30 Eh from the unprojected density). b3lyp with
+// -qm.ri jk then needed 15 instead of 12 (urea3-water8) and 25 instead of 14 (aaa-bglc.conf76) iterations and did
+// not converge in 100 on urea-water-cluster197 (25 without the projection). The exact and the RI-J path show the
+// same iteration counts with `true`, so this is the start density, not the fit.
+bool QMEngine::wantIdempotentGuess() const
+{
+    if (m_scf_guess_idempotent == "false") return false;
+    if (m_scf_guess == "h0") return false;  // zero density, nothing to project
+    if (m_scf_guess_idempotent == "true") return true;
+    return riActive() && m_ri_mode == "jk" && !isKohnSham();
 }
 
 Matrix QMEngine::buildInitialGuess() const
 {
     m_last_warm_start = false;
+    if (m_wf_P.rows() == m_nbf && m_wf_P.cols() == m_nbf) {   // wf_restart (qm_wavefunction_io.cpp): the first SCF only
+        m_last_warm_start = true;
+        const Matrix P = m_wf_P;
+        m_wf_P = Matrix();
+        return P;
+    }
     if (m_scf_continue && m_density.rows() == m_nbf && m_density.cols() == m_nbf) {
         m_last_warm_start = true;  // tightening a converged SCF of this geometry: its density (Oct 25 2026)
         return m_density;
@@ -1196,6 +1304,7 @@ Matrix QMEngine::buildInitialGuess() const
     }
     if (m_scf_guess == "h0")
         return Matrix::Zero(m_nbf, m_nbf);   // bare core: first Fock = H
+    if (m_scf_guess != "h0") qmcite::atomicGuess();
     if (m_scf_guess == "atom")
         return buildAtomicHFGuess();
     if (m_scf_guess != "sad" && CurcumaLogger::get_verbosity() >= 1)
@@ -1244,11 +1353,12 @@ bool QMEngine::ensureXCGrid() const
         CurcumaLogger::error("QM: DFT grid could not be built: " + why);
         return false;
     }
-    m_xc_ao = qmgrid::AOEvaluator(m_gto_basis, m_Q);  // AO values in the active basis (basis centres of this geometry)
+    // QM_PERIODIC K1 (Nov 2026): with a cell the Bloch sums of the AOs (image shells mapped onto the home functions)
+    m_xc_ao = m_pbc ? periodicAOEvaluator() : qmgrid::AOEvaluator(m_gto_basis, m_Q);  // active basis, this geometry
     // AO screening (Claude Generated, Oct 2026, -qm.xc_ao_threshold): points of every atom sorted into compact
     // blocks of <= 128 points, kept shells per block; CPU XC and the device object use the same grid and lists.
     m_xc_screen = qmgrid::BlockScreen();
-    if (m_xc_ao_threshold > 0.0) {
+    if (m_xc_ao_threshold > 0.0 && !m_pbc) {  // the Bloch evaluator maps several shells onto one function: no screen
         const auto ts = std::chrono::steady_clock::now();
         std::vector<int> begin, count;
         qmgrid::sortGridBlocks(m_xc_grid, 128, begin, count);
@@ -1277,7 +1387,7 @@ bool QMEngine::ensureXCGrid() const
 // functions of the CPU path.
 bool QMEngine::ensureGpuXC() const
 {
-    if (!isKohnSham() || !gpuRequested() || m_gpu_xc_failed) return false;
+    if (!isKohnSham() || !gpuRequested() || m_gpu_xc_failed || m_pbc) return false;  // K1: no device path with a cell
     if (m_gpu_xc == "off" || m_gpu_xc == "false") return false;
     if (m_gpu_xc != "auto" && m_gpu_xc != "on" && m_gpu_xc != "true") {
         static bool warned = false;
@@ -1473,8 +1583,10 @@ bool QMEngine::xcGradient(Matrix& g_basis, Matrix& g_response, std::string& why)
         }
         const auto t0 = std::chrono::steady_clock::now();
         Matrix gw = Matrix::Zero(m_atomcount, 3);
-        if (!qmgrid::gridWeightGradient(m_atoms, atomPositionsBohr(), m_grid_options, m_xc_grid, xg.edens, gw, why,
-                                        m_threads))
+        if (m_pbc) {  // QM_PERIODIC K2: weights of the periodic grid (images fold onto their home atoms)
+            if (!periodicGridWeightGradient(xg.edens, gw, why)) return false;
+        } else if (!qmgrid::gridWeightGradient(m_atoms, atomPositionsBohr(), m_grid_options, m_xc_grid, xg.edens, gw, why,
+                                               m_threads))
             return false;
         g_response = xg.points + gw;
         wms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -1563,6 +1675,11 @@ double QMEngine::scfEnergy(const Matrix& P, const Matrix& F) const
 
 void QMEngine::buildJKForSCF(const Matrix& P, Matrix& J, Matrix& K) const
 {
+    if (m_pbc && isKohnSham() && m_xc.exact_exchange == 0.0) {  // QM_PERIODIC K1: periodic J, no exchange
+        buildJK(P, J, K);
+        K = Matrix::Zero(m_nbf, m_nbf);
+        return;
+    }
     if (!isKohnSham() || m_xc.exact_exchange != 0.0) {
         buildJK(P, J, K);
         return;

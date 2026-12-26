@@ -1,0 +1,6 @@
+/home/conrad/src/claude_curcuma/localinv_runs/m1/diamond_22__li8-10/dump: N=9137 nfrag=1 R/Rext=8/10 cpp_ok=0 nnz/row=44.2 block=106
+  max|A - A^T| = 0.00e+00
+  G: nnz/row=44.2 max r_ij of a stored entry=7.9647 bohr (R=8)  max|G-G^T|=0.00e+00
+  Python replay (warm start as C++): Jacobi 96 iterations (converged=True), Ritz [0.325, 73.969]
+  Python replay of the C++ guards for G: rejected_S (C++ build ok flag: 0)
+  Python replay: localinv 0

@@ -1,0 +1,12 @@
+/home/conrad/src/claude_curcuma/localinv_runs/m1/diamond_17__li8-10/dump: N=4407 nfrag=1 R/Rext=8/10 cpp_ok=1
+  Python rebuild vs dumped G: max|G_py - G_cpp| = 2.22e-15
+  dumped G: lambda_min (Lanczos) = -1.992e-02
+  Jacobi: 78 iterations
+  candidate    nnz/row    lmin(G)  iters      C++ guard        S=CGC^T  P_G A on null(C): [lo, hi]  kappa
+  cpp             43.4        nan      0  indefinite_CG Smin=      nan  [     nan,      nan]  nan
+  py              43.4        nan      0  indefinite_CG Smin=      nan  [     nan,      nan]  nan
+  shift           43.4        nan     16             ok Smin=      nan  [     nan,      nan]  nan
+  taper           43.4        nan     36             ok Smin=      nan  [     nan,      nan]  nan
+  fsai           124.1        nan     14             ok Smin=      nan  [     nan,      nan]  nan
+  blockjac6        5.6        nan     70             ok Smin=      nan  [     nan,      nan]  nan
+  blockjac10      23.5        nan     64             ok Smin=      nan  [     nan,      nan]  nan

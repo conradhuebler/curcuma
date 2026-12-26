@@ -191,6 +191,17 @@ bool QMEngine::resolveSpinState()
 
 void QMEngine::buildJKSpin(const Matrix& Pa, const Matrix& Pb, Matrix& J, Matrix& Ka, Matrix& Kb) const
 {
+    if (m_pbc) {  // QM_PERIODIC U1 (Nov 2026): periodic RI J of Pa + Pb, K per spin (each with its Madelung term)
+        Matrix Ja, Jb;
+        periodicBuildJK(Pa, Ja, Ka);
+        periodicBuildJK(Pb, Jb, Kb);
+        J = Ja + Jb;
+        if (isKohnSham() && m_xc.exact_exchange == 0.0) {
+            Ka = Matrix::Zero(m_nbf, m_nbf);
+            Kb = Ka;
+        }
+        return;
+    }
     if (isKohnSham() && m_xc.exact_exchange == 0.0) {
         buildCoulombOnly(Pa + Pb, J);
         Ka = Matrix::Zero(m_nbf, m_nbf);
@@ -336,6 +347,22 @@ bool QMEngine::runUSCF()
         CurcumaLogger::error("QM UHF: S^{-1/2} construction failed (linear basis?)");
         return false;
     }
+    // Claude Generated (Nov 2026): the INACTIVE RI experiments were measured closed shell only, open shell is refused
+    if (m_ri_occ_threshold > 0.0 && riActive() && m_ri_mode == "jk") {
+        CurcumaLogger::error("QM UHF: -qm.ri_occ_threshold (occ-RI-K) is implemented for closed shell (RHF/RKS) only; run open shell "
+                             "with -qm.ri_occ_threshold 0");
+        return false;
+    }
+    if (m_ri_k_local) {  // Claude Generated (Nov 21 2026): the local RI-K tracks ONE closed-shell occupied space
+        CurcumaLogger::error("QM UHF: -qm.ri_k_local true (local RI-K with a fixed selection) is implemented for closed shell (RHF/RKS) "
+                             "only; run open shell with -qm.ri_k_local false");
+        return false;
+    }
+    if (m_ri_qcomp_threshold > 0.0 && riActive() && m_ri_mode == "jk") {
+        CurcumaLogger::error("QM UHF: -qm.ri_qcomp_threshold (Q-index compression) is refused for open shell (measured closed shell "
+                             "only); run open shell with -qm.ri_qcomp_threshold 0");
+        return false;
+    }
     if (riActive() && !ensureRI()) return false;
     const bool ks = isKohnSham();
     if (ks) {
@@ -344,9 +371,10 @@ bool QMEngine::runUSCF()
     }
     qmcite::uhf(ks);
     const bool ri_jk = riActive() && m_ri_mode == "jk";
-    const bool direct = !ri_jk && useDirectSCF();
+    const bool direct = !ri_jk && !m_pbc && useDirectSCF();  // QM_PERIODIC U1: the periodic J/K are full builds
     if (direct) qmcite::directScf();
     if (m_scf_mode == "adiis") CitationRegistry::cite("adiis");
+    if (m_scf_level_shift > 0.0) qmcite::levelShift();
     // stage 6a: J/K, V_xc and the gradient parts run on the device, the SCF loop itself (DIIS, diagonalisation,
     // densities) on the host: counted once per engine unless the user chose the host loop (-qm.gpu_scf off)
     if (gpuRequested() && m_gpu_scf != "off" && m_gpu_scf != "false" && !m_uhf_gpu_reported) {
@@ -365,7 +393,16 @@ bool QMEngine::runUSCF()
     // density split evenly over the spins (PySCF's UHF start for every init_guess).
     Matrix Pa, Pb;
     m_last_warm_start = false;
-    if (m_scf_continue && m_density_a.rows() == n && m_density_b.rows() == n) {
+    // Wavefunction I/O (Claude Generated, Dec 2026): wf_restart is read once; an open-shell file with the same n_alpha and
+    // n_beta gives the spin densities, any other file its total density split evenly.
+    m_wf_stopped = false;
+    if (!wfLoadRestart()) return false;
+    if (m_wf_P.rows() == n && m_wf_P.cols() == n) {
+        if (m_wf_split) { Pa = m_wf_Pa; Pb = m_wf_Pb; }
+        else { Pa = 0.5 * m_wf_P; Pb = 0.5 * m_wf_P; }
+        m_wf_P = Matrix(); m_wf_Pa = Matrix(); m_wf_Pb = Matrix();
+        m_last_warm_start = true;
+    } else if (m_scf_continue && m_density_a.rows() == n && m_density_b.rows() == n) {
         Pa = m_density_a;
         Pb = m_density_b;
         m_last_warm_start = true;
@@ -526,6 +563,7 @@ bool QMEngine::runUSCF()
             m_warm_Ca = Ca.leftCols(na);
             m_warm_Cb = Cb.leftCols(nb);
             m_warm_atoms = m_atoms;
+            if (!m_wf_save.empty()) wfWrite(iter + 1, true, nullptr, &m_density_a, &m_density_b, false);
             const double sz = 0.5 * (na - nb);
             m_s2_exact = sz * (sz + 1.0);
             const Matrix PaS = Pa_new_f * m_S, PbS = Pb_new_f * m_S;
@@ -551,7 +589,17 @@ bool QMEngine::runUSCF()
         }
         Pa = damping * Pa + (1.0 - damping) * Pa_new;
         Pb = damping * Pb + (1.0 - damping) * Pb_new;
+
+        // Wavefunction I/O: Pa/Pb are the input of the next iteration; the 'stop' file is looked for only with wf_save.
+        if (!m_wf_save.empty()) {
+            if (wfStopRequested()) {
+                wfWrite(iter + 1, false, nullptr, &Pa, &Pb, false);
+                return false;
+            }
+            if (m_wf_interval > 0 && (iter + 1) % m_wf_interval == 0) wfWrite(iter + 1, false, nullptr, &Pa, &Pb, false);
+        }
     }
+    if (!m_wf_save.empty()) wfWrite(m_scf_iterations, false, nullptr, &Pa, &Pb, false);
     // not converged: energy of the last densities for diagnostics
     Matrix Fa, Fb;
     double E = 0.0;

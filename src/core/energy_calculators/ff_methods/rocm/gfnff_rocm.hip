@@ -2,6 +2,7 @@
  * cuda/{gfnff_kernels,ff_workspace_gpu,gpu_utils}.cu+cpp). hipcc -> one .o, linked into
  * curcuma_core with g++ (EXTERNAL_OBJECT). M1: energy+gradient; EEQ (rocSOLVER) in M2. */
 #ifdef USE_ROCM
+#include "src/core/energy_calculators/ff_methods/gfnff_dev_options.h"
 #include <hip/hip_runtime.h>
 
 // Parse the host-facing classes BEFORE gfnff_kernels_hip.h's "#define D4_MAX_REF 7"
@@ -9,6 +10,7 @@
 // member — the CUDA build includes ff_workspace_gpu.h before the kernel header too).
 #include "ff_workspace_hip.h"
 #include "eeq_solver_hip.h"
+#include "../cuda/gfnff_virial_slots.h"   // B2 (Nov 24, 2026): device virial slot layout, shared with CUDA
 
 #include <csignal>
 // Claude Generated (June 2026): GPU-wedge hardening. SIGKILL (kill -9) can't be caught, but
@@ -57,6 +59,7 @@ void installHipSignalHandlers() {
  */
 
 #include "gfnff_kernels_hip.h"
+#include "xe_pair_hip.h"   // Dec 2026: FP32 pair arithmetic (port of XePair of the SYCL plugin)
 #include <hip/hip_runtime.h>
 #include <math.h>
 #include <float.h>
@@ -270,6 +273,11 @@ __device__ __forceinline__ void blockReduceAddEnergyFP(double local_E, double* e
 __constant__ double d_lattice[9];
 __constant__ double d_lattice_inv[9];
 __constant__ int    d_has_pbc;
+/// Far-field thresholds of the Coulomb and EEQ kernels (this and eeq_solver_hip.hiph, one translation unit): gamma r >= d_cff_gr
+/// and r^2 >= d_cff_x2 (alp_i + alp_j); 6.5 / 42.25, or 1e300 (never) for -gfnff.farfield_shortcut false, set by
+/// FFWorkspaceHip::setFarfieldShortcut(). Process-wide per device. Claude Generated (Dec 19, 2026, not compiled).
+__constant__ double d_cff_gr = GFNFF_COUL_FARFIELD_GAMMA_R;
+__constant__ double d_cff_x2 = GFNFF_COUL_FARFIELD_GAMMA_R * GFNFF_COUL_FARFIELD_GAMMA_R;
 
 /// Apply Minimum Image Convention to displacement vector (dx,dy,dz) in-place.
 /// Operates in Bohr (same units as GPU geometry). Zero overhead when d_has_pbc==0.
@@ -282,6 +290,94 @@ __device__ __forceinline__ void applyMIC(double& dx, double& dy, double& dz) {
     dx = d_lattice[0]*fx + d_lattice[3]*fy + d_lattice[6]*fz;
     dy = d_lattice[1]*fx + d_lattice[4]*fy + d_lattice[7]*fz;
     dz = d_lattice[2]*fx + d_lattice[5]*fy + d_lattice[8]*fz;
+}
+
+// Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED S1): local image frame of a bonded / HB / XB term, the
+// arithmetic of the CPU placeMinimumImage() / imageNear() (ff_workspace_gfnff.cpp): the image of atom `atom`
+// next to the reference point (rx, ry, rz) is ref + mic(x_atom - ref). Without a cell the position is copied
+// as it is (no "ref + (x - ref)" round trip), so the non-periodic kernels keep their bits.
+__device__ __forceinline__ void micPlace(const double* __restrict__ cx, const double* __restrict__ cy,
+                                         const double* __restrict__ cz, int atom,
+                                         double rx, double ry, double rz, double& x, double& y, double& z)
+{
+    if (!d_has_pbc) { x = cx[atom]; y = cy[atom]; z = cz[atom]; return; }
+    double dx = cx[atom] - rx, dy = cy[atom] - ry, dz = cz[atom] - rz;
+    applyMIC(dx, dy, dz);
+    x = rx + dx; y = ry + dy; z = rz + dz;
+}
+
+/// Four-atom chain a-b-c-d in slots 0..3: b at its position, a and c next to b, d next to c (placeChainOfFour()).
+__device__ __forceinline__ void micChainOfFour(const double* __restrict__ cx, const double* __restrict__ cy,
+                                               const double* __restrict__ cz, int a, int b, int c, int d,
+                                               double* lx, double* ly, double* lz)
+{
+    lx[1] = cx[b]; ly[1] = cy[b]; lz[1] = cz[b];
+    micPlace(cx, cy, cz, a, lx[1], ly[1], lz[1], lx[0], ly[0], lz[0]);
+    micPlace(cx, cy, cz, c, lx[1], ly[1], lz[1], lx[2], ly[2], lz[2]);
+    micPlace(cx, cy, cz, d, lx[2], ly[2], lz[2], lx[3], ly[3], lz[3]);
+}
+
+// ============================================================================
+// Atomic virial on the device (Claude Generated, Nov 24, 2026, ROCm parity B2; port of the CUDA A1-GPU helpers of
+// cuda/gfnff_kernels.cu, commit 277765fc; definition at FFVirialComponents)
+// Xi_ab -= p_a g_b for every gradient row g a term writes, p the position of that atom in the frame the term used,
+// taken relative to one atom of the term (the rows of a term sum to zero, so the origin drops out). Row-major 3a+b in
+// a per-thread array; blockReduceAddVirial rounds each of the nine values to a multiple of 2^-48 Eh and sums them as
+// integers into the nine slots of the term. The virial slots are fixed point independent of -gfnff.rocm_fixed_point
+// (as on CUDA): the sum is thread-order independent either way. Wave32 lane indexing as blockReduceAddEnergy.
+// Only the VIR instantiations of the kernel bodies and the separate *_virial kernels call these.
+// ============================================================================
+__device__ __forceinline__ long long vir_fix_round(double x)
+{
+    const double y = x * GFNFF_FIX_ENERGY;
+    if (!(fabs(y) < 9.2e18)) {   // not finite or beyond int64: mark (read back in fixed-point mode), contribute 0
+        atomicOr(&d_gfnff_fix_bad, 1);
+        return 0ll;
+    }
+    return llrint(y);
+}
+
+/// B2: per-thread virial storage of the VIR instantiations; empty for VIR false, so the former kernels
+/// (k_*<false>, k_*<true> without the virial) carry no extra local array (their ISA stays that of the base).
+template <bool V, int N> struct VirArr { double v[N]; };
+template <int N> struct VirArr<false, N> {};
+
+__device__ __forceinline__ void vir_outer(double* v, double px, double py, double pz, double gx, double gy, double gz)
+{
+    v[0] -= px * gx; v[1] -= px * gy; v[2] -= px * gz;
+    v[3] -= py * gx; v[4] -= py * gy; v[5] -= py * gz;
+    v[6] -= pz * gx; v[7] -= pz * gy; v[8] -= pz * gz;
+}
+
+/// All threads of the block must call it (no early return before); slot = 9 fixed-point accumulators.
+__device__ __forceinline__ void blockReduceAddVirial(const double* v, double* slot)
+{
+    __shared__ long long vir_sums_fx[9][32];
+    const int lane = threadIdx.x & 31;
+    const int warp_id = threadIdx.x >> 5;
+    #pragma unroll
+    for (int c = 0; c < 9; ++c) {
+        long long x = vir_fix_round(v[c]);
+        for (int off = 16; off > 0; off >>= 1) x += __shfl_down_sync(0xFFFFFFFFFFFFFFFFull, x, off);
+        if (lane == 0) vir_sums_fx[c][warp_id] = x;
+    }
+    __syncthreads();
+    const int num_warps = (blockDim.x + 31) >> 5;
+    if (warp_id == 0) {
+        #pragma unroll
+        for (int c = 0; c < 9; ++c) {
+            long long s = (lane < num_warps) ? vir_sums_fx[c][lane] : 0ll;
+            for (int off = 16; off > 0; off >>= 1) s += __shfl_down_sync(0xFFFFFFFFFFFFFFFFull, s, off);
+            if (lane == 0 && s != 0ll)
+                atomicAdd(reinterpret_cast<unsigned long long*>(&slot[c]), static_cast<unsigned long long>(s));
+        }
+    }
+}
+
+/// Pair term with gradient fac*d on the first atom and -fac*d on the second (d = x_i - x_j as the kernel formed it)
+__device__ __forceinline__ void vir_pair(double* v, double fac, double dx, double dy, double dz)
+{
+    vir_outer(v, dx, dy, dz, fac * dx, fac * dy, fac * dz);
 }
 
 // ============================================================================
@@ -316,6 +412,7 @@ __global__ void k_check_displacement(
     double dx = cx[i] - rx[i];
     double dy = cy[i] - ry[i];
     double dz = cz[i] - rz[i];
+    applyMIC(dx, dy, dz);   // Nov 2026 (S1): a wrap by a lattice vector is no motion (CPU maxAtomDisplacement, A3b/A4a)
     if (dx*dx + dy*dy + dz*dz > threshold_sq)
         atomicOr(exceeded_flag, 1);
 }
@@ -337,16 +434,20 @@ void k_check_displacement_pair(
 {
     int f0 = 0, f1 = 0;
     for (int i = threadIdx.x; i < N; i += blockDim.x) {
+        // Nov 2026 (A2, Claude Generated): minimum-image displacement as k_check_displacement (CUDA S1): a wrap
+        // by a lattice vector is no motion; without a cell applyMIC() returns at once (same decision as before)
         if (rx) {
-            const double dx = cx[i] - rx[i];
-            const double dy = cy[i] - ry[i];
-            const double dz = cz[i] - rz[i];
+            double dx = cx[i] - rx[i];
+            double dy = cy[i] - ry[i];
+            double dz = cz[i] - rz[i];
+            applyMIC(dx, dy, dz);
             if (dx*dx + dy*dy + dz*dz > thr_sq) f0 = 1;
         }
         if (qx) {
-            const double dx = cx[i] - qx[i];
-            const double dy = cy[i] - qy[i];
-            const double dz = cz[i] - qz[i];
+            double dx = cx[i] - qx[i];
+            double dy = cy[i] - qy[i];
+            double dz = cz[i] - qz[i];
+            applyMIC(dx, dy, dz);
             if (dx*dx + dy*dy + dz*dz > qthr_sq) f1 = 1;
         }
     }
@@ -643,6 +744,253 @@ __global__ void k_dispersion_gather_uv(
     blockReduceAddEnergy(local_E, energy, GFNFF_FIX_ENERGY_DISP);
 }
 
+// Claude Generated (Nov 30, 2026, K3 of ROCM_POTENTIAL_FINDINGS_2026-11): k_dispersion_gather_uv on the upper half of
+// the gather CSR. Workgroup a takes only the edges (a, p > a), so every pair is evaluated once: the energy term enters
+// in full, the gradient and dE/dCN of a are summed in registers (tree reduction as in k_dispersion_gather_uv), those
+// of the partner p go to the fixed-point accumulators with fix_add (native 64-bit integer atomics). Fixed-point mode
+// only (d_gfnff_fix = 1); the host keeps k_dispersion_gather_uv otherwise. Pair term as in k_dispersion_gather_uv:
+//   C6(a,p)     = sum_r v(a,Zp,r) gw(p,r),   dC6/dCN_a = sum_r u(a,Zp,r) gw(p,r),
+//   dC6/dCN_p   = sum_r v(a,Zp,r) dgw(p,r)   (dc6_ji of k_dc6dcn_per_pair_uv; the full gather forms it from p's row),
+//   E = -C6 zeta (t6 + 2 rr t8),  dE/dr_a = fac (r_a - r_p),  dE/dr_p = -fac (r_a - r_p).
+// Selected by -gfnff.rocm_disp_half (FFWorkspaceHipImpl::disp_half); not used by the multi-GPU D4 split.
+/// @param dgw [N * D4_MAX_REF] CN derivatives of the Gaussian weights k_disp_uv was built from
+__global__ void k_dispersion_halfgather_uv(
+    int N, int ntypes,
+    const int*    __restrict__ csr_off,
+    const int*    __restrict__ csr_partner,
+    const int*    __restrict__ csr_pairidx,
+    const int*    __restrict__ atom_ctype,
+    const double* __restrict__ uv,
+    const double* __restrict__ gw,
+    const double* __restrict__ dgw,
+    const double* __restrict__ r4r2ij,
+    const double* __restrict__ r0_sq,
+    const double* __restrict__ zetac6,
+    const double* __restrict__ r_cut,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    double*                    dEdcn,
+    double*                    grad,
+    double*                    energy)
+{
+    const int a = blockIdx.x;
+    const int lane = threadIdx.x, nlanes = blockDim.x;
+    double local_E = 0.0;
+    double gx = 0.0, gy = 0.0, gz = 0.0, dEdcn_a = 0.0;
+
+    if (a < N) {
+        const double xa = cx[a], ya = cy[a], za = cz[a];
+        const bool has_dcn = (dEdcn != nullptr);
+        const double* uv_a = uv + (size_t)a * ntypes * (2 * D4_MAX_REF);
+        const int s = csr_off[a], e = csr_off[a + 1];
+        for (int t = s + lane; t < e; t += nlanes) {
+            const int p = csr_partner[t];
+            if (p <= a) continue;                       // lower half: evaluated by workgroup p
+            const int tid = csr_pairidx[t];
+            double dx = xa - cx[p];
+            double dy = ya - cy[p];
+            double dz = za - cz[p];
+            applyMIC(dx, dy, dz);
+            double r2  = dx*dx + dy*dy + dz*dz;
+            const double rc = r_cut[tid];
+            if (r2 <= rc * rc && r2 >= 1e-20) {
+                const double* u  = uv_a + atom_ctype[p] * (2 * D4_MAX_REF);
+                const double* v  = u + D4_MAX_REF;
+                const double* gp = gw + p * D4_MAX_REF;
+                const double* dp = dgw + p * D4_MAX_REF;
+                double c6 = 0.0, dc6 = 0.0, dc6p = 0.0;
+#pragma unroll
+                for (int r = 0; r < D4_MAX_REF; ++r) {
+                    const double g = gp[r];
+                    c6   += v[r] * g;
+                    dc6  += u[r] * g;
+                    dc6p += v[r] * dp[r];
+                }
+                double r4   = r2 * r2;
+                double r6   = r4 * r2;
+                double r0s  = r0_sq[tid];
+                double r0_6 = r0s * r0s * r0s;
+                double r8   = r6 * r2;
+                double r0_8 = r0_6 * r0s;
+                double den6 = r6 + r0_6;
+                double den8 = r8 + r0_8;
+                double inv  = 1.0 / (den6 * den8);
+                double t6   = den8 * inv;
+                double t8   = den6 * inv;
+                double rr   = r4r2ij[tid];
+                double zc   = zetac6[tid];
+                double disp_sum = t6 + 2.0 * rr * t8;
+                local_E += -c6 * disp_sum * zc;
+                double d6   = -6.0 * r4 * t6 * t6;
+                double d8   = -8.0 * r4 * r2 * t8 * t8;
+                double fac  = -c6 * zc * (d6 + 2.0 * rr * d8);   // gradient on a = fac*(ra - rp), on p the negative
+                gx += fac*dx; gy += fac*dy; gz += fac*dz;
+                fix_add(&grad[3*p],   -fac*dx, GFNFF_FIX_FORCE);
+                fix_add(&grad[3*p+1], -fac*dy, GFNFF_FIX_FORCE);
+                fix_add(&grad[3*p+2], -fac*dz, GFNFF_FIX_FORCE);
+                if (has_dcn) {
+                    const double dv = disp_sum * zc;
+                    dEdcn_a += -dc6 * dv;
+                    fix_add(&dEdcn[p], -dc6p * dv, GFNFF_FIX_FORCE);
+                }
+            }
+        }
+    }
+
+    __shared__ double sgx[256], sgy[256], sgz[256], sdc[256];
+    sgx[lane] = gx; sgy[lane] = gy; sgz[lane] = gz; sdc[lane] = dEdcn_a;
+    __syncthreads();
+    for (int stride = nlanes >> 1; stride > 0; stride >>= 1) {
+        if (lane < stride) {
+            sgx[lane] += sgx[lane + stride];
+            sgy[lane] += sgy[lane + stride];
+            sgz[lane] += sgz[lane + stride];
+            sdc[lane] += sdc[lane + stride];
+        }
+        __syncthreads();
+    }
+    if (lane == 0 && a < N) {
+        add_grad(grad, a, sgx[0], sgy[0], sgz[0]);
+        if (dEdcn != nullptr) fix_add(&dEdcn[a], sdc[0], GFNFF_FIX_FORCE);
+    }
+
+    blockReduceAddEnergy(local_E, energy, GFNFF_FIX_ENERGY_DISP);
+}
+
+// Claude Generated (Nov 2026, ROCM_PARITY_SPL): k_dispersion_gather_uv on the gather rows a in [a0, a0 + nrows) of a
+// helper device of the multi-GPU D4 split (CUDA reference: the helper k_dispersion of launchDispSplitHelpers in
+// cuda/ff_workspace_gpu.cu). Separate copy (ISA trap of ROCM_PARITY_L1: the former kernel stays untouched); the
+// statements per edge and the reductions are those of k_dispersion_gather_uv. csr_off is row-local
+// (csr_off[row] for atom a0 + row, starting at 0), csr_partner / csr_pairidx are the edges of those rows, and the
+// pair parameters r4r2ij, r0_sq, zetac6, r_cut are indexed by csr_pairidx as in the former kernel.
+__global__ void k_dispersion_gather_uv_rows(
+    int a0, int nrows, int ntypes,
+    const int*    __restrict__ csr_off,
+    const int*    __restrict__ csr_partner,
+    const int*    __restrict__ csr_pairidx,
+    const int*    __restrict__ atom_ctype,
+    const double* __restrict__ uv,
+    const double* __restrict__ gw,
+    const double* __restrict__ r4r2ij,
+    const double* __restrict__ r0_sq,
+    const double* __restrict__ zetac6,
+    const double* __restrict__ r_cut,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    double*                    dEdcn,
+    double*                    grad,
+    double*                    energy)
+{
+    const int row = blockIdx.x;
+    const int a = a0 + row;
+    const int lane = threadIdx.x, nlanes = blockDim.x;
+    double local_E = 0.0;
+    double gx = 0.0, gy = 0.0, gz = 0.0, dEdcn_a = 0.0;
+
+    if (row < nrows) {
+        const double xa = cx[a], ya = cy[a], za = cz[a];
+        const bool has_dcn = (dEdcn != nullptr);
+        const double* uv_a = uv + (size_t)a * ntypes * (2 * D4_MAX_REF);
+        const int s = csr_off[row], e = csr_off[row + 1];
+        for (int t = s + lane; t < e; t += nlanes) {
+            const int p   = csr_partner[t];
+            const int tid = csr_pairidx[t];
+            double dx = xa - cx[p];
+            double dy = ya - cy[p];
+            double dz = za - cz[p];
+            applyMIC(dx, dy, dz);
+            double r2  = dx*dx + dy*dy + dz*dz;
+            const double rc = r_cut[tid];
+            if (r2 <= rc * rc && r2 >= 1e-20) {
+                const double* u  = uv_a + atom_ctype[p] * (2 * D4_MAX_REF);
+                const double* v  = u + D4_MAX_REF;
+                const double* gp = gw + p * D4_MAX_REF;
+                double c6 = 0.0, dc6 = 0.0;
+#pragma unroll
+                for (int r = 0; r < D4_MAX_REF; ++r) {
+                    const double g = gp[r];
+                    c6  += v[r] * g;
+                    dc6 += u[r] * g;
+                }
+                double r4   = r2 * r2;
+                double r6   = r4 * r2;
+                double r0s  = r0_sq[tid];
+                double r0_6 = r0s * r0s * r0s;
+                double r8   = r6 * r2;
+                double r0_8 = r0_6 * r0s;
+                double den6 = r6 + r0_6;
+                double den8 = r8 + r0_8;
+                double inv  = 1.0 / (den6 * den8);
+                double t6   = den8 * inv;
+                double t8   = den6 * inv;
+                double rr   = r4r2ij[tid];
+                double zc   = zetac6[tid];
+                double disp_sum = t6 + 2.0 * rr * t8;
+                local_E += 0.5 * (-c6 * disp_sum * zc);
+                double d6   = -6.0 * r4 * t6 * t6;
+                double d8   = -8.0 * r4 * r2 * t8 * t8;
+                double fac  = -c6 * zc * (d6 + 2.0 * rr * d8);   // force on a = fac*(ra - rp)
+                gx += fac*dx; gy += fac*dy; gz += fac*dz;
+                if (has_dcn) dEdcn_a += -dc6 * (disp_sum * zc);
+            }
+        }
+    }
+
+    __shared__ double sgx[256], sgy[256], sgz[256], sdc[256];
+    sgx[lane] = gx; sgy[lane] = gy; sgz[lane] = gz; sdc[lane] = dEdcn_a;
+    __syncthreads();
+    for (int stride = nlanes >> 1; stride > 0; stride >>= 1) {
+        if (lane < stride) {
+            sgx[lane] += sgx[lane + stride];
+            sgy[lane] += sgy[lane + stride];
+            sgz[lane] += sgz[lane + stride];
+            sdc[lane] += sdc[lane + stride];
+        }
+        __syncthreads();
+    }
+    if (lane == 0 && row < nrows) {
+        add_grad(grad, a, sgx[0], sgy[0], sgz[0]);
+        if (dEdcn != nullptr) acc_add(&dEdcn[a], sdc[0], GFNFF_FIX_FORCE);
+    }
+
+    blockReduceAddEnergy(local_E, energy, GFNFF_FIX_ENERGY_DISP);
+}
+
+/// Claude Generated (Nov 2026, ROCM_PARITY_SPL): per-edge copy of the D4 pair parameters for the edges of a helper's
+/// gather rows (out[t] = in[pairidx[t]]), built on the own device before the peer copy.
+__global__ void k_split_edge_params_hip(int ne, const int* __restrict__ pairidx,
+                                        const double* __restrict__ r4r2ij, const double* __restrict__ r0_sq,
+                                        const double* __restrict__ zetac6, const double* __restrict__ r_cut,
+                                        double* o_r4r2ij, double* o_r0_sq, double* o_zetac6, double* o_r_cut)
+{
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= ne) return;
+    const int p = pairidx[t];
+    o_r4r2ij[t] = r4r2ij[p]; o_r0_sq[t] = r0_sq[p]; o_zetac6[t] = zetac6[p]; o_r_cut[t] = r_cut[p];
+}
+
+/// Claude Generated (Nov 2026, ROCM_PARITY_SPL; CUDA k_add_coulomb_parts / k_add_disp_parts in cuda/gfnff_kernels.cu):
+/// target[k] += sum_p parts[p * n + k]. With d_gfnff_fix the parts are fixed-point accumulators of the same scale as
+/// the target (integer sum, exact); otherwise an FP64 sum in part order. Atomic, since other streams add to the
+/// same target concurrently.
+__global__ void k_add_split_parts_hip(int n, int nparts, const double* __restrict__ parts, double* target)
+{
+    const int k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (k >= n) return;
+    if (d_gfnff_fix) {
+        unsigned long long s = 0ull;
+        for (int p = 0; p < nparts; ++p)
+            s += reinterpret_cast<const unsigned long long*>(parts)[static_cast<size_t>(p) * n + k];
+        atomicAdd(reinterpret_cast<unsigned long long*>(&target[k]), s);
+    } else {
+        double s = 0.0;
+        for (int p = 0; p < nparts; ++p) s += parts[static_cast<size_t>(p) * n + k];
+        atomicAdd(&target[k], s);
+    }
+}
+
 // ============================================================================
 // Kernel 2: Repulsion (bonded AND non-bonded, same formula)
 // E = repab * exp(-alpha * r^1.5) / r
@@ -817,7 +1165,228 @@ __global__ void k_slot_gather(
 }
 
 // ============================================================================
+// Claude Generated (Dec 2, 2026, P6 / K5 of ROCM_POTENTIAL_FINDINGS_2026-11): 64-lane gathers with a wave-shuffle
+// reduction. The kernels above reserve 256 doubles of LDS per reduced value but run with 64 lanes; on gfx1200
+// (64 KB LDS per workgroup processor as reported by HIP) 8.5 KB of LDS allow 7 resident workgroups of 64 lanes,
+// against 16 waves per SIMD from the VGPR count (docs/ROCM_OCCUPANCY_2026-12-02.md). The copies below keep the
+// pair loops of their originals statement for statement and replace the LDS tree by gatherTreeReduce64: the same
+// binary tree (lane l adds lane l + stride, stride 32, 16, ..., 1), the cross-wave step through a 32-entry LDS
+// buffer per value, the in-wave steps with __shfl_down_sync. Same additions in the same order, so the sums are
+// bitwise those of the LDS tree. Launch with exactly 64 lanes. Default; -gfnff.rocm_gather_shfl false selects the originals.
+// ============================================================================
+
+/// Tree sum over the 64 lanes of a workgroup; lane 0 ends with v[k] = sum of v[k] over all lanes, in the order of
+/// the 64-lane LDS tree of k_repulsion_gather / k_slot_gather / k_dispersion_halfgather_uv. Other lanes: partial sums.
+template <int NV>
+__device__ __forceinline__ void gatherTreeReduce64(double (&v)[NV])
+{
+    const int lane = threadIdx.x;
+    const int ws = warpSize;
+    int stride = 32;
+    if (ws < 64) {                                   // wave32: stride 32 crosses the two waves
+        __shared__ double s_hi[NV][32];
+        if (lane >= 32) {
+#pragma unroll
+            for (int k = 0; k < NV; ++k) s_hi[k][lane - 32] = v[k];
+        }
+        __syncthreads();
+        if (lane < 32) {
+#pragma unroll
+            for (int k = 0; k < NV; ++k) v[k] += s_hi[k][lane];
+        }
+        stride = 16;
+    }
+    for (; stride > 0; stride >>= 1) {
+#pragma unroll
+        for (int k = 0; k < NV; ++k) v[k] += __shfl_down_sync(0xFFFFFFFFFFFFFFFFull, v[k], stride);
+    }
+}
+
+/// k_repulsion_gather with gatherTreeReduce64 (64 lanes). Parameters as k_repulsion_gather.
+__global__ __launch_bounds__(64) void k_repulsion_gather_shfl(
+    int N,
+    const int*    __restrict__ csr_off,
+    const int*    __restrict__ csr_partner,
+    const int*    __restrict__ csr_pairidx,
+    const double* __restrict__ alpha,
+    const double* __restrict__ repab,
+    const double* __restrict__ r_cut,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    double*                    grad,
+    double*                    energy)
+{
+    const int a = blockIdx.x;
+    const int lane = threadIdx.x, nlanes = blockDim.x;
+    double local_E = 0.0;
+    double gx = 0.0, gy = 0.0, gz = 0.0;
+
+    if (a < N) {
+        const double xa = cx[a], ya = cy[a], za = cz[a];
+        const int s = csr_off[a], e = csr_off[a + 1];
+        for (int t = s + lane; t < e; t += nlanes) {
+            const int p = csr_partner[t];
+            const int k = csr_pairidx[t];
+            double dx = xa - cx[p];
+            double dy = ya - cy[p];
+            double dz = za - cz[p];
+            applyMIC(dx, dy, dz);
+            double r2  = dx*dx + dy*dy + dz*dz;
+            double rij = sqrt(r2);
+            if (rij <= r_cut[k] && rij >= 1e-8) {
+                const double sr    = sqrt(rij);
+                const double alp   = alpha[k];
+                const double rep   = repab[k];
+                const double alp_r = alp * (rij * sr);
+                if (!isnan(alp_r) && !isnan(rep) && alp_r <= 700.0) {
+                    const double inv_r  = 1.0 / rij;
+                    const double base_E = rep * exp(-alp_r) * inv_r;
+                    local_E += 0.5 * base_E;
+                    // dE/dr = -E/r - 1.5 alpha sqrt(r) E; fac = (dE/dr) / r
+                    const double fac = -(base_E * inv_r + 1.5 * alp * sr * base_E) * inv_r;
+                    gx += fac * dx; gy += fac * dy; gz += fac * dz;
+                }
+            }
+        }
+    }
+
+    double g[3] = {gx, gy, gz};
+    gatherTreeReduce64<3>(g);
+    if (lane == 0 && a < N)
+        add_grad(grad, a, g[0], g[1], g[2]);
+
+    blockReduceAddEnergy(local_E, energy);
+}
+
+/// k_slot_gather with gatherTreeReduce64 (64 lanes). Parameters as k_slot_gather.
+__global__ __launch_bounds__(64) void k_slot_gather_shfl(
+    int N,
+    const int*    __restrict__ atom_off,
+    const int*    __restrict__ atom_slots,
+    const double* __restrict__ slot_g,
+    double*                    grad)
+{
+    const int a = blockIdx.x;
+    const int lane = threadIdx.x, nlanes = blockDim.x;
+    double gx = 0.0, gy = 0.0, gz = 0.0;
+    int s = 0, e = 0;
+    if (a < N) { s = atom_off[a]; e = atom_off[a + 1]; }
+    for (int t = s + lane; t < e; t += nlanes) {
+        const int sl = atom_slots[t];
+        gx += slot_g[3*sl];
+        gy += slot_g[3*sl + 1];
+        gz += slot_g[3*sl + 2];
+    }
+    double g[3] = {gx, gy, gz};
+    gatherTreeReduce64<3>(g);
+    if (lane == 0 && a < N && e > s)
+        add_grad(grad, a, g[0], g[1], g[2]);
+}
+
+/// k_dispersion_halfgather_uv with gatherTreeReduce64 (64 lanes). Parameters as k_dispersion_halfgather_uv.
+__global__ __launch_bounds__(64) void k_dispersion_halfgather_uv_shfl(
+    int N, int ntypes,
+    const int*    __restrict__ csr_off,
+    const int*    __restrict__ csr_partner,
+    const int*    __restrict__ csr_pairidx,
+    const int*    __restrict__ atom_ctype,
+    const double* __restrict__ uv,
+    const double* __restrict__ gw,
+    const double* __restrict__ dgw,
+    const double* __restrict__ r4r2ij,
+    const double* __restrict__ r0_sq,
+    const double* __restrict__ zetac6,
+    const double* __restrict__ r_cut,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    double*                    dEdcn,
+    double*                    grad,
+    double*                    energy)
+{
+    const int a = blockIdx.x;
+    const int lane = threadIdx.x, nlanes = blockDim.x;
+    double local_E = 0.0;
+    double gx = 0.0, gy = 0.0, gz = 0.0, dEdcn_a = 0.0;
+
+    if (a < N) {
+        const double xa = cx[a], ya = cy[a], za = cz[a];
+        const bool has_dcn = (dEdcn != nullptr);
+        const double* uv_a = uv + (size_t)a * ntypes * (2 * D4_MAX_REF);
+        const int s = csr_off[a], e = csr_off[a + 1];
+        for (int t = s + lane; t < e; t += nlanes) {
+            const int p = csr_partner[t];
+            if (p <= a) continue;                       // lower half: evaluated by workgroup p
+            const int tid = csr_pairidx[t];
+            double dx = xa - cx[p];
+            double dy = ya - cy[p];
+            double dz = za - cz[p];
+            applyMIC(dx, dy, dz);
+            double r2  = dx*dx + dy*dy + dz*dz;
+            const double rc = r_cut[tid];
+            if (r2 <= rc * rc && r2 >= 1e-20) {
+                const double* u  = uv_a + atom_ctype[p] * (2 * D4_MAX_REF);
+                const double* v  = u + D4_MAX_REF;
+                const double* gp = gw + p * D4_MAX_REF;
+                const double* dp = dgw + p * D4_MAX_REF;
+                double c6 = 0.0, dc6 = 0.0, dc6p = 0.0;
+#pragma unroll
+                for (int r = 0; r < D4_MAX_REF; ++r) {
+                    const double g = gp[r];
+                    c6   += v[r] * g;
+                    dc6  += u[r] * g;
+                    dc6p += v[r] * dp[r];
+                }
+                double r4   = r2 * r2;
+                double r6   = r4 * r2;
+                double r0s  = r0_sq[tid];
+                double r0_6 = r0s * r0s * r0s;
+                double r8   = r6 * r2;
+                double r0_8 = r0_6 * r0s;
+                double den6 = r6 + r0_6;
+                double den8 = r8 + r0_8;
+                double inv  = 1.0 / (den6 * den8);
+                double t6   = den8 * inv;
+                double t8   = den6 * inv;
+                double rr   = r4r2ij[tid];
+                double zc   = zetac6[tid];
+                double disp_sum = t6 + 2.0 * rr * t8;
+                local_E += -c6 * disp_sum * zc;
+                double d6   = -6.0 * r4 * t6 * t6;
+                double d8   = -8.0 * r4 * r2 * t8 * t8;
+                double fac  = -c6 * zc * (d6 + 2.0 * rr * d8);   // gradient on a = fac*(ra - rp), on p the negative
+                gx += fac*dx; gy += fac*dy; gz += fac*dz;
+                fix_add(&grad[3*p],   -fac*dx, GFNFF_FIX_FORCE);
+                fix_add(&grad[3*p+1], -fac*dy, GFNFF_FIX_FORCE);
+                fix_add(&grad[3*p+2], -fac*dz, GFNFF_FIX_FORCE);
+                if (has_dcn) {
+                    const double dv = disp_sum * zc;
+                    dEdcn_a += -dc6 * dv;
+                    fix_add(&dEdcn[p], -dc6p * dv, GFNFF_FIX_FORCE);
+                }
+            }
+        }
+    }
+
+    double g[4] = {gx, gy, gz, dEdcn_a};
+    gatherTreeReduce64<4>(g);
+    if (lane == 0 && a < N) {
+        add_grad(grad, a, g[0], g[1], g[2]);
+        if (dEdcn != nullptr) fix_add(&dEdcn[a], g[3], GFNFF_FIX_FORCE);
+    }
+
+    blockReduceAddEnergy(local_E, energy, GFNFF_FIX_ENERGY_DISP);
+}
+
+/// Claude Generated (Dec 2, 2026, P6 / K5): the *_shfl gathers above for the non-bonded repulsion, the HB slot sum
+/// and the half-list D4 gradient, default on since Dec 2, 2026 (same gradient dumps, shorter kernels on gfx1200);
+/// -gfnff.rocm_gather_shfl false restores the LDS-tree kernels (FFWorkspaceHipImpl::gather_shfl, Dec 3, 2026).
+
+// ============================================================================
 // Kernel 2b: Repulsion with FP32 intermediates (mixed precision)
+// INACTIVE (2026-12-05): unreachable, use_mixed_precision is never set to true (setMixedPrecision has no caller
+// in src/); switch: none. Deletion candidate K15, TODO.md section 7 (Loeschkandidaten).
 // Claude Generated (March 2026): Halves register pressure for intermediates.
 // Same formula as k_repulsion, but distances/exp computed in float.
 // FP64 accumulation boundaries at add_grad() and blockReduceAddEnergy().
@@ -905,7 +1474,7 @@ __global__ void k_coulomb(
             if (!isnan(qi) && !isnan(qj)) {
                 double gamma_r = gamma_ij[tid] * rij;
                 double erf_v, dEdr;
-                if (gamma_r >= GFNFF_COUL_FARFIELD_GAMMA_R) {   // far field: erf == 1, Gaussian < 2.3e-16
+                if (gamma_r >= d_cff_gr) {   // far field: erf == 1, Gaussian < 2.3e-16
                     erf_v = 1.0;
                     dEdr  = qi * qj * (-1.0 / (rij * rij));
                 } else {
@@ -970,7 +1539,7 @@ __global__ void k_coulomb_gather(
                     double g       = csr_gamma[t];
                     double gamma_r = g * rij;
                     double erf_v, dEdr;
-                    if (gamma_r >= GFNFF_COUL_FARFIELD_GAMMA_R) {   // far field, see k_coulomb
+                    if (gamma_r >= d_cff_gr) {   // far field, see k_coulomb
                         erf_v = 1.0;
                         dEdr  = qa * qp * (-1.0 / (rij * rij));
                     } else {
@@ -1015,7 +1584,7 @@ __global__ void k_coulomb_gather(
 // j gradients are accumulated in shared memory (rotated walk jj = (t + k) mod T so concurrent shared
 // atomics rarely hit the same slot) and added to the global gradient once per block.
 // Per pair the arithmetic is that of k_coulomb_dense (sqrt and division, no rsqrt; far field
-// r^2 >= 36 (alp_i + alp_j), i.e. gamma r >= 6, with erf == 1 exactly; r_cut / 1e-10 test before the
+// r^2 >= 42.25 (alp_i + alp_j), i.e. gamma r >= 6.5, with erf == 1 exactly; r_cut / 1e-10 test before the
 // far-field test; pairs with a NaN charge skipped; applyMIC), so per-pair energies and forces are
 // bit-identical to the old kernel and only the summation order changes.
 // Launch: grid dim3(nb, nb), nb = ceil(N / T), block T; blocks with bj < bi return at once.
@@ -1108,7 +1677,7 @@ void k_coulomb_tiles_hip(
                 if ((rij <= r_cut && rij >= 1e-10) && !isnan(qj)) {
                     const double asum = ai + sa[jj];
                     double erf_v, dEdr;
-                    if (r2 >= 36.0 * asum) {
+                    if (r2 >= d_cff_x2 * asum) {
                         erf_v = 1.0;
                         dEdr  = qi * qj * (-1.0 / (rij * rij));
                     } else {
@@ -1146,7 +1715,7 @@ void k_coulomb_tiles_hip(
             if (isnan(qj)) continue;
             const double asum = ai + sa[jj];
             double erf_v, dEdr;
-            if (r2 >= 36.0 * asum) {   // far field (gamma r >= GFNFF_COUL_FARFIELD_GAMMA_R): erf == 1, no erf/exp
+            if (r2 >= d_cff_x2 * asum) {   // far field (gamma r >= GFNFF_COUL_FARFIELD_GAMMA_R): erf == 1, no erf/exp
                 erf_v = 1.0;
                 dEdr  = qi * qj * (-1.0 / (rij * rij));
             } else {
@@ -1195,17 +1764,319 @@ void k_coulomb_tiles_hip(
     blockReduceAddEnergy(local_E, energy);
 }
 
+/// Claude Generated (Nov 30, 2026): k_coulomb_tiles_hip with a cheaper far field (-gfnff.rocm_coul_fast, default on).
+/// Pair energy of the erf-damped Coulomb term: E_ij = q_i q_j erf(gamma_ij r) / r, gamma_ij = 1 / sqrt(alp_i + alp_j).
+/// In the far field gamma_ij r >= GFNFF_COUL_FARFIELD_GAMMA_R (r^2 >= 42.25 (alp_i + alp_j)) erf is 1.0 in FP64 and
+/// the pair is E = q_i q_j / r, dE/dx = -q_i q_j dx / r^3. Without a cutoff (r_cut infinite, the default) this
+/// kernel evaluates it as ri = rsqrt(r^2), e = q_i q_j ri, fac = -e ri ri (CUDA k_coulomb_tiles): on gfx1200
+/// rsqrt(double) is v_rsq_f64 plus one FP64 refinement step, against an expanded sqrt and three FP64 divisions
+/// (v_div_scale/v_rcp/v_div_fmas/v_div_fixup each) in the former form. r^2 >= 42.25 asum > 0, so the r >= 1e-10 guard
+/// cannot apply there. Near field and finite cutoffs keep the statements of k_coulomb_tiles_hip. Separate kernel
+/// (not a branch inside the former one), so the default kernel keeps its gfx1200 code and its bits
+/// (ff_methods/CLAUDE.md traps ROCm B2/L1 and A1-GPU). Results differ from the default in the last bits only.
+template <int TI, int TJ>
+__global__ __launch_bounds__(TI)
+void k_coulomb_tiles_fast_hip(
+    int N,
+    const double* __restrict__ alpha,    // per-atom charge-corrected EEQ alpha (== gamma source)
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    const double* __restrict__ charges,
+    double r_cut,
+    double*                    grad,
+    double*                    energy)
+{
+    static_assert((TJ & (TJ - 1)) == 0 && TJ <= TI && TI % 32 == 0, "tile shapes: TJ power of two <= TI, TI wave multiple");
+    const int bj = blockIdx.x;
+    const int bi = blockIdx.y;
+    if (bj * TJ + TJ - 1 <= bi * TI) return;   // block-uniform: no pair with j > i in this block
+
+    __shared__ double sx[TJ], sy[TJ], sz[TJ], sq[TJ], sa[TJ];
+    __shared__ double sgx[TJ], sgy[TJ], sgz[TJ];
+    const int t  = threadIdx.x;
+    const int i  = bi * TI + t;
+
+    if (t < TJ) {
+        const int jl = bj * TJ + t;
+        if (jl < N) { sx[t] = cx[jl]; sy[t] = cy[jl]; sz[t] = cz[jl]; sq[t] = charges[jl]; sa[t] = alpha[jl]; }
+        else        { sx[t] = sy[t] = sz[t] = 0.0; sq[t] = 0.0; sa[t] = 1.0; }
+        sgx[t] = 0.0; sgy[t] = 0.0; sgz[t] = 0.0;
+    }
+    __syncthreads();
+
+    const bool active = (i < N) && !isnan(charges[i]);
+    double xi = 0, yi = 0, zi = 0, qi = 0, ai = 0;
+    if (active) { xi = cx[i]; yi = cy[i]; zi = cz[i]; qi = charges[i]; ai = alpha[i]; }
+    const double inv_sqrt_pi = 0.5641895835477563;
+    const double far_x2 = d_cff_x2;   // 36, or never (farfield_shortcut false)
+    const bool no_cut = isinf(r_cut);
+    double gx = 0.0, gy = 0.0, gz = 0.0, local_E = 0.0;
+    const bool fixmode = (d_gfnff_fix != 0);
+    const bool lockstep = fixmode && (TI == TJ);
+
+    if (lockstep) {
+        for (int k = 0; k < TJ; ++k) {
+            const int jj = (t + k) & (TJ - 1);
+            const int j  = bj * TJ + jj;
+            double fx = 0.0, fy = 0.0, fz = 0.0;
+            bool hit = false;
+            if (active && j < N && j > i) {
+                double dx = xi - sx[jj];
+                double dy = yi - sy[jj];
+                double dz = zi - sz[jj];
+                applyMIC(dx, dy, dz);
+                const double r2 = dx*dx + dy*dy + dz*dz;
+                const double qj = sq[jj];
+                const double asum = ai + sa[jj];
+                if (no_cut && r2 >= far_x2 * asum) {
+                    if (!isnan(qj)) {
+                        const double ri = rsqrt(r2);
+                        const double e  = qi * qj * ri;
+                        local_E += e;
+                        const double fac = -e * ri * ri;
+                        fx = fac*dx; fy = fac*dy; fz = fac*dz;
+                        gx += fx; gy += fy; gz += fz;
+                        hit = true;
+                    }
+                } else {
+                    const double rij = sqrt(r2);
+                    if ((rij <= r_cut && rij >= 1e-10) && !isnan(qj)) {
+                        double erf_v, dEdr;
+                        if (r2 >= d_cff_x2 * asum) {
+                            erf_v = 1.0;
+                            dEdr  = qi * qj * (-1.0 / (rij * rij));
+                        } else {
+                            double g       = 1.0 / sqrt(asum);
+                            double gamma_r = g * rij;
+                            erf_v = erf(gamma_r);
+                            double exp_v = exp(-gamma_r * gamma_r);
+                            double derf  = g * exp_v * (2.0 * inv_sqrt_pi);
+                            dEdr = qi * qj * (derf / rij - erf_v / (rij * rij));
+                        }
+                        local_E += qi * qj * erf_v / rij;
+                        const double fac = dEdr / rij;
+                        fx = fac*dx; fy = fac*dy; fz = fac*dz;
+                        gx += fx; gy += fy; gz += fz;
+                        hit = true;
+                    }
+                }
+            }
+            if (hit) { sgx[jj] -= fx; sgy[jj] -= fy; sgz[jj] -= fz; }   // slot jj belongs to this thread at this k
+            __syncthreads();
+        }
+        if (active) add_grad(grad, i, gx, gy, gz);
+    } else if (active) {
+        for (int k = 0; k < TJ; ++k) {
+            const int jj = (t + k) & (TJ - 1);
+            const int j  = bj * TJ + jj;
+            if (j >= N || j <= i) continue;
+            double dx = xi - sx[jj];
+            double dy = yi - sy[jj];
+            double dz = zi - sz[jj];
+            applyMIC(dx, dy, dz);
+            const double r2 = dx*dx + dy*dy + dz*dz;
+            const double qj = sq[jj];
+            if (isnan(qj)) continue;
+            const double asum = ai + sa[jj];
+            double fx, fy, fz;
+            if (no_cut && r2 >= far_x2 * asum) {
+                const double ri = rsqrt(r2);
+                const double e  = qi * qj * ri;
+                local_E += e;
+                const double fac = -e * ri * ri;
+                fx = fac*dx; fy = fac*dy; fz = fac*dz;
+            } else {
+                const double rij = sqrt(r2);
+                if (!(rij <= r_cut && rij >= 1e-10)) continue;
+                double erf_v, dEdr;
+                if (r2 >= d_cff_x2 * asum) {
+                    erf_v = 1.0;
+                    dEdr  = qi * qj * (-1.0 / (rij * rij));
+                } else {
+                    double g       = 1.0 / sqrt(asum);
+                    double gamma_r = g * rij;
+                    erf_v = erf(gamma_r);
+                    double exp_v = exp(-gamma_r * gamma_r);
+                    double derf  = g * exp_v * (2.0 * inv_sqrt_pi);
+                    dEdr = qi * qj * (derf / rij - erf_v / (rij * rij));
+                }
+                local_E += qi * qj * erf_v / rij;
+                const double fac = dEdr / rij;
+                fx = fac*dx; fy = fac*dy; fz = fac*dz;
+            }
+            gx += fx; gy += fy; gz += fz;
+            if (fixmode) {
+                fix_add_u64(reinterpret_cast<unsigned long long*>(&sgx[jj]), -fx, GFNFF_FIX_FORCE);
+                fix_add_u64(reinterpret_cast<unsigned long long*>(&sgy[jj]), -fy, GFNFF_FIX_FORCE);
+                fix_add_u64(reinterpret_cast<unsigned long long*>(&sgz[jj]), -fz, GFNFF_FIX_FORCE);
+            } else {
+                atomicAdd(&sgx[jj], -fx);
+                atomicAdd(&sgy[jj], -fy);
+                atomicAdd(&sgz[jj], -fz);
+            }
+        }
+        if (gx != 0.0 || gy != 0.0 || gz != 0.0 || TI == TJ)
+            add_grad(grad, i, gx, gy, gz);
+    }
+    __syncthreads();
+    if (t < TJ) {
+        const int jl = bj * TJ + t;
+        if (fixmode && !lockstep) {
+            const unsigned long long* ux = reinterpret_cast<const unsigned long long*>(&sgx[t]);
+            const unsigned long long* uy = reinterpret_cast<const unsigned long long*>(&sgy[t]);
+            const unsigned long long* uz = reinterpret_cast<const unsigned long long*>(&sgz[t]);
+            if (jl < N && (*ux != 0ull || *uy != 0ull || *uz != 0ull)) {
+                atomicAdd(reinterpret_cast<unsigned long long*>(&grad[3*jl]),   *ux);
+                atomicAdd(reinterpret_cast<unsigned long long*>(&grad[3*jl+1]), *uy);
+                atomicAdd(reinterpret_cast<unsigned long long*>(&grad[3*jl+2]), *uz);
+            }
+        } else if (jl < N && (sgx[t] != 0.0 || sgy[t] != 0.0 || sgz[t] != 0.0)) {
+            add_grad(grad, jl, sgx[t], sgy[t], sgz[t]);
+        }
+    }
+
+    blockReduceAddEnergy(local_E, energy);
+}
+
+/// Claude Generated (Dec 2026, port of k_coulomb_tiles_sycl, docs/GFNFF_SYCL.md): 128 x 128 tiles without a cell and without a
+/// cutoff, far pairs (erf = 1) in FP32 pairs (xe_pair_hip.h) with the sums over a tile as pairs, near pairs marked and
+/// evaluated afterwards in FP64 (erf and exp then run on filled lanes). FP64 runs at 1/32 of the FP32 rate on gfx1200. The
+/// lanes of a wave take 32 different j at every step; each wave has its own column of far j sums in LDS, so no atomic is
+/// needed and the order is fixed (bitwise the same in every run); near j forces are integer sums. Results equal the former
+/// kernel to rounding (about 1e-13 Eh/A, 1e-12 Eh). -gfnff.dev_rocm_coul_pairs 0 = k_coulomb_tiles_fast_hip.
+__global__ __launch_bounds__(128)
+void k_coulomb_tiles_pairs_hip(
+    int N,
+    const double* __restrict__ alpha,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    const double* __restrict__ charges,
+    double*                    grad,
+    double*                    energy)
+{
+    constexpr int T = 128;
+    const int bj = blockIdx.x;
+    const int bi = blockIdx.y;
+    if (bj * T + T - 1 <= bi * T) return;   // block-uniform: no pair with j > i in this block
+
+    __shared__ double sx[T], sy[T], sz[T], sq[T], sa[T];
+    __shared__ float2 px[T], py[T], pz[T], pq[T];
+    __shared__ float pc[T];
+    __shared__ float2 wx[4][T], wy[4][T], wz[4][T];
+    __shared__ unsigned long long ngx[T], ngy[T], ngz[T];
+    const int t = threadIdx.x;
+    const int i = bi * T + t, jl = bj * T + t;
+    const bool have_j = jl < N;
+    sx[t] = have_j ? cx[jl] : 0.0; sy[t] = have_j ? cy[jl] : 0.0; sz[t] = have_j ? cz[jl] : 0.0;
+    sq[t] = have_j ? charges[jl] : __builtin_nan(""); sa[t] = have_j ? alpha[jl] : 1.0;
+    ngx[t] = 0ull; ngy[t] = 0ull; ngz[t] = 0ull;
+    for (int w = 0; w < 4; ++w) { wx[w][t] = make_float2(0.f, 0.f); wy[w][t] = make_float2(0.f, 0.f); wz[w][t] = make_float2(0.f, 0.f); }
+    const double cff = d_cff_x2;   // r^2 >= cff (alpha_i + alpha_j): erf == 1.0 in FP64
+    const double ox = cx[bi * T], oy = cy[bi * T], oz = cz[bi * T];   // origin of the pairs, see xe_pair_hip.h
+    {
+        const XePair a = xe_split(sx[t] - ox), b = xe_split(sy[t] - oy), c = xe_split(sz[t] - oz), q = xe_split(sq[t]);
+        px[t] = make_float2(a.h, a.l); py[t] = make_float2(b.h, b.l); pz[t] = make_float2(c.h, c.l); pq[t] = make_float2(q.h, q.l);
+        pc[t] = static_cast<float>(cff * sa[t]) * (1.f + 1e-6f);
+    }
+    __syncthreads();
+
+    const bool diag = bi == bj;
+    const bool have_i = i < N;
+    const double qi = have_i ? charges[i] : __builtin_nan("");
+    const bool active = !isnan(qi);
+    const double xi = have_i ? cx[i] : 0.0, yi = have_i ? cy[i] : 0.0, zi = have_i ? cz[i] : 0.0, ai = have_i ? alpha[i] : 1.0;
+    double local_E = 0.0, gx = 0.0, gy = 0.0, gz = 0.0;
+    unsigned near[T / 32] = { 0u, 0u, 0u, 0u };
+    const int sw = t >> 5;
+    if (active) {
+        const XePair xp = xe_split(xi - ox), yp = xe_split(yi - oy), zp = xe_split(zi - oz), qp = xe_split(qi);
+        const float ci = static_cast<float>(cff * ai) * (1.f + 1e-6f);
+        XePair pe = { 0.f, 0.f }, sgi = { 0.f, 0.f }, sgj = { 0.f, 0.f }, sgk = { 0.f, 0.f };
+        for (int k = 0; k < T; ++k) {
+            __builtin_amdgcn_wave_barrier();   // the next lane reads the LDS slot this lane has just written
+            const int jj = (k & ~31) + ((t + k) & 31);
+            const float2 pqj = pq[jj];
+            if ((diag && jj <= t) || isnan(pqj.x)) continue;   // NaN marks the slots behind the last atom
+            const float2 qx = px[jj], qy = py[jj], qz = pz[jj];
+            const XePair dx = xe_diff(xp.h, xp.l, qx.x, qx.y), dy = xe_diff(yp.h, yp.l, qy.x, qy.y);
+            const XePair dz = xe_diff(zp.h, zp.l, qz.x, qz.y);
+            const XePair r2 = xe_norm2(dx, dy, dz);
+            if (!(r2.h > ci + pc[jj])) { near[jj >> 5] |= 1u << (jj & 31); continue; }
+            const XePair ri = xe_rsqrt_pair2(r2);
+            const XePair e = xe_mul(xe_mul(qp, XePair { pqj.x, pqj.y }), ri);
+            const XePair fac = xe_mul(xe_mul(e, ri), ri);   // the gradient on i is -fac d, on j +fac d
+            const XePair fx = xe_mul(fac, dx), fy = xe_mul(fac, dy), fz = xe_mul(fac, dz);
+            xe_add(pe, e);
+            xe_add(sgi, fx); xe_add(sgj, fy); xe_add(sgk, fz);
+            XePair ux = { wx[sw][jj].x, wx[sw][jj].y }, uy = { wy[sw][jj].x, wy[sw][jj].y }, uz = { wz[sw][jj].x, wz[sw][jj].y };
+            xe_add(ux, fx); xe_add(uy, fy); xe_add(uz, fz);
+            wx[sw][jj] = make_float2(ux.h, ux.l); wy[sw][jj] = make_float2(uy.h, uy.l); wz[sw][jj] = make_float2(uz.h, uz.l);
+        }
+        local_E = xe_value(pe); gx = -xe_value(sgi); gy = -xe_value(sgj); gz = -xe_value(sgk);
+        const double inv_sqrt_pi = 0.5641895835477563;
+        for (int w = 0; w < T / 32; ++w) {
+            for (unsigned m = near[w]; m; m &= m - 1u) {
+                const int jj = 32 * w + __builtin_ctz(m);
+                const double dx = xi - sx[jj], dy = yi - sy[jj], dz = zi - sz[jj];
+                const double r2 = dx*dx + dy*dy + dz*dz;
+                const double rij = sqrt(r2);
+                if (!(rij >= 1e-10)) continue;
+                const double qj = sq[jj];
+                const double asum = ai + sa[jj];
+                double erf_v, dEdr;
+                if (r2 >= d_cff_x2 * asum) {
+                    erf_v = 1.0;
+                    dEdr  = qi * qj * (-1.0 / (rij * rij));
+                } else {
+                    const double g       = 1.0 / sqrt(asum);
+                    const double gamma_r = g * rij;
+                    erf_v = erf(gamma_r);
+                    const double exp_v = exp(-gamma_r * gamma_r);
+                    const double derf  = g * exp_v * (2.0 * inv_sqrt_pi);
+                    dEdr = qi * qj * (derf / rij - erf_v / (rij * rij));
+                }
+                local_E += qi * qj * erf_v / rij;
+                const double fc = dEdr / rij;
+                const double fx = fc*dx, fy = fc*dy, fz = fc*dz;
+                gx += fx; gy += fy; gz += fz;
+                fix_add_u64(&ngx[jj], -fx, GFNFF_FIX_FORCE);
+                fix_add_u64(&ngy[jj], -fy, GFNFF_FIX_FORCE);
+                fix_add_u64(&ngz[jj], -fz, GFNFF_FIX_FORCE);
+            }
+        }
+        add_grad(grad, i, gx, gy, gz);
+    }
+    __syncthreads();
+    if (have_j) {
+        const auto far = [&](float2 (&w)[4][T], int c, unsigned long long nu) {   // the four wave columns in fixed order
+            const double v0 = xe_value(XePair { w[0][t].x, w[0][t].y }), v1 = xe_value(XePair { w[1][t].x, w[1][t].y });
+            const double v2 = xe_value(XePair { w[2][t].x, w[2][t].y }), v3 = xe_value(XePair { w[3][t].x, w[3][t].y });
+            (void)c;
+            return (((v0 + v1) + v2) + v3) + static_cast<double>(static_cast<long long>(nu)) * (1.0 / GFNFF_FIX_FORCE);
+        };
+        const double jx = far(wx, 0, ngx[t]), jy = far(wy, 1, ngy[t]), jz = far(wz, 2, ngz[t]);
+        if (jx != 0.0 || jy != 0.0 || jz != 0.0) add_grad(grad, jl, jx, jy, jz);
+    }
+    blockReduceAddEnergy(local_E, energy);
+}
+
+/// Claude Generated (Nov 30, 2026): the Coulomb tile launches use k_coulomb_tiles_fast_hip (far field by rsqrt) unless
+/// -gfnff.rocm_coul_fast false selects the former k_coulomb_tiles_hip (argument `fast` of the launchers, Dec 3, 2026).
+/// Default on (operator decision after measurement: docs/ROCM_COULOMB_FAST_2026-11-30.md).
+
 /// Claude Generated (Oct 2026): tile shape of k_coulomb_tiles_hip for N atoms. From 2000 atoms on the
 /// former 128 x 128 kernel runs unchanged (bit-identical results; at 2910 atoms 32 x 16 was within 5 %,
 /// at 6200 atoms slower). Below, j tiles of 16 / 8 / 4 atoms spread the pairs over more workgroups.
 /// Kernel time per step on the RX 9060 XT (gfx1200, 128x128 -> chosen shape, 101 calls each):
 /// 24 atoms 52 -> 24 us (32x8), 66: 141 -> 27 us, 114: 269 -> 36 us, 300: 182 -> 56 us,
 /// 600: 216 -> 131 us (32x16), 1002: 404 -> 233 us (32x16).
-/// CURCUMA_ROCM_COUL_TILE=TIxTJ forces a shape (128x128 = former kernel; 64x64, 32x32, 32x16, 32x8, 32x4).
+/// -gfnff.dev_rocm_coul_tile=TIxTJ forces a shape (128x128 = former kernel; 64x64, 32x32, 32x16, 32x8, 32x4).
 static void coulombTileShapeHip(int N, int& ti, int& tj)
 {
     static const int forced = [] {
-        const char* e = std::getenv("CURCUMA_ROCM_COUL_TILE");
+        const char* e = curcuma::gfnff::devopt("dev_rocm_coul_tile");
         if (!e || !*e) return 0;
         const std::string v(e);
         if (v == "128x128") return 1;
@@ -1229,12 +2100,20 @@ static void coulombTileShapeHip(int N, int& ti, int& tj)
 
 /// Claude Generated (Oct 2026): launch k_coulomb_tiles_hip with the shape of coulombTileShapeHip().
 static void launchCoulombTilesHip(int N, const double* alpha, const double* cx, const double* cy, const double* cz,
-                                  const double* charges, double r_cut, double* grad, double* energy, hipStream_t stream)
+                                  const double* charges, double r_cut, double* grad, double* energy, hipStream_t stream,
+                                  bool fast, bool pairs = false)
 {
     int ti = GFNFF_COUL_TILE_HIP, tj = GFNFF_COUL_TILE_HIP;
     coulombTileShapeHip(N, ti, tj);
     const dim3 grid((N + tj - 1) / tj, (N + ti - 1) / ti);
-#define COUL_TILES_LAUNCH(A, B) k_coulomb_tiles_hip<A, B><<<grid, A, 0, stream>>>(N, alpha, cx, cy, cz, charges, r_cut, grad, energy)
+    if (pairs && fast && ti == 128 && tj == 128 && std::isinf(r_cut)) {   // Dec 2026: far pairs in FP32 pairs (no cell)
+        k_coulomb_tiles_pairs_hip<<<grid, 128, 0, stream>>>(N, alpha, cx, cy, cz, charges, grad, energy);
+        return;
+    }
+#define COUL_TILES_LAUNCH(A, B) do { \
+        if (fast) k_coulomb_tiles_fast_hip<A, B><<<grid, A, 0, stream>>>(N, alpha, cx, cy, cz, charges, r_cut, grad, energy); \
+        else      k_coulomb_tiles_hip<A, B><<<grid, A, 0, stream>>>(N, alpha, cx, cy, cz, charges, r_cut, grad, energy); \
+    } while (0)
     if      (ti == 128) COUL_TILES_LAUNCH(128, 128);
     else if (ti == 64)  COUL_TILES_LAUNCH(64, 64);
     else if (tj == 32)  COUL_TILES_LAUNCH(32, 32);
@@ -1352,8 +2231,9 @@ __constant__ double d_rcov_d3[87];   // uploaded once at init
 // Claude Generated (March 2026): Phase 8 optimization — constant memory broadcast
 // d_refcn_const: 118 × 7 doubles = 6.6 KB  (fits well within 64 KB limit)
 // d_refn_const:  118 ints        = 0.5 KB
-// Access pattern: all threads with the same element read identical addresses
-// → GPU broadcasts from constant cache instead of global memory load
+// On AMD a read with a lane-dependent index (element of the thread's atom) is a vector global_load through the
+// L0/L1 cache, not a broadcast: on gfx1200 k_gaussian_weights reads both tables with global_load (Dec 2, 2026, P6 /
+// K13, docs/ROCM_OCCUPANCY_2026-12-02.md); only wave-uniform indices become scalar s_load.
 // ============================================================================
 __constant__ double d_refcn_const[D4_MAX_ELEM * D4_MAX_REF];
 __constant__ int    d_refn_const[D4_MAX_ELEM];
@@ -1427,6 +2307,154 @@ __device__ double cos_angle_grad(
 // Reference: ff_workspace_gfnff.cpp:calcAngles (lines 205-271)
 // ============================================================================
 
+// Nov 2026 (S1): the local-term kernels are templates on PBC. The false instantiation keeps the former statements
+// verbatim (a rewrite through local arrays changed the FMA contraction of the bonded kernels by one fixed-point
+// quantum on urea197/peo201; the SASS of k_*<false> is compared against the pre-S1 plugin), the true instantiation
+// builds the CPU image frame. FFWorkspaceHip launches k_*<true> only with an active cell (A2, Nov 2026: port of
+// the CUDA S1 kernels, commit 8ee4f638).
+// B2 (Nov 24, 2026, Claude Generated; CUDA A1-GPU 277765fc): copy of k_angles<PBC> with the virial (VIR) blocks of
+// the CUDA body, used only by k_angles_vir (cell and virial). k_angles<PBC> below stays the former source: routing it
+// through this body, as CUDA does, changed its gfx1200 ISA (5 of 7 kernels), so the two are kept apart.
+template <bool PBC, bool VIR>
+__device__ __forceinline__ void k_angles_body(
+    int n,
+    const int*    __restrict__ idx_i,
+    const int*    __restrict__ idx_j,
+    const int*    __restrict__ idx_k,
+    const int*    __restrict__ ati,
+    const int*    __restrict__ atj,
+    const int*    __restrict__ atk,
+    const double* __restrict__ fc,
+    const double* __restrict__ theta0,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    const double* __restrict__ rcov_d3,  // unused arg; uses constant d_rcov_d3 directly
+    double*                    grad,
+    double*                    energy,
+    double*                    vir   /* B2 (Nov 24, 2026; CUDA A1-GPU) */)
+{
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    double local_E = 0.0;
+    [[maybe_unused]] VirArr<VIR, 9> vacc{};
+
+    if (tid < n) {
+        int i = idx_i[tid], j = idx_j[tid], k = idx_k[tid];
+        int zi = ati[tid] - 1, zj = atj[tid] - 1, zk = atk[tid] - 1;
+
+        if (zi >= 0 && zi < 86 && zj >= 0 && zj < 86 && zk >= 0 && zk < 86) {
+            const double scale = 4.0 / 3.0;
+            double rcov_i = d_rcov_d3[zi] * scale;
+            double rcov_j = d_rcov_d3[zj] * scale;
+            double rcov_k = d_rcov_d3[zk] * scale;
+
+            // Nov 2026 (S1, PBC): local image frame, i and k as the images next to the centre j (slots 0..2 =
+            // i, j, k; CPU calcAngles); the angle and its gradient read the frame too. Else: the former statements.
+            [[maybe_unused]] double lx[3], ly[3], lz[3];
+            double dij_x, dij_y, dij_z, dkj_x, dkj_y, dkj_z;
+            if constexpr (PBC) {
+                lx[1] = cx[j]; ly[1] = cy[j]; lz[1] = cz[j];
+                micPlace(cx, cy, cz, i, lx[1], ly[1], lz[1], lx[0], ly[0], lz[0]);
+                micPlace(cx, cy, cz, k, lx[1], ly[1], lz[1], lx[2], ly[2], lz[2]);
+                dij_x = lx[0] - lx[1];
+                dij_y = ly[0] - ly[1];
+                dij_z = lz[0] - lz[1];
+                dkj_x = lx[2] - lx[1];
+                dkj_y = ly[2] - ly[1];
+                dkj_z = lz[2] - lz[1];
+            } else {
+                dij_x = cx[i] - cx[j];
+                dij_y = cy[i] - cy[j];
+                dij_z = cz[i] - cz[j];
+                applyMIC(dij_x, dij_y, dij_z);
+                dkj_x = cx[k] - cx[j];
+                dkj_y = cy[k] - cy[j];
+                dkj_z = cz[k] - cz[j];
+                applyMIC(dkj_x, dkj_y, dkj_z);
+            }
+
+            double r_ij_sq = dij_x*dij_x + dij_y*dij_y + dij_z*dij_z;
+            double r_jk_sq = dkj_x*dkj_x + dkj_y*dkj_y + dkj_z*dkj_z;
+
+            const double atcuta = 0.595;
+            double sum_ij = rcov_i + rcov_j;
+            double sum_jk = rcov_j + rcov_k;
+            double rcut_ij_sq = atcuta * sum_ij * sum_ij;
+            double rcut_jk_sq = atcuta * sum_jk * sum_jk;
+
+            double rr_ij  = (r_ij_sq > 1e-10) ? (r_ij_sq / rcut_ij_sq) : 0.0;
+            rr_ij  = rr_ij  * rr_ij;
+            double rr_jk  = (r_jk_sq > 1e-10) ? (r_jk_sq / rcut_jk_sq) : 0.0;
+            rr_jk  = rr_jk  * rr_jk;
+
+            double damp_ij = 1.0 / (1.0 + rr_ij);
+            double damp_jk = 1.0 / (1.0 + rr_jk);
+            double damp    = damp_ij * damp_jk;
+
+            double d_ri_x, d_ri_y, d_ri_z;
+            double d_rk_x, d_rk_y, d_rk_z;
+            double d_rj_x, d_rj_y, d_rj_z;
+            double cos_a;
+            if constexpr (PBC)
+                cos_a = cos_angle_grad(lx, ly, lz, 0, 1, 2,
+                                       d_ri_x, d_ri_y, d_ri_z,
+                                       d_rk_x, d_rk_y, d_rk_z,
+                                       d_rj_x, d_rj_y, d_rj_z, true);
+            else
+                cos_a = cos_angle_grad(cx, cy, cz, i, j, k,
+                                       d_ri_x, d_ri_y, d_ri_z,
+                                       d_rk_x, d_rk_y, d_rk_z,
+                                       d_rj_x, d_rj_y, d_rj_z, true);
+
+            const double pi = 3.14159265358979323846;
+            double t0   = theta0[tid];
+            double k_fc = fc[tid];
+            double energy_raw, dedcos;
+
+            if (fabs(pi - t0) < 1e-6) {
+                double theta = acos(cos_a);
+                double dtheta = theta - t0;
+                energy_raw = k_fc * dtheta * dtheta;
+                double sinth = sin(theta);
+                dedcos = (sinth > 1e-8) ? (2.0 * k_fc * dtheta / (-sinth)) : 0.0;
+            } else {
+                double cos0   = cos(t0);
+                double dcos   = cos_a - cos0;
+                energy_raw    = k_fc * dcos * dcos;
+                dedcos        = 2.0 * k_fc * dcos;
+            }
+
+            local_E = energy_raw * damp;
+
+            double damp2ij = (r_ij_sq > 1e-8) ? -2.0 * 2.0 * rr_ij / (r_ij_sq * (1.0+rr_ij)*(1.0+rr_ij)) : 0.0;
+            double damp2jk = (r_jk_sq > 1e-8) ? -2.0 * 2.0 * rr_jk / (r_jk_sq * (1.0+rr_jk)*(1.0+rr_jk)) : 0.0;
+
+            double gi_x = dedcos * damp * d_ri_x, gi_y = dedcos * damp * d_ri_y, gi_z = dedcos * damp * d_ri_z;
+            double gk_x = dedcos * damp * d_rk_x, gk_y = dedcos * damp * d_rk_y, gk_z = dedcos * damp * d_rk_z;
+            double gj_x = dedcos * damp * d_rj_x, gj_y = dedcos * damp * d_rj_y, gj_z = dedcos * damp * d_rj_z;
+
+            double t1_x = energy_raw * damp2ij * damp_jk * dij_x;
+            double t1_y = energy_raw * damp2ij * damp_jk * dij_y;
+            double t1_z = energy_raw * damp2ij * damp_jk * dij_z;
+            double t2_x = energy_raw * damp2jk * damp_ij * dkj_x;
+            double t2_y = energy_raw * damp2jk * damp_ij * dkj_y;
+            double t2_z = energy_raw * damp2jk * damp_ij * dkj_z;
+
+            add_grad(grad, i, gi_x + t1_x, gi_y + t1_y, gi_z + t1_z);
+            add_grad(grad, j, gj_x - t1_x - t2_x, gj_y - t1_y - t2_y, gj_z - t1_z - t2_z);
+            add_grad(grad, k, gk_x + t2_x, gk_y + t2_y, gk_z + t2_z);
+            if constexpr (VIR) {   // B2 (CUDA A1): frame positions relative to the centre j (slot 1)
+                vir_outer(vacc.v, dij_x, dij_y, dij_z, gi_x + t1_x, gi_y + t1_y, gi_z + t1_z);
+                vir_outer(vacc.v, dkj_x, dkj_y, dkj_z, gk_x + t2_x, gk_y + t2_y, gk_z + t2_z);
+            }
+        }
+    }
+
+    blockReduceAddEnergy(local_E, energy);
+    if constexpr (VIR) blockReduceAddVirial(vacc.v, vir);
+}
+
+template <bool PBC>
 __global__ void k_angles(
     int n,
     const int*    __restrict__ idx_i,
@@ -1457,14 +2485,30 @@ __global__ void k_angles(
             double rcov_j = d_rcov_d3[zj] * scale;
             double rcov_k = d_rcov_d3[zk] * scale;
 
-            double dij_x = cx[i] - cx[j];
-            double dij_y = cy[i] - cy[j];
-            double dij_z = cz[i] - cz[j];
-            applyMIC(dij_x, dij_y, dij_z);
-            double dkj_x = cx[k] - cx[j];
-            double dkj_y = cy[k] - cy[j];
-            double dkj_z = cz[k] - cz[j];
-            applyMIC(dkj_x, dkj_y, dkj_z);
+            // Nov 2026 (S1, PBC): local image frame, i and k as the images next to the centre j (slots 0..2 =
+            // i, j, k; CPU calcAngles); the angle and its gradient read the frame too. Else: the former statements.
+            [[maybe_unused]] double lx[3], ly[3], lz[3];
+            double dij_x, dij_y, dij_z, dkj_x, dkj_y, dkj_z;
+            if constexpr (PBC) {
+                lx[1] = cx[j]; ly[1] = cy[j]; lz[1] = cz[j];
+                micPlace(cx, cy, cz, i, lx[1], ly[1], lz[1], lx[0], ly[0], lz[0]);
+                micPlace(cx, cy, cz, k, lx[1], ly[1], lz[1], lx[2], ly[2], lz[2]);
+                dij_x = lx[0] - lx[1];
+                dij_y = ly[0] - ly[1];
+                dij_z = lz[0] - lz[1];
+                dkj_x = lx[2] - lx[1];
+                dkj_y = ly[2] - ly[1];
+                dkj_z = lz[2] - lz[1];
+            } else {
+                dij_x = cx[i] - cx[j];
+                dij_y = cy[i] - cy[j];
+                dij_z = cz[i] - cz[j];
+                applyMIC(dij_x, dij_y, dij_z);
+                dkj_x = cx[k] - cx[j];
+                dkj_y = cy[k] - cy[j];
+                dkj_z = cz[k] - cz[j];
+                applyMIC(dkj_x, dkj_y, dkj_z);
+            }
 
             double r_ij_sq = dij_x*dij_x + dij_y*dij_y + dij_z*dij_z;
             double r_jk_sq = dkj_x*dkj_x + dkj_y*dkj_y + dkj_z*dkj_z;
@@ -1487,10 +2531,17 @@ __global__ void k_angles(
             double d_ri_x, d_ri_y, d_ri_z;
             double d_rk_x, d_rk_y, d_rk_z;
             double d_rj_x, d_rj_y, d_rj_z;
-            double cos_a = cos_angle_grad(cx, cy, cz, i, j, k,
-                                           d_ri_x, d_ri_y, d_ri_z,
-                                           d_rk_x, d_rk_y, d_rk_z,
-                                           d_rj_x, d_rj_y, d_rj_z, true);
+            double cos_a;
+            if constexpr (PBC)
+                cos_a = cos_angle_grad(lx, ly, lz, 0, 1, 2,
+                                       d_ri_x, d_ri_y, d_ri_z,
+                                       d_rk_x, d_rk_y, d_rk_z,
+                                       d_rj_x, d_rj_y, d_rj_z, true);
+            else
+                cos_a = cos_angle_grad(cx, cy, cz, i, j, k,
+                                       d_ri_x, d_ri_y, d_ri_z,
+                                       d_rk_x, d_rk_y, d_rk_z,
+                                       d_rj_x, d_rj_y, d_rj_z, true);
 
             const double pi = 3.14159265358979323846;
             double t0   = theta0[tid];
@@ -1533,6 +2584,27 @@ __global__ void k_angles(
     }
 
     blockReduceAddEnergy(local_E, energy);
+}
+
+__global__ GFNFF_KERNEL_BOUNDS void k_angles_vir(
+    int n,
+    const int*    __restrict__ idx_i,
+    const int*    __restrict__ idx_j,
+    const int*    __restrict__ idx_k,
+    const int*    __restrict__ ati,
+    const int*    __restrict__ atj,
+    const int*    __restrict__ atk,
+    const double* __restrict__ fc,
+    const double* __restrict__ theta0,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    const double* __restrict__ rcov_d3,  // unused arg; uses constant d_rcov_d3 directly
+    double*                    grad,
+    double*                    energy,
+    double*                    vir   /* B2 (Nov 24, 2026; CUDA A1-GPU) */)
+{
+    k_angles_body<true, true>(n, idx_i, idx_j, idx_k, ati, atj, atk, fc, theta0, cx, cy, cz, rcov_d3, grad, energy, vir);
 }
 
 // ============================================================================
@@ -1660,6 +2732,165 @@ __device__ double dihedral_angle_grad(
 // Reference: ff_workspace_gfnff.cpp:calcDihedrals (lines 299-380)
 // ============================================================================
 
+// B2 (Nov 24, 2026, Claude Generated; CUDA A1-GPU 277765fc): copy of k_dihedrals<PBC> with the virial (VIR) blocks of
+// the CUDA body, used only by k_dihedrals_vir (cell and virial). k_dihedrals<PBC> below stays the former source: routing it
+// through this body, as CUDA does, changed its gfx1200 ISA (5 of 7 kernels), so the two are kept apart.
+template <bool PBC, bool VIR>
+__device__ __forceinline__ void k_dihedrals_body(
+    int n,
+    const int*    __restrict__ idx_i,
+    const int*    __restrict__ idx_j,
+    const int*    __restrict__ idx_k,
+    const int*    __restrict__ idx_l,
+    const int*    __restrict__ ati,
+    const int*    __restrict__ atj,
+    const int*    __restrict__ atk,
+    const int*    __restrict__ atl,
+    const double* __restrict__ V,
+    const double* __restrict__ phi0,
+    const double* __restrict__ n_period,
+    const int*    __restrict__ is_nci,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    const double* __restrict__ rcov_d3_unused,
+    double*                    grad,
+    double*                    energy,
+    double*                    vir   /* B2 (Nov 24, 2026; CUDA A1-GPU) */)
+{
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    double local_E = 0.0;
+    [[maybe_unused]] VirArr<VIR, 9> vacc{};
+
+    if (tid < n) {
+        int ai = idx_i[tid], aj = idx_j[tid], ak = idx_k[tid], al = idx_l[tid];
+        int zi = ati[tid]-1, zj = atj[tid]-1, zk = atk[tid]-1, zl = atl[tid]-1;
+
+        if (zi>=0&&zi<86&&zj>=0&&zj<86&&zk>=0&&zk<86&&zl>=0&&zl<86) {
+            const double scale = 4.0/3.0;
+            double ri = d_rcov_d3[zi]*scale, rj = d_rcov_d3[zj]*scale;
+            double rk = d_rcov_d3[zk]*scale, rl = d_rcov_d3[zl]*scale;
+
+            double atcutt = is_nci[tid] ? 0.305 : 0.505;
+
+            // Nov 2026 (S1, PBC): local image frame (slots 0..3 = i, j, k, l; placeChainOfFour of the CPU);
+            // every distance and vector below reads the frame. Else: the former statements on cx/cy/cz.
+            [[maybe_unused]] double lx[4], ly[4], lz[4];
+            if constexpr (PBC)
+                micChainOfFour(cx, cy, cz, ai, aj, ak, al, lx, ly, lz);
+
+            auto sq_dist = [&](int a, int b) {
+                if constexpr (PBC) {
+                    double dx = lx[b] - lx[a];
+                    double dy = ly[b] - ly[a];
+                    double dz = lz[b] - lz[a];
+                    return dx*dx+dy*dy+dz*dz;
+                } else {
+                    double dx = cx[b] - cx[a];
+                    double dy = cy[b] - cy[a];
+                    double dz = cz[b] - cz[a];
+                    return dx*dx+dy*dy+dz*dz;
+                }
+            };
+
+            auto make_damp = [&](double r2_sq, double ra, double rb) {
+                double sum = ra + rb;
+                double rcut_sq = atcutt * sum * sum;
+                double rr = r2_sq / rcut_sq;
+                rr = rr*rr;
+                return 1.0/(1.0+rr);
+            };
+            auto make_damp2 = [&](double r2_sq, double ra, double rb) {
+                double sum = ra + rb;
+                double rcut_sq = atcutt * sum * sum;
+                double rr = r2_sq / rcut_sq;
+                rr = rr*rr;
+                return (r2_sq > 1e-8) ? -4.0*rr/(r2_sq*(1.0+rr)*(1.0+rr)) : 0.0;
+            };
+
+            double rij2, rjk2, rkl2;
+            if constexpr (PBC) {
+                rij2 = sq_dist(0, 1);
+                rjk2 = sq_dist(1, 2);
+                rkl2 = sq_dist(2, 3);
+            } else {
+                rij2 = sq_dist(ai, aj);
+                rjk2 = sq_dist(aj, ak);
+                rkl2 = sq_dist(ak, al);
+            }
+
+            double d_ij = make_damp(rij2, ri, rj);
+            double d_jk = make_damp(rjk2, rj, rk);
+            double d_kl = make_damp(rkl2, rk, rl);
+            double damp  = d_ij * d_jk * d_kl;
+
+            double d2_ij = make_damp2(rij2, ri, rj);
+            double d2_jk = make_damp2(rjk2, rj, rk);
+            double d2_kl = make_damp2(rkl2, rk, rl);
+
+            double derivate[4][3];
+            double phi;
+            if constexpr (PBC)
+                phi = dihedral_angle_grad(lx, ly, lz, 0, 1, 2, 3, derivate, true);
+            else
+                phi = dihedral_angle_grad(cx, cy, cz, ai, aj, ak, al, derivate, true);
+
+            double c1    = n_period[tid] * (phi - phi0[tid]) + M_PI;
+            double cos_c1 = cos(c1);
+            double E_raw = V[tid] * (1.0 + cos_c1);
+            local_E = E_raw * damp;
+
+            // Gradient of torsion potential (angle part)
+            double dEdphi = -V[tid] * n_period[tid] * sin(c1);
+            int atoms[4] = {ai, aj, ak, al};
+            for (int a = 0; a < 4; ++a) {
+                add_grad(grad, atoms[a],
+                         dEdphi * damp * derivate[a][0],
+                         dEdphi * damp * derivate[a][1],
+                         dEdphi * damp * derivate[a][2]);
+            }
+            if constexpr (VIR) {   // B2 (CUDA A1): frame slots relative to slot 1 (j)
+                for (int a = 0; a < 4; ++a)
+                    vir_outer(vacc.v, lx[a] - lx[1], ly[a] - ly[1], lz[a] - lz[1],
+                              dEdphi * damp * derivate[a][0], dEdphi * damp * derivate[a][1], dEdphi * damp * derivate[a][2]);
+            }
+
+            // Gradient from damping: E_raw * d(damp)/d(rXY²) * rXY_vec
+            {
+                double dx, dy, dz;
+                if constexpr (PBC) { dx=lx[0]-lx[1]; dy=ly[0]-ly[1]; dz=lz[0]-lz[1]; }
+                else               { dx=cx[ai]-cx[aj]; dy=cy[ai]-cy[aj]; dz=cz[ai]-cz[aj]; }
+                double fac = E_raw * d2_ij * d_jk * d_kl;
+                add_grad(grad, ai,  fac*dx,  fac*dy,  fac*dz);
+                add_grad(grad, aj, -fac*dx, -fac*dy, -fac*dz);
+                if constexpr (VIR) vir_pair(vacc.v, fac, dx, dy, dz);
+            }
+            {
+                double dx, dy, dz;
+                if constexpr (PBC) { dx=lx[1]-lx[2]; dy=ly[1]-ly[2]; dz=lz[1]-lz[2]; }
+                else               { dx=cx[aj]-cx[ak]; dy=cy[aj]-cy[ak]; dz=cz[aj]-cz[ak]; }
+                double fac = E_raw * d_ij * d2_jk * d_kl;
+                add_grad(grad, aj,  fac*dx,  fac*dy,  fac*dz);
+                add_grad(grad, ak, -fac*dx, -fac*dy, -fac*dz);
+                if constexpr (VIR) vir_pair(vacc.v, fac, dx, dy, dz);
+            }
+            {
+                double dx, dy, dz;
+                if constexpr (PBC) { dx=lx[2]-lx[3]; dy=ly[2]-ly[3]; dz=lz[2]-lz[3]; }
+                else               { dx=cx[ak]-cx[al]; dy=cy[ak]-cy[al]; dz=cz[ak]-cz[al]; }
+                double fac = E_raw * d_ij * d_jk * d2_kl;
+                add_grad(grad, ak,  fac*dx,  fac*dy,  fac*dz);
+                add_grad(grad, al, -fac*dx, -fac*dy, -fac*dz);
+                if constexpr (VIR) vir_pair(vacc.v, fac, dx, dy, dz);
+            }
+        }
+    }
+
+    blockReduceAddEnergy(local_E, energy);
+    if constexpr (VIR) blockReduceAddVirial(vacc.v, vir);
+}
+
+template <bool PBC>
 __global__ void k_dihedrals(
     int n,
     const int*    __restrict__ idx_i,
@@ -1695,11 +2926,24 @@ __global__ void k_dihedrals(
 
             double atcutt = is_nci[tid] ? 0.305 : 0.505;
 
+            // Nov 2026 (S1, PBC): local image frame (slots 0..3 = i, j, k, l; placeChainOfFour of the CPU);
+            // every distance and vector below reads the frame. Else: the former statements on cx/cy/cz.
+            [[maybe_unused]] double lx[4], ly[4], lz[4];
+            if constexpr (PBC)
+                micChainOfFour(cx, cy, cz, ai, aj, ak, al, lx, ly, lz);
+
             auto sq_dist = [&](int a, int b) {
-                double dx = cx[b] - cx[a];
-                double dy = cy[b] - cy[a];
-                double dz = cz[b] - cz[a];
-                return dx*dx+dy*dy+dz*dz;
+                if constexpr (PBC) {
+                    double dx = lx[b] - lx[a];
+                    double dy = ly[b] - ly[a];
+                    double dz = lz[b] - lz[a];
+                    return dx*dx+dy*dy+dz*dz;
+                } else {
+                    double dx = cx[b] - cx[a];
+                    double dy = cy[b] - cy[a];
+                    double dz = cz[b] - cz[a];
+                    return dx*dx+dy*dy+dz*dz;
+                }
             };
 
             auto make_damp = [&](double r2_sq, double ra, double rb) {
@@ -1717,9 +2961,16 @@ __global__ void k_dihedrals(
                 return (r2_sq > 1e-8) ? -4.0*rr/(r2_sq*(1.0+rr)*(1.0+rr)) : 0.0;
             };
 
-            double rij2 = sq_dist(ai, aj);
-            double rjk2 = sq_dist(aj, ak);
-            double rkl2 = sq_dist(ak, al);
+            double rij2, rjk2, rkl2;
+            if constexpr (PBC) {
+                rij2 = sq_dist(0, 1);
+                rjk2 = sq_dist(1, 2);
+                rkl2 = sq_dist(2, 3);
+            } else {
+                rij2 = sq_dist(ai, aj);
+                rjk2 = sq_dist(aj, ak);
+                rkl2 = sq_dist(ak, al);
+            }
 
             double d_ij = make_damp(rij2, ri, rj);
             double d_jk = make_damp(rjk2, rj, rk);
@@ -1731,7 +2982,11 @@ __global__ void k_dihedrals(
             double d2_kl = make_damp2(rkl2, rk, rl);
 
             double derivate[4][3];
-            double phi = dihedral_angle_grad(cx, cy, cz, ai, aj, ak, al, derivate, true);
+            double phi;
+            if constexpr (PBC)
+                phi = dihedral_angle_grad(lx, ly, lz, 0, 1, 2, 3, derivate, true);
+            else
+                phi = dihedral_angle_grad(cx, cy, cz, ai, aj, ak, al, derivate, true);
 
             double c1    = n_period[tid] * (phi - phi0[tid]) + M_PI;
             double cos_c1 = cos(c1);
@@ -1750,19 +3005,25 @@ __global__ void k_dihedrals(
 
             // Gradient from damping: E_raw * d(damp)/d(rXY²) * rXY_vec
             {
-                double dx=cx[ai]-cx[aj], dy=cy[ai]-cy[aj], dz=cz[ai]-cz[aj];
+                double dx, dy, dz;
+                if constexpr (PBC) { dx=lx[0]-lx[1]; dy=ly[0]-ly[1]; dz=lz[0]-lz[1]; }
+                else               { dx=cx[ai]-cx[aj]; dy=cy[ai]-cy[aj]; dz=cz[ai]-cz[aj]; }
                 double fac = E_raw * d2_ij * d_jk * d_kl;
                 add_grad(grad, ai,  fac*dx,  fac*dy,  fac*dz);
                 add_grad(grad, aj, -fac*dx, -fac*dy, -fac*dz);
             }
             {
-                double dx=cx[aj]-cx[ak], dy=cy[aj]-cy[ak], dz=cz[aj]-cz[ak];
+                double dx, dy, dz;
+                if constexpr (PBC) { dx=lx[1]-lx[2]; dy=ly[1]-ly[2]; dz=lz[1]-lz[2]; }
+                else               { dx=cx[aj]-cx[ak]; dy=cy[aj]-cy[ak]; dz=cz[aj]-cz[ak]; }
                 double fac = E_raw * d_ij * d2_jk * d_kl;
                 add_grad(grad, aj,  fac*dx,  fac*dy,  fac*dz);
                 add_grad(grad, ak, -fac*dx, -fac*dy, -fac*dz);
             }
             {
-                double dx=cx[ak]-cx[al], dy=cy[ak]-cy[al], dz=cz[ak]-cz[al];
+                double dx, dy, dz;
+                if constexpr (PBC) { dx=lx[2]-lx[3]; dy=ly[2]-ly[3]; dz=lz[2]-lz[3]; }
+                else               { dx=cx[ak]-cx[al]; dy=cy[ak]-cy[al]; dz=cz[ak]-cz[al]; }
                 double fac = E_raw * d_ij * d_jk * d2_kl;
                 add_grad(grad, ak,  fac*dx,  fac*dy,  fac*dz);
                 add_grad(grad, al, -fac*dx, -fac*dy, -fac*dz);
@@ -1771,6 +3032,31 @@ __global__ void k_dihedrals(
     }
 
     blockReduceAddEnergy(local_E, energy);
+}
+
+__global__ GFNFF_KERNEL_BOUNDS void k_dihedrals_vir(
+    int n,
+    const int*    __restrict__ idx_i,
+    const int*    __restrict__ idx_j,
+    const int*    __restrict__ idx_k,
+    const int*    __restrict__ idx_l,
+    const int*    __restrict__ ati,
+    const int*    __restrict__ atj,
+    const int*    __restrict__ atk,
+    const int*    __restrict__ atl,
+    const double* __restrict__ V,
+    const double* __restrict__ phi0,
+    const double* __restrict__ n_period,
+    const int*    __restrict__ is_nci,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    const double* __restrict__ rcov_d3_unused,
+    double*                    grad,
+    double*                    energy,
+    double*                    vir   /* B2 (Nov 24, 2026; CUDA A1-GPU) */)
+{
+    k_dihedrals_body<true, true>(n, idx_i, idx_j, idx_k, idx_l, ati, atj, atk, atl, V, phi0, n_period, is_nci, cx, cy, cz, rcov_d3_unused, grad, energy, vir);
 }
 
 // ============================================================================
@@ -1902,6 +3188,183 @@ __device__ double inversion_angle_grad(
 // Reference: ff_workspace_gfnff.cpp:calcInversions
 // ============================================================================
 
+// B2 (Nov 24, 2026, Claude Generated; CUDA A1-GPU 277765fc): copy of k_inversions<PBC> with the virial (VIR) blocks of
+// the CUDA body, used only by k_inversions_vir (cell and virial). k_inversions<PBC> below stays the former source: routing it
+// through this body, as CUDA does, changed its gfx1200 ISA (5 of 7 kernels), so the two are kept apart.
+template <bool PBC, bool VIR>
+__device__ __forceinline__ void k_inversions_body(
+    int n,
+    const int*    __restrict__ idx_i,
+    const int*    __restrict__ idx_j,
+    const int*    __restrict__ idx_k,
+    const int*    __restrict__ idx_l,
+    const int*    __restrict__ ati,
+    const int*    __restrict__ atj,
+    const int*    __restrict__ atk,
+    const int*    __restrict__ atl,
+    const double* __restrict__ fc,
+    const double* __restrict__ omega0,
+    const double* __restrict__ C0,
+    const double* __restrict__ C1,
+    const double* __restrict__ C2,
+    const int*    __restrict__ potential_type,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    double*                    grad,
+    double*                    energy,
+    double*                    vir   /* B2 (Nov 24, 2026; CUDA A1-GPU) */)
+{
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    double local_E = 0.0;
+    [[maybe_unused]] VirArr<VIR, 9> vacc{};
+
+    if (tid < n) {
+        int i = idx_i[tid], j = idx_j[tid], k = idx_k[tid], l = idx_l[tid];
+
+        const double rcov_scale = 4.0 / 3.0;
+        const double atcutt = 0.505;
+
+        int zi = ati[tid]-1, zj = atj[tid]-1, zk = atk[tid]-1, zl = atl[tid]-1;
+        double rcov_c = (zi >= 0 && zi < 87) ? d_rcov_d3[zi] * rcov_scale : 1.0 * rcov_scale;
+        double rcov_1 = (zj >= 0 && zj < 87) ? d_rcov_d3[zj] * rcov_scale : 1.0 * rcov_scale;
+        double rcov_2 = (zk >= 0 && zk < 87) ? d_rcov_d3[zk] * rcov_scale : 1.0 * rcov_scale;
+        double rcov_3 = (zl >= 0 && zl < 87) ? d_rcov_d3[zl] * rcov_scale : 1.0 * rcov_scale;
+
+        // Nov 2026 (S1, PBC): local image frame, the centre i at its position and its three neighbours as the
+        // images next to it (slots 0..3 = i, j, k, l; CPU calcInversions). Else: the former statements.
+        [[maybe_unused]] double lx[4], ly[4], lz[4];
+        if constexpr (PBC) {
+            lx[0] = cx[i]; ly[0] = cy[i]; lz[0] = cz[i];
+            micPlace(cx, cy, cz, j, lx[0], ly[0], lz[0], lx[1], ly[1], lz[1]);
+            micPlace(cx, cy, cz, k, lx[0], ly[0], lz[0], lx[2], ly[2], lz[2]);
+            micPlace(cx, cy, cz, l, lx[0], ly[0], lz[0], lx[3], ly[3], lz[3]);
+        }
+
+        auto sq_dist3 = [&](int a, int b) {
+            if constexpr (PBC) {
+                double dx = lx[b] - lx[a];
+                double dy = ly[b] - ly[a];
+                double dz = lz[b] - lz[a];
+                return dx*dx+dy*dy+dz*dz;
+            } else {
+                double dx = cx[b] - cx[a];
+                double dy = cy[b] - cy[a];
+                double dz = cz[b] - cz[a];
+                return dx*dx+dy*dy+dz*dz;
+            }
+        };
+
+        double rij_sq, rjk_sq, rjl_sq;
+        if constexpr (PBC) {
+            rij_sq = sq_dist3(1, 0);
+            rjk_sq = sq_dist3(1, 2);
+            rjl_sq = sq_dist3(1, 3);
+        } else {
+            rij_sq = sq_dist3(j, i);
+            rjk_sq = sq_dist3(j, k);
+            rjl_sq = sq_dist3(j, l);
+        }
+
+        auto calc_damp = [&](double rsq, double ra, double rb) -> double {
+            double sum = ra + rb;
+            double rcut_sq = atcutt * sum * sum;
+            double rr = (rsq / rcut_sq);
+            rr = rr * rr;
+            return 1.0 / (1.0 + rr);
+        };
+
+        double damp_ij = calc_damp(rij_sq, rcov_c, rcov_1);
+        double damp_jk = calc_damp(rjk_sq, rcov_2, rcov_1);
+        double damp_jl = calc_damp(rjl_sq, rcov_3, rcov_1);
+        double damp    = damp_ij * damp_jk * damp_jl;
+
+        double derivate[4][3];
+        double omega;
+        if constexpr (PBC)
+            omega = inversion_angle_grad(lx, ly, lz, 0, 1, 2, 3, derivate, true);
+        else
+            omega = inversion_angle_grad(cx, cy, cz, i, j, k, l, derivate, true);
+        double cos_om  = cos(omega);
+        double cos_om0 = cos(omega0[tid]);
+
+        double E_raw, dEdcos;
+        if (potential_type[tid] == 0) {
+            E_raw  = fc[tid] * (1.0 - cos_om);
+            dEdcos = -fc[tid];
+        } else {
+            double dcos = cos_om - cos_om0;
+            E_raw  = fc[tid] * dcos * dcos;
+            dEdcos = 2.0 * fc[tid] * dcos;
+        }
+
+        local_E = E_raw * damp;
+
+        double dEdOmega = dEdcos * (-sin(omega)) * damp;
+
+        int atoms[4] = {i, j, k, l};
+        for (int a = 0; a < 4; ++a) {
+            add_grad(grad, atoms[a],
+                     dEdOmega * derivate[a][0],
+                     dEdOmega * derivate[a][1],
+                     dEdOmega * derivate[a][2]);
+        }
+        if constexpr (VIR) {   // B2 (CUDA A1): frame slots relative to the centre (slot 0)
+            for (int a = 1; a < 4; ++a)
+                vir_outer(vacc.v, lx[a] - lx[0], ly[a] - ly[0], lz[a] - lz[0],
+                          dEdOmega * derivate[a][0], dEdOmega * derivate[a][1], dEdOmega * derivate[a][2]);
+        }
+
+        auto calc_ddamp = [&](double rsq, double ra, double rb) -> double {
+            if (rsq < 1e-8) return 0.0;
+            double sum = ra + rb;
+            double rcut_sq = atcutt * sum * sum;
+            double rr = (rsq / rcut_sq);
+            rr = rr * rr;
+            double opr = 1.0 + rr;
+            return -4.0 * rr / (rsq * opr * opr);
+        };
+
+        double dd_ij = calc_ddamp(rij_sq, rcov_c, rcov_1);
+        double dd_jk = calc_ddamp(rjk_sq, rcov_2, rcov_1);
+        double dd_jl = calc_ddamp(rjl_sq, rcov_3, rcov_1);
+
+        // Damping gradient: peripheral atom gets +fac*d, hub (j) gets -fac*d
+        // Matches Fortran gfnff_engrad.F90:1382-1385 and CPU CalculateGFNFFInversionContribution
+        {
+            double dx, dy, dz;
+            if constexpr (PBC) { dx=lx[0]-lx[1]; dy=ly[0]-ly[1]; dz=lz[0]-lz[1]; }
+            else               { dx=cx[i]-cx[j]; dy=cy[i]-cy[j]; dz=cz[i]-cz[j]; }
+            double fac = E_raw * dd_ij * damp_jk * damp_jl;
+            add_grad(grad, i,  fac*dx,  fac*dy,  fac*dz);
+            add_grad(grad, j, -fac*dx, -fac*dy, -fac*dz);
+            if constexpr (VIR) vir_pair(vacc.v, fac, dx, dy, dz);
+        }
+        {
+            double dx, dy, dz;
+            if constexpr (PBC) { dx=lx[2]-lx[1]; dy=ly[2]-ly[1]; dz=lz[2]-lz[1]; }
+            else               { dx=cx[k]-cx[j]; dy=cy[k]-cy[j]; dz=cz[k]-cz[j]; }
+            double fac = E_raw * damp_ij * dd_jk * damp_jl;
+            add_grad(grad, k,  fac*dx,  fac*dy,  fac*dz);
+            add_grad(grad, j, -fac*dx, -fac*dy, -fac*dz);
+            if constexpr (VIR) vir_pair(vacc.v, fac, dx, dy, dz);
+        }
+        {
+            double dx, dy, dz;
+            if constexpr (PBC) { dx=lx[3]-lx[1]; dy=ly[3]-ly[1]; dz=lz[3]-lz[1]; }
+            else               { dx=cx[l]-cx[j]; dy=cy[l]-cy[j]; dz=cz[l]-cz[j]; }
+            double fac = E_raw * damp_ij * damp_jk * dd_jl;
+            add_grad(grad, l,  fac*dx,  fac*dy,  fac*dz);
+            add_grad(grad, j, -fac*dx, -fac*dy, -fac*dz);
+            if constexpr (VIR) vir_pair(vacc.v, fac, dx, dy, dz);
+        }
+    }
+
+    blockReduceAddEnergy(local_E, energy);
+    if constexpr (VIR) blockReduceAddVirial(vacc.v, vir);
+}
+
+template <bool PBC>
 __global__ void k_inversions(
     int n,
     const int*    __restrict__ idx_i,
@@ -1939,16 +3402,40 @@ __global__ void k_inversions(
         double rcov_2 = (zk >= 0 && zk < 87) ? d_rcov_d3[zk] * rcov_scale : 1.0 * rcov_scale;
         double rcov_3 = (zl >= 0 && zl < 87) ? d_rcov_d3[zl] * rcov_scale : 1.0 * rcov_scale;
 
+        // Nov 2026 (S1, PBC): local image frame, the centre i at its position and its three neighbours as the
+        // images next to it (slots 0..3 = i, j, k, l; CPU calcInversions). Else: the former statements.
+        [[maybe_unused]] double lx[4], ly[4], lz[4];
+        if constexpr (PBC) {
+            lx[0] = cx[i]; ly[0] = cy[i]; lz[0] = cz[i];
+            micPlace(cx, cy, cz, j, lx[0], ly[0], lz[0], lx[1], ly[1], lz[1]);
+            micPlace(cx, cy, cz, k, lx[0], ly[0], lz[0], lx[2], ly[2], lz[2]);
+            micPlace(cx, cy, cz, l, lx[0], ly[0], lz[0], lx[3], ly[3], lz[3]);
+        }
+
         auto sq_dist3 = [&](int a, int b) {
-            double dx = cx[b] - cx[a];
-            double dy = cy[b] - cy[a];
-            double dz = cz[b] - cz[a];
-            return dx*dx+dy*dy+dz*dz;
+            if constexpr (PBC) {
+                double dx = lx[b] - lx[a];
+                double dy = ly[b] - ly[a];
+                double dz = lz[b] - lz[a];
+                return dx*dx+dy*dy+dz*dz;
+            } else {
+                double dx = cx[b] - cx[a];
+                double dy = cy[b] - cy[a];
+                double dz = cz[b] - cz[a];
+                return dx*dx+dy*dy+dz*dz;
+            }
         };
 
-        double rij_sq = sq_dist3(j, i);
-        double rjk_sq = sq_dist3(j, k);
-        double rjl_sq = sq_dist3(j, l);
+        double rij_sq, rjk_sq, rjl_sq;
+        if constexpr (PBC) {
+            rij_sq = sq_dist3(1, 0);
+            rjk_sq = sq_dist3(1, 2);
+            rjl_sq = sq_dist3(1, 3);
+        } else {
+            rij_sq = sq_dist3(j, i);
+            rjk_sq = sq_dist3(j, k);
+            rjl_sq = sq_dist3(j, l);
+        }
 
         auto calc_damp = [&](double rsq, double ra, double rb) -> double {
             double sum = ra + rb;
@@ -1964,7 +3451,11 @@ __global__ void k_inversions(
         double damp    = damp_ij * damp_jk * damp_jl;
 
         double derivate[4][3];
-        double omega = inversion_angle_grad(cx, cy, cz, i, j, k, l, derivate, true);
+        double omega;
+        if constexpr (PBC)
+            omega = inversion_angle_grad(lx, ly, lz, 0, 1, 2, 3, derivate, true);
+        else
+            omega = inversion_angle_grad(cx, cy, cz, i, j, k, l, derivate, true);
         double cos_om  = cos(omega);
         double cos_om0 = cos(omega0[tid]);
 
@@ -2007,19 +3498,25 @@ __global__ void k_inversions(
         // Damping gradient: peripheral atom gets +fac*d, hub (j) gets -fac*d
         // Matches Fortran gfnff_engrad.F90:1382-1385 and CPU CalculateGFNFFInversionContribution
         {
-            double dx=cx[i]-cx[j], dy=cy[i]-cy[j], dz=cz[i]-cz[j];
+            double dx, dy, dz;
+            if constexpr (PBC) { dx=lx[0]-lx[1]; dy=ly[0]-ly[1]; dz=lz[0]-lz[1]; }
+            else               { dx=cx[i]-cx[j]; dy=cy[i]-cy[j]; dz=cz[i]-cz[j]; }
             double fac = E_raw * dd_ij * damp_jk * damp_jl;
             add_grad(grad, i,  fac*dx,  fac*dy,  fac*dz);
             add_grad(grad, j, -fac*dx, -fac*dy, -fac*dz);
         }
         {
-            double dx=cx[k]-cx[j], dy=cy[k]-cy[j], dz=cz[k]-cz[j];
+            double dx, dy, dz;
+            if constexpr (PBC) { dx=lx[2]-lx[1]; dy=ly[2]-ly[1]; dz=lz[2]-lz[1]; }
+            else               { dx=cx[k]-cx[j]; dy=cy[k]-cy[j]; dz=cz[k]-cz[j]; }
             double fac = E_raw * damp_ij * dd_jk * damp_jl;
             add_grad(grad, k,  fac*dx,  fac*dy,  fac*dz);
             add_grad(grad, j, -fac*dx, -fac*dy, -fac*dz);
         }
         {
-            double dx=cx[l]-cx[j], dy=cy[l]-cy[j], dz=cz[l]-cz[j];
+            double dx, dy, dz;
+            if constexpr (PBC) { dx=lx[3]-lx[1]; dy=ly[3]-ly[1]; dz=lz[3]-lz[1]; }
+            else               { dx=cx[l]-cx[j]; dy=cy[l]-cy[j]; dz=cz[l]-cz[j]; }
             double fac = E_raw * damp_ij * damp_jk * dd_jl;
             add_grad(grad, l,  fac*dx,  fac*dy,  fac*dz);
             add_grad(grad, j, -fac*dx, -fac*dy, -fac*dz);
@@ -2027,6 +3524,47 @@ __global__ void k_inversions(
     }
 
     blockReduceAddEnergy(local_E, energy);
+}
+
+__global__ GFNFF_KERNEL_BOUNDS void k_inversions_vir(
+    int n,
+    const int*    __restrict__ idx_i,
+    const int*    __restrict__ idx_j,
+    const int*    __restrict__ idx_k,
+    const int*    __restrict__ idx_l,
+    const int*    __restrict__ ati,
+    const int*    __restrict__ atj,
+    const int*    __restrict__ atk,
+    const int*    __restrict__ atl,
+    const double* __restrict__ fc,
+    const double* __restrict__ omega0,
+    const double* __restrict__ C0,
+    const double* __restrict__ C1,
+    const double* __restrict__ C2,
+    const int*    __restrict__ potential_type,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    double*                    grad,
+    double*                    energy,
+    double*                    vir   /* B2 (Nov 24, 2026; CUDA A1-GPU) */)
+{
+    k_inversions_body<true, true>(n, idx_i, idx_j, idx_k, idx_l, ati, atj, atk, atl, fc, omega0, C0, C1, C2, potential_type, cx, cy, cz, grad, energy, vir);
+}
+
+// Claude Generated (Nov 2026, A2; mirror of the CUDA gfnffUploadCell of S1): cell (column-major, Bohr), its inverse and
+// the PBC flag into the constant symbols d_lattice / d_lattice_inv / d_has_pbc; returns the status of the copies, which
+// FFWorkspaceHip::setUnitCell() checks. This file is a single translation unit, so the CUDA trap (a copy through an
+// `extern __constant__` declaration of another unit failed silently) cannot occur here; the status is checked anyway.
+static hipError_t gfnffUploadCellHip(const double* lattice_9, const double* lattice_inv_9, int has_pbc)
+{
+    if (has_pbc) {
+        hipError_t e = hipMemcpyToSymbol(HIP_SYMBOL(d_lattice), lattice_9, 9 * sizeof(double));
+        if (e != hipSuccess) return e;
+        e = hipMemcpyToSymbol(HIP_SYMBOL(d_lattice_inv), lattice_inv_9, 9 * sizeof(double));
+        if (e != hipSuccess) return e;
+    }
+    return hipMemcpyToSymbol(HIP_SYMBOL(d_has_pbc), &has_pbc, sizeof(int));
 }
 
 // ============================================================================
@@ -2101,6 +3639,66 @@ __device__ __forceinline__ double d_charge_scaling(double q, double st, double s
 // Reference: ff_workspace_gfnff.cpp:calcSTorsions (lines 611-648)
 // ============================================================================
 
+// B2 (Nov 24, 2026, Claude Generated; CUDA A1-GPU 277765fc): copy of k_storsions<PBC> with the virial (VIR) blocks of
+// the CUDA body, used only by k_storsions_vir (cell and virial). k_storsions<PBC> below stays the former source: routing it
+// through this body, as CUDA does, changed its gfx1200 ISA (5 of 7 kernels), so the two are kept apart.
+template <bool PBC, bool VIR>
+__device__ __forceinline__ void k_storsions_body(
+    int n,
+    const int*    __restrict__ idx_i,
+    const int*    __restrict__ idx_j,
+    const int*    __restrict__ idx_k,
+    const int*    __restrict__ idx_l,
+    const double* __restrict__ erefhalf,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    double*                    grad,
+    double*                    energy,
+    double*                    vir   /* B2 (Nov 24, 2026; CUDA A1-GPU) */)
+{
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    double local_E = 0.0;
+    [[maybe_unused]] VirArr<VIR, 9> vacc{};
+    [[maybe_unused]] VirArr<VIR, 4> vpx{}, vpy{}, vpz{};   // B2 (CUDA A1): frame positions relative to slot 1 (VIR only)
+
+    if (tid < n) {
+        int ai = idx_i[tid], aj = idx_j[tid], ak = idx_k[tid], al = idx_l[tid];
+
+        // Nov 2026 (S1, PBC): local image frame as in k_dihedrals (CPU calcSTorsions, placeChainOfFour)
+        double derivate[4][3];
+        double phi;
+        if constexpr (PBC) {
+            double lx[4], ly[4], lz[4];
+            micChainOfFour(cx, cy, cz, ai, aj, ak, al, lx, ly, lz);
+            phi = dihedral_angle_grad(lx, ly, lz, 0, 1, 2, 3, derivate, true);
+            if constexpr (VIR)
+                for (int a = 0; a < 4; ++a) { vpx.v[a] = lx[a] - lx[1]; vpy.v[a] = ly[a] - ly[1]; vpz.v[a] = lz[a] - lz[1]; }
+        } else {
+            phi = dihedral_angle_grad(cx, cy, cz, ai, aj, ak, al, derivate, true);
+        }
+
+        double eref = erefhalf[tid];
+        local_E = -eref * cos(2.0 * phi) + eref;
+
+        double dEdphi = 2.0 * eref * sin(2.0 * phi);
+        int atoms[4] = {ai, aj, ak, al};
+        for (int a = 0; a < 4; ++a) {
+            add_grad(grad, atoms[a],
+                     dEdphi * derivate[a][0],
+                     dEdphi * derivate[a][1],
+                     dEdphi * derivate[a][2]);
+        }
+        if constexpr (VIR)
+            for (int a = 0; a < 4; ++a)
+                vir_outer(vacc.v, vpx.v[a], vpy.v[a], vpz.v[a], dEdphi * derivate[a][0], dEdphi * derivate[a][1], dEdphi * derivate[a][2]);
+    }
+
+    blockReduceAddEnergy(local_E, energy);
+    if constexpr (VIR) blockReduceAddVirial(vacc.v, vir);
+}
+
+template <bool PBC>
 __global__ void k_storsions(
     int n,
     const int*    __restrict__ idx_i,
@@ -2120,8 +3718,16 @@ __global__ void k_storsions(
     if (tid < n) {
         int ai = idx_i[tid], aj = idx_j[tid], ak = idx_k[tid], al = idx_l[tid];
 
+        // Nov 2026 (S1, PBC): local image frame as in k_dihedrals (CPU calcSTorsions, placeChainOfFour)
         double derivate[4][3];
-        double phi = dihedral_angle_grad(cx, cy, cz, ai, aj, ak, al, derivate, true);
+        double phi;
+        if constexpr (PBC) {
+            double lx[4], ly[4], lz[4];
+            micChainOfFour(cx, cy, cz, ai, aj, ak, al, lx, ly, lz);
+            phi = dihedral_angle_grad(lx, ly, lz, 0, 1, 2, 3, derivate, true);
+        } else {
+            phi = dihedral_angle_grad(cx, cy, cz, ai, aj, ak, al, derivate, true);
+        }
 
         double eref = erefhalf[tid];
         local_E = -eref * cos(2.0 * phi) + eref;
@@ -2139,12 +3745,120 @@ __global__ void k_storsions(
     blockReduceAddEnergy(local_E, energy);
 }
 
+__global__ GFNFF_KERNEL_BOUNDS void k_storsions_vir(
+    int n,
+    const int*    __restrict__ idx_i,
+    const int*    __restrict__ idx_j,
+    const int*    __restrict__ idx_k,
+    const int*    __restrict__ idx_l,
+    const double* __restrict__ erefhalf,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    double*                    grad,
+    double*                    energy,
+    double*                    vir   /* B2 (Nov 24, 2026; CUDA A1-GPU) */)
+{
+    k_storsions_body<true, true>(n, idx_i, idx_j, idx_k, idx_l, erefhalf, cx, cy, cz, grad, energy, vir);
+}
+
 // ============================================================================
 // Kernel 9: Bonded ATM (BATM) for 1,4-pairs
 // E = c9 * angr9  where c9 = fi*fj*fk * zb3atm_i*zb3atm_j*zb3atm_k
 // fi = clamp(1 - 3*q_i, -4, 4)   (topology charges)
 // Reference: ff_workspace_gfnff.cpp:calcBATM (lines 1652-1726)
 // ============================================================================
+
+// B2 (Nov 24, 2026, Claude Generated; CUDA A1-GPU): copy of k_batm with the virial blocks, used only by
+// k_batm_vir; k_batm below stays the former source.
+template <bool VIR>
+__device__ __forceinline__ void k_batm_body(
+    int n,
+    const int*    __restrict__ idx_i,
+    const int*    __restrict__ idx_j,
+    const int*    __restrict__ idx_k,
+    const double* __restrict__ zb3atm_i,
+    const double* __restrict__ zb3atm_j,
+    const double* __restrict__ zb3atm_k,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    const double* __restrict__ topo_charges,
+    double*                    grad,
+    double*                    energy,
+    double*                    vir   /* B2 (Nov 24, 2026; CUDA A1-GPU) */)
+{
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    double local_E = 0.0;
+    [[maybe_unused]] VirArr<VIR, 9> vacc{};
+
+    if (tid < n) {
+        int i = idx_i[tid], j = idx_j[tid], k = idx_k[tid];
+
+        double ix = cx[i], iy = cy[i], iz = cz[i];
+        double jx = cx[j], jy = cy[j], jz = cz[j];
+        double kx = cx[k], ky = cy[k], kz = cz[k];
+
+        double rij_x = jx-ix, rij_y = jy-iy, rij_z = jz-iz;
+        double rik_x = kx-ix, rik_y = ky-iy, rik_z = kz-iz;
+        double rjk_x = kx-jx, rjk_y = ky-jy, rjk_z = kz-jz;
+
+        double r2ij = rij_x*rij_x + rij_y*rij_y + rij_z*rij_z;
+        double r2ik = rik_x*rik_x + rik_y*rik_y + rik_z*rik_z;
+        double r2jk = rjk_x*rjk_x + rjk_y*rjk_y + rjk_z*rjk_z;
+
+        double rij = sqrt(r2ij), rik = sqrt(r2ik), rjk = sqrt(r2jk);
+        if (rij >= 1e-10 && rik >= 1e-10 && rjk >= 1e-10) {
+            double rijk3 = r2ij * r2jk * r2ik;
+            double mijk  = -r2ij + r2jk + r2ik;
+            double imjk  = r2ij - r2jk + r2ik;
+            double ijmk  = r2ij + r2jk - r2ik;
+
+            double ang = 0.375 * ijmk * imjk * mijk / rijk3;
+            double rav3 = r2ij * rij * r2ik * rik * r2jk * rjk;
+
+            double angr9 = (ang + 1.0) / rav3;
+
+            const double fqq = 3.0;
+            double fi = fmin(fmax(1.0 - fqq * topo_charges[i], -4.0), 4.0);
+            double fj = fmin(fmax(1.0 - fqq * topo_charges[j], -4.0), 4.0);
+            double fk = fmin(fmax(1.0 - fqq * topo_charges[k], -4.0), 4.0);
+
+            double c9 = fi * fj * fk * zb3atm_i[tid] * zb3atm_j[tid] * zb3atm_k[tid];
+            local_E = c9 * angr9;
+
+            double dang_ij = -0.375 * (r2ij*r2ij*r2ij + r2ij*r2ij*(r2jk + r2ik)
+                              + r2ij*(3.0*r2jk*r2jk + 2.0*r2jk*r2ik + 3.0*r2ik*r2ik)
+                              - 5.0*(r2jk - r2ik)*(r2jk - r2ik)*(r2jk + r2ik))
+                              / (rij * rijk3 * rav3);
+
+            double dang_jk = -0.375 * (r2jk*r2jk*r2jk + r2jk*r2jk*(r2ik + r2ij)
+                              + r2jk*(3.0*r2ik*r2ik + 2.0*r2ik*r2ij + 3.0*r2ij*r2ij)
+                              - 5.0*(r2ik - r2ij)*(r2ik - r2ij)*(r2ik + r2ij))
+                              / (rjk * rijk3 * rav3);
+
+            double dang_ik = -0.375 * (r2ik*r2ik*r2ik + r2ik*r2ik*(r2jk + r2ij)
+                              + r2ik*(3.0*r2jk*r2jk + 2.0*r2jk*r2ij + 3.0*r2ij*r2ij)
+                              - 5.0*(r2jk - r2ij)*(r2jk - r2ij)*(r2jk + r2ij))
+                              / (rik * rijk3 * rav3);
+
+            double fij = -dang_ij * c9 / rij;
+            double fjk = -dang_jk * c9 / rjk;
+            double fik = -dang_ik * c9 / rik;
+
+            add_grad(grad, j, -fij*rij_x + fjk*rjk_x, -fij*rij_y + fjk*rjk_y, -fij*rij_z + fjk*rjk_z);
+            add_grad(grad, k, -fik*rik_x - fjk*rjk_x, -fik*rik_y - fjk*rjk_y, -fik*rik_z - fjk*rjk_z);
+            add_grad(grad, i,  fij*rij_x + fik*rik_x,  fij*rij_y + fik*rik_y,  fij*rij_z + fik*rik_z);
+            if constexpr (VIR) {   // B2 (CUDA A1): positions relative to i
+                vir_outer(vacc.v, rij_x, rij_y, rij_z, -fij*rij_x + fjk*rjk_x, -fij*rij_y + fjk*rjk_y, -fij*rij_z + fjk*rjk_z);
+                vir_outer(vacc.v, rik_x, rik_y, rik_z, -fik*rik_x - fjk*rjk_x, -fik*rik_y - fjk*rjk_y, -fik*rik_z - fjk*rjk_z);
+            }
+        }
+    }
+
+    blockReduceAddEnergy(local_E, energy);
+    if constexpr (VIR) blockReduceAddVirial(vacc.v, vir);
+}
 
 __global__ void k_batm(
     int n,
@@ -2227,8 +3941,29 @@ __global__ void k_batm(
     blockReduceAddEnergy(local_E, energy);
 }
 
+__global__ GFNFF_KERNEL_BOUNDS void k_batm_vir(
+    int n,
+    const int*    __restrict__ idx_i,
+    const int*    __restrict__ idx_j,
+    const int*    __restrict__ idx_k,
+    const double* __restrict__ zb3atm_i,
+    const double* __restrict__ zb3atm_j,
+    const double* __restrict__ zb3atm_k,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    const double* __restrict__ topo_charges,
+    double*                    grad,
+    double*                    energy,
+    double*                    vir   /* B2 (Nov 24, 2026; CUDA A1-GPU) */)
+{
+    k_batm_body<true>(n, idx_i, idx_j, idx_k, zb3atm_i, zb3atm_j, zb3atm_k, cx, cy, cz, topo_charges, grad, energy, vir);
+}
+
 // ============================================================================
 // Kernel 9b: Bonded ATM with FP32 intermediates (mixed precision)
+// INACTIVE (2026-12-05): unreachable, use_mixed_precision is never set to true (setMixedPrecision has no caller
+// in src/); switch: none. Deletion candidate K15, TODO.md section 7 (Loeschkandidaten).
 // Claude Generated (March 2026): Saves ~35 registers on distance/angle intermediates.
 // Same formula as k_batm, FP64 accumulation at add_grad()/blockReduceAddEnergy().
 // ============================================================================
@@ -2426,7 +4161,11 @@ __global__ void k_atm(
 // Reference: ff_workspace_gfnff.cpp:calcHalogenBonds (lines 1402-1510)
 // ============================================================================
 
-__global__ void k_xbonds(
+// B2 (Nov 24, 2026, Claude Generated; CUDA A1-GPU 277765fc): copy of k_xbonds<PBC> with the virial (VIR) blocks of
+// the CUDA body, used only by k_xbonds_vir (cell and virial). k_xbonds<PBC> below stays the former source: routing it
+// through this body, as CUDA does, changed its gfx1200 ISA (5 of 7 kernels), so the two are kept apart.
+template <bool PBC, bool VIR>
+__device__ __forceinline__ void k_xbonds_body(
     int n,
     const int*    __restrict__ idx_i,
     const int*    __restrict__ idx_j,
@@ -2441,10 +4180,12 @@ __global__ void k_xbonds(
     const double* __restrict__ cy,
     const double* __restrict__ cz,
     double*                    grad,
-    double*                    energy)
+    double*                    energy,
+    double*                    vir   /* B2 (Nov 24, 2026; CUDA A1-GPU) */)
 {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     double local_E = 0.0;
+    [[maybe_unused]] VirArr<VIR, 9> vacc{};
 
     if (tid < n) {
         const double XB_SCUT_D = 5.0;
@@ -2456,13 +4197,25 @@ __global__ void k_xbonds(
 
         int A = idx_i[tid], X = idx_j[tid], B = idx_k[tid];
 
-        double ax = cx[A], ay = cy[A], az = cz[A];
-        double xx = cx[X], xy = cy[X], xz = cz[X];
-        double bx = cx[B], by = cy[B], bz = cz[B];
-
-        double rAX_x = xx-ax, rAX_y = xy-ay, rAX_z = xz-az; applyMIC(rAX_x, rAX_y, rAX_z);
-        double rXB_x = bx-xx, rXB_y = by-xy, rXB_z = bz-xz; applyMIC(rXB_x, rXB_y, rXB_z);
-        double rAB_x = bx-ax, rAB_y = by-ay, rAB_z = bz-az; applyMIC(rAB_x, rAB_y, rAB_z);
+        // Nov 2026 (S1, PBC): local image frame anchored on X, A and B as the images next to X (CPU
+        // calcHalogenBonds, A4b). Else: the former statements (three minimum-image vectors).
+        double ax, ay, az, xx, xy, xz, bx, by, bz;
+        double rAX_x, rAX_y, rAX_z, rXB_x, rXB_y, rXB_z, rAB_x, rAB_y, rAB_z;
+        if constexpr (PBC) {
+            xx = cx[X]; xy = cy[X]; xz = cz[X];
+            micPlace(cx, cy, cz, A, xx, xy, xz, ax, ay, az);
+            micPlace(cx, cy, cz, B, xx, xy, xz, bx, by, bz);
+            rAX_x = xx-ax; rAX_y = xy-ay; rAX_z = xz-az;
+            rXB_x = bx-xx; rXB_y = by-xy; rXB_z = bz-xz;
+            rAB_x = bx-ax; rAB_y = by-ay; rAB_z = bz-az;
+        } else {
+            ax = cx[A]; ay = cy[A]; az = cz[A];
+            xx = cx[X]; xy = cy[X]; xz = cz[X];
+            bx = cx[B]; by = cy[B]; bz = cz[B];
+            rAX_x = xx-ax; rAX_y = xy-ay; rAX_z = xz-az; applyMIC(rAX_x, rAX_y, rAX_z);
+            rXB_x = bx-xx; rXB_y = by-xy; rXB_z = bz-xz; applyMIC(rXB_x, rXB_y, rXB_z);
+            rAB_x = bx-ax; rAB_y = by-ay; rAB_z = bz-az; applyMIC(rAB_x, rAB_y, rAB_z);
+        }
 
         double r2AX = rAX_x*rAX_x + rAX_y*rAX_y + rAX_z*rAX_z;
         double r2XB = rXB_x*rXB_x + rXB_y*rXB_y + rXB_z*rXB_z;
@@ -2495,14 +4248,157 @@ __global__ void k_xbonds(
                 double ratio_short = XB_SCUT_D * r_vdw_AB / (r_XB * r_XB);
                 double damp_short_term = 1.0;
                 for (int p = 0; p < (int)HB_ALP_D; ++p) damp_short_term *= ratio_short;
-                double ddamp_short_dr = -2.0 * HB_ALP_D * damp_short * damp_short_term
+                // Known Issue #46: d(damp_s)/dr = +2*alp*damp_s*t/(r*(1+t)), d(damp_l)/dr = -2*alp*damp_l*u/(r*(1+u))
+                double ddamp_short_dr = 2.0 * HB_ALP_D * damp_short * damp_short_term
                                       / (r_XB * (1.0 + damp_short_term));
 
                 double ratio_long = (r_XB * r_XB) / HB_LONGCUT_XB_D;
                 double damp_long_term = 1.0;
                 for (int p = 0; p < (int)HB_ALP_D; ++p) damp_long_term *= ratio_long;
-                double ddamp_long_dr = -2.0 * HB_ALP_D * r_XB * damp_long * damp_long_term
-                                     / (HB_LONGCUT_XB_D * (1.0 + damp_long_term));
+                double ddamp_long_dr = -2.0 * HB_ALP_D * damp_long * damp_long_term
+                                     / (r_XB * (1.0 + damp_long_term));
+
+                double exp_term = exp(expo_outl);
+                double denom_outl = 1.0 + exp_term;
+                double ddamp_outl_drAX = -2.0 * exp_term * XB_BACUT_D / (r_AB * denom_outl * denom_outl);
+                double ddamp_outl_drXB = ddamp_outl_drAX;
+                double ddamp_outl_drAB = 2.0 * exp_term * XB_BACUT_D * (r_AX + r_XB)
+                                       / (r_AB * r_AB * denom_outl * denom_outl);
+
+                double dRdamp_drXB = (ddamp_short_dr * damp_long * damp_outl
+                                    + damp_short * ddamp_long_dr * damp_outl
+                                    + damp_short * damp_long * ddamp_outl_drXB) / r3XB
+                                   - 3.0 * R_damp / r_XB;
+                double dRdamp_drAX = damp_short * damp_long * ddamp_outl_drAX / r3XB;
+                double dRdamp_drAB = damp_short * damp_long * ddamp_outl_drAB / r3XB;
+
+                double E_pf = -Q_B * acidity_X[tid] * Q_X;
+                double dE_drXB = E_pf * dRdamp_drXB;
+                double dE_drAX = E_pf * dRdamp_drAX;
+                double dE_drAB = E_pf * dRdamp_drAB;
+
+                double inv_rAX = 1.0 / (r_AX + 1e-14);
+                double inv_rXB = 1.0 / (r_XB + 1e-14);
+                double inv_rAB = 1.0 / (r_AB + 1e-14);
+
+                add_grad(grad, A, -dE_drAX * rAX_x * inv_rAX - dE_drAB * rAB_x * inv_rAB,
+                                  -dE_drAX * rAX_y * inv_rAX - dE_drAB * rAB_y * inv_rAB,
+                                  -dE_drAX * rAX_z * inv_rAX - dE_drAB * rAB_z * inv_rAB);
+                add_grad(grad, X, dE_drAX * rAX_x * inv_rAX - dE_drXB * rXB_x * inv_rXB,
+                                  dE_drAX * rAX_y * inv_rAX - dE_drXB * rXB_y * inv_rXB,
+                                  dE_drAX * rAX_z * inv_rAX - dE_drXB * rXB_z * inv_rXB);
+                add_grad(grad, B, dE_drXB * rXB_x * inv_rXB + dE_drAB * rAB_x * inv_rAB,
+                                  dE_drXB * rXB_y * inv_rXB + dE_drAB * rAB_y * inv_rAB,
+                                  dE_drXB * rXB_z * inv_rXB + dE_drAB * rAB_z * inv_rAB);
+                if constexpr (VIR) {   // B2 (CUDA A1): frame anchored on X
+                    vir_outer(vacc.v, ax - xx, ay - xy, az - xz,
+                              -dE_drAX * rAX_x * inv_rAX - dE_drAB * rAB_x * inv_rAB,
+                              -dE_drAX * rAX_y * inv_rAX - dE_drAB * rAB_y * inv_rAB,
+                              -dE_drAX * rAX_z * inv_rAX - dE_drAB * rAB_z * inv_rAB);
+                    vir_outer(vacc.v, bx - xx, by - xy, bz - xz,
+                              dE_drXB * rXB_x * inv_rXB + dE_drAB * rAB_x * inv_rAB,
+                              dE_drXB * rXB_y * inv_rXB + dE_drAB * rAB_y * inv_rAB,
+                              dE_drXB * rXB_z * inv_rXB + dE_drAB * rAB_z * inv_rAB);
+                }
+            }
+        }
+    }
+
+    blockReduceAddEnergy(local_E, energy);
+    if constexpr (VIR) blockReduceAddVirial(vacc.v, vir);
+}
+
+template <bool PBC>
+__global__ void k_xbonds(
+    int n,
+    const int*    __restrict__ idx_i,
+    const int*    __restrict__ idx_j,
+    const int*    __restrict__ idx_k,
+    const int*    __restrict__ elem_A,
+    const int*    __restrict__ elem_B,
+    const double* __restrict__ q_X,
+    const double* __restrict__ q_B,
+    const double* __restrict__ acidity_X,
+    const double* __restrict__ r_cut,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    double*                    grad,
+    double*                    energy)
+{
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    double local_E = 0.0;
+
+    if (tid < n) {
+        const double XB_SCUT_D = 5.0;
+        const double XB_BACUT_D = 70.0;
+        const double HB_ALP_D = 6.0;
+        const double HB_LONGCUT_XB_D = 70.0;
+        const double XB_ST_D = 15.0;
+        const double XB_SF_D = 0.03;
+
+        int A = idx_i[tid], X = idx_j[tid], B = idx_k[tid];
+
+        // Nov 2026 (S1, PBC): local image frame anchored on X, A and B as the images next to X (CPU
+        // calcHalogenBonds, A4b). Else: the former statements (three minimum-image vectors).
+        double ax, ay, az, xx, xy, xz, bx, by, bz;
+        double rAX_x, rAX_y, rAX_z, rXB_x, rXB_y, rXB_z, rAB_x, rAB_y, rAB_z;
+        if constexpr (PBC) {
+            xx = cx[X]; xy = cy[X]; xz = cz[X];
+            micPlace(cx, cy, cz, A, xx, xy, xz, ax, ay, az);
+            micPlace(cx, cy, cz, B, xx, xy, xz, bx, by, bz);
+            rAX_x = xx-ax; rAX_y = xy-ay; rAX_z = xz-az;
+            rXB_x = bx-xx; rXB_y = by-xy; rXB_z = bz-xz;
+            rAB_x = bx-ax; rAB_y = by-ay; rAB_z = bz-az;
+        } else {
+            ax = cx[A]; ay = cy[A]; az = cz[A];
+            xx = cx[X]; xy = cy[X]; xz = cz[X];
+            bx = cx[B]; by = cy[B]; bz = cz[B];
+            rAX_x = xx-ax; rAX_y = xy-ay; rAX_z = xz-az; applyMIC(rAX_x, rAX_y, rAX_z);
+            rXB_x = bx-xx; rXB_y = by-xy; rXB_z = bz-xz; applyMIC(rXB_x, rXB_y, rXB_z);
+            rAB_x = bx-ax; rAB_y = by-ay; rAB_z = bz-az; applyMIC(rAB_x, rAB_y, rAB_z);
+        }
+
+        double r2AX = rAX_x*rAX_x + rAX_y*rAX_y + rAX_z*rAX_z;
+        double r2XB = rXB_x*rXB_x + rXB_y*rXB_y + rXB_z*rXB_z;
+        double r2AB = rAB_x*rAB_x + rAB_y*rAB_y + rAB_z*rAB_z;
+
+        double r_AX = sqrt(r2AX), r_XB = sqrt(r2XB), r_AB = sqrt(r2AB);
+
+        if (r_XB <= r_cut[tid] && r_XB >= 1e-10 && r_AB >= 1e-10) {
+            int eA = elem_A[tid] - 1, eB = elem_B[tid] - 1;
+            double r_vdw_AB = ((eA >= 0 && eA < 100) ? d_cov_radii[eA] : 1.0)
+                            + ((eB >= 0 && eB < 100) ? d_cov_radii[eB] : 1.0);
+
+            double damp_short = d_damping_short_range(r_XB, r_vdw_AB, XB_SCUT_D, HB_ALP_D);
+            double damp_long = d_damping_long_range(r_XB, HB_LONGCUT_XB_D, HB_ALP_D);
+
+            double ratio_outl = (r_AX + r_XB) / r_AB;
+            double expo_outl = XB_BACUT_D * (ratio_outl - 1.0);
+
+            if (expo_outl <= 15.0) {
+                double damp_outl = 2.0 / (1.0 + exp(expo_outl));
+
+                double Q_X = d_charge_scaling(q_X[tid], XB_ST_D, XB_SF_D);
+                double Q_B = d_charge_scaling(-q_B[tid], XB_ST_D, XB_SF_D);
+
+                double r3XB = r_XB * r_XB * r_XB;
+                double R_damp = damp_short * damp_long * damp_outl / r3XB;
+                local_E = -R_damp * Q_B * acidity_X[tid] * Q_X;
+
+                // Gradient
+                double ratio_short = XB_SCUT_D * r_vdw_AB / (r_XB * r_XB);
+                double damp_short_term = 1.0;
+                for (int p = 0; p < (int)HB_ALP_D; ++p) damp_short_term *= ratio_short;
+                // Known Issue #46: d(damp_s)/dr = +2*alp*damp_s*t/(r*(1+t)), d(damp_l)/dr = -2*alp*damp_l*u/(r*(1+u))
+                double ddamp_short_dr = 2.0 * HB_ALP_D * damp_short * damp_short_term
+                                      / (r_XB * (1.0 + damp_short_term));
+
+                double ratio_long = (r_XB * r_XB) / HB_LONGCUT_XB_D;
+                double damp_long_term = 1.0;
+                for (int p = 0; p < (int)HB_ALP_D; ++p) damp_long_term *= ratio_long;
+                double ddamp_long_dr = -2.0 * HB_ALP_D * damp_long * damp_long_term
+                                     / (r_XB * (1.0 + damp_long_term));
 
                 double exp_term = exp(expo_outl);
                 double denom_outl = 1.0 + exp_term;
@@ -2543,8 +4439,31 @@ __global__ void k_xbonds(
     blockReduceAddEnergy(local_E, energy);
 }
 
+__global__ GFNFF_KERNEL_BOUNDS void k_xbonds_vir(
+    int n,
+    const int*    __restrict__ idx_i,
+    const int*    __restrict__ idx_j,
+    const int*    __restrict__ idx_k,
+    const int*    __restrict__ elem_A,
+    const int*    __restrict__ elem_B,
+    const double* __restrict__ q_X,
+    const double* __restrict__ q_B,
+    const double* __restrict__ acidity_X,
+    const double* __restrict__ r_cut,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    double*                    grad,
+    double*                    energy,
+    double*                    vir   /* B2 (Nov 24, 2026; CUDA A1-GPU) */)
+{
+    k_xbonds_body<true, true>(n, idx_i, idx_j, idx_k, elem_A, elem_B, q_X, q_B, acidity_X, r_cut, cx, cy, cz, grad, energy, vir);
+}
+
 // ============================================================================
 // Kernel 11b: Halogen Bonds with FP32 intermediates (mixed precision)
+// INACTIVE (2026-12-05): unreachable, use_mixed_precision is never set to true (setMixedPrecision has no caller
+// in src/); switch: none. Deletion candidate K15, TODO.md section 7 (Loeschkandidaten).
 // Claude Generated (March 2026): FP32 for distance/damping intermediates.
 // Same formula as k_xbonds, FP64 at add_grad()/blockReduceAddEnergy().
 // ============================================================================
@@ -2627,14 +4546,15 @@ __global__ GFNFF_KERNEL_BOUNDS void k_xbonds_mixed(
                 float damp_short_term = 1.0f;
                 float ratio_short_g = XB_SCUT_D * r_vdw_AB / (r_XB * r_XB);
                 for (int p = 0; p < 6; ++p) damp_short_term *= ratio_short_g;
-                float ddamp_short_dr = -2.0f * HB_ALP_D * damp_short * damp_short_term
+                // Known Issue #46 (see the FP64 kernel above)
+                float ddamp_short_dr = 2.0f * HB_ALP_D * damp_short * damp_short_term
                                       / (r_XB * (1.0f + damp_short_term));
 
                 float damp_long_term = 1.0f;
                 float ratio_long_g = (r_XB * r_XB) / HB_LONGCUT_XB_D;
                 for (int p = 0; p < 6; ++p) damp_long_term *= ratio_long_g;
-                float ddamp_long_dr = -2.0f * HB_ALP_D * r_XB * damp_long * damp_long_term
-                                     / (HB_LONGCUT_XB_D * (1.0f + damp_long_term));
+                float ddamp_long_dr = -2.0f * HB_ALP_D * damp_long * damp_long_term
+                                     / (r_XB * (1.0f + damp_long_term));
 
                 float exp_t = expf(expo_outl);
                 float denom_outl = 1.0f + exp_t;
@@ -2724,7 +4644,11 @@ __global__ void k_hb_charge_scaling(
     }
 }
 
-__global__ void k_hbonds(
+// B2 (Nov 24, 2026, Claude Generated; CUDA A1-GPU 277765fc): copy of k_hbonds<PBC> with the virial (VIR) blocks of
+// the CUDA body, used only by k_hbonds_vir (cell and virial). k_hbonds<PBC> below stays the former source: routing it
+// through this body, as CUDA does, changed its gfx1200 ISA (5 of 7 kernels), so the two are kept apart.
+template <bool PBC, bool VIR>
+__device__ __forceinline__ void k_hbonds_body(
     int n,
     const int*    __restrict__ idx_i,
     const int*    __restrict__ idx_j,
@@ -2758,7 +4682,8 @@ __global__ void k_hbonds(
     const double* __restrict__ Qs_B,
     double*                    grad,
     double*                    energy,
-    double*       __restrict__ e_triple)
+    double*       __restrict__ e_triple,
+    double*                    vir   /* B2 (Nov 24, 2026; CUDA A1-GPU) */)
 {
     // Claude Generated (Oct 2026): slot mode (slot_g != nullptr). Instead of FP64 atomicAdd into grad (a CAS
     // loop on gfx1200; the triples of one H/A sit next to each other, so the lanes of a wavefront collide),
@@ -2767,6 +4692,7 @@ __global__ void k_hbonds(
     // is written by this thread only; k_slot_gather sums them per atom. Inactive triples zero their slots.
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     double local_E = 0.0;
+    [[maybe_unused]] VirArr<VIR, 9> vacc{};
     bool slots_written = false;
 
     if (tid < n) {
@@ -2789,13 +4715,26 @@ __global__ void k_hbonds(
     int A = idx_i[tid], H = idx_j[tid], B = idx_k[tid];
     int ct = case_type[tid];
 
-    double ax = cx[A], ay = cy[A], az = cz[A];
-    double hx = cx[H], hy = cy[H], hz = cz[H];
-    double bx = cx[B], by = cy[B], bz = cz[B];
-
-    double rAH_x = hx-ax, rAH_y = hy-ay, rAH_z = hz-az; applyMIC(rAH_x, rAH_y, rAH_z);
-    double rHB_x = bx-hx, rHB_y = by-hy, rHB_z = bz-hz; applyMIC(rHB_x, rHB_y, rHB_z);
-    double rAB_x = bx-ax, rAB_y = by-ay, rAB_z = bz-az; applyMIC(rAB_x, rAB_y, rAB_z);
+    // Nov 2026 (S1, PBC): local image frame anchored on H (CPU calcHydrogenBonds, A4b): A and B as the images
+    // next to H, below the neighbours of B and the acceptor parent C next to B, the neighbours D of C next to C.
+    // Else: the former statements (three minimum-image vectors, neighbours read as they are).
+    double ax, ay, az, hx, hy, hz, bx, by, bz;
+    double rAH_x, rAH_y, rAH_z, rHB_x, rHB_y, rHB_z, rAB_x, rAB_y, rAB_z;
+    if constexpr (PBC) {
+        hx = cx[H]; hy = cy[H]; hz = cz[H];
+        micPlace(cx, cy, cz, A, hx, hy, hz, ax, ay, az);
+        micPlace(cx, cy, cz, B, hx, hy, hz, bx, by, bz);
+        rAH_x = hx-ax; rAH_y = hy-ay; rAH_z = hz-az;
+        rHB_x = bx-hx; rHB_y = by-hy; rHB_z = bz-hz;
+        rAB_x = bx-ax; rAB_y = by-ay; rAB_z = bz-az;
+    } else {
+        ax = cx[A]; ay = cy[A]; az = cz[A];
+        hx = cx[H]; hy = cy[H]; hz = cz[H];
+        bx = cx[B]; by = cy[B]; bz = cz[B];
+        rAH_x = hx-ax; rAH_y = hy-ay; rAH_z = hz-az; applyMIC(rAH_x, rAH_y, rAH_z);
+        rHB_x = bx-hx; rHB_y = by-hy; rHB_z = bz-hz; applyMIC(rHB_x, rHB_y, rHB_z);
+        rAB_x = bx-ax; rAB_y = by-ay; rAB_z = bz-az; applyMIC(rAB_x, rAB_y, rAB_z);
+    }
 
     double r2AH = rAH_x*rAH_x + rAH_y*rAH_y + rAH_z*rAH_z;
     double r2HB = rHB_x*rHB_x + rHB_y*rHB_y + rHB_z*rHB_z;
@@ -2855,7 +4794,9 @@ __global__ void k_hbonds(
         double hbnbcut_save = (eB + 1 == 7 && nb_cnt == 1) ? 2.0 : HB_NBCUT_D;
         for (int ni = 0; ni < nb_cnt; ++ni) {
             int nb = nb_B_flat[nb_off + ni];
-            double nbx = cx[nb], nby = cy[nb], nbz = cz[nb];
+            double nbx, nby, nbz;
+            if constexpr (PBC) micPlace(cx, cy, cz, nb, bx, by, bz, nbx, nby, nbz);   // neighbour next to B
+            else { nbx = cx[nb]; nby = cy[nb]; nbz = cz[nb]; }
             double dAnb_x = nbx-ax, dAnb_y = nby-ay, dAnb_z = nbz-az;
             double dBnb_x = nbx-bx, dBnb_y = nby-by, dBnb_z = nbz-bz;
             double r_Anb = sqrt(dAnb_x*dAnb_x + dAnb_y*dAnb_y + dAnb_z*dAnb_z);
@@ -2880,9 +4821,17 @@ __global__ void k_hbonds(
         if (nb_cnt > 0) {
             for (int ni = 0; ni < nb_cnt; ++ni) {
                 int nb = nb_B_flat[nb_off + ni];
-                lp_vx_c4 += cx[nb] - bx;
-                lp_vy_c4 += cy[nb] - by;
-                lp_vz_c4 += cz[nb] - bz;
+                if constexpr (PBC) {
+                    double nbx, nby, nbz;
+                    micPlace(cx, cy, cz, nb, bx, by, bz, nbx, nby, nbz);   // neighbour next to B
+                    lp_vx_c4 += nbx - bx;
+                    lp_vy_c4 += nby - by;
+                    lp_vz_c4 += nbz - bz;
+                } else {
+                    lp_vx_c4 += cx[nb] - bx;
+                    lp_vy_c4 += cy[nb] - by;
+                    lp_vz_c4 += cz[nb] - bz;
+                }
             }
             vnorm_c4 = sqrt(lp_vx_c4*lp_vx_c4 + lp_vy_c4*lp_vy_c4 + lp_vz_c4*lp_vz_c4);
             if (vnorm_c4 > 1e-10) {
@@ -2914,11 +4863,14 @@ __global__ void k_hbonds(
     double eangl = 1.0, etors = 1.0;
     if (ct == 3 && acceptor_parent[tid] >= 0) {
         int C_idx = acceptor_parent[tid];
-        int B_idx = B, H_idx = H;
+
+        // PBC: C next to B (frame); the D-B-C-H chain below reads slots 0..3 = D, B, C, H with D next to C
+        double C_x, C_y, C_z;
+        if constexpr (PBC) micPlace(cx, cy, cz, C_idx, bx, by, bz, C_x, C_y, C_z);
+        else { C_x = cx[C_idx]; C_y = cy[C_idx]; C_z = cz[C_idx]; }
 
         // eangl: angle bending H...B=C
         {
-            double C_x = cx[C_idx], C_y = cy[C_idx], C_z = cz[C_idx];
             double vab_x = C_x-bx, vab_y = C_y-by, vab_z = C_z-bz;
             double vcb_x = hx-bx, vcb_y = hy-by, vcb_z = hz-bz;
             double rab2a = vab_x*vab_x + vab_y*vab_y + vab_z*vab_z;
@@ -2947,10 +4899,17 @@ __global__ void k_hbonds(
         int nc_cnt = nb_C_count[tid];
         for (int ni = 0; ni < nc_cnt; ++ni) {
             int D_idx = nb_C_flat[nc_off + ni];
-            if (D_idx == B_idx) continue;
+            if (D_idx == B) continue;
 
             double derivate[4][3];
-            double phi = dihedral_angle_grad(cx, cy, cz, D_idx, B_idx, C_idx, H_idx, derivate, false);
+            double phi;
+            if constexpr (PBC) {
+                double tx[4] = { 0.0, bx, C_x, hx }, ty[4] = { 0.0, by, C_y, hy }, tz[4] = { 0.0, bz, C_z, hz };
+                micPlace(cx, cy, cz, D_idx, C_x, C_y, C_z, tx[0], ty[0], tz[0]);   // D next to C
+                phi = dihedral_angle_grad(tx, ty, tz, 0, 1, 2, 3, derivate, false);
+            } else {
+                phi = dihedral_angle_grad(cx, cy, cz, D_idx, B, C_idx, H, derivate, false);
+            }
 
             double tshift = TORS_HB_D;
             double fc_tors = (1.0 - tshift) / 2.0;
@@ -3046,7 +5005,834 @@ __global__ void k_hbonds(
             double hbnbcut_g = (eB + 1 == 7 && nb_cnt == 1) ? 2.0 : HB_NBCUT_D;
             for (int ni = 0; ni < nb_cnt; ++ni) {
                 int nb = nb_B_flat[nb_off + ni];
-                double nbx = cx[nb], nby = cy[nb], nbz = cz[nb];
+                double nbx, nby, nbz;
+                if constexpr (PBC) micPlace(cx, cy, cz, nb, bx, by, bz, nbx, nby, nbz);   // neighbour next to B (as above)
+                else { nbx = cx[nb]; nby = cy[nb]; nbz = cz[nb]; }
+                double dranb_x = ax-nbx, dranb_y = ay-nby, dranb_z = az-nbz;
+                double drbnb_x = bx-nbx, drbnb_y = by-nby, drbnb_z = bz-nbz;
+                double ranb, rbnb;
+                if (ni < HB_NB_CACHE) { ranb = c_ranb[ni]; rbnb = c_rbnb[ni]; }
+                else {
+                    ranb = sqrt(dranb_x*dranb_x + dranb_y*dranb_y + dranb_z*dranb_z);
+                    rbnb = sqrt(drbnb_x*drbnb_x + drbnb_y*drbnb_y + drbnb_z*drbnb_z);
+                }
+                double ranbprbnb = ranb + rbnb + 1e-12;
+
+                double expo_nb_i = (hbnbcut_g / r_vdw_AB) * (ranbprbnb / r_AB - 1.0);
+                double ratio2_nb_i = exp(-expo_nb_i);
+                double outl_nb_i = 2.0 / (1.0 + ratio2_nb_i) - 1.0;
+
+                double outl_nb_others = (fabs(outl_nb_i) > 1e-12) ? outl_nb_tot / outl_nb_i : 1.0;
+
+                double tmp2 = 2.0 * nbterm * outl_nb_others * ratio2_nb_i * expo_nb_i
+                            / ((1.0 + ratio2_nb_i) * (1.0 + ratio2_nb_i))
+                            / (ranbprbnb - r_AB);
+
+                double gi_nb = -tmp2 * ranbprbnb / rab2;
+                ga_x += gi_nb * drab_x; ga_y += gi_nb * drab_y; ga_z += gi_nb * drab_z;
+                gb_x -= gi_nb * drab_x; gb_y -= gi_nb * drab_y; gb_z -= gi_nb * drab_z;
+
+                gi_nb = tmp2 / ranb;
+                double dga_nb_x = gi_nb * dranb_x, dga_nb_y = gi_nb * dranb_y, dga_nb_z = gi_nb * dranb_z;
+                ga_x += dga_nb_x; ga_y += dga_nb_y; ga_z += dga_nb_z;
+                gi_nb = tmp2 / rbnb;
+                double dgb_nb_x = gi_nb * drbnb_x, dgb_nb_y = gi_nb * drbnb_y, dgb_nb_z = gi_nb * drbnb_z;
+                gb_x += dgb_nb_x; gb_y += dgb_nb_y; gb_z += dgb_nb_z;
+                if (slot_g) {
+                    double* g = slot_g + 3 * (sbase + 3 + ni);   // first write of this slot
+                    g[0] = -dga_nb_x - dgb_nb_x; g[1] = -dga_nb_y - dgb_nb_y; g[2] = -dga_nb_z - dgb_nb_z;
+                } else {
+                    add_grad(grad, nb, -dga_nb_x - dgb_nb_x, -dga_nb_y - dgb_nb_y, -dga_nb_z - dgb_nb_z);
+                }
+                if constexpr (VIR)   // B2 (CUDA A1): positions relative to H (frame anchor)
+                    vir_outer(vacc.v, nbx - hx, nby - hy, nbz - hz, -dga_nb_x - dgb_nb_x, -dga_nb_y - dgb_nb_y, -dga_nb_z - dgb_nb_z);
+            }
+        }
+
+        // Case 3: eangl + etors gradient (simplified — gradient contributions for angle/torsion
+        // are complex and involve 4+ atoms per torsion; computed here for the 3 primary atoms only)
+        // Full case 3 gradient for angle bending term
+        if (ct == 3 && acceptor_parent[tid] >= 0) {
+            int C_idx = acceptor_parent[tid];
+            double bterm_c3 = -rdamp * qhoutl * etors * acidity_A[tid] * basicity_B[tid] * Q_A * Q_B * global_scale;
+            // Angle gradient: H...B=C angle (PBC: C next to B, the frame of the energy part)
+            double C_x, C_y, C_z;
+            if constexpr (PBC) micPlace(cx, cy, cz, C_idx, bx, by, bz, C_x, C_y, C_z);
+            else { C_x = cx[C_idx]; C_y = cy[C_idx]; C_z = cz[C_idx]; }
+            double vab_x = C_x-bx, vab_y = C_y-by, vab_z = C_z-bz;
+            double vcb_x = hx-bx, vcb_y = hy-by, vcb_z = hz-bz;
+            double rab2a = vab_x*vab_x + vab_y*vab_y + vab_z*vab_z;
+            double rcb2a = vcb_x*vcb_x + vcb_y*vcb_y + vcb_z*vcb_z;
+
+            // Cross product vcb × vab
+            double vp_x = vcb_y*vab_z - vcb_z*vab_y;
+            double vp_y = vcb_z*vab_x - vcb_x*vab_z;
+            double vp_z = vcb_x*vab_y - vcb_y*vab_x;
+            double rp = sqrt(vp_x*vp_x + vp_y*vp_y + vp_z*vp_z) + 1e-14;
+
+            double cosa = (vab_x*vcb_x + vab_y*vcb_y + vab_z*vcb_z) / (sqrt(rab2a) * sqrt(rcb2a) + 1e-14);
+            cosa = fmax(-1.0, fmin(1.0, cosa));
+            double theta_a = acos(cosa);
+
+            double c0 = 120.0 * M_PI / 180.0;
+            double fc_bend = 1.0 - BEND_HB_D;
+            double kijk = fc_bend / ((cos(0.0) - cos(c0)) * (cos(0.0) - cos(c0)));
+
+            double deddt;
+            if (M_PI - c0 < 1e-6) {
+                deddt = 2.0 * kijk * (theta_a - c0);
+            } else {
+                deddt = 2.0 * kijk * sin(theta_a) * (cos(c0) - cosa);
+            }
+
+            // deda = vab × vp * (-deddt / (rab2a * rp))
+            double ax_x = vab_y*vp_z - vab_z*vp_y;
+            double ax_y = vab_z*vp_x - vab_x*vp_z;
+            double ax_z = vab_x*vp_y - vab_y*vp_x;
+            double f_a = -deddt / (rab2a * rp);
+            double deda_x = ax_x * f_a, deda_y = ax_y * f_a, deda_z = ax_z * f_a;
+
+            // dedc = vcb × vp * (deddt / (rcb2a * rp))
+            double cx_x = vcb_y*vp_z - vcb_z*vp_y;
+            double cx_y = vcb_z*vp_x - vcb_x*vp_z;
+            double cx_z = vcb_x*vp_y - vcb_y*vp_x;
+            double f_c = deddt / (rcb2a * rp);
+            double dedc_x = cx_x * f_c, dedc_y = cx_y * f_c, dedc_z = cx_z * f_c;
+
+            double dedb_x = deda_x + dedc_x;
+            double dedb_y = deda_y + dedc_y;
+            double dedb_z = deda_z + dedc_z;
+
+            // gangl_3body: row0=B, row1=C, row2=H
+            gb_x += bterm_c3 * dedb_x; gb_y += bterm_c3 * dedb_y; gb_z += bterm_c3 * dedb_z;
+            // Slot mode: C sits after the nb_B slots, its neighbours D follow (same order as nb_C_flat).
+            const int sC = sbase + 3 + nb_B_count[tid];
+            if (slot_g) {
+                double* g = slot_g + 3 * sC;   // first write of the C slot
+                g[0] = bterm_c3 * (-deda_x); g[1] = bterm_c3 * (-deda_y); g[2] = bterm_c3 * (-deda_z);
+            } else {
+                add_grad(grad, C_idx, bterm_c3 * (-deda_x), bterm_c3 * (-deda_y), bterm_c3 * (-deda_z));
+            }
+            if constexpr (VIR)
+                vir_outer(vacc.v, C_x - hx, C_y - hy, C_z - hz, bterm_c3 * (-deda_x), bterm_c3 * (-deda_y), bterm_c3 * (-deda_z));
+            gh_x += bterm_c3 * (-dedc_x); gh_y += bterm_c3 * (-dedc_y); gh_z += bterm_c3 * (-dedc_z);
+
+            // Torsion gradient: D-B-C-H for each neighbor of C
+            double tterm_c3 = -rdamp * qhoutl * eangl * acidity_A[tid] * basicity_B[tid] * Q_A * Q_B * global_scale;
+            int nc_off = nb_C_offset[tid];
+            int nc_cnt = nb_C_count[tid];
+
+            // Compute individual torsion energies for product rule
+            // We need etors/et_k for each k, so we need individual et values
+            for (int ni = 0; ni < nc_cnt; ++ni) {
+                int D_idx = nb_C_flat[nc_off + ni];
+                if (D_idx == B) {
+                    if (slot_g) {
+                        double* g = slot_g + 3 * (sC + 1 + ni);
+                        g[0] = 0.0; g[1] = 0.0; g[2] = 0.0;
+                    }
+                    continue;
+                }
+
+                double derivate[4][3];
+                double phi;
+                [[maybe_unused]] VirArr<VIR, 3> Dp{};   // B2 (CUDA A1): D in the frame (VIR only)
+                if constexpr (PBC) {
+                    double tx[4] = { 0.0, bx, C_x, hx }, ty[4] = { 0.0, by, C_y, hy }, tz[4] = { 0.0, bz, C_z, hz };
+                    micPlace(cx, cy, cz, D_idx, C_x, C_y, C_z, tx[0], ty[0], tz[0]);   // D next to C
+                    phi = dihedral_angle_grad(tx, ty, tz, 0, 1, 2, 3, derivate, true);
+                    if constexpr (VIR) { Dp.v[0] = tx[0]; Dp.v[1] = ty[0]; Dp.v[2] = tz[0]; }
+                } else {
+                    phi = dihedral_angle_grad(cx, cy, cz, D_idx, B, C_idx, H, derivate, true);
+                }
+
+                double tshift = TORS_HB_D;
+                double fc_tors = (1.0 - tshift) / 2.0;
+                double phi0_tors = M_PI / 2.0;
+                int rn = 2;
+                double c1 = rn * (phi - phi0_tors) + M_PI;
+                double et = (1.0 + cos(c1)) * fc_tors + tshift;
+                double dij = -rn * sin(c1) * fc_tors;
+
+                double factor_k = (fabs(et) > 1e-12) ? etors / et : 0.0;
+                double t_k = factor_k * tterm_c3;
+
+                if (slot_g) {
+                    double* gD = slot_g + 3 * (sC + 1 + ni);
+                    gD[0] = t_k * dij * derivate[0][0]; gD[1] = t_k * dij * derivate[0][1]; gD[2] = t_k * dij * derivate[0][2];
+                    double* gC = slot_g + 3 * sC;
+                    gC[0] += t_k * dij * derivate[2][0]; gC[1] += t_k * dij * derivate[2][1]; gC[2] += t_k * dij * derivate[2][2];
+                } else {
+                    add_grad(grad, D_idx, t_k * dij * derivate[0][0], t_k * dij * derivate[0][1], t_k * dij * derivate[0][2]);
+                    add_grad(grad, C_idx, t_k * dij * derivate[2][0], t_k * dij * derivate[2][1], t_k * dij * derivate[2][2]);
+                }
+                if constexpr (VIR) {
+                    vir_outer(vacc.v, Dp.v[0] - hx, Dp.v[1] - hy, Dp.v[2] - hz, t_k * dij * derivate[0][0], t_k * dij * derivate[0][1], t_k * dij * derivate[0][2]);
+                    vir_outer(vacc.v, C_x - hx, C_y - hy, C_z - hz, t_k * dij * derivate[2][0], t_k * dij * derivate[2][1], t_k * dij * derivate[2][2]);
+                }
+                gb_x += t_k * dij * derivate[1][0]; gb_y += t_k * dij * derivate[1][1]; gb_z += t_k * dij * derivate[1][2];
+                gh_x += t_k * dij * derivate[3][0]; gh_y += t_k * dij * derivate[3][1]; gh_z += t_k * dij * derivate[3][2];
+            }
+        }
+
+        // Case 4: LP out-of-line gradient (matching CPU calcHydrogenBonds)
+        if (ct == 4 && nbb_lp_c4 > 0) {
+            double lpterm = -rdamp * Q_H * damp_outl * outl_nb_tot * eangl * etors * const_val;
+            double rblp = lp_dist_c4;
+            double ralpprblp = ralp_c4 + rblp + 1e-12;
+            double ratio2_lp = exp_lp_c4;   // nbb_lp_c4 > 0 implies it was set in the energy part
+
+            // LP out-of-line: rab
+            double tmp3 = -2.0 * lpterm * ratio2_lp * expo_lp_c4
+                        / ((1.0 + ratio2_lp) * (1.0 + ratio2_lp))
+                        / (ralpprblp - r_AB);
+            double gi_lp = -tmp3 * ralpprblp / rab2;
+            ga_x += gi_lp * drab_x; ga_y += gi_lp * drab_y; ga_z += gi_lp * drab_z;
+            gb_x -= gi_lp * drab_x; gb_y -= gi_lp * drab_y; gb_z -= gi_lp * drab_z;
+
+            // LP out-of-line: ralp  (dralp = pos_A - lp_pos)
+            double dralp_x = ax - lpx_c4, dralp_y = ay - lpy_c4, dralp_z = az - lpz_c4;
+            gi_lp = tmp3 / (ralp_c4 + 1e-12);
+            double dga_lp_x = gi_lp * dralp_x, dga_lp_y = gi_lp * dralp_y, dga_lp_z = gi_lp * dralp_z;
+            ga_x += dga_lp_x; ga_y += dga_lp_y; ga_z += dga_lp_z;
+            // Fortran: gb -= dga (uses dga, not dgb)
+            gb_x -= dga_lp_x; gb_y -= dga_lp_y; gb_z -= dga_lp_z;
+
+            double glp_x = -dga_lp_x, glp_y = -dga_lp_y, glp_z = -dga_lp_z;
+
+            // LP neighbor chain rule
+            if (vnorm_c4 > 1e-10) {
+                // gii matrix × glp vector (3×3 matmul)
+                // gii.col(c) = -lp_dist * nbb * (unit_c/vnorm + lp_v * lp_v(c) / vnorm^3)
+                // gnb = gii * glp
+                double inv_v = 1.0 / vnorm_c4;
+                double inv_v3 = inv_v * inv_v * inv_v;
+                double fac = -lp_dist_c4 * (double)nbb_lp_c4;
+
+                // gii[r][c] = fac * (-delta(r,c)/vnorm + lp_v[r]*lp_v[c]/vnorm^3)
+                // gnb[r] = sum_c gii[r][c] * glp[c]
+                double gnb_x = 0, gnb_y = 0, gnb_z = 0;
+                for (int c = 0; c < 3; ++c) {
+                    double glp_c = (c==0) ? glp_x : (c==1) ? glp_y : glp_z;
+                    double unit_c = (c==0) ? -1.0 : 0.0;
+                    double lp_vc = (c==0) ? lp_vx_c4 : (c==1) ? lp_vy_c4 : lp_vz_c4;
+                    // gii column c, row x
+                    gnb_x += fac * (((c==0)?-1.0:0.0) * inv_v + lp_vx_c4 * lp_vc * inv_v3) * glp_c;
+                    gnb_y += fac * (((c==1)?-1.0:0.0) * inv_v + lp_vy_c4 * lp_vc * inv_v3) * glp_c;
+                    gnb_z += fac * (((c==2)?-1.0:0.0) * inv_v + lp_vz_c4 * lp_vc * inv_v3) * glp_c;
+                }
+                gb_x += gnb_x; gb_y += gnb_y; gb_z += gnb_z;
+                // Distribute to neighbors
+                double gnb_share_x = gnb_x / (double)nbb_lp_c4;
+                double gnb_share_y = gnb_y / (double)nbb_lp_c4;
+                double gnb_share_z = gnb_z / (double)nbb_lp_c4;
+                int nb_off = nb_B_offset[tid];
+                for (int ni = 0; ni < nbb_lp_c4; ++ni) {
+                    if (slot_g) {
+                        double* g = slot_g + 3 * (sbase + 3 + ni);   // already written by the out-of-line loop
+                        g[0] += -gnb_share_x; g[1] += -gnb_share_y; g[2] += -gnb_share_z;
+                    } else {
+                        int nb = nb_B_flat[nb_off + ni];
+                        add_grad(grad, nb, -gnb_share_x, -gnb_share_y, -gnb_share_z);
+                    }
+                    if constexpr (VIR) {
+                        const int nbv = nb_B_flat[nb_off + ni];
+                        double nbx, nby, nbz;
+                        micPlace(cx, cy, cz, nbv, bx, by, bz, nbx, nby, nbz);   // neighbour next to B, as the LP vector
+                        vir_outer(vacc.v, nbx - hx, nby - hy, nbz - hz, -gnb_share_x, -gnb_share_y, -gnb_share_z);
+                    }
+                }
+            }
+        }
+
+    } else {
+        // Case 1 gradient
+        double caa = Q_A * basicity_A[tid];
+        double cbb = Q_B * basicity_B[tid];
+
+        double rterm = -aci * rdamp * qhoutl;
+        double dterm = -aci * bas * qhoutl;
+        double sterm = -rdamp * bas * qhoutl;
+        double aterm = -aci * bas * rdamp * Q_H;
+
+        double denom_val = 1.0 / (r_AH_4 + r_HB_4);
+        double tmp_c1 = denom_val * denom_val * 4.0;
+        double dd24a = rah2 * r_HB_4 * tmp_c1;
+        double dd24b = rbh2 * r_AH_4 * tmp_c1;
+
+        // bas: rah
+        double gi = (caa - cbb) * dd24a * rterm;
+        ga_x = gi * drah_x; ga_y = gi * drah_y; ga_z = gi * drah_z;
+        gi = (cbb - caa) * dd24b * rterm;
+        gb_x = gi * drbh_x; gb_y = gi * drbh_y; gb_z = gi * drbh_z;
+        gh_x = -ga_x - gb_x; gh_y = -ga_y - gb_y; gh_z = -ga_z - gb_z;
+
+        // aci
+        gi = (acidity_B[tid] - acidity_A[tid]) * dd24a;
+        double dga_aci_x = gi * drah_x * sterm, dga_aci_y = gi * drah_y * sterm, dga_aci_z = gi * drah_z * sterm;
+        ga_x += dga_aci_x; ga_y += dga_aci_y; ga_z += dga_aci_z;
+        gi = (acidity_A[tid] - acidity_B[tid]) * dd24b;
+        double dgb_aci_x = gi * drbh_x * sterm, dgb_aci_y = gi * drbh_y * sterm, dgb_aci_z = gi * drbh_z * sterm;
+        gb_x += dgb_aci_x; gb_y += dgb_aci_y; gb_z += dgb_aci_z;
+        gh_x += -dga_aci_x - dgb_aci_x; gh_y += -dga_aci_y - dgb_aci_y; gh_z += -dga_aci_z - dgb_aci_z;
+
+        // Damping: rab
+        gi = rdamp * (ddamp - 3.0) / rab2;
+        double dg_x = gi * drab_x * dterm, dg_y = gi * drab_y * dterm, dg_z = gi * drab_z * dterm;
+        ga_x += dg_x; ga_y += dg_y; ga_z += dg_z;
+        gb_x -= dg_x; gb_y -= dg_y; gb_z -= dg_z;
+
+        // Out-of-line: rab
+        gi = aterm * 2.0 * ratio2 * expo * rahprbh
+           / ((1.0 + ratio2) * (1.0 + ratio2))
+           / (rahprbh - r_AB) / rab2;
+        dg_x = gi * drab_x; dg_y = gi * drab_y; dg_z = gi * drab_z;
+        ga_x += dg_x; ga_y += dg_y; ga_z += dg_z;
+        gb_x -= dg_x; gb_y -= dg_y; gb_z -= dg_z;
+
+        // Out-of-line: rah, rbh
+        double tmp_outl = -2.0 * aterm * ratio2 * expo
+                        / ((1.0 + ratio2) * (1.0 + ratio2))
+                        / (rahprbh - r_AB);
+        double dga_o_x = drah_x * tmp_outl / r_AH, dga_o_y = drah_y * tmp_outl / r_AH, dga_o_z = drah_z * tmp_outl / r_AH;
+        ga_x += dga_o_x; ga_y += dga_o_y; ga_z += dga_o_z;
+        double dgb_o_x = drbh_x * tmp_outl / r_HB, dgb_o_y = drbh_y * tmp_outl / r_HB, dgb_o_z = drbh_z * tmp_outl / r_HB;
+        gb_x += dgb_o_x; gb_y += dgb_o_y; gb_z += dgb_o_z;
+        gh_x += -dga_o_x - dgb_o_x; gh_y += -dga_o_y - dgb_o_y; gh_z += -dga_o_z - dgb_o_z;
+    }
+
+    if (slot_g) {
+        double* g = slot_g + 3 * sbase;   // slots 0, 1, 2 = A, H, B
+        g[0] = ga_x; g[1] = ga_y; g[2] = ga_z;
+        g[3] = gh_x; g[4] = gh_y; g[5] = gh_z;
+        g[6] = gb_x; g[7] = gb_y; g[8] = gb_z;
+        slots_written = true;
+    } else {
+        add_grad(grad, A, ga_x, ga_y, ga_z);
+        add_grad(grad, B, gb_x, gb_y, gb_z);
+        add_grad(grad, H, gh_x, gh_y, gh_z);
+    }
+    if constexpr (VIR) {   // H is the origin of the frame: its row drops out
+        vir_outer(vacc.v, ax - hx, ay - hy, az - hz, ga_x, ga_y, ga_z);
+        vir_outer(vacc.v, bx - hx, by - hy, bz - hz, gb_x, gb_y, gb_z);
+    }
+
+    } // expo <= 15.0
+    } // r_AB in range
+
+    // Slot mode: a triple outside the range contributes nothing; clear its slots.
+    if (slot_g && !slots_written) {
+        for (int s = sbase; s < slot_off[tid + 1]; ++s) {
+            slot_g[3*s] = 0.0; slot_g[3*s + 1] = 0.0; slot_g[3*s + 2] = 0.0;
+        }
+    }
+
+    // Claude Generated (Oct 2026): per-triple energy on request (FFWorkspaceHip::setRecordHBondEnergies),
+    // device order. local_E is E_HB of this triple, 0 outside r_cut or the out-of-line exponent limit -
+    // the same value the CPU workspace records. Written after the term, so the sum is untouched.
+    if (e_triple)
+        e_triple[tid] = local_E;
+    } // tid < n
+
+    blockReduceAddEnergy(local_E, energy);
+    if constexpr (VIR) blockReduceAddVirial(vacc.v, vir);
+}
+
+/// Claude Generated (Dec 2026, port of the SYCL k_hbonds_sycl, docs/GFNFF_SYCL.md): k_hbonds for the cases 1 and 2 with up
+/// to 4 neighbours of B, without a cell, in slot mode. Every root, exponential and reciprocal is formed once for energy and
+/// gradient, and with expo = k (s - r_AB) / r_AB the factor expo / (s - r_AB) of the reference gradient is k / r_AB. Same
+/// terms as k_hbonds, results equal to rounding. Far fewer registers than the general kernel (cases 3 and 4, dihedrals),
+/// so more waves per SIMD. Entries of the other cases are left to k_hbonds (its skip_fast argument), which also clears the
+/// slots of its own entries; this kernel clears those of the entries it handles.
+__global__ __launch_bounds__(256) void k_hbonds_c12(
+    int n,
+    const int*    __restrict__ idx_i, const int* __restrict__ idx_j, const int* __restrict__ idx_k,
+    const int*    __restrict__ elem_A, const int* __restrict__ elem_B,
+    const double* __restrict__ basicity_A, const double* __restrict__ basicity_B,
+    const double* __restrict__ acidity_A, const double* __restrict__ acidity_B,
+    const double* __restrict__ r_cut, const int* __restrict__ case_type,
+    const int*    __restrict__ nb_B_offset, const int* __restrict__ nb_B_count, const int* __restrict__ nb_B_flat,
+    const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const int*    __restrict__ slot_off, double* __restrict__ slot_g,
+    const double* __restrict__ Qs_H, const double* __restrict__ Qs_A, const double* __restrict__ Qs_B,
+    double* energy, double* __restrict__ e_triple)
+{
+    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    double local_E = 0.0;
+    if (tid < n) {
+        const int ct = case_type[tid];
+        const int nb_cnt = ct >= 2 ? nb_B_count[tid] : 0;
+        if (ct <= 2 && nb_cnt <= 4) {
+            const int sbase = slot_off[tid];
+            bool done = false;
+            const int a = idx_i[tid], h = idx_j[tid], b = idx_k[tid];
+            const double ax = cx[a], ay = cy[a], az = cz[a], bx = cx[b], by = cy[b], bz = cz[b];
+            const double hx = cx[h], hy = cy[h], hz = cz[h];
+            const double ab[3] = { ax - bx, ay - by, az - bz }, ah[3] = { ax - hx, ay - hy, az - hz }, bh[3] = { bx - hx, by - hy, bz - hz };
+            const double ab2 = ab[0]*ab[0] + ab[1]*ab[1] + ab[2]*ab[2], ah2 = ah[0]*ah[0] + ah[1]*ah[1] + ah[2]*ah[2],
+                         bh2 = bh[0]*bh[0] + bh[1]*bh[1] + bh[2]*bh[2];
+            const double r_AB = sqrt(ab2), r_AH = sqrt(ah2), r_HB = sqrt(bh2);
+            if (r_AB <= r_cut[tid] && r_AB >= 1e-10) {
+                const double abi = 1.0 / r_AB, ahi = 1.0 / r_AH, bhi = 1.0 / r_HB;
+                const double sum = r_AH + r_HB + 1e-12;
+                const int eA = elem_A[tid] - 1, eB = elem_B[tid] - 1;
+                const double r_vdw = ((eA >= 0 && eA < 100) ? d_cov_radii[eA] : 1.0) + ((eB >= 0 && eB < 100) ? d_cov_radii[eB] : 1.0);
+                const double vdwi = 1.0 / r_vdw, k1 = 49.0 * vdwi, expo = k1 * (sum * abi - 1.0);
+                if (expo <= 15.0) {
+                    const double ab2i = abi * abi, ab3i = ab2i * abi;
+                    const double xl = ab2 * (1.0 / 85.0), xs = 22.0 * r_vdw * ab2i;
+                    const double xl2 = xl * xl, xs2 = xs * xs;
+                    const double u_long = 1.0 / (1.0 + xl2 * xl2 * xl2), u_short = 1.0 / (1.0 + xs2 * xs2 * xs2);
+                    const double env = u_long * u_short, ddamp = 12.0 * (u_long - u_short);   // p / (1 + p) = 1 - u
+                    const double ex = exp(expo), t = 1.0 / (1.0 + ex), D = 2.0 * t;
+                    const double Q_H = Qs_H[tid], Q_A = Qs_A[tid], Q_B = Qs_B[tid];
+                    double ga[3] = { 0.0, 0.0, 0.0 }, gb[3] = { 0.0, 0.0, 0.0 }, gh[3];
+                    double f_ab, f_ah = 0.0, f_bh, aterm;   // forces along A-B, A-H, B-H; aterm = dE / d(damp_outl)
+                    double E;
+                    if (ct == 2) {
+                        const double S = acidity_A[tid] * basicity_B[tid] * 0.268 * Q_A * Q_B * Q_H;
+                        double ca[4], cb[4], da[4][3], db[4][3], g[4], outl[4], len[4];
+                        const double kn = (eB == 6 && nb_cnt == 1 ? 2.0 : 11.20) * vdwi;
+                        const int off = nb_B_offset[tid];
+                        double T = 1.0;
+                        for (int m = 0; m < nb_cnt; ++m) {
+                            const int nb = nb_B_flat[off + m];
+                            const double x = cx[nb], y = cy[nb], z = cz[nb];
+                            da[m][0] = ax - x; da[m][1] = ay - y; da[m][2] = az - z;
+                            db[m][0] = bx - x; db[m][1] = by - y; db[m][2] = bz - z;
+                            const double a2 = da[m][0]*da[m][0] + da[m][1]*da[m][1] + da[m][2]*da[m][2];
+                            const double b2 = db[m][0]*db[m][0] + db[m][1]*db[m][1] + db[m][2]*db[m][2];
+                            const double ra = sqrt(a2), rb = sqrt(b2);
+                            ca[m] = 1.0 / ra; cb[m] = 1.0 / rb;
+                            len[m] = ra + rb;
+                            const double e = exp(-kn * (len[m] * abi - 1.0)), tn = 1.0 / (1.0 + e);
+                            outl[m] = 2.0 * tn - 1.0;
+                            g[m] = e * tn * tn;
+                            T *= outl[m];
+                        }
+                        const double rbhd = env * 1.8 * bhi * bhi * bhi, rabd = -0.8 * env * ab3i, rdamp = rbhd + rabd;
+                        E = -S * rdamp * D * T;
+                        const double dterm = -S * D * T, nbterm = -S * rdamp * D;
+                        aterm = -S * rdamp * T;
+                        f_ab = (rdamp * ddamp - 3.0 * rabd) * ab2i * dterm;
+                        f_bh = -3.0 * rbhd * bhi * bhi * dterm;
+                        for (int m = 0; m < nb_cnt; ++m) {
+                            double others = 1.0;
+                            for (int o = 0; o < nb_cnt; ++o)
+                                if (o != m) others *= outl[o];
+                            const double w = 2.0 * nbterm * others * g[m] * kn * abi;
+                            f_ab -= w * len[m] * ab2i;
+                            double* gs = slot_g + 3 * (sbase + 3 + m);
+                            for (int c = 0; c < 3; ++c) {
+                                const double fa = w * ca[m] * da[m][c], fb = w * cb[m] * db[m][c];
+                                ga[c] += fa; gb[c] += fb; gs[c] = -fa - fb;
+                            }
+                        }
+                    } else {
+                        const double ah4 = ah2 * ah2, bh4 = bh2 * bh2, den = 1.0 / (ah4 + bh4);
+                        const double caa = basicity_A[tid] * Q_A, cbb = basicity_B[tid] * Q_B;
+                        const double bas = (caa * ah4 + cbb * bh4) * den, aci = (acidity_B[tid] * ah4 + acidity_A[tid] * bh4) * den;
+                        const double rdamp = env * ab3i;
+                        aterm = -aci * bas * rdamp * Q_H;
+                        E = aterm * D;
+                        const double v = 4.0 * den * den * -rdamp * Q_H * D;
+                        const double w = v * ((caa - cbb) * aci + (acidity_B[tid] - acidity_A[tid]) * bas);
+                        f_ah = w * ah2 * bh4;
+                        f_bh = -w * bh2 * ah4;
+                        f_ab = (ddamp - 3.0) * ab2i * E;
+                    }
+                    const double tmp = -2.0 * aterm * ex * t * t * k1 * abi;
+                    f_ab -= tmp * sum * ab2i;
+                    f_ah += tmp * ahi;
+                    f_bh += tmp * bhi;
+                    for (int c = 0; c < 3; ++c) {
+                        const double x = f_ab * ab[c], y = f_ah * ah[c], z = f_bh * bh[c];
+                        ga[c] += x + y; gb[c] += z - x; gh[c] = -y - z;
+                    }
+                    double* gs = slot_g + 3 * sbase;   // slots 0, 1, 2 = A, H, B
+                    gs[0] = ga[0]; gs[1] = ga[1]; gs[2] = ga[2];
+                    gs[3] = gh[0]; gs[4] = gh[1]; gs[5] = gh[2];
+                    gs[6] = gb[0]; gs[7] = gb[1]; gs[8] = gb[2];
+                    local_E = E;
+                    done = true;
+                }
+            }
+            if (!done) {
+                for (int s = sbase; s < slot_off[tid + 1]; ++s) {
+                    slot_g[3*s] = 0.0; slot_g[3*s + 1] = 0.0; slot_g[3*s + 2] = 0.0;
+                }
+            }
+            if (e_triple) e_triple[tid] = local_E;
+        }
+    }
+    blockReduceAddEnergy(local_E, energy);
+}
+
+template <bool PBC, int WPE>
+__global__ __attribute__((amdgpu_flat_work_group_size(1, 512), amdgpu_waves_per_eu(WPE))) void k_hbonds(
+    int n,
+    const int*    __restrict__ idx_i,
+    const int*    __restrict__ idx_j,
+    const int*    __restrict__ idx_k,
+    const int*    __restrict__ elem_A,
+    const int*    __restrict__ elem_B,
+    const double* __restrict__ q_H,
+    const double* __restrict__ q_A,
+    const double* __restrict__ q_B,
+    const double* __restrict__ basicity_A,
+    const double* __restrict__ basicity_B,
+    const double* __restrict__ acidity_A,
+    const double* __restrict__ acidity_B,
+    const double* __restrict__ r_cut,
+    const int*    __restrict__ case_type,
+    const int*    __restrict__ nb_B_offset,
+    const int*    __restrict__ nb_B_count,
+    const int*    __restrict__ nb_B_flat,
+    const int*    __restrict__ acceptor_parent,
+    const int*    __restrict__ nb_C_offset,
+    const int*    __restrict__ nb_C_count,
+    const int*    __restrict__ nb_C_flat,
+    const double* __restrict__ repz_B,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    const int*    __restrict__ slot_off,
+    double*       __restrict__ slot_g,
+    const double* __restrict__ Qs_H,
+    const double* __restrict__ Qs_A,
+    const double* __restrict__ Qs_B,
+    double*                    grad,
+    double*                    energy,
+    double*       __restrict__ e_triple,
+    int skip_fast)   // 1: leave the entries of k_hbonds_c12 (cases 1 and 2, <= 4 neighbours of B) to that kernel
+{
+    // Claude Generated (Oct 2026): slot mode (slot_g != nullptr). Instead of FP64 atomicAdd into grad (a CAS
+    // loop on gfx1200; the triples of one H/A sit next to each other, so the lanes of a wavefront collide),
+    // every gradient contribution is stored in this triple's own slots [slot_off[tid], slot_off[tid+1]):
+    // A, H, B, neighbours of B (case >= 2), then C and the neighbours of C (case 3 with a parent). Each slot
+    // is written by this thread only; k_slot_gather sums them per atom. Inactive triples zero their slots.
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    double local_E = 0.0;
+    bool slots_written = false;
+
+    bool skip = false;
+    if (skip_fast && tid < n) {
+        const int c0 = case_type[tid];
+        skip = c0 <= 2 && (c0 < 2 || nb_B_count[tid] <= 4);
+    }
+    if (tid < n && !skip) {
+    const int sbase = slot_g ? slot_off[tid] : 0;
+
+    // Constants
+    const double HB_SCUT_D = 22.0;
+    const double HB_ALP_D = 6.0;
+    const double HB_LONGCUT_D = 85.0;
+    const double HB_BACUT_D = 49.0;
+    const double HB_ST_D = 15.0;
+    const double HB_SF_D = 1.0;
+    const double HB_NBCUT_D = 11.20;
+    const double XHACI_GLOBABH_D = 0.268;
+    const double XHACI_COH_D = 0.350;
+    const double BEND_HB_D = 0.20;
+    const double TORS_HB_D = 0.94;
+    const double HBLPCUT_D = 56.0;
+
+    int A = idx_i[tid], H = idx_j[tid], B = idx_k[tid];
+    int ct = case_type[tid];
+
+    // Nov 2026 (S1, PBC): local image frame anchored on H (CPU calcHydrogenBonds, A4b): A and B as the images
+    // next to H, below the neighbours of B and the acceptor parent C next to B, the neighbours D of C next to C.
+    // Else: the former statements (three minimum-image vectors, neighbours read as they are).
+    double ax, ay, az, hx, hy, hz, bx, by, bz;
+    double rAH_x, rAH_y, rAH_z, rHB_x, rHB_y, rHB_z, rAB_x, rAB_y, rAB_z;
+    if constexpr (PBC) {
+        hx = cx[H]; hy = cy[H]; hz = cz[H];
+        micPlace(cx, cy, cz, A, hx, hy, hz, ax, ay, az);
+        micPlace(cx, cy, cz, B, hx, hy, hz, bx, by, bz);
+        rAH_x = hx-ax; rAH_y = hy-ay; rAH_z = hz-az;
+        rHB_x = bx-hx; rHB_y = by-hy; rHB_z = bz-hz;
+        rAB_x = bx-ax; rAB_y = by-ay; rAB_z = bz-az;
+    } else {
+        ax = cx[A]; ay = cy[A]; az = cz[A];
+        hx = cx[H]; hy = cy[H]; hz = cz[H];
+        bx = cx[B]; by = cy[B]; bz = cz[B];
+        rAH_x = hx-ax; rAH_y = hy-ay; rAH_z = hz-az; applyMIC(rAH_x, rAH_y, rAH_z);
+        rHB_x = bx-hx; rHB_y = by-hy; rHB_z = bz-hz; applyMIC(rHB_x, rHB_y, rHB_z);
+        rAB_x = bx-ax; rAB_y = by-ay; rAB_z = bz-az; applyMIC(rAB_x, rAB_y, rAB_z);
+    }
+
+    double r2AH = rAH_x*rAH_x + rAH_y*rAH_y + rAH_z*rAH_z;
+    double r2HB = rHB_x*rHB_x + rHB_y*rHB_y + rHB_z*rHB_z;
+    double r2AB = rAB_x*rAB_x + rAB_y*rAB_y + rAB_z*rAB_z;
+
+    double r_AH = sqrt(r2AH), r_HB = sqrt(r2HB), r_AB = sqrt(r2AB);
+
+    if (r_AB <= r_cut[tid] && r_AB >= 1e-10) {
+
+    double r_AH_4 = r2AH * r2AH;
+    double r_HB_4 = r2HB * r2HB;
+    double denom_DA = 1.0 / (r_AH_4 + r_HB_4);
+
+    // Claude Generated (Oct 2026): Qs_* (k_hb_charge_scaling, same function) when given: 3 exp per triple fewer.
+    double Q_H = Qs_H ? Qs_H[tid] : d_charge_scaling(q_H[tid], HB_ST_D, HB_SF_D);
+    double Q_A = Qs_A ? Qs_A[tid] : d_charge_scaling(-q_A[tid], HB_ST_D, HB_SF_D);
+    double Q_B = Qs_B ? Qs_B[tid] : d_charge_scaling(-q_B[tid], HB_ST_D, HB_SF_D);
+
+    double bas = (Q_A * basicity_A[tid] * r_AH_4 + Q_B * basicity_B[tid] * r_HB_4) * denom_DA;
+    double aci = (acidity_B[tid] * r_AH_4 + acidity_A[tid] * r_HB_4) * denom_DA;
+
+    int eA = elem_A[tid] - 1, eB = elem_B[tid] - 1;
+    double r_vdw_AB = ((eA >= 0 && eA < 100) ? d_cov_radii[eA] : 1.0)
+                    + ((eB >= 0 && eB < 100) ? d_cov_radii[eB] : 1.0);
+
+    // Claude Generated (Oct 2026): d_damping_short_range / d_damping_long_range written out so that the
+    // gradient reuses (scut r_vdw / r^2)^6 and (r^2 / longcut)^6 instead of recomputing them (same operations,
+    // same values bitwise).
+    double p_short = 1.0, p_long = 1.0;
+    {
+        const double rr = r_AB * r_AB;
+        const double ratio_s = HB_SCUT_D * r_vdw_AB / rr;
+        const double ratio_l = rr / HB_LONGCUT_D;
+        for (int i = 0; i < (int)HB_ALP_D; ++i) { p_short *= ratio_s; p_long *= ratio_l; }
+    }
+    double damp_short = 1.0 / (1.0 + p_short);
+    double damp_long = 1.0 / (1.0 + p_long);
+    double damp_env = damp_short * damp_long;
+
+    // Out-of-line damping
+    double rahprbh = r_AH + r_HB + 1e-12;
+    double expo = (HB_BACUT_D / r_vdw_AB) * (rahprbh / r_AB - 1.0);
+
+    if (expo <= 15.0) {
+    const double exp_expo = exp(expo);   // also ratio2 of the gradient
+    double damp_outl = 2.0 / (1.0 + exp_expo);
+
+    // Neighbor out-of-line (Case >= 2)
+    // Claude Generated (Oct 2026): |A - nb| and |B - nb| of the first HB_NB_CACHE neighbours are kept for the
+    // gradient loop below (same values bitwise: the difference vectors there are the negated ones).
+    constexpr int HB_NB_CACHE = 4;
+    double c_ranb[HB_NB_CACHE], c_rbnb[HB_NB_CACHE];
+    double outl_nb_tot = 1.0;
+    if (ct >= 2) {
+        int nb_off = nb_B_offset[tid];
+        int nb_cnt = nb_B_count[tid];
+        double hbnbcut_save = (eB + 1 == 7 && nb_cnt == 1) ? 2.0 : HB_NBCUT_D;
+        for (int ni = 0; ni < nb_cnt; ++ni) {
+            int nb = nb_B_flat[nb_off + ni];
+            double nbx, nby, nbz;
+            if constexpr (PBC) micPlace(cx, cy, cz, nb, bx, by, bz, nbx, nby, nbz);   // neighbour next to B
+            else { nbx = cx[nb]; nby = cy[nb]; nbz = cz[nb]; }
+            double dAnb_x = nbx-ax, dAnb_y = nby-ay, dAnb_z = nbz-az;
+            double dBnb_x = nbx-bx, dBnb_y = nby-by, dBnb_z = nbz-bz;
+            double r_Anb = sqrt(dAnb_x*dAnb_x + dAnb_y*dAnb_y + dAnb_z*dAnb_z);
+            double r_Bnb = sqrt(dBnb_x*dBnb_x + dBnb_y*dBnb_y + dBnb_z*dBnb_z);
+            if (ni < HB_NB_CACHE) { c_ranb[ni] = r_Anb; c_rbnb[ni] = r_Bnb; }
+            double expo_nb = (hbnbcut_save / r_vdw_AB) * ((r_Anb + r_Bnb) / r_AB - 1.0);
+            outl_nb_tot *= (2.0 / (1.0 + exp(-expo_nb)) - 1.0);
+        }
+    }
+
+    // Case 4: Virtual LP — save state for gradient
+    double outl_lp = 1.0;
+    double lp_dist_c4 = 0, lp_vx_c4 = 0, lp_vy_c4 = 0, lp_vz_c4 = 0;
+    double vnorm_c4 = 0, ralp_c4 = 0, expo_lp_c4 = 0, exp_lp_c4 = 0;   // exp_lp_c4: Oct 2026, reused by the gradient
+    double lpx_c4 = 0, lpy_c4 = 0, lpz_c4 = 0;
+    int nbb_lp_c4 = 0;
+    if (ct == 4) {
+        lp_dist_c4 = 0.50 - 0.018 * repz_B[tid];
+        int nb_off = nb_B_offset[tid];
+        int nb_cnt = nb_B_count[tid];
+        nbb_lp_c4 = nb_cnt;
+        if (nb_cnt > 0) {
+            for (int ni = 0; ni < nb_cnt; ++ni) {
+                int nb = nb_B_flat[nb_off + ni];
+                if constexpr (PBC) {
+                    double nbx, nby, nbz;
+                    micPlace(cx, cy, cz, nb, bx, by, bz, nbx, nby, nbz);   // neighbour next to B
+                    lp_vx_c4 += nbx - bx;
+                    lp_vy_c4 += nby - by;
+                    lp_vz_c4 += nbz - bz;
+                } else {
+                    lp_vx_c4 += cx[nb] - bx;
+                    lp_vy_c4 += cy[nb] - by;
+                    lp_vz_c4 += cz[nb] - bz;
+                }
+            }
+            vnorm_c4 = sqrt(lp_vx_c4*lp_vx_c4 + lp_vy_c4*lp_vy_c4 + lp_vz_c4*lp_vz_c4);
+            if (vnorm_c4 > 1e-10) {
+                lpx_c4 = bx + (-lp_dist_c4) * lp_vx_c4 / vnorm_c4;
+                lpy_c4 = by + (-lp_dist_c4) * lp_vy_c4 / vnorm_c4;
+                lpz_c4 = bz + (-lp_dist_c4) * lp_vz_c4 / vnorm_c4;
+                double dAlp_x = ax - lpx_c4, dAlp_y = ay - lpy_c4, dAlp_z = az - lpz_c4;
+                ralp_c4 = sqrt(dAlp_x*dAlp_x + dAlp_y*dAlp_y + dAlp_z*dAlp_z);
+                expo_lp_c4 = (HBLPCUT_D / r_vdw_AB) * ((ralp_c4 + lp_dist_c4 + 1e-12) / r_AB - 1.0);
+                exp_lp_c4 = exp(expo_lp_c4);
+                outl_lp = 2.0 / (1.0 + exp_lp_c4);
+            } else {
+                nbb_lp_c4 = 0;
+            }
+        }
+    }
+
+    double qhoutl = Q_H * damp_outl * outl_nb_tot * outl_lp;
+
+    // rdamp: case-dependent distance decay
+    double rdamp;
+    if (ct >= 2) {
+        rdamp = damp_env * (1.8 / (r_HB * r_HB * r_HB) - 0.8 / (r_AB * r_AB * r_AB));
+    } else {
+        rdamp = damp_env / (r_AB * r_AB * r_AB);
+    }
+
+    // Case 3: eangl + etors
+    double eangl = 1.0, etors = 1.0;
+    if (ct == 3 && acceptor_parent[tid] >= 0) {
+        int C_idx = acceptor_parent[tid];
+
+        // PBC: C next to B (frame); the D-B-C-H chain below reads slots 0..3 = D, B, C, H with D next to C
+        double C_x, C_y, C_z;
+        if constexpr (PBC) micPlace(cx, cy, cz, C_idx, bx, by, bz, C_x, C_y, C_z);
+        else { C_x = cx[C_idx]; C_y = cy[C_idx]; C_z = cz[C_idx]; }
+
+        // eangl: angle bending H...B=C
+        {
+            double vab_x = C_x-bx, vab_y = C_y-by, vab_z = C_z-bz;
+            double vcb_x = hx-bx, vcb_y = hy-by, vcb_z = hz-bz;
+            double rab2a = vab_x*vab_x + vab_y*vab_y + vab_z*vab_z;
+            double rcb2a = vcb_x*vcb_x + vcb_y*vcb_y + vcb_z*vcb_z;
+
+            double cosa = (vab_x*vcb_x + vab_y*vcb_y + vab_z*vcb_z) / (sqrt(rab2a) * sqrt(rcb2a) + 1e-14);
+            cosa = fmax(-1.0, fmin(1.0, cosa));
+            double theta_a = acos(cosa);
+
+            double c0 = 120.0 * M_PI / 180.0;
+            double fc_bend = 1.0 - BEND_HB_D;
+            double kijk = fc_bend / ((cos(0.0) - cos(c0)) * (cos(0.0) - cos(c0)));
+
+            double ea;
+            if (M_PI - c0 < 1e-6) {
+                double dt = theta_a - c0;
+                ea = kijk * dt * dt;
+            } else {
+                ea = kijk * (cosa - cos(c0)) * (cosa - cos(c0));
+            }
+            eangl = 1.0 - ea;
+        }
+
+        // etors: product of D-B-C-H torsion terms
+        int nc_off = nb_C_offset[tid];
+        int nc_cnt = nb_C_count[tid];
+        for (int ni = 0; ni < nc_cnt; ++ni) {
+            int D_idx = nb_C_flat[nc_off + ni];
+            if (D_idx == B) continue;
+
+            double derivate[4][3];
+            double phi;
+            if constexpr (PBC) {
+                double tx[4] = { 0.0, bx, C_x, hx }, ty[4] = { 0.0, by, C_y, hy }, tz[4] = { 0.0, bz, C_z, hz };
+                micPlace(cx, cy, cz, D_idx, C_x, C_y, C_z, tx[0], ty[0], tz[0]);   // D next to C
+                phi = dihedral_angle_grad(tx, ty, tz, 0, 1, 2, 3, derivate, false);
+            } else {
+                phi = dihedral_angle_grad(cx, cy, cz, D_idx, B, C_idx, H, derivate, false);
+            }
+
+            double tshift = TORS_HB_D;
+            double fc_tors = (1.0 - tshift) / 2.0;
+            double phi0_tors = M_PI / 2.0;
+            int rn = 2;
+            double c1 = rn * (phi - phi0_tors) + M_PI;
+            double et = (1.0 + cos(c1)) * fc_tors + tshift;
+            etors *= et;
+        }
+    }
+
+    // Energy: case-specific formula
+    double global_scale = 1.0;
+    if (ct == 2 || ct == 4) global_scale = XHACI_GLOBABH_D;
+    else if (ct == 3) global_scale = XHACI_COH_D;
+
+    double E_HB;
+    if (ct >= 2) {
+        double const_val = acidity_A[tid] * basicity_B[tid] * Q_A * Q_B * global_scale;
+        E_HB = -rdamp * qhoutl * const_val * eangl * etors;
+    } else {
+        E_HB = -bas * aci * rdamp * qhoutl;
+    }
+    local_E = E_HB;
+
+    // ========== Gradient ==========
+    // Full analytical gradient matching CPU calcHydrogenBonds
+    double rab2 = r_AB * r_AB;
+    double rbh2 = r_HB * r_HB;
+    double rah2 = r_AH * r_AH;
+
+    // Damping derivative intermediates (Oct 2026: the powers and exp(expo) come from the energy part)
+    const double ratio1_pow = p_long;    // (rab2 / longcut)^6
+    const double ratio3_pow = p_short;   // (scut r_vdw / rab2)^6
+    double ddamp = (-2.0 * HB_ALP_D * ratio1_pow / (1.0 + ratio1_pow))
+                 + ( 2.0 * HB_ALP_D * ratio3_pow / (1.0 + ratio3_pow));
+
+    const double ratio2 = exp_expo;
+
+    // Distance vectors (Fortran convention: A-B, A-H, B-H)
+    double drab_x = ax-bx, drab_y = ay-by, drab_z = az-bz;
+    double drah_x = ax-hx, drah_y = ay-hy, drah_z = az-hz;
+    double drbh_x = bx-hx, drbh_y = by-hy, drbh_z = bz-hz;
+
+    double ga_x=0, ga_y=0, ga_z=0;
+    double gb_x=0, gb_y=0, gb_z=0;
+    double gh_x=0, gh_y=0, gh_z=0;
+
+    if (ct >= 2) {
+        // Case 2/3/4 gradient
+        double const_val = acidity_A[tid] * basicity_B[tid] * Q_A * Q_B * global_scale;
+        double dterm  = -qhoutl * eangl * etors * const_val;
+        double aterm  = -rdamp * Q_H * outl_nb_tot * outl_lp * eangl * etors * const_val;
+        double nbterm = -rdamp * Q_H * damp_outl * outl_lp * eangl * etors * const_val;
+
+        double p_bh = 1.8, p_ab = -0.8;
+        double rbhdamp = damp_env * p_bh / (rbh2 * r_HB);
+        double rabdamp = damp_env * p_ab / (rab2 * r_AB);
+
+        // rab damping
+        double gi = ((rabdamp + rbhdamp) * ddamp - 3.0 * rabdamp) / rab2 * dterm;
+        ga_x = gi * drab_x; ga_y = gi * drab_y; ga_z = gi * drab_z;
+        gb_x = -ga_x; gb_y = -ga_y; gb_z = -ga_z;
+
+        // rbh damping
+        gi = -3.0 * rbhdamp / rbh2 * dterm;
+        gb_x += gi * drbh_x; gb_y += gi * drbh_y; gb_z += gi * drbh_z;
+        gh_x = -gi * drbh_x; gh_y = -gi * drbh_y; gh_z = -gi * drbh_z;
+
+        // Out-of-line: rab
+        double tmp1 = -2.0 * aterm * ratio2 * expo
+                    / ((1.0 + ratio2) * (1.0 + ratio2))
+                    / (rahprbh - r_AB);
+        gi = -tmp1 * rahprbh / rab2;
+        ga_x += gi * drab_x; ga_y += gi * drab_y; ga_z += gi * drab_z;
+        gb_x -= gi * drab_x; gb_y -= gi * drab_y; gb_z -= gi * drab_z;
+
+        // Out-of-line: rah, rbh
+        gi = tmp1 / r_AH;
+        double dga_outl_x = gi * drah_x, dga_outl_y = gi * drah_y, dga_outl_z = gi * drah_z;
+        ga_x += dga_outl_x; ga_y += dga_outl_y; ga_z += dga_outl_z;
+        gi = tmp1 / r_HB;
+        double dgb_outl_x = gi * drbh_x, dgb_outl_y = gi * drbh_y, dgb_outl_z = gi * drbh_z;
+        gb_x += dgb_outl_x; gb_y += dgb_outl_y; gb_z += dgb_outl_z;
+        gh_x += -dga_outl_x - dgb_outl_x;
+        gh_y += -dga_outl_y - dgb_outl_y;
+        gh_z += -dga_outl_z - dgb_outl_z;
+
+        // Neighbor gradient (Case >= 2)
+        {
+            int nb_off = nb_B_offset[tid];
+            int nb_cnt = nb_B_count[tid];
+            double hbnbcut_g = (eB + 1 == 7 && nb_cnt == 1) ? 2.0 : HB_NBCUT_D;
+            for (int ni = 0; ni < nb_cnt; ++ni) {
+                int nb = nb_B_flat[nb_off + ni];
+                double nbx, nby, nbz;
+                if constexpr (PBC) micPlace(cx, cy, cz, nb, bx, by, bz, nbx, nby, nbz);   // neighbour next to B (as above)
+                else { nbx = cx[nb]; nby = cy[nb]; nbz = cz[nb]; }
                 double dranb_x = ax-nbx, dranb_y = ay-nby, dranb_z = az-nbz;
                 double drbnb_x = bx-nbx, drbnb_y = by-nby, drbnb_z = bz-nbz;
                 double ranb, rbnb;
@@ -3092,8 +5878,10 @@ __global__ void k_hbonds(
         if (ct == 3 && acceptor_parent[tid] >= 0) {
             int C_idx = acceptor_parent[tid];
             double bterm_c3 = -rdamp * qhoutl * etors * acidity_A[tid] * basicity_B[tid] * Q_A * Q_B * global_scale;
-            // Angle gradient: H...B=C angle
-            double C_x = cx[C_idx], C_y = cy[C_idx], C_z = cz[C_idx];
+            // Angle gradient: H...B=C angle (PBC: C next to B, the frame of the energy part)
+            double C_x, C_y, C_z;
+            if constexpr (PBC) micPlace(cx, cy, cz, C_idx, bx, by, bz, C_x, C_y, C_z);
+            else { C_x = cx[C_idx]; C_y = cy[C_idx]; C_z = cz[C_idx]; }
             double vab_x = C_x-bx, vab_y = C_y-by, vab_z = C_z-bz;
             double vcb_x = hx-bx, vcb_y = hy-by, vcb_z = hz-bz;
             double rab2a = vab_x*vab_x + vab_y*vab_y + vab_z*vab_z;
@@ -3168,7 +5956,14 @@ __global__ void k_hbonds(
                 }
 
                 double derivate[4][3];
-                double phi = dihedral_angle_grad(cx, cy, cz, D_idx, B, C_idx, H, derivate, true);
+                double phi;
+                if constexpr (PBC) {
+                    double tx[4] = { 0.0, bx, C_x, hx }, ty[4] = { 0.0, by, C_y, hy }, tz[4] = { 0.0, bz, C_z, hz };
+                    micPlace(cx, cy, cz, D_idx, C_x, C_y, C_z, tx[0], ty[0], tz[0]);   // D next to C
+                    phi = dihedral_angle_grad(tx, ty, tz, 0, 1, 2, 3, derivate, true);
+                } else {
+                    phi = dihedral_angle_grad(cx, cy, cz, D_idx, B, C_idx, H, derivate, true);
+                }
 
                 double tshift = TORS_HB_D;
                 double fc_tors = (1.0 - tshift) / 2.0;
@@ -3347,6 +6142,46 @@ __global__ void k_hbonds(
     blockReduceAddEnergy(local_E, energy);
 }
 
+__global__ GFNFF_KERNEL_BOUNDS void k_hbonds_vir(
+    int n,
+    const int*    __restrict__ idx_i,
+    const int*    __restrict__ idx_j,
+    const int*    __restrict__ idx_k,
+    const int*    __restrict__ elem_A,
+    const int*    __restrict__ elem_B,
+    const double* __restrict__ q_H,
+    const double* __restrict__ q_A,
+    const double* __restrict__ q_B,
+    const double* __restrict__ basicity_A,
+    const double* __restrict__ basicity_B,
+    const double* __restrict__ acidity_A,
+    const double* __restrict__ acidity_B,
+    const double* __restrict__ r_cut,
+    const int*    __restrict__ case_type,
+    const int*    __restrict__ nb_B_offset,
+    const int*    __restrict__ nb_B_count,
+    const int*    __restrict__ nb_B_flat,
+    const int*    __restrict__ acceptor_parent,
+    const int*    __restrict__ nb_C_offset,
+    const int*    __restrict__ nb_C_count,
+    const int*    __restrict__ nb_C_flat,
+    const double* __restrict__ repz_B,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    const int*    __restrict__ slot_off,
+    double*       __restrict__ slot_g,
+    const double* __restrict__ Qs_H,
+    const double* __restrict__ Qs_A,
+    const double* __restrict__ Qs_B,
+    double*                    grad,
+    double*                    energy,
+    double*       __restrict__ e_triple,
+    double*                    vir   /* B2 (Nov 24, 2026; CUDA A1-GPU) */)
+{
+    k_hbonds_body<true, true>(n, idx_i, idx_j, idx_k, elem_A, elem_B, q_H, q_A, q_B, basicity_A, basicity_B, acidity_A, acidity_B, r_cut, case_type, nb_B_offset, nb_B_count, nb_B_flat, acceptor_parent, nb_C_offset, nb_C_count, nb_C_flat, repz_B, cx, cy, cz, slot_off, slot_g, Qs_H, Qs_A, Qs_B, grad, energy, e_triple, vir);
+}
+
 // ============================================================================
 // GPU-only postprocess kernels (replace postProcessCPU)
 // Claude Generated (March 2026): Full GPU gradient consistency
@@ -3460,7 +6295,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_coulomb_postprocess(
             double cn_i = fmax(cn[i], 0.0);
             // Claude Generated (Oct 2026): gfnff.cn_zero_guard, same exact test as FFWorkspace::postProcess
             // (CPU): at CN_i == 0.0 the energy -q*cnf*sqrt(max(CN,0)) is flat, so TERM 1b is 0 (no threshold).
-            // ROCm: compiled, UNTESTED on hardware; the wrapper keeps the CPU fallback (has_charge_groups_cn_guard).
+            // ROCm: active since Nov 24, 2026 (has_charge_groups_cn_guard true; gfx1200 gates in docs/ROCM_PARITY_A1.md).
             if (!(cn_zero_guard && cn_i == 0.0)) {
                 double qtmp = q * cnf[i] / (2.0 * sqrt(cn_i) + 1e-16);
                 dEdcn[i] -= qtmp;
@@ -3491,7 +6326,8 @@ __global__ void k_cn_chainrule(
     const double* __restrict__ dEdcn,
     const double* __restrict__ dlogdcn,
     double*                    grad,
-    double        kn)
+    double        kn,
+    double        r2_max)
 {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= n_pairs) return;
@@ -3502,6 +6338,8 @@ __global__ void k_cn_chainrule(
     double dz = cz[i] - cz[j];
     applyMIC(dx, dy, dz);
     double r2 = dx*dx + dy*dy + dz*dz;
+    // B10 (Nov 2026, Claude Generated): the CPU CN range (cn_cutoff_bohr / cnthr), as the CUDA kernel (A16)
+    if (r2 > r2_max) return;
     double rij = sqrt(r2);
     if (rij < 1e-10) return;
 
@@ -3970,12 +6808,15 @@ __device__ inline double zetaChargeScaleDev(double zeff, double c, double q)
 }
 
 /// Map a linear upper-triangle index tid -> (i,j), i<j.
-__device__ inline void dispPairFromTid(int tid, int N, int& i, int& j)
+/// Dec 2026 (Claude Generated, port of CUDA GA3 1122a55c): 64-bit tid and row offsets; N (N-1)/2 and i (2N-i-1)
+/// overflowed int above 46341 atoms. The double estimate is the same number (int and long long convert exactly).
+__device__ inline void dispPairFromTid(long long tid, int N, int& i, int& j)
 {
     i = static_cast<int>((2.0 * N - 1.0 - sqrt((2.0 * N - 1.0) * (2.0 * N - 1.0) - 8.0 * tid)) * 0.5);
-    while (i > 0 && i * (2 * N - i - 1) / 2 > tid) --i;
-    while (i + 1 < N && (i + 1) * (2 * N - (i + 1) - 1) / 2 <= tid) ++i;
-    j = tid - i * (2 * N - i - 1) / 2 + i + 1;
+    const long long n2 = 2LL * N;
+    while (i > 0 && static_cast<long long>(i) * (n2 - i - 1) / 2 > tid) --i;
+    while (i + 1 < N && static_cast<long long>(i + 1) * (n2 - (i + 1) - 1) / 2 <= tid) ++i;
+    j = static_cast<int>(tid - static_cast<long long>(i) * (n2 - i - 1) / 2 + i + 1);
 }
 
 /// Claude Generated (Oct 2026): per-pair static D4 data of the pair (i, j), shared by
@@ -4033,8 +6874,8 @@ __global__ GFNFF_KERNEL_BOUNDS void k_disp_pairs_count(
     double        cutoff_sq,
     int*          d_count)
 {
-    int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    int n_total = N * (N - 1) / 2;
+    const long long tid = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;   // GA3: 64-bit
+    const long long n_total = static_cast<long long>(N) * (N - 1) / 2;
     if (tid >= n_total) return;
 
     int i, j;
@@ -4048,6 +6889,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_disp_pairs_count(
     double dx = cx[i] - cx[j];
     double dy = cy[i] - cy[j];
     double dz = cz[i] - cz[j];
+    applyMIC(dx, dy, dz);   // Nov 2026 (S1): pair once at its minimum-image distance (host generator, A3b)
     double r2 = dx * dx + dy * dy + dz * dz;
     if (r2 > cutoff_sq) return;
 
@@ -4069,6 +6911,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_disp_pairs_build(
     const double* __restrict__ zeta_c,
     double        a1,
     double        a2,
+    double        r_cut_eval,
     int*          d_counter,
     int*          out_i,
     int*          out_j,
@@ -4078,8 +6921,8 @@ __global__ GFNFF_KERNEL_BOUNDS void k_disp_pairs_build(
     double*       out_zeta,
     double*       out_rcut)
 {
-    int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    int n_total = N * (N - 1) / 2;
+    const long long tid = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;   // GA3: 64-bit
+    const long long n_total = static_cast<long long>(N) * (N - 1) / 2;
     if (tid >= n_total) return;
 
     int i, j;
@@ -4093,6 +6936,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_disp_pairs_build(
     double dx = cx[i] - cx[j];
     double dy = cy[i] - cy[j];
     double dz = cz[i] - cz[j];
+    applyMIC(dx, dy, dz);   // Nov 2026 (S1): same test as k_disp_pairs_count
     double r2 = dx * dx + dy * dy + dz * dz;
     if (r2 > cutoff_sq) return;
 
@@ -4107,7 +6951,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_disp_pairs_build(
     out_r4r2[slot] = r4r2ij;
     out_r0sq[slot] = r0_sq;
     out_zeta[slot] = zeta;
-    out_rcut[slot] = 50.0;  // D4 pair-energy cutoff (struct default, matches host)
+    out_rcut[slot] = r_cut_eval;  // D4 pair-energy cutoff: GFNFF::dispersionRadiiBohr().eval (50 without a cell)
 }
 
 // ============================================================================
@@ -4138,14 +6982,69 @@ __device__ inline bool dispPairInList(int i, int j,
     const int zi = atom_types[i];
     const int zj = atom_types[j];
     if (zi < 1 || zi > D4_MAX_ELEM || zj < 1 || zj > D4_MAX_ELEM) return false;
-    const double dx = cx[i] - cx[j];
-    const double dy = cy[i] - cy[j];
-    const double dz = cz[i] - cz[j];
+    double dx = cx[i] - cx[j];
+    double dy = cy[i] - cy[j];
+    double dz = cz[i] - cz[j];
+    applyMIC(dx, dy, dz);   // Nov 2026 (S1, Claude Generated): same minimum-image test as k_disp_pairs_count
     const double r2 = dx * dx + dy * dy + dz * dz;
     return !(r2 > cutoff_sq);
 }
 
 constexpr int DISP_ROW_BLOCK = 256;
+
+// ----------------------------------------------------------------------------
+// L1 (Nov 2026, Claude Generated): float minimum-image pre-filters of the list builds with a cell, the ROCm port of
+// hbWrapF / DispRowCell / dispRowPairIn of cuda/gfnff_kernels.cu (commit ae154fe3). A float minimum image of the
+// double differences decides a pair test only where it is safe: its r^2 lies within about 2e-3 Bohr^2 of the double
+// value (|d| <= 2 L, L <= 400 Bohr, orthorhombic), so outside the band cutoff^2 (1 +- 1e-4) it gives the double
+// answer; inside the band, with NaN, or without a usable float cell, the former double test decides. Same lists.
+// ----------------------------------------------------------------------------
+
+/// Float minimum image of one orthorhombic component; beyond 2 L NaN (every float test then fails to reject).
+__device__ __forceinline__ float hbWrapF(float d, float L, float iL)
+{
+    return fabsf(d) <= 2.f * L ? d - L * rintf(d * iL) : __int_as_float(0x7fc00000);
+}
+
+/// Float cell of the pre-filters: orthorhombic lengths (off-diagonal noise < 1e-9 Bohr) up to 400 Bohr, else off.
+struct RowCellF { bool ok; float Lx, Ly, Lz, iLx, iLy, iLz; };
+__device__ __forceinline__ RowCellF rowCellF()
+{
+    RowCellF c;
+    c.ok = d_has_pbc && d_lattice[0] <= 400.0 && d_lattice[4] <= 400.0 && d_lattice[8] <= 400.0
+           && fabs(d_lattice[1]) < 1e-9 && fabs(d_lattice[2]) < 1e-9 && fabs(d_lattice[3]) < 1e-9
+           && fabs(d_lattice[5]) < 1e-9 && fabs(d_lattice[6]) < 1e-9 && fabs(d_lattice[7]) < 1e-9;
+    c.Lx = static_cast<float>(d_lattice[0]); c.Ly = static_cast<float>(d_lattice[4]); c.Lz = static_cast<float>(d_lattice[8]);
+    c.iLx = 1.f / c.Lx; c.iLy = 1.f / c.Ly; c.iLz = 1.f / c.Lz;
+    return c;
+}
+
+/// Band decision of a pair test r^2 <= cutoff^2: +1 surely in, -1 surely out, 0 the double test decides.
+__device__ __forceinline__ int rowBandDecide(double dx, double dy, double dz, const RowCellF& fc, float cut_lo, float cut_hi)
+{
+    if (!fc.ok) return 0;
+    const float fx = hbWrapF(static_cast<float>(dx), fc.Lx, fc.iLx);
+    const float fy = hbWrapF(static_cast<float>(dy), fc.Ly, fc.iLy);
+    const float fz = hbWrapF(static_cast<float>(dz), fc.Lz, fc.iLz);
+    const float r2f = fx * fx + fy * fy + fz * fz;
+    if (r2f > cut_hi) return -1;
+    if (r2f < cut_lo) return 1;
+    return 0;   // in the band or NaN
+}
+
+/// dispPairInList with the float band pre-filter (L1): the same answer for every pair.
+__device__ __forceinline__ bool dispPairInListF(int i, int j,
+                                                const double* __restrict__ cx, const double* __restrict__ cy,
+                                                const double* __restrict__ cz, const int* __restrict__ atom_types,
+                                                double cutoff_sq, const RowCellF& fc, float cut_lo, float cut_hi)
+{
+    const int zi = atom_types[i];
+    const int zj = atom_types[j];
+    if (zi < 1 || zi > D4_MAX_ELEM || zj < 1 || zj > D4_MAX_ELEM) return false;
+    const int dec = rowBandDecide(cx[i] - cx[j], cy[i] - cy[j], cz[i] - cz[j], fc, cut_lo, cut_hi);
+    if (dec != 0) return dec > 0;
+    return dispPairInList(i, j, cx, cy, cz, atom_types, cutoff_sq);
+}
 
 /// Claude Generated (Oct 2026): per-atom partner counts below (lo) and above (hi) the atom index.
 __global__ __launch_bounds__(DISP_ROW_BLOCK) void k_disp_rows_count(
@@ -4164,6 +7063,41 @@ __global__ __launch_bounds__(DISP_ROW_BLOCK) void k_disp_rows_count(
         const int i = p < a ? p : a;
         const int j = p < a ? a : p;
         if (dispPairInList(i, j, cx, cy, cz, atom_types, cutoff_sq)) {
+            if (p < a) ++nlo; else ++nhi;
+        }
+    }
+    s_lo[threadIdx.x] = nlo;
+    s_hi[threadIdx.x] = nhi;
+    __syncthreads();
+    for (int s = blockDim.x / 2; s > 0; s >>= 1) {
+        if (static_cast<int>(threadIdx.x) < s) {
+            s_lo[threadIdx.x] += s_lo[threadIdx.x + s];
+            s_hi[threadIdx.x] += s_hi[threadIdx.x + s];
+        }
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) { lo[a] = s_lo[0]; hi[a] = s_hi[0]; }
+}
+
+/// L1 (Nov 2026, Claude Generated): k_disp_rows_count with the float band pre-filter (cell); same counts.
+__global__ __launch_bounds__(DISP_ROW_BLOCK) void k_disp_rows_count_pbc(
+    int N,
+    const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const int* __restrict__ atom_types, double cutoff_sq,
+    int* __restrict__ lo, int* __restrict__ hi)
+{
+    __shared__ int s_lo[DISP_ROW_BLOCK];
+    __shared__ int s_hi[DISP_ROW_BLOCK];
+    const int a = blockIdx.x;
+    if (a >= N) return;
+    const RowCellF fc = rowCellF();
+    const float cut_lo = static_cast<float>(cutoff_sq) * (1.f - 1e-4f), cut_hi = static_cast<float>(cutoff_sq) * (1.f + 1e-4f);
+    int nlo = 0, nhi = 0;
+    for (int p = threadIdx.x; p < N; p += blockDim.x) {
+        if (p == a) continue;
+        const int i = p < a ? p : a;
+        const int j = p < a ? a : p;
+        if (dispPairInListF(i, j, cx, cy, cz, atom_types, cutoff_sq, fc, cut_lo, cut_hi)) {
             if (p < a) ++nlo; else ++nhi;
         }
     }
@@ -4239,6 +7173,64 @@ __global__ __launch_bounds__(DISP_ROW_BLOCK) void k_disp_rows_build(
     }
 }
 
+/// L1 (Nov 2026, Claude Generated): k_disp_rows_build with the float band pre-filter (cell); same list and CSR.
+__global__ __launch_bounds__(DISP_ROW_BLOCK) void k_disp_rows_build_pbc(
+    int N,
+    const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const int* __restrict__ atom_types, double cutoff_sq,
+    const int* __restrict__ lo, const int* __restrict__ rowoff, const int* __restrict__ csr_off,
+    int* __restrict__ out_i, int* __restrict__ out_j,
+    int* __restrict__ csr_partner, int* __restrict__ csr_pairidx, int* __restrict__ csr_is_i)
+{
+    __shared__ int s_scan[DISP_ROW_BLOCK / 32];   // per-wavefront counts of the current tile
+    const int a = blockIdx.x;
+    if (a >= N) return;
+    const RowCellF fc = rowCellF();
+    const float cut_lo = static_cast<float>(cutoff_sq) * (1.f - 1e-4f), cut_hi = static_cast<float>(cutoff_sq) * (1.f + 1e-4f);
+    const int t = threadIdx.x;
+    const int row_csr = csr_off[a];
+    const int row_pair = rowoff[a];
+    const int n_lo = lo[a];
+    int base = 0;   // partners of a found in the previous tiles
+    for (int p0 = 0; p0 < N; p0 += DISP_ROW_BLOCK) {
+        const int p = p0 + t;
+        bool in = false;
+        if (p < N && p != a) {
+            const int i = p < a ? p : a;
+            const int j = p < a ? a : p;
+            in = dispPairInListF(i, j, cx, cy, cz, atom_types, cutoff_sq, fc, cut_lo, cut_hi);
+        }
+        // tile prefix count of the flags: ballot + popcount within the wavefront, then the
+        // wavefront totals (warpSize 32 or 64, at most DISP_ROW_BLOCK / 32 of them)
+        const int lane = t % warpSize;
+        const int wave = t / warpSize;
+        const int nwave = DISP_ROW_BLOCK / warpSize;
+        const unsigned long long mask = __ballot(in ? 1 : 0);
+        const int in_wave = __popcll(mask & ((1ull << lane) - 1ull));
+        if (lane == 0) s_scan[wave] = __popcll(mask);
+        __syncthreads();
+        int before = 0, tile_total = 0;
+        for (int w = 0; w < nwave; ++w) {
+            if (w < wave) before += s_scan[w];
+            tile_total += s_scan[w];
+        }
+        if (in) {
+            const int rank = base + before + in_wave;       // rank of p among the partners of a
+            const int e = row_csr + rank;
+            csr_partner[e] = p;
+            csr_is_i[e]    = (p > a) ? 1 : 0;
+            if (p > a) {
+                const int k = row_pair + rank - n_lo;
+                out_i[k]    = a;
+                out_j[k]    = p;
+                csr_pairidx[e] = k;
+            }
+        }
+        base += tile_total;
+        __syncthreads();   // s_scan is rewritten by the next tile
+    }
+}
+
 /// Claude Generated (Oct 2026): per-pair static D4 data (C6 contraction, r4r2ij, R0^2, zetac6,
 /// r_cut) for the ordered list, one thread per pair.
 __global__ GFNFF_KERNEL_BOUNDS void k_disp_pairs_static(
@@ -4247,7 +7239,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_disp_pairs_static(
     const double* __restrict__ gw, const double* __restrict__ c6_flat,
     const double* __restrict__ sqrtzr4r2, const double* __restrict__ topo_q,
     const double* __restrict__ zeta_zeff, const double* __restrict__ zeta_c,
-    double a1, double a2,
+    double a1, double a2, double r_cut_eval,
     double* __restrict__ out_C6, double* __restrict__ out_r4r2, double* __restrict__ out_r0sq,
     double* __restrict__ out_zeta, double* __restrict__ out_rcut)
 {
@@ -4262,7 +7254,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_disp_pairs_static(
     out_r4r2[k] = r4r2ij;
     out_r0sq[k] = r0_sq;
     out_zeta[k] = zeta;
-    out_rcut[k] = 50.0;  // D4 pair-energy cutoff (struct default, matches host)
+    out_rcut[k] = r_cut_eval;  // D4 pair-energy cutoff: GFNFF::dispersionRadiiBohr().eval (50 without a cell)
 }
 
 /// Claude Generated (Oct 2026): pair index of the CSR entries (a, p < a): the pair (p, a) sits
@@ -4284,6 +7276,446 @@ __global__ __launch_bounds__(DISP_ROW_BLOCK) void k_disp_csr_lower(
         }
         csr_pairidx[s + t] = l;                       // idx_j[l] == a by construction
     }
+}
+
+// ============================================================================
+// Compact D4 pair list (Claude Generated (Dec 2026), ROCm port of the CUDA GA2 commit 0a568534,
+// docs/GFNFF_GPU_VRAM_2026-12-14.md). The full ordered list holds per pair (i, j), C6, r4r2ij, R0^2, zetac6, r_cut and
+// dC6/dCN(i), dC6/dCN(j), plus the gather CSR (partner, pairidx, is_i per directed edge). On the fused uv path (C6
+// and dC6/dCN formed per edge from d_disp_uv) every per-pair column is a function of per-atom or per-type data:
+//   r4r2ij = 3 sqrt(Z r4r2)_i sqrt(Z r4r2)_j and R0^2 = (a1 sqrt(r4r2ij) + a2)^2 of the ordered element-type pair,
+//   zetac6 = zeta_i zeta_j with the charge scaling zeta(q) of gfnff_gdisp0.f90 (zetaChargeScaleDev, topology charges),
+//   r_cut  = one number (GFNFF::dispersionRadiiBohr().eval),
+// so the compact list keeps (i, j) and the CSR only (32 instead of 88 B per pair) and the kernels below take the
+// values from the tables. Energy, gradient and dE/dCN are fixed-point sums, so only the per-pair value has to be the
+// same double. Every build runs k_disp_pairs_static (the writer of the full columns) on the list in chunks and
+// compares its output bit for bit with the tables (k_disp_compact_check); any difference keeps the full list.
+// ============================================================================
+
+/// Per-atom zeta charge scaling of dispPairStaticData (zsi / zsj there): zeta_atom[a] = zeta(Z_a, q_a), 1 outside Z 1..86.
+__global__ GFNFF_KERNEL_BOUNDS void k_disp_atom_zeta_hip(
+    int N, const int* __restrict__ atom_types, const double* __restrict__ topo_q,
+    const double* __restrict__ zeta_zeff, const double* __restrict__ zeta_c, double* __restrict__ zeta_atom)
+{
+    const int a = blockIdx.x * blockDim.x + threadIdx.x;
+    if (a >= N) return;
+    const int za = atom_types[a];
+    const double qa = topo_q[a];
+    zeta_atom[a] = (za >= 1 && za <= 86) ? zetaChargeScaleDev(zeta_zeff[za - 1], zeta_c[za - 1], qa) : 1.0;
+}
+
+/// r4r2ij and R0^2 per ordered compact element-type pair (ta = type of i, tb = type of j, i < j), statements of
+/// dispPairStaticData. ctype_elem[t] is the 0-based element of compact type t.
+__global__ void k_disp_type_pair_tables_hip(int nt, const int* __restrict__ ctype_elem,
+    const double* __restrict__ sqrtzr4r2, double a1, double a2, double* __restrict__ r4r2_tab, double* __restrict__ r0sq_tab)
+{
+    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid >= nt * nt) return;
+    const int ta = tid / nt, tb = tid % nt;
+    const int ei = ctype_elem[ta], ej = ctype_elem[tb];
+    if (ei < 0 || ej < 0) { r4r2_tab[tid] = 0.0; r0sq_tab[tid] = 0.0; return; }
+    double si = sqrtzr4r2[ei];
+    double sj = sqrtzr4r2[ej];
+    double r4r2ij = 3.0 * si * sj;
+    double t = a1 * sqrt(r4r2ij) + a2;
+    double r0_sq = t * t;
+    r4r2_tab[tid] = r4r2ij;
+    r0sq_tab[tid] = r0_sq;
+}
+
+/// Bitwise check of the compact values of pairs [0, n) against the columns k_disp_pairs_static wrote for the same
+/// pairs (ref_*); counts the pairs that differ in any bit into *bad.
+__global__ void k_disp_compact_check(
+    int n, const int* __restrict__ idx_i, const int* __restrict__ idx_j, const int* __restrict__ atom_ctype, int nt,
+    const double* __restrict__ r4r2_tab, const double* __restrict__ r0sq_tab, const double* __restrict__ zeta_atom,
+    double r_cut, const double* __restrict__ ref_r4r2, const double* __restrict__ ref_r0sq,
+    const double* __restrict__ ref_zeta, const double* __restrict__ ref_rcut, int* bad)
+{
+    const int k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (k >= n) return;
+    const int i = idx_i[k], j = idx_j[k];
+    const int tp = atom_ctype[i] * nt + atom_ctype[j];
+    const double zeta = zeta_atom[i] * zeta_atom[j];
+    const bool same = __double_as_longlong(r4r2_tab[tp]) == __double_as_longlong(ref_r4r2[k])
+                   && __double_as_longlong(r0sq_tab[tp]) == __double_as_longlong(ref_r0sq[k])
+                   && __double_as_longlong(zeta) == __double_as_longlong(ref_zeta[k])
+                   && __double_as_longlong(r_cut) == __double_as_longlong(ref_rcut[k]);
+    if (!same) atomicAdd(bad, 1);
+}
+
+/// Energy-only k_dispersion on the compact list: C6 with the statements of k_dc6dcn_per_pair_uv (i side, current
+/// d_disp_uv), r4r2ij / R0^2 from the type-pair tables, zetac6 from the per-atom zeta, then the statements of
+/// k_dispersion (without dC6/dCN, as its energy-mode launch).
+__global__ void k_dispersion_compact_energy(
+    int n, int ntypes,
+    const int*    __restrict__ idx_i,
+    const int*    __restrict__ idx_j,
+    const int*    __restrict__ atom_ctype,
+    const double* __restrict__ uv,
+    const double* __restrict__ gw,
+    const double* __restrict__ r4r2_tab,
+    const double* __restrict__ r0sq_tab,
+    const double* __restrict__ zeta_atom,
+    double                     r_cut,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    double*                    grad,
+    double*                    energy)
+{
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    double local_E = 0.0;
+
+    if (tid < n) {
+        int i = idx_i[tid], j = idx_j[tid];
+        double dx = cx[i] - cx[j];
+        double dy = cy[i] - cy[j];
+        double dz = cz[i] - cz[j];
+        applyMIC(dx, dy, dz);
+        double r2 = dx*dx + dy*dy + dz*dz;
+        double rij = sqrt(r2);
+
+        if (rij <= r_cut && rij >= 1e-10) {
+            // k_dc6dcn_per_pair_uv (ai = i, aj = j), C6 only
+            const int ctj = atom_ctype[j];
+            const double* v  = uv + ((size_t)i * ntypes + ctj) * (2 * D4_MAX_REF) + D4_MAX_REF;
+            const double* gj = gw + j * D4_MAX_REF;
+            double c6 = 0.0;
+#pragma unroll
+            for (int r = 0; r < D4_MAX_REF; ++r) {
+                const double g = gj[r];
+                c6 += v[r] * g;
+            }
+            const int tp = atom_ctype[i] * ntypes + ctj;
+            const double rr = r4r2_tab[tp];
+            const double zsi = zeta_atom[i], zsj = zeta_atom[j];
+            const double zc = zsi * zsj;
+
+            // k_dispersion
+            double r4   = r2  * r2;
+            double r6   = r4  * r2;
+            double r0s  = r0sq_tab[tp];
+            double r0_6 = r0s * r0s * r0s;
+            double t6   = 1.0 / (r6 + r0_6);
+            double r8   = r6  * r2;
+            double r0_8 = r0_6 * r0s;
+            double t8   = 1.0 / (r8 + r0_8);
+
+            double disp_sum = t6 + 2.0 * rr * t8;
+            local_E = -c6 * disp_sum * zc;
+
+            double d6   = -6.0 * r4 * t6 * t6;
+            double d8   = -8.0 * r4 * r2 * t8 * t8;
+            double dEdr = -c6 * zc * (d6 + 2.0 * rr * d8) * rij;
+            double fac  = dEdr / rij;
+
+            add_grad(grad, i,  fac*dx,  fac*dy,  fac*dz);
+            add_grad(grad, j, -fac*dx, -fac*dy, -fac*dz);
+        }
+    }
+
+    blockReduceAddEnergy(local_E, energy, GFNFF_FIX_ENERGY_DISP);   // one pair per thread: rounded per pair
+}
+
+/// k_dispersion_halfgather_uv_shfl on the compact list (the default gradient kernel: fixed point, half list, shuffle
+/// reduction). Per edge (a, p > a), i.e. i = a, j = p: r4r2ij / R0^2 from the type-pair tables, zetac6 = zeta_a zeta_p,
+/// the one r_cut; all other statements are those of k_dispersion_halfgather_uv_shfl.
+__global__ __launch_bounds__(64) void k_dispersion_halfgather_uv_shfl_compact(
+    int N, int ntypes,
+    const int*    __restrict__ csr_off,
+    const int*    __restrict__ csr_partner,
+    const int*    __restrict__ atom_ctype,
+    const double* __restrict__ uv,
+    const double* __restrict__ gw,
+    const double* __restrict__ dgw,
+    const double* __restrict__ r4r2_tab,
+    const double* __restrict__ r0sq_tab,
+    const double* __restrict__ zeta_atom,
+    double                     r_cut,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    double*                    dEdcn,
+    double*                    grad,
+    double*                    energy)
+{
+    const int a = blockIdx.x;
+    const int lane = threadIdx.x, nlanes = blockDim.x;
+    double local_E = 0.0;
+    double gx = 0.0, gy = 0.0, gz = 0.0, dEdcn_a = 0.0;
+
+    if (a < N) {
+        const double xa = cx[a], ya = cy[a], za = cz[a];
+        const bool has_dcn = (dEdcn != nullptr);
+        const double* uv_a = uv + (size_t)a * ntypes * (2 * D4_MAX_REF);
+        const int ct_a = atom_ctype[a];
+        const double zeta_a = zeta_atom[a];
+        const int s = csr_off[a], e = csr_off[a + 1];
+        for (int t = s + lane; t < e; t += nlanes) {
+            const int p = csr_partner[t];
+            if (p <= a) continue;                       // lower half: evaluated by workgroup p
+            double dx = xa - cx[p];
+            double dy = ya - cy[p];
+            double dz = za - cz[p];
+            applyMIC(dx, dy, dz);
+            double r2  = dx*dx + dy*dy + dz*dz;
+            const double rc = r_cut;
+            if (r2 <= rc * rc && r2 >= 1e-20) {
+                const int ct_p = atom_ctype[p];
+                const double* u  = uv_a + ct_p * (2 * D4_MAX_REF);
+                const double* v  = u + D4_MAX_REF;
+                const double* gp = gw + p * D4_MAX_REF;
+                const double* dp = dgw + p * D4_MAX_REF;
+                double c6 = 0.0, dc6 = 0.0, dc6p = 0.0;
+#pragma unroll
+                for (int r = 0; r < D4_MAX_REF; ++r) {
+                    const double g = gp[r];
+                    c6   += v[r] * g;
+                    dc6  += u[r] * g;
+                    dc6p += v[r] * dp[r];
+                }
+                const int tp = ct_a * ntypes + ct_p;
+                double r4   = r2 * r2;
+                double r6   = r4 * r2;
+                double r0s  = r0sq_tab[tp];
+                double r0_6 = r0s * r0s * r0s;
+                double r8   = r6 * r2;
+                double r0_8 = r0_6 * r0s;
+                double den6 = r6 + r0_6;
+                double den8 = r8 + r0_8;
+                double inv  = 1.0 / (den6 * den8);
+                double t6   = den8 * inv;
+                double t8   = den6 * inv;
+                double rr   = r4r2_tab[tp];
+                double zc   = zeta_a * zeta_atom[p];
+                double disp_sum = t6 + 2.0 * rr * t8;
+                local_E += -c6 * disp_sum * zc;
+                double d6   = -6.0 * r4 * t6 * t6;
+                double d8   = -8.0 * r4 * r2 * t8 * t8;
+                double fac  = -c6 * zc * (d6 + 2.0 * rr * d8);   // gradient on a = fac*(ra - rp), on p the negative
+                gx += fac*dx; gy += fac*dy; gz += fac*dz;
+                fix_add(&grad[3*p],   -fac*dx, GFNFF_FIX_FORCE);
+                fix_add(&grad[3*p+1], -fac*dy, GFNFF_FIX_FORCE);
+                fix_add(&grad[3*p+2], -fac*dz, GFNFF_FIX_FORCE);
+                if (has_dcn) {
+                    const double dv = disp_sum * zc;
+                    dEdcn_a += -dc6 * dv;
+                    fix_add(&dEdcn[p], -dc6p * dv, GFNFF_FIX_FORCE);
+                }
+            }
+        }
+    }
+
+    double g[4] = {gx, gy, gz, dEdcn_a};
+    gatherTreeReduce64<4>(g);
+    if (lane == 0 && a < N) {
+        add_grad(grad, a, g[0], g[1], g[2]);
+        if (dEdcn != nullptr) fix_add(&dEdcn[a], g[3], GFNFF_FIX_FORCE);
+    }
+
+    blockReduceAddEnergy(local_E, energy, GFNFF_FIX_ENERGY_DISP);
+}
+
+// ============================================================================
+// Spheres around 32 consecutive atoms (Dec 2026, Claude Generated; port of k_spheres_sycl / xe_near / xe_cn_pairs of the SYCL
+// plugin, docs/GFNFF_SYCL.md "List rebuild at large N"). A partner search without a cell first tests the spheres of 32
+// consecutive atoms in FP32 with a margin and visits only the atoms of near blocks with the former FP64 test: the same pair set
+// as the all-pairs kernels, and the sphere never decides a pair. The gain needs atoms that are close in the file to be close in
+// space (water boxes, polymers); otherwise no block is left out and the cost is that of the rows. Wave32 (gfx12): one wave per
+// row i, 32 partners at a time, one atomic per batch with hits. Switch -gfnff.dev_rocm_spheres 0 = all-pairs kernels.
+// ============================================================================
+
+/// Sphere (centre, radius) around each block of 32 consecutive atoms; centre rounded to FP32, differences to it in FP64.
+__global__ void k_spheres_hip(int n, const double* __restrict__ cx, const double* __restrict__ cy,
+                              const double* __restrict__ cz, float4* __restrict__ sphere)
+{
+    const int lane = threadIdx.x & 31, warps = (gridDim.x * blockDim.x) >> 5, nb = (n + 31) / 32;
+    auto mid = [&](double v) {
+        double lo = v, hi = v;
+        for (int o = 16; o > 0; o >>= 1) { lo = fmin(lo, __shfl_xor(lo, o, 32)); hi = fmax(hi, __shfl_xor(hi, o, 32)); }
+        return static_cast<float>(0.5 * (lo + hi));
+    };
+    for (int b = (blockIdx.x * blockDim.x + threadIdx.x) >> 5; b < nb; b += warps) {
+        const int a = min(32 * b + lane, n - 1);
+        const float x = mid(cx[a]), y = mid(cy[a]), z = mid(cz[a]);
+        const float dx = static_cast<float>(cx[a] - x), dy = static_cast<float>(cy[a] - y), dz = static_cast<float>(cz[a] - z);
+        float r2 = dx * dx + dy * dy + dz * dz;
+        for (int o = 16; o > 0; o >>= 1) r2 = fmaxf(r2, __shfl_xor(r2, o, 32));
+        if (lane == 0) sphere[b] = make_float4(x, y, z, sqrtf(r2) * (1.f + 1e-5f));
+    }
+}
+
+/// Calls f(p, valid) for the positions p = first .. n - 1 that may lie within radius of (x, y, z): 32 consecutive ones at a time
+/// in ascending order, one per lane, valid = p in range. Called by a whole wave with the same arguments.
+template <typename F>
+__device__ __forceinline__ void xe_near_hip(int n, int first, double x, double y, double z, double radius,
+                                            const float4* __restrict__ sphere, F&& f)
+{
+    const int lane = threadIdx.x & 31, nb = (n + 31) / 32;
+    // FP32 with a margin for the rounding of the position (6e-8 of each coordinate) and of the distance
+    const float xf = static_cast<float>(x), yf = static_cast<float>(y), zf = static_cast<float>(z);
+    const float r = static_cast<float>(radius) * (1.f + 1e-5f) + 1.5e-7f * (fabsf(xf) + fabsf(yf) + fabsf(zf));
+    for (int b0 = first / 32; b0 < nb; b0 += 32) {
+        const int b = b0 + lane;
+        bool near = b < nb;
+        if (near) {
+            const float4 c = sphere[b];
+            const float dx = xf - c.x, dy = yf - c.y, dz = zf - c.z, d = r + c.w;
+            near = !(dx * dx + dy * dy + dz * dz > d * d);
+        }
+        for (unsigned m = static_cast<unsigned>(__ballot_sync(0xFFFFFFFFFFFFFFFFull, near)); m; m &= m - 1u) {
+            const int p = 32 * (b0 + __builtin_ctz(m)) + lane;
+            f(p, p >= first && p < n);
+        }
+    }
+}
+
+/// Claude Generated (Dec 2026, port of the pair arithmetic of k_dispersion_compact_rows_sycl, docs/GFNFF_SYCL.md): per-step
+/// FP32 pair copies of the inputs of k_dispersion_halfgather_pairs_hip: u|v per (atom, type), g and dg per atom, the per-pair
+/// type tables (R0^2 and 2 r4r2), zeta and the coordinates relative to atom 0.
+__global__ void k_d4_pair_prep(int N, int ntypes, const double* __restrict__ uv, const double* __restrict__ gw,
+                               const double* __restrict__ dgw, const double* __restrict__ r4r2_tab,
+                               const double* __restrict__ r0sq_tab, const double* __restrict__ zeta_atom,
+                               const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+                               float2* __restrict__ puv, float2* __restrict__ pgw, float2* __restrict__ pdgw,
+                               float2* __restrict__ ptab, float2* __restrict__ pzeta, float2* __restrict__ pxyz)
+{
+    const long long i = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const long long n_uv = static_cast<long long>(N) * ntypes * (2 * D4_MAX_REF);
+    if (i < n_uv) { const XePair p = xe_split(uv[i]); puv[i] = make_float2(p.h, p.l); }
+    if (i < static_cast<long long>(N) * D4_MAX_REF) {
+        const XePair g = xe_split(gw[i]), d = xe_split(dgw[i]);
+        pgw[i] = make_float2(g.h, g.l); pdgw[i] = make_float2(d.h, d.l);
+    }
+    if (i < static_cast<long long>(ntypes) * ntypes) {
+        const XePair a = xe_split(r0sq_tab[i]), b = xe_split(2.0 * r4r2_tab[i]);
+        ptab[2 * i] = make_float2(a.h, a.l); ptab[2 * i + 1] = make_float2(b.h, b.l);
+    }
+    if (i < N) {
+        const XePair z = xe_split(zeta_atom[i]);
+        pzeta[i] = make_float2(z.h, z.l);
+        const XePair x = xe_split(cx[i] - cx[0]), y = xe_split(cy[i] - cy[0]), w = xe_split(cz[i] - cz[0]);
+        pxyz[3 * i] = make_float2(x.h, x.l); pxyz[3 * i + 1] = make_float2(y.h, y.l); pxyz[3 * i + 2] = make_float2(w.h, w.l);
+    }
+}
+
+/// Fixed-point integer of a pair (scale GFNFF_FIX_FORCE = 2^52, exact in FP32): the two parts are rounded separately, the sum
+/// is within one unit (2^-52) of the rounded value. Values from 32 on and not finite ones take the FP64 path of fix_add_u64.
+__device__ __forceinline__ unsigned long long xe_fix_pair(XePair v)
+{
+    return static_cast<unsigned long long>(__float2ll_rn(v.h * 4503599627370496.f))
+         + static_cast<unsigned long long>(__float2ll_rn(v.l * 4503599627370496.f));
+}
+__device__ __forceinline__ void xe_fix_add(unsigned long long* a, XePair v)
+{
+    if (fabsf(v.h) < 32.f) atomicAdd(a, xe_fix_pair(v));
+    else fix_add_u64(a, xe_value(v), GFNFF_FIX_FORCE);
+}
+
+/// k_dispersion_halfgather_uv_shfl_compact (no cell, fixed point) with the C6 sums, the damping, the forces and the energy in
+/// FP32 pairs (about 46 bits): FP64 runs at 1/32 of the FP32 rate on gfx1200. Same terms and the same pair set (the range
+/// test is decided in FP64 within 1e-5 of the limit); results equal the FP64 kernel to about 1e-12 relative. Sums over the
+/// pairs of an atom as pairs, converted once; partner forces as fixed-point integers from the pair parts.
+__global__ __launch_bounds__(64) void k_dispersion_halfgather_pairs_hip(
+    int N, int ntypes,
+    const int*    __restrict__ csr_off,
+    const int*    __restrict__ csr_partner,
+    const int*    __restrict__ atom_ctype,
+    const float2* __restrict__ puv,
+    const float2* __restrict__ pgw,
+    const float2* __restrict__ pdgw,
+    const float2* __restrict__ ptab,
+    const float2* __restrict__ pzeta,
+    const float2* __restrict__ pxyz,
+    double                     r_cut,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    double*                    dEdcn,
+    double*                    grad,
+    double*                    energy)
+{
+    const int a = blockIdx.x;
+    const int lane = threadIdx.x, nlanes = blockDim.x;
+    XePair pe = { 0.f, 0.f }, sx = { 0.f, 0.f }, sy = { 0.f, 0.f }, sz = { 0.f, 0.f }, sd = { 0.f, 0.f };
+
+    if (a < N) {
+        const bool has_dcn = (dEdcn != nullptr);
+        const float2 ax2 = pxyz[3 * a], ay2 = pxyz[3 * a + 1], az2 = pxyz[3 * a + 2];
+        const float2* uv_a = puv + (size_t)a * ntypes * (2 * D4_MAX_REF);
+        const int ct_a = atom_ctype[a];
+        const float2 za = pzeta[a];
+        const double rc2 = r_cut * r_cut;
+        const float rc_lo = static_cast<float>(rc2) * (1.f - 1e-5f), rc_hi = static_cast<float>(rc2) * (1.f + 1e-5f);
+        unsigned long long* gu = reinterpret_cast<unsigned long long*>(grad);
+        unsigned long long* cu = reinterpret_cast<unsigned long long*>(dEdcn);
+        const int s = csr_off[a], e = csr_off[a + 1];
+        for (int t = s + lane; t < e; t += nlanes) {
+            const int p = csr_partner[t];
+            if (p <= a) continue;                       // lower half: evaluated by workgroup p
+            const XePair dx = xe_diff(ax2.x, ax2.y, pxyz[3 * p].x, pxyz[3 * p].y);
+            const XePair dy = xe_diff(ay2.x, ay2.y, pxyz[3 * p + 1].x, pxyz[3 * p + 1].y);
+            const XePair dz = xe_diff(az2.x, az2.y, pxyz[3 * p + 2].x, pxyz[3 * p + 2].y);
+            const XePair r2 = xe_norm2(dx, dy, dz);
+            bool in = r2.h < rc_lo && r2.h > 1e-18f;
+            if (!in && r2.h <= rc_hi) {                 // next to the limit (or coincident atoms): decided in FP64
+                const double fx = cx[a] - cx[p], fy = cy[a] - cy[p], fz = cz[a] - cz[p];
+                const double d2 = fx*fx + fy*fy + fz*fz;
+                in = d2 <= rc2 && d2 >= 1e-20;
+            }
+            if (!in) continue;
+            const int ct_p = atom_ctype[p];
+            const float2* u  = uv_a + ct_p * (2 * D4_MAX_REF);
+            const float2* v  = u + D4_MAX_REF;
+            const float2* gp = pgw + p * D4_MAX_REF;
+            const float2* dp = pdgw + p * D4_MAX_REF;
+            XePair c6 = { 0.f, 0.f }, dc6 = { 0.f, 0.f }, dc6p = { 0.f, 0.f };
+#pragma unroll
+            for (int r = 0; r < D4_MAX_REF; ++r) {
+                const XePair g = { gp[r].x, gp[r].y }, vr = { v[r].x, v[r].y }, ur = { u[r].x, u[r].y }, d = { dp[r].x, dp[r].y };
+                xe_add(c6, xe_mul(vr, g));
+                xe_add(dc6, xe_mul(ur, g));
+                xe_add(dc6p, xe_mul(vr, d));
+            }
+            const int tp = ct_a * ntypes + ct_p;
+            const XePair R0 = { ptab[2 * tp].x, ptab[2 * tp].y }, r42 = { ptab[2 * tp + 1].x, ptab[2 * tp + 1].y };
+            const XePair zc = xe_mul(XePair { za.x, za.y }, XePair { pzeta[p].x, pzeta[p].y });
+            // damping: disp = 1/n6 + r42/n8, n6 = r^6 + r0^6, n8 = r^8 + r0^8; fsum = 6 r^4 t6^2 + 8 r^6 t8 q8
+            const XePair r4 = xe_mul(r2, r2), r6 = xe_mul(r4, r2), r06 = xe_mul(xe_mul(R0, R0), R0);
+            XePair n6 = r6, n8 = xe_mul(r6, r2);
+            xe_add(n6, r06);
+            xe_add(n8, xe_mul(r06, R0));
+            const XePair t6 = xe_rcp_pair(n6), t8 = xe_rcp_pair(n8), q8 = xe_mul(r42, t8);
+            XePair dsum = t6, fsum = xe_scale(xe_mul(xe_mul(r4, t6), t6), 6.f);
+            xe_add(dsum, q8);
+            xe_add(fsum, xe_scale(xe_mul(xe_mul(r6, t8), q8), 8.f));
+            const XePair disp = xe_mul(dsum, zc);                 // disp_sum * zeta
+            const XePair fac = xe_mul(xe_mul(c6, zc), fsum);      // gradient on a = fac (ra - rp), on p the negative
+            XePair eterm = xe_mul(c6, disp);
+            eterm.h = -eterm.h; eterm.l = -eterm.l;
+            xe_add(pe, eterm);
+            const XePair fx = xe_mul(fac, dx), fy = xe_mul(fac, dy), fz = xe_mul(fac, dz);
+            xe_add(sx, fx); xe_add(sy, fy); xe_add(sz, fz);
+            const XePair mx = { -fx.h, -fx.l }, my = { -fy.h, -fy.l }, mz = { -fz.h, -fz.l };
+            xe_fix_add(gu + 3 * (size_t)p, mx);
+            xe_fix_add(gu + 3 * (size_t)p + 1, my);
+            xe_fix_add(gu + 3 * (size_t)p + 2, mz);
+            if (has_dcn) {
+                const XePair da = xe_mul(dc6, disp), dpv = xe_mul(dc6p, disp);
+                xe_add(sd, XePair { -da.h, -da.l });
+                xe_fix_add(cu + p, XePair { -dpv.h, -dpv.l });
+            }
+        }
+    }
+
+    double g[4] = {xe_value(sx), xe_value(sy), xe_value(sz), xe_value(sd)};
+    gatherTreeReduce64<4>(g);
+    if (lane == 0 && a < N) {
+        add_grad(grad, a, g[0], g[1], g[2]);
+        if (dEdcn != nullptr) fix_add(&dEdcn[a], g[3], GFNFF_FIX_FORCE);
+    }
+
+    blockReduceAddEnergy(xe_value(pe), energy, GFNFF_FIX_ENERGY_DISP);
 }
 
 // ============================================================================
@@ -4327,9 +7759,85 @@ __device__ inline bool repPairInListHip(int N, int i, int j, const double* __res
                                         double cutoff_sq, const RepDevTablesHip& t)
 {
     if (!t.valid[i] || !t.valid[j]) return false;
-    const double dx = cx[i] - cx[j], dy = cy[i] - cy[j], dz = cz[i] - cz[j];
+    double dx = cx[i] - cx[j], dy = cy[i] - cy[j], dz = cz[i] - cz[j];
+    applyMIC(dx, dy, dz);   // Nov 2026 (S1): minimum-image build distance (host periodic SpatialCellList, A4a)
     if (dx * dx + dy * dy + dz * dz > cutoff_sq) return false;
     return repKeyFindHip(t.bond_keys, t.n_bond_keys, static_cast<long long>(i) * N + j) < 0;
+}
+
+/// L1 (Nov 2026, Claude Generated): repPairInListHip with the float band pre-filter (rowBandDecide); same answer.
+__device__ inline bool repPairInListHipF(int N, int i, int j, const double* __restrict__ cx,
+                                         const double* __restrict__ cy, const double* __restrict__ cz,
+                                         double cutoff_sq, const RepDevTablesHip& t,
+                                         const RowCellF& fc, float cut_lo, float cut_hi)
+{
+    if (!t.valid[i] || !t.valid[j]) return false;
+    const int dec = rowBandDecide(cx[i] - cx[j], cy[i] - cy[j], cz[i] - cz[j], fc, cut_lo, cut_hi);
+    if (dec < 0) return false;
+    if (dec > 0) return repKeyFindHip(t.bond_keys, t.n_bond_keys, static_cast<long long>(i) * N + j) < 0;
+    return repPairInListHip(N, i, j, cx, cy, cz, cutoff_sq, t);
+}
+
+/// Dec 2026 (Claude Generated, SYCL port): k_rep_rows_count over the spheres of 32 consecutive atoms, one wave per atom a
+/// (no cell). Same counts; p runs over the near blocks in ascending order.
+__global__ __launch_bounds__(128) void k_rep_rows_count_sph(
+    int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    double cutoff_sq, RepDevTablesHip t, int* __restrict__ lo, int* __restrict__ hi, const float4* __restrict__ sphere)
+{
+    const int lane = threadIdx.x & 31, warps = (gridDim.x * blockDim.x) >> 5;
+    const double radius = sqrt(cutoff_sq);
+    for (int a = (blockIdx.x * blockDim.x + threadIdx.x) >> 5; a < N; a += warps) {
+        int nlo = 0, nhi = 0;
+        xe_near_hip(N, 0, cx[a], cy[a], cz[a], radius, sphere, [&](int p, bool valid) {
+            if (valid && p != a) {
+                const int i = p < a ? p : a;
+                const int j = p < a ? a : p;
+                if (repPairInListHip(N, i, j, cx, cy, cz, cutoff_sq, t)) { if (p < a) ++nlo; else ++nhi; }
+            }
+        });
+        for (int o = 16; o > 0; o >>= 1) { nlo += __shfl_xor(nlo, o, 32); nhi += __shfl_xor(nhi, o, 32); }
+        if (lane == 0) { lo[a] = nlo; hi[a] = nhi; }
+    }
+}
+
+/// Dec 2026 (Claude Generated, SYCL port): k_rep_rows_build over the spheres, one wave per atom a; the partners come in
+/// ascending order, so rank, pair slot and CSR row are those of k_rep_rows_build.
+__global__ __launch_bounds__(128) void k_rep_rows_build_sph(
+    int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    double cutoff_sq, RepDevTablesHip t,
+    const int* __restrict__ lo, const int* __restrict__ rowoff, const int* __restrict__ csr_off,
+    int* __restrict__ out_i, int* __restrict__ out_j, int* __restrict__ csr_partner, int* __restrict__ csr_pairidx,
+    const float4* __restrict__ sphere)
+{
+    const int lane = threadIdx.x & 31, warps = (gridDim.x * blockDim.x) >> 5;
+    const double radius = sqrt(cutoff_sq);
+    for (int a = (blockIdx.x * blockDim.x + threadIdx.x) >> 5; a < N; a += warps) {
+        const int row_pair = rowoff[a];
+        const int n_lo = lo[a];
+        const int row_csr = csr_partner ? csr_off[a] : 0;
+        int base = 0;
+        xe_near_hip(N, 0, cx[a], cy[a], cz[a], radius, sphere, [&](int p, bool valid) {
+            bool in = false;
+            if (valid && p != a) {
+                const int i = p < a ? p : a;
+                const int j = p < a ? a : p;
+                in = repPairInListHip(N, i, j, cx, cy, cz, cutoff_sq, t);
+            }
+            const unsigned m = static_cast<unsigned>(__ballot_sync(0xFFFFFFFFFFFFFFFFull, in));
+            if (!m) return;
+            if (in) {
+                const int rank = base + __popc(m & ((1u << lane) - 1u));
+                if (csr_partner) csr_partner[row_csr + rank] = p;
+                if (p > a) {
+                    const int k = row_pair + rank - n_lo;
+                    out_i[k] = a;
+                    out_j[k] = p;
+                    if (csr_partner) csr_pairidx[row_csr + rank] = k;
+                }
+            }
+            base += __popc(m);
+        });
+    }
 }
 
 /// Claude Generated (Oct 2026): per-atom partner counts below (lo) and above (hi) the atom index.
@@ -4347,6 +7855,39 @@ __global__ __launch_bounds__(DISP_ROW_BLOCK) void k_rep_rows_count(
         const int i = p < a ? p : a;
         const int j = p < a ? a : p;
         if (repPairInListHip(N, i, j, cx, cy, cz, cutoff_sq, t)) {
+            if (p < a) ++nlo; else ++nhi;
+        }
+    }
+    s_lo[threadIdx.x] = nlo;
+    s_hi[threadIdx.x] = nhi;
+    __syncthreads();
+    for (int s = blockDim.x / 2; s > 0; s >>= 1) {
+        if (static_cast<int>(threadIdx.x) < s) {
+            s_lo[threadIdx.x] += s_lo[threadIdx.x + s];
+            s_hi[threadIdx.x] += s_hi[threadIdx.x + s];
+        }
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) { lo[a] = s_lo[0]; hi[a] = s_hi[0]; }
+}
+
+/// L1 (Nov 2026, Claude Generated): k_rep_rows_count with the float band pre-filter (cell); same counts.
+__global__ __launch_bounds__(DISP_ROW_BLOCK) void k_rep_rows_count_pbc(
+    int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    double cutoff_sq, RepDevTablesHip t, int* __restrict__ lo, int* __restrict__ hi)
+{
+    __shared__ int s_lo[DISP_ROW_BLOCK];
+    __shared__ int s_hi[DISP_ROW_BLOCK];
+    const int a = blockIdx.x;
+    if (a >= N) return;
+    const RowCellF fc = rowCellF();
+    const float cut_lo = static_cast<float>(cutoff_sq) * (1.f - 1e-4f), cut_hi = static_cast<float>(cutoff_sq) * (1.f + 1e-4f);
+    int nlo = 0, nhi = 0;
+    for (int p = threadIdx.x; p < N; p += blockDim.x) {
+        if (p == a) continue;
+        const int i = p < a ? p : a;
+        const int j = p < a ? a : p;
+        if (repPairInListHipF(N, i, j, cx, cy, cz, cutoff_sq, t, fc, cut_lo, cut_hi)) {
             if (p < a) ++nlo; else ++nhi;
         }
     }
@@ -4414,6 +7955,58 @@ __global__ __launch_bounds__(DISP_ROW_BLOCK) void k_rep_rows_build(
     }
 }
 
+/// L1 (Nov 2026, Claude Generated): k_rep_rows_build with the float band pre-filter (cell); same list and CSR.
+__global__ __launch_bounds__(DISP_ROW_BLOCK) void k_rep_rows_build_pbc(
+    int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    double cutoff_sq, RepDevTablesHip t,
+    const int* __restrict__ lo, const int* __restrict__ rowoff, const int* __restrict__ csr_off,
+    int* __restrict__ out_i, int* __restrict__ out_j, int* __restrict__ csr_partner, int* __restrict__ csr_pairidx)
+{
+    __shared__ int s_scan[DISP_ROW_BLOCK / 32];   // per-wavefront counts of the current tile (warpSize 32 or 64)
+    const int a = blockIdx.x;
+    if (a >= N) return;
+    const RowCellF fc = rowCellF();
+    const float cut_lo = static_cast<float>(cutoff_sq) * (1.f - 1e-4f), cut_hi = static_cast<float>(cutoff_sq) * (1.f + 1e-4f);
+    const int tt = threadIdx.x;
+    const int row_pair = rowoff[a];
+    const int n_lo = lo[a];
+    const int row_csr = csr_partner ? csr_off[a] : 0;
+    int base = 0;
+    for (int p0 = 0; p0 < N; p0 += DISP_ROW_BLOCK) {
+        const int p = p0 + tt;
+        bool in = false;
+        if (p < N && p != a) {
+            const int i = p < a ? p : a;
+            const int j = p < a ? a : p;
+            in = repPairInListHipF(N, i, j, cx, cy, cz, cutoff_sq, t, fc, cut_lo, cut_hi);
+        }
+        const int lane = tt % warpSize;
+        const int wave = tt / warpSize;
+        const int nwave = DISP_ROW_BLOCK / warpSize;
+        const unsigned long long mask = __ballot(in ? 1 : 0);
+        const int in_wave = __popcll(mask & ((1ull << lane) - 1ull));
+        if (lane == 0) s_scan[wave] = __popcll(mask);
+        __syncthreads();
+        int before = 0, tile_total = 0;
+        for (int w = 0; w < nwave; ++w) {
+            if (w < wave) before += s_scan[w];
+            tile_total += s_scan[w];
+        }
+        if (in) {
+            const int rank = base + before + in_wave;
+            if (csr_partner) csr_partner[row_csr + rank] = p;
+            if (p > a) {
+                const int k = row_pair + rank - n_lo;
+                out_i[k] = a;
+                out_j[k] = p;
+                if (csr_partner) csr_pairidx[row_csr + rank] = k;
+            }
+        }
+        base += tile_total;
+        __syncthreads();
+    }
+}
+
 /// Claude Generated (Oct 2026): alpha, repab, r_cut of every pair, same expressions and branch order as
 /// make_nb_rep() (alpha = sqrt(dum_i dum_j) ff, repab = repz_i repz_j REPSCALN).
 __global__ GFNFF_KERNEL_BOUNDS void k_rep_pairs_static(
@@ -4446,6 +8039,207 @@ __global__ GFNFF_KERNEL_BOUNDS void k_rep_pairs_static(
 }
 
 // ============================================================================
+// Cell lists of the periodic CN and repulsion pair builds (Claude Generated, Dec 2026): ROCm port of the cell-list
+// candidate searches of cuda/gfnff_kernels.cu (commits d8a5547f, 09930654). Orthorhombic cell with at least 3 cells
+// per edge (no partner cell is visited twice), cell edge >= build radius < L/2, so the 27 neighbouring cells contain
+// every minimum-image partner. No sort library on ROCm: a counting sort by cell (k_pcell_count, device scan,
+// k_pcell_scatter); the order of the atoms inside a cell is arbitrary. The CN list is order-free (its pairs are
+// placed by an atomic counter in the all-pairs path too, sums in fixed point); the repulsion rows are sorted
+// afterwards (k_hb_row_sort), so list and gather CSR equal those of k_rep_rows_build_pbc.
+// ============================================================================
+
+__device__ __forceinline__ int pairCellCoordHip(double x, double L, int n)
+{
+    double s = x / L;
+    s -= floor(s);
+    const int c = static_cast<int>(s * n);
+    return c < 0 ? 0 : (c >= n ? n - 1 : c);
+}
+
+__device__ __forceinline__ int pairCellIdHip(double x, double y, double z, double Lx, double Ly, double Lz, int3 nc)
+{
+    return (pairCellCoordHip(x, Lx, nc.x) * nc.y + pairCellCoordHip(y, Ly, nc.y)) * nc.z + pairCellCoordHip(z, Lz, nc.z);
+}
+
+/// Neighbour cell o (0..26) of the cell of (x, y, z), periodic.
+__device__ __forceinline__ int pairCellNeighbourHip(double x, double y, double z, double Lx, double Ly, double Lz,
+                                                    int3 nc, int o)
+{
+    const int gx = pairCellCoordHip(x, Lx, nc.x), gy = pairCellCoordHip(y, Ly, nc.y), gz = pairCellCoordHip(z, Lz, nc.z);
+    const int ox = o / 9 - 1, oy = (o / 3) % 3 - 1, oz = o % 3 - 1;
+    return (((gx + ox + nc.x) % nc.x) * nc.y + (gy + oy + nc.y) % nc.y) * nc.z + (gz + oz + nc.z) % nc.z;
+}
+
+/// Cell id of every atom and the atom count per cell (cnt zeroed before). Dec 2026 (H-bond cells): with a list the
+/// entries t = 0..N-1 are the atoms list[t] and the scatter stores the POSITION t (list == nullptr: t is the atom).
+__global__ void k_pcell_count(int N, const int* __restrict__ list, const double* __restrict__ cx,
+                              const double* __restrict__ cy, const double* __restrict__ cz, double Lx, double Ly,
+                              double Lz, int3 nc, int* __restrict__ cid, int* __restrict__ cnt)
+{
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= N) return;
+    const int a = list ? list[t] : t;
+    const int c = pairCellIdHip(cx[a], cy[a], cz[a], Lx, Ly, Lz, nc);
+    cid[t] = c;
+    atomicAdd(&cnt[c], 1);
+}
+
+/// Atoms grouped by cell: atoms[start[c] .. start[c+1]) (fill zeroed before).
+__global__ void k_pcell_scatter(int N, const int* __restrict__ cid, const int* __restrict__ start,
+                                int* __restrict__ fill, int* __restrict__ atoms)
+{
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= N) return;
+    const int c = cid[t];
+    atoms[start[c] + atomicAdd(&fill[c], 1)] = t;
+}
+
+/// k_generate_cn_pairs_count / _write over the cell list: one workgroup per atom i, partners j > i from the 27
+/// neighbouring cells, the statements of the all-pairs kernels on the same values. idx_i == nullptr: count pass
+/// (one atomicAdd per workgroup), else every pair takes its slot from d_counter.
+__global__ __launch_bounds__(64) void k_generate_cn_pairs_cells(
+    int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const int* __restrict__ atom_types, double cutoff_factor, double extra_bohr,
+    double Lx, double Ly, double Lz, int3 nc, const int* __restrict__ cell_start, const int* __restrict__ atoms,
+    int* d_counter, int* idx_i, int* idx_j, double* rcov_sum)
+{
+    __shared__ int s_cnt[64];
+    const int i = blockIdx.x;
+    int found = 0;
+    const int zi = (i < N) ? atom_types[i] : 0;
+    if (i < N && zi >= 1 && zi <= 86) {
+        for (int o = 0; o < 27; ++o) {
+            const int cell = pairCellNeighbourHip(cx[i], cy[i], cz[i], Lx, Ly, Lz, nc, o);
+            const int end = cell_start[cell + 1];
+            for (int t = cell_start[cell] + static_cast<int>(threadIdx.x); t < end; t += blockDim.x) {
+                const int j = atoms[t];
+                if (j <= i) continue;
+                const int zj = atom_types[j];
+                if (zj < 1 || zj > 86) continue;
+                double dx = cx[i] - cx[j];
+                double dy = cy[i] - cy[j];
+                double dz = cz[i] - cz[j];
+                applyMIC(dx, dy, dz);
+                double r2 = dx * dx + dy * dy + dz * dz;
+                double rij = sqrt(r2);
+                constexpr double CN_RCOV_SCALE = 4.0 / 3.0;
+                double rcov_i = d_rcov_d3[zi - 1] * CN_RCOV_SCALE;
+                double rcov_j = d_rcov_d3[zj - 1] * CN_RCOV_SCALE;
+                double rcov_sum_val = rcov_i + rcov_j;
+                if (rij < cutoff_factor * rcov_sum_val + extra_bohr && rij > 1e-10) {
+                    if (idx_i) {
+                        const int idx = atomicAdd(d_counter, 1);
+                        idx_i[idx] = i;
+                        idx_j[idx] = j;
+                        rcov_sum[idx] = rcov_sum_val;
+                    } else {
+                        ++found;
+                    }
+                }
+            }
+        }
+    }
+    if (idx_i) return;   // uniform per launch
+    s_cnt[threadIdx.x] = found;
+    __syncthreads();
+    for (int s = blockDim.x / 2; s > 0; s >>= 1) {
+        if (static_cast<int>(threadIdx.x) < s) s_cnt[threadIdx.x] += s_cnt[threadIdx.x + s];
+        __syncthreads();
+    }
+    if (threadIdx.x == 0 && s_cnt[0] > 0) atomicAdd(d_counter, s_cnt[0]);
+}
+
+/// k_rep_rows_count_pbc over the cell list (same predicate repPairInListHipF): partner counts below (lo) and above
+/// (hi) the atom index, one workgroup per atom.
+__global__ __launch_bounds__(DISP_ROW_BLOCK) void k_rep_rows_count_cells(
+    int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    double cutoff_sq, RepDevTablesHip t, double Lx, double Ly, double Lz, int3 nc,
+    const int* __restrict__ cell_start, const int* __restrict__ atoms, int* __restrict__ lo, int* __restrict__ hi)
+{
+    __shared__ int s_lo[DISP_ROW_BLOCK];
+    __shared__ int s_hi[DISP_ROW_BLOCK];
+    const int a = blockIdx.x;
+    if (a >= N) return;
+    const RowCellF fc = rowCellF();
+    const float cut_lo = static_cast<float>(cutoff_sq) * (1.f - 1e-4f), cut_hi = static_cast<float>(cutoff_sq) * (1.f + 1e-4f);
+    int nlo = 0, nhi = 0;
+    for (int o = 0; o < 27; ++o) {
+        const int cell = pairCellNeighbourHip(cx[a], cy[a], cz[a], Lx, Ly, Lz, nc, o);
+        const int end = cell_start[cell + 1];
+        for (int q = cell_start[cell] + static_cast<int>(threadIdx.x); q < end; q += blockDim.x) {
+            const int p = atoms[q];
+            if (p == a) continue;
+            const int i = p < a ? p : a;
+            const int j = p < a ? a : p;
+            if (repPairInListHipF(N, i, j, cx, cy, cz, cutoff_sq, t, fc, cut_lo, cut_hi)) {
+                if (p < a) ++nlo; else ++nhi;
+            }
+        }
+    }
+    s_lo[threadIdx.x] = nlo;
+    s_hi[threadIdx.x] = nhi;
+    __syncthreads();
+    for (int s = blockDim.x / 2; s > 0; s >>= 1) {
+        if (static_cast<int>(threadIdx.x) < s) {
+            s_lo[threadIdx.x] += s_lo[threadIdx.x + s];
+            s_hi[threadIdx.x] += s_hi[threadIdx.x + s];
+        }
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) { lo[a] = s_lo[0]; hi[a] = s_hi[0]; }
+}
+
+/// Partners of every atom over the cell list into its CSR row partner[off[a] ..), unordered (sorted afterwards).
+__global__ __launch_bounds__(DISP_ROW_BLOCK) void k_rep_rows_fill_cells(
+    int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    double cutoff_sq, RepDevTablesHip t, double Lx, double Ly, double Lz, int3 nc,
+    const int* __restrict__ cell_start, const int* __restrict__ atoms, const int* __restrict__ off,
+    int* __restrict__ partner)
+{
+    __shared__ int s_n;
+    const int a = blockIdx.x;
+    if (a >= N) return;
+    if (threadIdx.x == 0) s_n = 0;
+    __syncthreads();
+    const RowCellF fc = rowCellF();
+    const float cut_lo = static_cast<float>(cutoff_sq) * (1.f - 1e-4f), cut_hi = static_cast<float>(cutoff_sq) * (1.f + 1e-4f);
+    const int row = off[a];
+    for (int o = 0; o < 27; ++o) {
+        const int cell = pairCellNeighbourHip(cx[a], cy[a], cz[a], Lx, Ly, Lz, nc, o);
+        const int end = cell_start[cell + 1];
+        for (int q = cell_start[cell] + static_cast<int>(threadIdx.x); q < end; q += blockDim.x) {
+            const int p = atoms[q];
+            if (p == a) continue;
+            const int i = p < a ? p : a;
+            const int j = p < a ? a : p;
+            if (repPairInListHipF(N, i, j, cx, cy, cz, cutoff_sq, t, fc, cut_lo, cut_hi))
+                partner[row + atomicAdd(&s_n, 1)] = p;
+        }
+    }
+}
+
+/// From the sorted CSR rows: pair indices (a, p > a) in ascending p at rowoff[a] and the pair index of the p > a half
+/// of the CSR row (the p < a half: k_disp_csr_lower), the outputs of k_rep_rows_build_pbc.
+__global__ __launch_bounds__(DISP_ROW_BLOCK) void k_rep_rows_from_csr(
+    int N, const int* __restrict__ lo, const int* __restrict__ rowoff, const int* __restrict__ off,
+    const int* __restrict__ partner, int* __restrict__ out_i, int* __restrict__ out_j, int* __restrict__ csr_pairidx)
+{
+    const int a = blockIdx.x;
+    if (a >= N) return;
+    const int s = off[a], e = off[a + 1];
+    const int n_lo = lo[a], row_pair = rowoff[a];
+    for (int r = static_cast<int>(threadIdx.x); r < e - s; r += blockDim.x) {
+        const int p = partner[s + r];
+        if (p > a) {
+            const int k = row_pair + r - n_lo;
+            out_i[k] = a;
+            out_j[k] = p;
+            if (csr_pairidx) csr_pairidx[s + r] = k;
+        }
+    }
+}
+
+// ============================================================================
 // Device-side H-bond detection (Claude Generated, Oct 2026): port of the CUDA kernels of
 // cuda/gfnff_kernels.cu (d_hb_* helpers and k_hb_to_float unchanged; AB pairs per row (k_hb_ab_rows), k_hb_detect with
 // row counting; ordering by rows instead of a sort of 64-bit keys, see FFWorkspaceHip::detectHBondsOnDevice()).
@@ -4463,7 +8257,8 @@ __device__ __forceinline__ bool d_hb_bonded(int a, int b, const int* __restrict_
 __device__ __forceinline__ double d_hb_dist2(const double* __restrict__ cx, const double* __restrict__ cy,
                                               const double* __restrict__ cz, int a, int b)
 {
-    const double dx = cx[a] - cx[b], dy = cy[a] - cy[b], dz = cz[a] - cz[b];
+    double dx = cx[a] - cx[b], dy = cy[a] - cy[b], dz = cz[a] - cz[b];
+    applyMIC(dx, dy, dz);   // Nov 2026 (S1): minimum-image search distances (host detection, A4b)
     return dx * dx + dy * dy + dz * dz;
 }
 
@@ -4473,9 +8268,60 @@ __device__ double d_hb_case1_strength(const double* __restrict__ cx, const doubl
                                        const double* __restrict__ bas, const double* __restrict__ aci,
                                        const double* __restrict__ q, int A, int H, int B, double thr)
 {
-    const double r_AH = sqrt(d_hb_dist2(cx, cy, cz, A, H));
-    const double r_HB = sqrt(d_hb_dist2(cx, cy, cz, H, B));
-    const double r_AB = sqrt(d_hb_dist2(cx, cy, cz, A, B));
+    // Nov 2026 (S1): the kernel frame of the host estimate, A and B as the images next to H
+    double ax, ay, az, bx, by, bz;
+    micPlace(cx, cy, cz, A, cx[H], cy[H], cz[H], ax, ay, az);
+    micPlace(cx, cy, cz, B, cx[H], cy[H], cz[H], bx, by, bz);
+    const double r_AH = sqrt((cx[H] - ax) * (cx[H] - ax) + (cy[H] - ay) * (cy[H] - ay) + (cz[H] - az) * (cz[H] - az));
+    const double r_HB = sqrt((bx - cx[H]) * (bx - cx[H]) + (by - cy[H]) * (by - cy[H]) + (bz - cz[H]) * (bz - cz[H]));
+    const double r_AB = sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay) + (bz - az) * (bz - az));
+    const double r_vdw = d_cov_radii[Z[A] - 1] + d_cov_radii[Z[B] - 1];
+    // Upper bound first (case1StrengthDecision() of the host): no pow, rejects most candidates. Valid for
+    // non-negative basicities and acidities; returns 0 when the bound is below the threshold.
+    {
+        const double expo_b = (49.0 / r_vdw) * ((r_AH + r_HB) / r_AB - 1.0);
+        if (expo_b > 15.0) return 0.0;
+        const double bA = bas[A], bB = bas[B], aA = aci[A], aB = aci[B];
+        if (bA >= 0.0 && bB >= 0.0 && aA >= 0.0 && aB >= 0.0) {
+            const double t = r_AB * r_AB / 85.0;
+            const double t2 = t * t;
+            const double outl_bound = (expo_b > 0.0) ? 2.0 * exp(-expo_b) : 2.0;
+            const double bound = fmax(bA, bB) * fmax(aA, aB) / (1.0 + t2 * t2 * t2) / (r_AB * r_AB * r_AB) * outl_bound;
+            if (isfinite(bound) && bound < thr * (1.0 - 1e-6)) return 0.0;
+        }
+    }
+    const double r_AH_4 = r_AH * r_AH * r_AH * r_AH;
+    const double r_HB_4 = r_HB * r_HB * r_HB * r_HB;
+    const double denom_DA = 1.0 / (r_AH_4 + r_HB_4);
+    const double Q_H = d_charge_scaling(q[H], 15.0, 1.0);
+    const double Q_A = d_charge_scaling(-q[A], 15.0, 1.0);
+    const double Q_B = d_charge_scaling(-q[B], 15.0, 1.0);
+    const double b = (Q_A * bas[A] * r_AH_4 + Q_B * bas[B] * r_HB_4) * denom_DA;
+    const double a = (aci[B] * r_AH_4 + aci[A] * r_HB_4) * denom_DA;
+    const double ratio_s = 22.0 * r_vdw / (r_AB * r_AB);
+    const double damp_short = 1.0 / (1.0 + pow(ratio_s, 6.0));
+    const double damp_long = 1.0 / (1.0 + pow(r_AB * r_AB / 85.0, 6.0));
+    const double expo = (49.0 / r_vdw) * ((r_AH + r_HB) / r_AB - 1.0);
+    const double damp_outl = (expo > 15.0) ? 0.0 : 2.0 / (1.0 + exp(expo));
+    const double rdamp = damp_short * damp_long / (r_AB * r_AB * r_AB);
+    return fabs(b * a * rdamp * (Q_H * damp_outl));
+}
+
+/// L1 (Nov 2026, Claude Generated): the same function for k_hb_detect_rows_pbc. A second caller of
+/// d_hb_case1_strength changed how the compiler inlines it into k_hb_detect_rows (one FMA operand order, i.e. the
+/// last bit of the strength), so the periodic kernel calls this copy and the former kernel keeps its ISA.
+__device__ double d_hb_case1_strength_pbc(const double* __restrict__ cx, const double* __restrict__ cy,
+                                       const double* __restrict__ cz, const int* __restrict__ Z,
+                                       const double* __restrict__ bas, const double* __restrict__ aci,
+                                       const double* __restrict__ q, int A, int H, int B, double thr)
+{
+    // Nov 2026 (S1): the kernel frame of the host estimate, A and B as the images next to H
+    double ax, ay, az, bx, by, bz;
+    micPlace(cx, cy, cz, A, cx[H], cy[H], cz[H], ax, ay, az);
+    micPlace(cx, cy, cz, B, cx[H], cy[H], cz[H], bx, by, bz);
+    const double r_AH = sqrt((cx[H] - ax) * (cx[H] - ax) + (cy[H] - ay) * (cy[H] - ay) + (cz[H] - az) * (cz[H] - az));
+    const double r_HB = sqrt((bx - cx[H]) * (bx - cx[H]) + (by - cy[H]) * (by - cy[H]) + (bz - cz[H]) * (bz - cz[H]));
+    const double r_AB = sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay) + (bz - az) * (bz - az));
     const double r_vdw = d_cov_radii[Z[A] - 1] + d_cov_radii[Z[B] - 1];
     // Upper bound first (case1StrengthDecision() of the host): no pow, rejects most candidates. Valid for
     // non-negative basicities and acidities; returns 0 when the bound is below the threshold.
@@ -4538,6 +8384,7 @@ __device__ __forceinline__ int d_hb_strength_decision_f(
     const int* __restrict__ Z, const double* __restrict__ bas, const double* __restrict__ aci,
     const double* __restrict__ q, int A, int H, int B, float thr)
 {
+    if (d_has_pbc) return 0;                   // Nov 2026 (S1): plain float coordinates carry no image; the double path decides
     const float ax = fx[H] - fx[A], ay = fy[H] - fy[A], az = fz[H] - fz[A];
     const float hx = fx[B] - fx[H], hy = fy[B] - fy[H], hz = fz[B] - fz[H];
     const float bx = fx[B] - fx[A], by = fy[B] - fy[A], bz = fz[B] - fz[A];
@@ -4573,6 +8420,80 @@ __device__ __forceinline__ int d_hb_strength_decision_f(
     return 0;
 }
 
+/// L1 (Nov 2026, Claude Generated): d_hb_strength_decision_f with the three displacements passed in (H - A, B - H,
+/// B - A as float minimum images of the double differences, periodic cell); the statements after them are those of
+/// d_hb_strength_decision_f (CUDA d_hb_strength_decision_fv, commit ae154fe3), same 1 % band and expo test.
+__device__ __forceinline__ int d_hb_strength_decision_fv(
+    float ax, float ay, float az, float hx, float hy, float hz, float bx, float by, float bz,
+    const int* __restrict__ Z, const double* __restrict__ bas, const double* __restrict__ aci,
+    const double* __restrict__ q, int A, int H, int B, float thr)
+{
+    const float r_AH2 = ax * ax + ay * ay + az * az;
+    const float r_HB2 = hx * hx + hy * hy + hz * hz;
+    const float r_AB2 = bx * bx + by * by + bz * bz;
+    const float r_AH = sqrtf(r_AH2), r_HB = sqrtf(r_HB2), r_AB = sqrtf(r_AB2);
+    const float r_vdw = static_cast<float>(d_cov_radii[Z[A] - 1] + d_cov_radii[Z[B] - 1]);
+    const float expo = (49.f / r_vdw) * ((r_AH + r_HB) / r_AB - 1.f);
+    if (expo > 15.01f) return -1;              // damping is exactly 0 beyond 15
+    if (expo > 14.99f) return 0;               // borderline: the double path decides
+    const float bA = static_cast<float>(bas[A]), bB = static_cast<float>(bas[B]);
+    const float aA = static_cast<float>(aci[A]), aB = static_cast<float>(aci[B]);
+    const float r_AH4 = r_AH2 * r_AH2, r_HB4 = r_HB2 * r_HB2;
+    const float denom = 1.f / (r_AH4 + r_HB4);
+    auto cs = [](float qq) { const float e = expf(15.f * qq); return e / (e + 1.f); };
+    const float Q_H = cs(static_cast<float>(q[H]));
+    const float Q_A = cs(-static_cast<float>(q[A]));
+    const float Q_B = cs(-static_cast<float>(q[B]));
+    const float b = (Q_A * bA * r_AH4 + Q_B * bB * r_HB4) * denom;
+    const float a = (aB * r_AH4 + aA * r_HB4) * denom;
+    const float rs = 22.f * r_vdw / r_AB2;
+    const float rs2 = rs * rs;
+    const float damp_short = 1.f / (1.f + rs2 * rs2 * rs2);
+    const float t = r_AB2 / 85.f;
+    const float t2 = t * t;
+    const float damp_long = 1.f / (1.f + t2 * t2 * t2);
+    const float damp_outl = 2.f / (1.f + expf(expo));
+    const float est = fabsf(b * a * (damp_short * damp_long / (r_AB2 * r_AB)) * (Q_H * damp_outl));
+    if (!isfinite(est)) return 0;
+    if (est < 0.99f * thr) return -1;
+    if (est > 1.01f * thr) return 1;
+    return 0;
+}
+
+/// L1 (Nov 2026, Claude Generated): HB hydrogens near each AB atom for k_hb_detect_rows_pbc (CUDA k_hb_hnb, commit
+/// ae154fe3). Atom a (ab_ok) keeps every HB hydrogen whose float minimum-image r^2 is not above thr2 (1 + 1e-4) (NaN
+/// keeps it), in hyd_list order: a superset of the hydrogens with double r_aH^2 <= thr2, the first exact test of
+/// k_hb_detect_rows (float error <= 5e-3 Bohr^2 against a margin of 0.045 Bohr^2 for water). Without the float cell
+/// (non-orthorhombic, L > 400 Bohr) every hydrogen is kept. Unlike CUDA the entries are hyd_list POSITIONS (hq), the
+/// index k_hb_detect_rows queues. count != nullptr: count pass; count == nullptr: write pass at off.
+__global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_hb_hnb(int N, const double* __restrict__ cx, const double* __restrict__ cy,
+    const double* __restrict__ cz, const char* __restrict__ ab_ok, const int* __restrict__ hyd_list, int n_hyd,
+    double thr2, int* __restrict__ count, const int* __restrict__ off, int* __restrict__ out)
+{
+    const int a = blockIdx.x * blockDim.x + threadIdx.x;
+    if (a >= N) return;
+    if (!ab_ok[a]) { if (count) count[a] = 0; return; }
+    const RowCellF fc = rowCellF();
+    const float thr_hi = static_cast<float>(thr2) * 1.0001f;
+    const double xa = cx[a], ya = cy[a], za = cz[a];
+    int c = 0;
+    const int base = count ? 0 : off[a];
+    for (int hq = 0; hq < n_hyd; ++hq) {
+        const int H = hyd_list[hq];
+        bool keep = true;
+        if (fc.ok) {
+            const float dx = hbWrapF(static_cast<float>(cx[H] - xa), fc.Lx, fc.iLx);
+            const float dy = hbWrapF(static_cast<float>(cy[H] - ya), fc.Ly, fc.iLy);
+            const float dz = hbWrapF(static_cast<float>(cz[H] - za), fc.Lz, fc.iLz);
+            keep = !(dx * dx + dy * dy + dz * dz > thr_hi);
+        }
+        if (!keep) continue;
+        if (!count) out[base + c] = hq;
+        ++c;
+    }
+    if (count) count[a] = c;
+}
+
 /// Claude Generated (Oct 2026): AB pairs of the H-bond detection, same predicate as the CUDA k_hb_ab_pairs, but one
 /// workgroup per atom i (partners j > i over the threads) instead of one thread per upper-triangle index: no
 /// double-precision sqrt for the index mapping and no work at all for atoms that cannot be donor or acceptor
@@ -4593,6 +8514,71 @@ __global__ __launch_bounds__(256) void k_hb_ab_rows(
         const int pos = atomicAdd(d_counter, 1);
         if (pos < cap) { ab_i[pos] = i; ab_j[pos] = j; }
     }
+}
+
+/// Claude Generated (Dec 20, 2026, port of the CUDA k_hb_ab_pairs_cells, lgfnff): k_hb_ab_rows over a cell list. One
+/// workgroup per atom i, partners j > i from the 27 neighbouring cells (cell edge >= sqrt(thr1), >= 3 cells per edge, so
+/// no cell is visited twice), the same predicate on the same values; arrival order as in k_hb_ab_rows (the triples are
+/// ordered afterwards, so the order of the AB pairs does not matter).
+__global__ __launch_bounds__(256) void k_hb_ab_rows_cells(
+    int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const double* __restrict__ bas, const double* __restrict__ aci, const char* __restrict__ ab_ok, double thr1,
+    double Lx, double Ly, double Lz, int3 nc, const int* __restrict__ cell_start, const int* __restrict__ atoms,
+    int cap, int* d_counter, int* ab_i, int* ab_j)
+{
+    const int i = blockIdx.x;
+    if (i >= N || !ab_ok[i]) return;
+    const double bi = bas[i], ai = aci[i];
+    for (int o = 0; o < 27; ++o) {
+        const int cell = pairCellNeighbourHip(cx[i], cy[i], cz[i], Lx, Ly, Lz, nc, o);
+        for (int t = cell_start[cell] + static_cast<int>(threadIdx.x); t < cell_start[cell + 1]; t += blockDim.x) {
+            const int j = atoms[t];
+            if (j <= i || !ab_ok[j]) continue;
+            if (d_hb_dist2(cx, cy, cz, i, j) > thr1) continue;
+            const double s1 = bi * aci[j], s2 = bas[j] * ai;
+            if (s1 < 1e-6 && s2 < 1e-6) continue;
+            const int pos = atomicAdd(d_counter, 1);
+            if (pos < cap) { ab_i[pos] = i; ab_j[pos] = j; }
+        }
+    }
+}
+
+/// Claude Generated (Dec 20, 2026, port of the CUDA k_hb_hnb_cells): k_hb_hnb over a cell list of the HB hydrogens
+/// (cell_atoms hold hyd_list POSITIONS hq, see k_pcell_count with a list; edge >= sqrt(thr2)). Atom a keeps the hydrogens
+/// of its 27 cells that pass the float test of k_hb_hnb, in cell order instead of hyd_list order: the entries are a
+/// superset of the hydrogens with double r_aH^2 <= thr2 either way, and k_hb_detect_rows_pbc decides with the double
+/// tests, its triples are ordered afterwards. count != nullptr: count pass; count == nullptr: write pass at off.
+__global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_hb_hnb_cells(int N, const double* __restrict__ cx, const double* __restrict__ cy,
+    const double* __restrict__ cz, const char* __restrict__ ab_ok, const int* __restrict__ hyd_list, double thr2,
+    double Lx, double Ly, double Lz, int3 nc, const int* __restrict__ cell_start, const int* __restrict__ cell_atoms,
+    int* __restrict__ count, const int* __restrict__ off, int* __restrict__ out)
+{
+    const int a = blockIdx.x * blockDim.x + threadIdx.x;
+    if (a >= N) return;
+    if (!ab_ok[a]) { if (count) count[a] = 0; return; }
+    const RowCellF fc = rowCellF();
+    const float thr_hi = static_cast<float>(thr2) * 1.0001f;
+    const double xa = cx[a], ya = cy[a], za = cz[a];
+    int c = 0;
+    const int base = count ? 0 : off[a];
+    for (int o = 0; o < 27; ++o) {
+        const int cell = pairCellNeighbourHip(xa, ya, za, Lx, Ly, Lz, nc, o);
+        for (int t = cell_start[cell]; t < cell_start[cell + 1]; ++t) {
+            const int hq = cell_atoms[t];
+            const int H = hyd_list[hq];
+            bool keep = true;
+            if (fc.ok) {
+                const float dx = hbWrapF(static_cast<float>(cx[H] - xa), fc.Lx, fc.iLx);
+                const float dy = hbWrapF(static_cast<float>(cy[H] - ya), fc.Ly, fc.iLy);
+                const float dz = hbWrapF(static_cast<float>(cz[H] - za), fc.Lz, fc.iLz);
+                keep = !(dx * dx + dy * dy + dz * dz > thr_hi);
+            }
+            if (!keep) continue;
+            if (!count) out[base + c] = hq;
+            ++c;
+        }
+    }
+    if (count) count[a] = c;
 }
 
 /// Claude Generated (Oct 2026): threads per AB pair (one workgroup per pair) in k_hb_detect_rows and capacity of its
@@ -4698,13 +8684,449 @@ __global__ __launch_bounds__(HB_DETECT_THREADS) void k_hb_detect_rows(
             const float ax = hp.x - fxi, ay = hp.y - fyi, az = hp.z - fzi;
             const float f_ih = ax * ax + ay * ay + az * az;
             const float bx = hp.x - fxj, by = hp.y - fyj, bz = hp.z - fzj;
-            if (!(f_ih > f_reject) && !(f_rab + f_ih + (bx * bx + by * by + bz * bz) > f_reject))
+            // Nov 2026 (A2, Claude Generated): the float pre-filter carries no image; with a cell every hydrogen is
+            // queued and the double test of exact() alone decides (CUDA S1 k_hb_detect)
+            if (d_has_pbc || (!(f_ih > f_reject) && !(f_rab + f_ih + (bx * bx + by * by + bz * bz) > f_reject)))
                 s_queue[atomicAdd(&s_qn, 1)] = hq;
         }
         __syncthreads();
         const int qn = s_qn;   // uniform after the barrier
         __syncthreads();       // every thread has read s_qn before the next round appends to it
         if (qn + round <= HB_DETECT_QUEUE && h0 + round < n_hyd) continue;   // room for one more round
+        // work off the queue in rounds of HB_DETECT_THREADS; one global atomic per round reserves the slots
+        for (int r0 = 0; r0 < qn; r0 += HB_DETECT_THREADS) {
+            const int x = r0 + tid;
+            const int hq_x = (x < qn) ? s_queue[x] : -1;
+            const bool emit = (hq_x >= 0) && exact(hq_x);
+            const int local = emit ? atomicAdd(&s_emit, 1) : -1;
+            __syncthreads();
+            if (tid == 0) { s_base = (s_emit > 0) ? atomicAdd(d_counter, s_emit) : 0; }
+            __syncthreads();
+            if (emit) store(s_base + local, i, hyd_list[hq_x], j, 1, -1);
+            __syncthreads();
+            if (tid == 0) s_emit = 0;
+            __syncthreads();
+        }
+        if (tid == 0) s_qn = 0;
+        __syncthreads();
+    }
+}
+
+/// L1 (Nov 2026, Claude Generated): k_hb_detect_rows with a cell: walks the hydrogens near the donor (k_hb_hnb)
+/// with a float minimum-image pre-filter and the float strength decision on minimum-image displacements
+/// (CUDA k_hb_detect_pbc, commit ae154fe3). The pre-filters only reject candidates the double tests reject
+/// (error bound in k_hb_hnb), and the rows are ordered afterwards, so the triple list is the same.
+__global__ __launch_bounds__(HB_DETECT_THREADS) void k_hb_detect_rows_pbc(
+    int n_ab, const int* __restrict__ ab_i, const int* __restrict__ ab_j,
+    const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const float* __restrict__ fx, const float* __restrict__ fy, const float* __restrict__ fz, int N,
+    const int* __restrict__ Z, const double* __restrict__ bas, const double* __restrict__ aci,
+    const double* __restrict__ q,
+    const int* __restrict__ hyd_list, const float4* __restrict__ hpos, int n_hyd,
+    const int* __restrict__ bond_off, const int* __restrict__ bond_idx,
+    const int* __restrict__ hyd_off, const int* __restrict__ hyd_idx,
+    const int* __restrict__ nbr_off, const int* __restrict__ nbr_idx,
+    double thr2, double min_pair_energy, int case_rows,
+    int cap, int* d_counter, int* row_count,
+    int* e_A, int* e_H, int* e_B, int* e_ct, int* e_par,
+    const int* __restrict__ hnb_off, const int* __restrict__ hnb_idx)
+{
+    __shared__ int s_queue[HB_DETECT_QUEUE];
+    __shared__ int s_qn, s_emit, s_base;
+    const int pair = blockIdx.x;
+    if (pair >= n_ab) return;   // uniform per workgroup
+    const int tid = threadIdx.x;
+    const int i = ab_i[pair], j = ab_j[pair];
+    const double r_AB_sq = d_hb_dist2(cx, cy, cz, i, j);
+
+    auto store = [&](int pos, int A, int H, int B, int ct, int par) {
+        atomicAdd(row_count + (case_rows ? (ct - 1) * N + A : A), 1);
+        if (pos < cap) {
+            e_A[pos] = A; e_H[pos] = H; e_B[pos] = B; e_ct[pos] = ct; e_par[pos] = par;
+        }
+    };
+
+    // nhb2: hydrogen bonded to the donor (make_nhb2): case 2, 3 (carbonyl-like acceptor O) or 4 (two-coordinate N)
+    if (tid == 0) {
+        s_qn = 0; s_emit = 0;
+        if (!d_hb_bonded(i, j, bond_off, bond_idx)) {
+            auto emit_nhb2 = [&](int donor, int H, int acc) {
+                int ct = 2, par = -1;
+                const int deg = nbr_off[acc + 1] - nbr_off[acc];
+                if (Z[acc] == 8 && deg == 1) {
+                    const int parent = nbr_idx[nbr_off[acc]];
+                    if (Z[parent] == 6 || Z[parent] == 7) { ct = 3; par = parent; }
+                } else if (Z[acc] == 7 && deg == 2) {
+                    ct = 4;
+                }
+                store(atomicAdd(d_counter, 1), donor, H, acc, ct, par);
+            };
+            for (int p = hyd_off[i]; p < hyd_off[i + 1]; ++p) emit_nhb2(i, hyd_idx[p], j);
+            for (int p = hyd_off[j]; p < hyd_off[j + 1]; ++p) {
+                const int H = hyd_idx[p];
+                if (d_hb_bonded(i, H, bond_off, bond_idx)) continue;  // bonded to i takes precedence
+                emit_nhb2(j, H, i);
+            }
+        }
+    }
+    __syncthreads();
+
+    // case 1: hydrogen bonded to neither, sum-of-squared-distances criterion (gfnff_ini2.f90:742). Float pre-filter
+    // (relative margin 1e-4) into the queue, then the double test that decides as on the host.
+    const float fxi = fx[i], fyi = fy[i], fzi = fz[i], fxj = fx[j], fyj = fy[j], fzj = fz[j];
+    const float f_rab = static_cast<float>(r_AB_sq);
+    const float f_reject = static_cast<float>(thr2) * 1.0001f;
+    // L1 (Nov 2026): orthorhombic float cell (off for a non-diagonal lattice or L > 400 Bohr: then every candidate
+    // is queued and the double tests decide, as in k_hb_detect_rows)
+    const RowCellF fc = rowCellF();
+    const bool pbc_filter = fc.ok;
+    const float Lx = fc.Lx, Ly = fc.Ly, Lz = fc.Lz, iLx = fc.iLx, iLy = fc.iLy, iLz = fc.iLz;
+    const double cxi = cx[i], cyi = cy[i], czi = cz[i], cxj = cx[j], cyj = cy[j], czj = cz[j];
+    // L1 (Nov 2026): walk the hydrogens near i (k_hb_hnb: hyd_list positions, a superset of every H with
+    // r_iH^2 <= thr2, the first exact test); without the hnb lists every HB hydrogen
+    int h_lim = n_hyd, h_begin = 0;
+    if (hnb_off) { h_begin = hnb_off[i]; h_lim = hnb_off[i + 1] - h_begin; }
+    // exact case-1 test of queued hydrogen hq (true: emit (i, H, j))
+    auto exact = [&](int hq) -> bool {
+        const int H = hyd_list[hq];
+        if (H == i) return false;                              // forEachNeighbor excludes the query atom
+        const double r_iH_sq = d_hb_dist2(cx, cy, cz, i, H);
+        if (r_iH_sq > thr2) return false;                      // cell query radius sqrt(thr2)
+        const double r_jH_sq = d_hb_dist2(cx, cy, cz, j, H);
+        if (!(r_AB_sq + r_iH_sq + r_jH_sq < thr2)) return false;
+        if (d_hb_bonded(i, H, bond_off, bond_idx) || d_hb_bonded(j, H, bond_off, bond_idx)) return false;
+        if (min_pair_energy > 0.0) {
+            int dec;
+            if (pbc_filter) {   // L1: float decision on minimum-image displacements (d_hb_strength_decision_f returns 0 with a cell)
+                const float ax = hbWrapF(static_cast<float>(cx[H] - cxi), Lx, iLx);
+                const float ay = hbWrapF(static_cast<float>(cy[H] - cyi), Ly, iLy);
+                const float az = hbWrapF(static_cast<float>(cz[H] - czi), Lz, iLz);
+                const float hx = hbWrapF(static_cast<float>(cxj - cx[H]), Lx, iLx);
+                const float hy = hbWrapF(static_cast<float>(cyj - cy[H]), Ly, iLy);
+                const float hz = hbWrapF(static_cast<float>(czj - cz[H]), Lz, iLz);
+                const float bx = hbWrapF(static_cast<float>(cxj - cxi), Lx, iLx);
+                const float by = hbWrapF(static_cast<float>(cyj - cyi), Ly, iLy);
+                const float bz = hbWrapF(static_cast<float>(czj - czi), Lz, iLz);
+                dec = d_hb_strength_decision_fv(ax, ay, az, hx, hy, hz, bx, by, bz, Z, bas, aci, q, i, H, j,
+                                                static_cast<float>(min_pair_energy));
+            } else {
+                dec = d_hb_strength_decision_f(fx, fy, fz, Z, bas, aci, q, i, H, j, static_cast<float>(min_pair_energy));
+            }
+            if (dec < 0) return false;
+            if (dec == 0) {                                    // within the float margin: the exact (double) value decides
+                const double est = d_hb_case1_strength_pbc(cx, cy, cz, Z, bas, aci, q, i, H, j, min_pair_energy);
+                if (est < min_pair_energy) return false;       // NaN keeps the entry, as on the host
+            }
+        }
+        return true;
+    };
+    constexpr int round = HB_DETECT_THREADS * HB_DETECT_PER_THREAD;
+    for (int h0 = 0; h0 < h_lim; h0 += round) {
+        for (int u = 0; u < HB_DETECT_PER_THREAD; ++u) {
+            const int kk = h0 + u * HB_DETECT_THREADS + tid;
+            if (kk >= h_lim) break;
+            const int hq = hnb_off ? hnb_idx[h_begin + kk] : kk;
+            if (pbc_filter) {   // L1: float minimum-image pre-filter (only rejects what the double tests reject)
+                const int H = hyd_list[hq];
+                const float pax = hbWrapF(static_cast<float>(cx[H] - cxi), Lx, iLx);
+                const float pay = hbWrapF(static_cast<float>(cy[H] - cyi), Ly, iLy);
+                const float paz = hbWrapF(static_cast<float>(cz[H] - czi), Lz, iLz);
+                const float pf_ih = pax * pax + pay * pay + paz * paz;
+                if (pf_ih > f_reject) continue;
+                const float pbx = hbWrapF(static_cast<float>(cx[H] - cxj), Lx, iLx);
+                const float pby = hbWrapF(static_cast<float>(cy[H] - cyj), Ly, iLy);
+                const float pbz = hbWrapF(static_cast<float>(cz[H] - czj), Lz, iLz);
+                if (f_rab + pf_ih + (pbx * pbx + pby * pby + pbz * pbz) > f_reject) continue;
+                s_queue[atomicAdd(&s_qn, 1)] = hq;
+                continue;
+            }
+            const float4 hp = hpos[hq];
+            const float ax = hp.x - fxi, ay = hp.y - fyi, az = hp.z - fzi;
+            const float f_ih = ax * ax + ay * ay + az * az;
+            const float bx = hp.x - fxj, by = hp.y - fyj, bz = hp.z - fzj;
+            // Nov 2026 (A2, Claude Generated): the float pre-filter carries no image; with a cell every hydrogen is
+            // queued and the double test of exact() alone decides (CUDA S1 k_hb_detect)
+            if (d_has_pbc || (!(f_ih > f_reject) && !(f_rab + f_ih + (bx * bx + by * by + bz * bz) > f_reject)))
+                s_queue[atomicAdd(&s_qn, 1)] = hq;
+        }
+        __syncthreads();
+        const int qn = s_qn;   // uniform after the barrier
+        __syncthreads();       // every thread has read s_qn before the next round appends to it
+        if (qn + round <= HB_DETECT_QUEUE && h0 + round < h_lim) continue;   // room for one more round
+        // work off the queue in rounds of HB_DETECT_THREADS; one global atomic per round reserves the slots
+        for (int r0 = 0; r0 < qn; r0 += HB_DETECT_THREADS) {
+            const int x = r0 + tid;
+            const int hq_x = (x < qn) ? s_queue[x] : -1;
+            const bool emit = (hq_x >= 0) && exact(hq_x);
+            const int local = emit ? atomicAdd(&s_emit, 1) : -1;
+            __syncthreads();
+            if (tid == 0) { s_base = (s_emit > 0) ? atomicAdd(d_counter, s_emit) : 0; }
+            __syncthreads();
+            if (emit) store(s_base + local, i, hyd_list[hq_x], j, 1, -1);
+            __syncthreads();
+            if (tid == 0) s_emit = 0;
+            __syncthreads();
+        }
+        if (tid == 0) s_qn = 0;
+        __syncthreads();
+    }
+}
+// ---------------------------------------------------------------------------
+// Skewed cells (Claude Generated, Dec 23, 2026, triclinic stage 6; mirror of cuda/gfnff_kernels.cu k_hb_*_skew, NOT
+// COMPILED: no hipcc on the machine where it was written, to be verified on the AMD machine). Cell lists of the H-bond
+// searches in fractional coordinates of the reduced cell (d_lattice_inv): n_a = floor(w_a / edge), w_a = 1/|row a of
+// Ainv|; a pair within r <= edge (< w_min/2, cutoff check) has |s_a(d)| <= r / w_a < 1 / n_a, so the 27 neighbour cells
+// (n_a >= 3) hold every partner. FP32 pre-screen on wrapped fractional floats (HbSkewF): d = A (ds - rint(ds)), error
+// bound in thr2_hi (host), NaN within 1e-6 of ds = 1/2 (keeps). The double tests decide; the triples are ordered afterwards.
+// ---------------------------------------------------------------------------
+struct HbSkewF {
+    float A[9];
+    float thr2_hi;
+};
+
+__device__ __forceinline__ float hbSkewR2F(const float* __restrict__ fx, const float* __restrict__ fy,
+    const float* __restrict__ fz, int a, int b, const HbSkewF& f)
+{
+    float s0 = fx[b] - fx[a], s1 = fy[b] - fy[a], s2 = fz[b] - fz[a];
+    s0 -= rintf(s0); s1 -= rintf(s1); s2 -= rintf(s2);
+    if (fabsf(s0) > 0.499999f || fabsf(s1) > 0.499999f || fabsf(s2) > 0.499999f) return __int_as_float(0x7fc00000);
+    const float dx = f.A[0] * s0 + f.A[3] * s1 + f.A[6] * s2;
+    const float dy = f.A[1] * s0 + f.A[4] * s1 + f.A[7] * s2;
+    const float dz = f.A[2] * s0 + f.A[5] * s1 + f.A[8] * s2;
+    return dx * dx + dy * dy + dz * dz;
+}
+
+/// d_hb_strength_decision_fv from the three squared distances (double minimum-image values rounded to float); the
+/// statements after the r^2 lines are those of d_hb_strength_decision_fv (1 % band, expo test).
+__device__ __forceinline__ int d_hb_strength_decision_r2(float r_AH2, float r_HB2, float r_AB2,
+    const int* __restrict__ Z, const double* __restrict__ bas, const double* __restrict__ aci,
+    const double* __restrict__ q, int A, int H, int B, float thr)
+{
+    const float r_AH = sqrtf(r_AH2), r_HB = sqrtf(r_HB2), r_AB = sqrtf(r_AB2);
+    const float r_vdw = static_cast<float>(d_cov_radii[Z[A] - 1] + d_cov_radii[Z[B] - 1]);
+    const float expo = (49.f / r_vdw) * ((r_AH + r_HB) / r_AB - 1.f);
+    if (expo > 15.01f) return -1;
+    if (expo > 14.99f) return 0;
+    const float bA = static_cast<float>(bas[A]), bB = static_cast<float>(bas[B]);
+    const float aA = static_cast<float>(aci[A]), aB = static_cast<float>(aci[B]);
+    const float r_AH4 = r_AH2 * r_AH2, r_HB4 = r_HB2 * r_HB2;
+    const float denom = 1.f / (r_AH4 + r_HB4);
+    auto cs = [](float qq) { const float e = expf(15.f * qq); return e / (e + 1.f); };
+    const float Q_H = cs(static_cast<float>(q[H]));
+    const float Q_A = cs(-static_cast<float>(q[A]));
+    const float Q_B = cs(-static_cast<float>(q[B]));
+    const float b = (Q_A * bA * r_AH4 + Q_B * bB * r_HB4) * denom;
+    const float a = (aB * r_AH4 + aA * r_HB4) * denom;
+    const float rs = 22.f * r_vdw / r_AB2;
+    const float rs2 = rs * rs;
+    const float damp_short = 1.f / (1.f + rs2 * rs2 * rs2);
+    const float t = r_AB2 / 85.f;
+    const float t2 = t * t;
+    const float damp_long = 1.f / (1.f + t2 * t2 * t2);
+    const float damp_outl = 2.f / (1.f + expf(expo));
+    const float est = fabsf(b * a * (damp_short * damp_long / (r_AB2 * r_AB)) * (Q_H * damp_outl));
+    if (!isfinite(est)) return 0;
+    if (est < 0.99f * thr) return -1;
+    if (est > 1.01f * thr) return 1;
+    return 0;
+}
+
+__device__ __forceinline__ int hbFracCellCoordHip(int a, double x, double y, double z, int n)
+{
+    double s = d_lattice_inv[a] * x + d_lattice_inv[3 + a] * y + d_lattice_inv[6 + a] * z;
+    s -= floor(s);
+    const int c = static_cast<int>(s * n);
+    return c < 0 ? 0 : (c >= n ? n - 1 : c);
+}
+
+/// Neighbour cell o (0..26) of the fractional cell of (x, y, z), periodic (pairCellNeighbourHip in fractions).
+__device__ __forceinline__ int hbFracCellNeighbourHip(double x, double y, double z, int3 nc, int o)
+{
+    const int gx = hbFracCellCoordHip(0, x, y, z, nc.x), gy = hbFracCellCoordHip(1, x, y, z, nc.y);
+    const int gz = hbFracCellCoordHip(2, x, y, z, nc.z);
+    const int ox = o / 9 - 1, oy = (o / 3) % 3 - 1, oz = o % 3 - 1;
+    return (((gx + ox + nc.x) % nc.x) * nc.y + (gy + oy + nc.y) % nc.y) * nc.z + (gz + oz + nc.z) % nc.z;
+}
+
+/// k_pcell_count with fractional bins (list: entries t are the atoms list[t], the scatter stores the position t)
+__global__ void k_pcell_count_skew(int N, const int* __restrict__ list, const double* __restrict__ cx,
+                                   const double* __restrict__ cy, const double* __restrict__ cz, int3 nc,
+                                   int* __restrict__ cid, int* __restrict__ cnt)
+{
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= N) return;
+    const int a = list ? list[t] : t;
+    const double x = cx[a], y = cy[a], z = cz[a];
+    const int c = (hbFracCellCoordHip(0, x, y, z, nc.x) * nc.y + hbFracCellCoordHip(1, x, y, z, nc.y)) * nc.z
+                  + hbFracCellCoordHip(2, x, y, z, nc.z);
+    cid[t] = c;
+    atomicAdd(&cnt[c], 1);
+}
+
+__global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_hb_to_frac_skew(int N, const double* __restrict__ cx, const double* __restrict__ cy,
+    const double* __restrict__ cz, float* fx, float* fy, float* fz)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= N) return;
+    const double x = cx[i], y = cy[i], z = cz[i];
+    double s[3];
+    for (int a = 0; a < 3; ++a) {
+        s[a] = d_lattice_inv[a] * x + d_lattice_inv[3 + a] * y + d_lattice_inv[6 + a] * z;
+        s[a] -= floor(s[a]);
+    }
+    fx[i] = static_cast<float>(s[0]); fy[i] = static_cast<float>(s[1]); fz[i] = static_cast<float>(s[2]);
+}
+
+/// k_hb_ab_rows_cells with fractional cells (same predicate on the same values)
+__global__ __launch_bounds__(256) void k_hb_ab_rows_cells_skew(
+    int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const double* __restrict__ bas, const double* __restrict__ aci, const char* __restrict__ ab_ok, double thr1,
+    int3 nc, const int* __restrict__ cell_start, const int* __restrict__ atoms, int cap, int* d_counter, int* ab_i, int* ab_j)
+{
+    const int i = blockIdx.x;
+    if (i >= N || !ab_ok[i]) return;
+    const double bi = bas[i], ai = aci[i];
+    for (int o = 0; o < 27; ++o) {
+        const int cell = hbFracCellNeighbourHip(cx[i], cy[i], cz[i], nc, o);
+        for (int t = cell_start[cell] + static_cast<int>(threadIdx.x); t < cell_start[cell + 1]; t += blockDim.x) {
+            const int j = atoms[t];
+            if (j <= i || !ab_ok[j]) continue;
+            if (d_hb_dist2(cx, cy, cz, i, j) > thr1) continue;
+            const double s1 = bi * aci[j], s2 = bas[j] * ai;
+            if (s1 < 1e-6 && s2 < 1e-6) continue;
+            const int pos = atomicAdd(d_counter, 1);
+            if (pos < cap) { ab_i[pos] = i; ab_j[pos] = j; }
+        }
+    }
+}
+
+/// k_hb_hnb_cells with fractional cells and the HbSkewF pre-screen (entries are hyd_list POSITIONS hq)
+__global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_hb_hnb_cells_skew(int N, const double* __restrict__ cx, const double* __restrict__ cy,
+    const double* __restrict__ cz, const float* __restrict__ fx, const float* __restrict__ fy, const float* __restrict__ fz,
+    const char* __restrict__ ab_ok, const int* __restrict__ hyd_list, HbSkewF skf, int3 nc,
+    const int* __restrict__ cell_start, const int* __restrict__ cell_atoms,
+    int* __restrict__ count, const int* __restrict__ off, int* __restrict__ out)
+{
+    const int a = blockIdx.x * blockDim.x + threadIdx.x;
+    if (a >= N) return;
+    if (!ab_ok[a]) { if (count) count[a] = 0; return; }
+    const double xa = cx[a], ya = cy[a], za = cz[a];
+    int c = 0;
+    const int base = count ? 0 : off[a];
+    for (int o = 0; o < 27; ++o) {
+        const int cell = hbFracCellNeighbourHip(xa, ya, za, nc, o);
+        for (int t = cell_start[cell]; t < cell_start[cell + 1]; ++t) {
+            const int hq = cell_atoms[t];
+            if (hbSkewR2F(fx, fy, fz, a, hyd_list[hq], skf) > skf.thr2_hi) continue;
+            if (!count) out[base + c] = hq;
+            ++c;
+        }
+    }
+    if (count) count[a] = c;
+}
+
+/// k_hb_detect_rows_pbc for a skewed cell: HbSkewF pre-screen, float decision from the double r^2 (copy, the former
+/// kernels keep their source and ISA, see the ROCm B2/L1 trap)
+__global__ __launch_bounds__(HB_DETECT_THREADS) void k_hb_detect_rows_skew(
+    int n_ab, const int* __restrict__ ab_i, const int* __restrict__ ab_j,
+    const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const float* __restrict__ fx, const float* __restrict__ fy, const float* __restrict__ fz, int N,
+    const int* __restrict__ Z, const double* __restrict__ bas, const double* __restrict__ aci,
+    const double* __restrict__ q,
+    const int* __restrict__ hyd_list, const float4* __restrict__ hpos, int n_hyd,
+    const int* __restrict__ bond_off, const int* __restrict__ bond_idx,
+    const int* __restrict__ hyd_off, const int* __restrict__ hyd_idx,
+    const int* __restrict__ nbr_off, const int* __restrict__ nbr_idx,
+    double thr2, double min_pair_energy, int case_rows,
+    int cap, int* d_counter, int* row_count,
+    int* e_A, int* e_H, int* e_B, int* e_ct, int* e_par,
+    const int* __restrict__ hnb_off, const int* __restrict__ hnb_idx, HbSkewF skf)
+{
+    __shared__ int s_queue[HB_DETECT_QUEUE];
+    __shared__ int s_qn, s_emit, s_base;
+    const int pair = blockIdx.x;
+    if (pair >= n_ab) return;   // uniform per workgroup
+    const int tid = threadIdx.x;
+    const int i = ab_i[pair], j = ab_j[pair];
+    const double r_AB_sq = d_hb_dist2(cx, cy, cz, i, j);
+
+    auto store = [&](int pos, int A, int H, int B, int ct, int par) {
+        atomicAdd(row_count + (case_rows ? (ct - 1) * N + A : A), 1);
+        if (pos < cap) {
+            e_A[pos] = A; e_H[pos] = H; e_B[pos] = B; e_ct[pos] = ct; e_par[pos] = par;
+        }
+    };
+
+    // nhb2: hydrogen bonded to the donor (make_nhb2): case 2, 3 (carbonyl-like acceptor O) or 4 (two-coordinate N)
+    if (tid == 0) {
+        s_qn = 0; s_emit = 0;
+        if (!d_hb_bonded(i, j, bond_off, bond_idx)) {
+            auto emit_nhb2 = [&](int donor, int H, int acc) {
+                int ct = 2, par = -1;
+                const int deg = nbr_off[acc + 1] - nbr_off[acc];
+                if (Z[acc] == 8 && deg == 1) {
+                    const int parent = nbr_idx[nbr_off[acc]];
+                    if (Z[parent] == 6 || Z[parent] == 7) { ct = 3; par = parent; }
+                } else if (Z[acc] == 7 && deg == 2) {
+                    ct = 4;
+                }
+                store(atomicAdd(d_counter, 1), donor, H, acc, ct, par);
+            };
+            for (int p = hyd_off[i]; p < hyd_off[i + 1]; ++p) emit_nhb2(i, hyd_idx[p], j);
+            for (int p = hyd_off[j]; p < hyd_off[j + 1]; ++p) {
+                const int H = hyd_idx[p];
+                if (d_hb_bonded(i, H, bond_off, bond_idx)) continue;  // bonded to i takes precedence
+                emit_nhb2(j, H, i);
+            }
+        }
+    }
+    __syncthreads();
+
+    // case 1: hydrogen bonded to neither, sum-of-squared-distances criterion (gfnff_ini2.f90:742). Float pre-filter
+    // (relative margin 1e-4) into the queue, then the double test that decides as on the host.
+    const float f_rab = static_cast<float>(r_AB_sq);
+    // L1 (Nov 2026): walk the hydrogens near i (k_hb_hnb: hyd_list positions, a superset of every H with
+    // r_iH^2 <= thr2, the first exact test); without the hnb lists every HB hydrogen
+    int h_lim = n_hyd, h_begin = 0;
+    if (hnb_off) { h_begin = hnb_off[i]; h_lim = hnb_off[i + 1] - h_begin; }
+    // exact case-1 test of queued hydrogen hq (true: emit (i, H, j))
+    auto exact = [&](int hq) -> bool {
+        const int H = hyd_list[hq];
+        if (H == i) return false;                              // forEachNeighbor excludes the query atom
+        const double r_iH_sq = d_hb_dist2(cx, cy, cz, i, H);
+        if (r_iH_sq > thr2) return false;                      // cell query radius sqrt(thr2)
+        const double r_jH_sq = d_hb_dist2(cx, cy, cz, j, H);
+        if (!(r_AB_sq + r_iH_sq + r_jH_sq < thr2)) return false;
+        if (d_hb_bonded(i, H, bond_off, bond_idx) || d_hb_bonded(j, H, bond_off, bond_idx)) return false;
+        if (min_pair_energy > 0.0) {
+            // Dec 23, 2026: float decision from the double minimum-image r^2 of this triple (CUDA k_hb_detect_skew)
+            const int dec = d_hb_strength_decision_r2(static_cast<float>(r_iH_sq), static_cast<float>(r_jH_sq),
+                static_cast<float>(r_AB_sq), Z, bas, aci, q, i, H, j, static_cast<float>(min_pair_energy));
+            if (dec < 0) return false;
+            if (dec == 0) {                                    // within the float margin: the exact (double) value decides
+                const double est = d_hb_case1_strength_pbc(cx, cy, cz, Z, bas, aci, q, i, H, j, min_pair_energy);
+                if (est < min_pair_energy) return false;       // NaN keeps the entry, as on the host
+            }
+        }
+        return true;
+    };
+    constexpr int round = HB_DETECT_THREADS * HB_DETECT_PER_THREAD;
+    for (int h0 = 0; h0 < h_lim; h0 += round) {
+        for (int u = 0; u < HB_DETECT_PER_THREAD; ++u) {
+            const int kk = h0 + u * HB_DETECT_THREADS + tid;
+            if (kk >= h_lim) break;
+            const int hq = hnb_off ? hnb_idx[h_begin + kk] : kk;
+            // Dec 23, 2026: float pre-screen of a skewed cell (HbSkewF, fx/fy/fz fractional), only rejects
+            const int H = hyd_list[hq];
+            const float pf_ih = hbSkewR2F(fx, fy, fz, i, H, skf);
+            if (pf_ih > skf.thr2_hi) continue;
+            if (f_rab + pf_ih + hbSkewR2F(fx, fy, fz, j, H, skf) > skf.thr2_hi) continue;
+            s_queue[atomicAdd(&s_qn, 1)] = hq;
+        }
+        __syncthreads();
+        const int qn = s_qn;   // uniform after the barrier
+        __syncthreads();       // every thread has read s_qn before the next round appends to it
+        if (qn + round <= HB_DETECT_QUEUE && h0 + round < h_lim) continue;   // room for one more round
         // work off the queue in rounds of HB_DETECT_THREADS; one global atomic per round reserves the slots
         for (int r0 = 0; r0 < qn; r0 += HB_DETECT_THREADS) {
             const int x = r0 + tid;
@@ -4731,6 +9153,395 @@ __global__ __launch_bounds__(HB_DETECT_THREADS) void k_hb_detect_rows(
 constexpr int HB_SCAN_THREADS = 256;
 constexpr int HB_SCAN_ITEMS = 4;
 constexpr int HB_SCAN_TILE = HB_SCAN_THREADS * HB_SCAN_ITEMS;
+
+// ============================================================================
+// Homogeneous long-range D4 tail on the device (WP-PERIODIC-NONBONDED A3c, S1) - Claude Generated (Nov 2026)
+// Mirror of D4ParameterGenerator::homogeneousDispersionTail(): beyond the evaluation radius r_c every atom j
+// has images with density 1/V, so
+//   E_tail = pref6 * S6 + pref8 * S8,  pref6 = -(2 pi/V)/(3 r_c^3),  pref8 = -(2 pi/V) 2/(5 r_c^5),
+//   S6 = sum_ij zeta_i zeta_j C6_ij,  S8 = sum_ij zeta_i zeta_j (3 sqz_i sqz_j) C6_ij   (all ordered pairs, i = j too),
+// factorised per partner element slot s and reference b: W[s][b] = sum_{j in s} zeta_j w_j[b] (k_d4_tail_W, one
+// thread per (s, b), atoms in index order: deterministic), then per atom i (k_d4_tail_atoms, same loop order as
+// the CPU): c6sum_i = sum_s sum_a w_i[a] sum_b C6ref(Z_i,a; Z_s,b) W[s][b], dE/dCN_i = 2 zeta_i (pref6 d6 + pref8
+// r4 d8) with the weight derivatives in place of w_i[a]. The energy is summed per atom in fixed point
+// (blockReduceAddEnergy, slot E_DISP_TAIL), dE/dCN by fix_add into d_dEdcn before the CN chain rule. Differs
+// from the CPU by the summation order of S6/S8 only (per-atom partials instead of two running sums).
+// ============================================================================
+__global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_d4_tail_W(
+    int N, int K, const int* __restrict__ slot_of_atom, const int* __restrict__ nref_slot,
+    const double* __restrict__ zeta, const double* __restrict__ gw, double* __restrict__ W)
+{
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;   // t = s * D4_MAX_REF + b
+    if (t >= K * D4_MAX_REF) return;
+    const int s = t / D4_MAX_REF, b = t % D4_MAX_REF;
+    double acc = 0.0;
+    if (b < nref_slot[s])
+        for (int j = 0; j < N; ++j)
+            if (slot_of_atom[j] == s) acc += zeta[j] * gw[j * D4_MAX_REF + b];
+    W[t] = acc;
+}
+
+__global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_d4_tail_atoms(
+    int N, int K, const int* __restrict__ slot_of_atom, const int* __restrict__ slot_elem,
+    const int* __restrict__ nref_slot, const double* __restrict__ sqz_slot, const double* __restrict__ zeta,
+    const double* __restrict__ gw, const double* __restrict__ dgw, const double* __restrict__ c6_flat,
+    const double* __restrict__ W, double pref6, double pref8, int want_grad,
+    double* __restrict__ dEdcn, double* __restrict__ energy)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    double local_E = 0.0;
+    if (i < N) {
+        const int si = slot_of_atom[i];
+        const int ei = slot_elem[si] - 1;
+        const int na = nref_slot[si];
+        double c6sum = 0.0, c8sum = 0.0, d6sum = 0.0, d8sum = 0.0;
+        for (int s = 0; s < K; ++s) {
+            const size_t base = static_cast<size_t>(ei) * D4_MAX_ELEM * D4_MAX_REF * D4_MAX_REF
+                              + static_cast<size_t>(slot_elem[s] - 1) * D4_MAX_REF * D4_MAX_REF;
+            const double* Ws = W + s * D4_MAX_REF;
+            const int nb = nref_slot[s];
+            double c = 0.0, d = 0.0;
+            for (int a = 0; a < na; ++a) {
+                double h = 0.0;
+                const double* row = c6_flat + base + static_cast<size_t>(a) * D4_MAX_REF;
+                for (int b = 0; b < nb; ++b) h += row[b] * Ws[b];
+                c += gw[i * D4_MAX_REF + a] * h;
+                if (want_grad) d += dgw[i * D4_MAX_REF + a] * h;
+            }
+            c6sum += c;
+            c8sum += sqz_slot[s] * c;
+            d6sum += d;
+            d8sum += sqz_slot[s] * d;
+        }
+        const double zi = zeta[i];
+        const double r4 = 3.0 * sqz_slot[si];
+        local_E = pref6 * (zi * c6sum) + pref8 * (zi * r4 * c8sum);
+        if (want_grad)
+            acc_add(&dEdcn[i], 2.0 * zi * (pref6 * d6sum + pref8 * r4 * d8sum), GFNFF_FIX_FORCE);   // HIP: fixed point or FP64 (WP10)
+    }
+    blockReduceAddEnergy(local_E, energy);
+}
+
+// ============================================================================
+// Virial-only pair kernels (Claude Generated, Nov 24, 2026, ROCm parity B2; port of the CUDA A1-GPU kernels of
+// cuda/gfnff_kernels.cu, commit 277765fc). One thread per pair, the pair vector and the factor fac = (dE/dr)/r exactly
+// as the energy/gradient kernel forms them (k_bonds, k_repulsion, k_cn_chainrule, k_hb_alpha_chainrule; those kernels
+// are not touched), Xi -= fac d d^T into the nine slots `vir`. Launched after the step's gradient kernels on the main
+// stream, only when the virial is requested; they read the same inputs (CN, dEdcn after the conversion, zz_hb).
+// The dispersion virial follows the ROCm gradient kernel instead (per-atom gather over the directed-edge CSR, half of
+// every pair per direction; C6 from d_disp_uv on the fused path, else the per-pair C6), because on ROCm the per-pair
+// C6 is not refreshed on fused gradient steps.
+// ============================================================================
+__global__ GFNFF_KERNEL_BOUNDS void k_bonds_virial(
+    int n, const int* __restrict__ idx_i, const int* __restrict__ idx_j, const double* __restrict__ r0,
+    const double* __restrict__ r0_base_i, const double* __restrict__ r0_base_j, const double* __restrict__ cnfak_i,
+    const double* __restrict__ cnfak_j, const double* __restrict__ rabshift, const double* __restrict__ ff,
+    const double* __restrict__ fc, const double* __restrict__ alpha, const int* __restrict__ nr_hb,
+    const double* __restrict__ hb_cn_H, const double* __restrict__ cx, const double* __restrict__ cy,
+    const double* __restrict__ cz, const double* __restrict__ cn, double* vir)
+{
+    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    double v[9] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    if (tid < n) {
+        const int i = idx_i[tid], j = idx_j[tid];
+        double dx = cx[i] - cx[j], dy = cy[i] - cy[j], dz = cz[i] - cz[j];
+        applyMIC(dx, dy, dz);
+        const double rij = sqrt(dx * dx + dy * dy + dz * dz);
+        if (rij >= 1e-10) {
+            double r0_ij;
+            if (cn && r0_base_i[tid] > 0.0) {
+                const double ra = r0_base_i[tid] + cnfak_i[tid] * cn[i];
+                const double rb = r0_base_j[tid] + cnfak_j[tid] * cn[j];
+                r0_ij = (ra + rb + rabshift[tid]) * ff[tid];
+            } else {
+                r0_ij = r0[tid];
+            }
+            const double dr = rij - r0_ij;
+            double alp = alpha[tid];
+            if (nr_hb[tid] >= 1)
+                alp = (-(1.0 - 0.9) * hb_cn_H[tid] + 1.0) * alpha[tid];
+            const double E = fc[tid] * exp(-alp * dr * dr);
+            const double dEdr = -2.0 * alp * dr * E;
+            vir_pair(v, dEdr / rij, dx, dy, dz);
+        }
+    }
+    blockReduceAddVirial(v, vir);
+}
+
+/// Dispersion virial on the gather CSR of the gradient kernel (k_dispersion_gather_uv / k_dispersion_gather): one
+/// workgroup per atom a, each directed edge (a, p) adds half of -fac d d^T. uv != nullptr: the fused C6 of the
+/// gradient step, else C6[pair].
+__global__ void k_dispersion_virial_gather(
+    int N, int ntypes, const int* __restrict__ csr_off, const int* __restrict__ csr_partner,
+    const int* __restrict__ csr_pairidx, const int* __restrict__ atom_ctype, const double* __restrict__ uv,
+    const double* __restrict__ gw, const double* __restrict__ C6, const double* __restrict__ r4r2ij,
+    const double* __restrict__ r0_sq, const double* __restrict__ zetac6, const double* __restrict__ r_cut,
+    const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz, double* vir)
+{
+    const int a = blockIdx.x;
+    const int lane = threadIdx.x, nlanes = blockDim.x;
+    double v[9] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    if (a < N) {
+        const double xa = cx[a], ya = cy[a], za = cz[a];
+        const int s = csr_off[a], e = csr_off[a + 1];
+        for (int t = s + lane; t < e; t += nlanes) {
+            const int p   = csr_partner[t];
+            const int tid = csr_pairidx[t];
+            double dx = xa - cx[p];
+            double dy = ya - cy[p];
+            double dz = za - cz[p];
+            applyMIC(dx, dy, dz);
+            const double r2 = dx*dx + dy*dy + dz*dz;
+            const double rc = r_cut[tid];
+            if (r2 <= rc * rc && r2 >= 1e-20) {
+                double c6;
+                if (uv) {
+                    const double* u  = uv + (size_t)a * ntypes * (2 * D4_MAX_REF) + atom_ctype[p] * (2 * D4_MAX_REF);
+                    const double* vv = u + D4_MAX_REF;
+                    const double* gp = gw + p * D4_MAX_REF;
+                    c6 = 0.0;
+#pragma unroll
+                    for (int r = 0; r < D4_MAX_REF; ++r)
+                        c6 += vv[r] * gp[r];
+                } else {
+                    c6 = C6[tid];
+                }
+                const double r4   = r2 * r2;
+                const double r6   = r4 * r2;
+                const double r0s  = r0_sq[tid];
+                const double r0_6 = r0s * r0s * r0s;
+                const double den6 = r6 + r0_6;
+                const double den8 = r6 * r2 + r0_6 * r0s;
+                const double inv  = 1.0 / (den6 * den8);
+                const double t6   = den8 * inv;
+                const double t8   = den6 * inv;
+                const double d6   = -6.0 * r4 * t6 * t6;
+                const double d8   = -8.0 * r4 * r2 * t8 * t8;
+                const double fac  = -c6 * zetac6[tid] * (d6 + 2.0 * r4r2ij[tid] * d8);
+                vir_pair(v, 0.5 * fac, dx, dy, dz);
+            }
+        }
+    }
+    blockReduceAddVirial(v, vir);
+}
+
+/// k_dispersion_virial_gather on the compact D4 list (Claude Generated, Dec 20, 2026; CUDA k_dispersion_compact_virial): the
+/// same directed-edge sweep and statements, with C6 from the u/v sums of this step, r4r2ij and R0^2 from the type-pair tables,
+/// zetac6 = zeta_a zeta_p and the one r_cut of the compact list in place of the per-pair columns.
+__global__ void k_dispersion_virial_gather_compact(
+    int N, int ntypes, const int* __restrict__ csr_off, const int* __restrict__ csr_partner,
+    const int* __restrict__ atom_ctype, const double* __restrict__ uv, const double* __restrict__ gw,
+    const double* __restrict__ r4r2_tab, const double* __restrict__ r0sq_tab, const double* __restrict__ zeta_atom,
+    double r_cut, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz, double* vir)
+{
+    const int a = blockIdx.x;
+    const int lane = threadIdx.x, nlanes = blockDim.x;
+    double v[9] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    if (a < N) {
+        const double xa = cx[a], ya = cy[a], za = cz[a];
+        const int cta = atom_ctype[a];
+        const int s = csr_off[a], e = csr_off[a + 1];
+        for (int t = s + lane; t < e; t += nlanes) {
+            const int p = csr_partner[t];
+            double dx = xa - cx[p];
+            double dy = ya - cy[p];
+            double dz = za - cz[p];
+            applyMIC(dx, dy, dz);
+            const double r2 = dx*dx + dy*dy + dz*dz;
+            if (r2 <= r_cut * r_cut && r2 >= 1e-20) {
+                const int ctp = atom_ctype[p];
+                const double* vv = uv + (size_t)a * ntypes * (2 * D4_MAX_REF) + ctp * (2 * D4_MAX_REF) + D4_MAX_REF;
+                const double* gp = gw + p * D4_MAX_REF;
+                double c6 = 0.0;
+#pragma unroll
+                for (int r = 0; r < D4_MAX_REF; ++r)
+                    c6 += vv[r] * gp[r];
+                const int tp = cta * ntypes + ctp;
+                const double rr = r4r2_tab[tp];
+                const double zc = zeta_atom[a] * zeta_atom[p];
+                const double r4   = r2 * r2;
+                const double r6   = r4 * r2;
+                const double r0s  = r0sq_tab[tp];
+                const double r0_6 = r0s * r0s * r0s;
+                const double den6 = r6 + r0_6;
+                const double den8 = r6 * r2 + r0_6 * r0s;
+                const double inv  = 1.0 / (den6 * den8);
+                const double t6   = den8 * inv;
+                const double t8   = den6 * inv;
+                const double d6   = -6.0 * r4 * t6 * t6;
+                const double d8   = -8.0 * r4 * r2 * t8 * t8;
+                const double fac  = -c6 * zc * (d6 + 2.0 * rr * d8);
+                vir_pair(v, 0.5 * fac, dx, dy, dz);
+            }
+        }
+    }
+    blockReduceAddVirial(v, vir);
+}
+
+__global__ GFNFF_KERNEL_BOUNDS void k_repulsion_virial(
+    int n, const int* __restrict__ idx_i, const int* __restrict__ idx_j, const double* __restrict__ alpha,
+    const double* __restrict__ repab, const double* __restrict__ r_cut, const double* __restrict__ cx,
+    const double* __restrict__ cy, const double* __restrict__ cz, double* vir)
+{
+    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    double v[9] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    if (tid < n) {
+        const int i = idx_i[tid], j = idx_j[tid];
+        double dx = cx[i] - cx[j], dy = cy[i] - cy[j], dz = cz[i] - cz[j];
+        applyMIC(dx, dy, dz);
+        const double rij = sqrt(dx * dx + dy * dy + dz * dz);
+        if (rij <= r_cut[tid] && rij >= 1e-8) {
+            const double alp_r = alpha[tid] * (rij * sqrt(rij));
+            if (!isnan(alp_r) && !isnan(repab[tid]) && alp_r <= 700.0) {
+                const double base_E = repab[tid] * exp(-alp_r) / rij;
+                const double dEdr = -base_E / rij - 1.5 * alpha[tid] * sqrt(rij) * base_E;
+                vir_pair(v, dEdr / rij, dx, dy, dz);
+            }
+        }
+    }
+    blockReduceAddVirial(v, vir);
+}
+
+/// CN chain rule (k_cn_chainrule): fac = dS/dr / r (dEdcn_i dlogdcn_i + dEdcn_j dlogdcn_j), all CN-dependent terms
+__global__ GFNFF_KERNEL_BOUNDS void k_cn_chainrule_virial(
+    int n_pairs, const int* __restrict__ idx_i, const int* __restrict__ idx_j, const double* __restrict__ rcov_sum,
+    const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const double* __restrict__ dEdcn, const double* __restrict__ dlogdcn, double kn, double r2_max, double* vir)
+{
+    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    double v[9] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    if (tid < n_pairs) {
+        const int i = idx_i[tid], j = idx_j[tid];
+        double dx = cx[i] - cx[j], dy = cy[i] - cy[j], dz = cz[i] - cz[j];
+        applyMIC(dx, dy, dz);
+        const double r2 = dx * dx + dy * dy + dz * dz;
+        const double rij = sqrt(r2);
+        if (rij >= 1e-10 && r2 <= r2_max) {   // B10: the CN range of k_cn_chainrule
+            const double rcov = rcov_sum[tid];
+            const double dr = (rij - rcov) / rcov;
+            const double dSdr = kn * 0.5641895835477563 * exp(-kn * kn * dr * dr) / rcov;
+            vir_pair(v, dSdr / rij * (dEdcn[i] * dlogdcn[i] + dEdcn[j] * dlogdcn[j]), dx, dy, dz);
+        }
+    }
+    blockReduceAddVirial(v, vir);
+}
+
+/// HB-CN modulation of the X-H bonds (k_hb_alpha_chainrule): fac = zz_H dS/dr / r; counted with the bond term (CPU)
+__global__ GFNFF_KERNEL_BOUNDS void k_hb_alpha_virial(
+    int n_pairs, const int* __restrict__ idx_H, const int* __restrict__ idx_B, const double* __restrict__ rcov_sum,
+    const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const double* __restrict__ zz_hb, double kn, double* vir)
+{
+    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    double v[9] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    if (tid < n_pairs) {
+        const int H = idx_H[tid], B = idx_B[tid];
+        double dx = cx[H] - cx[B], dy = cy[H] - cy[B], dz = cz[H] - cz[B];
+        applyMIC(dx, dy, dz);
+        const double rij = sqrt(dx * dx + dy * dy + dz * dz);
+        if (rij >= 1e-10) {
+            const double rcov = rcov_sum[tid];
+            const double dr = (rij - rcov) / rcov;
+            const double dSdr = -kn * 0.5641895835477563 * exp(-kn * kn * dr * dr) / rcov;
+            vir_pair(v, zz_hb[H] * dSdr / rij, dx, dy, dz);
+        }
+    }
+    blockReduceAddVirial(v, vir);
+}
+
+// ============================================================================
+// B2 (Nov 24, 2026, ROCm parity): HIP copy of the CUDA HB-X kernels (commit 2b91d73e), statement for statement.
+// HB-X (Claude Generated, Nov 2026): crossing estimator of the HB/XB search radii for the pressure, the CPU
+// FFWorkspace::calcHBCrossing / calcXBCrossing (derivation at crossingShellAdd in ff_workspace_gfnff.cpp and in
+// docs/WP-PERIODIC-NONBONDED.md HB-X). Separate kernels after k_hbonds_vir / k_xbonds_vir: those stay unchanged
+// (code added inside a kernel body changed its contraction and the last bits of the NPT pressure on the CPU). Only
+// launched with the virial and a cell, so the frame is the periodic one (A, B as the images next to H or X). The sum
+// goes through blockReduceAddVirial (fixed point, thread-order independent).
+// ============================================================================
+/// One triple: d holds nd vectors of the active criterion with value h; inside the shell h0 <= h < 1
+/// (u = (h - h0)/(1 - h0)) it adds 2 E (-2 + 6u) / ((1 - h0) sum |d|^2) * sum d d^T to v (row-major).
+__device__ __forceinline__ void vir_cross_add(double* v, double E, double h, double h0, const double* d, int nd)
+{
+    if (!(h >= h0 && h < 1.0)) return;
+    double n2 = 0.0;
+    for (int k = 0; k < nd; ++k) n2 += d[3 * k] * d[3 * k] + d[3 * k + 1] * d[3 * k + 1] + d[3 * k + 2] * d[3 * k + 2];
+    const double u = (h - h0) / (1.0 - h0);
+    const double w = 2.0 * E * (-2.0 + 6.0 * u) / ((1.0 - h0) * n2);
+    for (int k = 0; k < nd; ++k)
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b)
+                v[3 * a + b] += w * d[3 * k + a] * d[3 * k + b];
+}
+
+/// HB triples: energies from the per-triple record of k_hbonds_vir (e_triple), h from the frame on H.
+__global__ GFNFF_KERNEL_BOUNDS void k_hb_crossing(int n, const int* __restrict__ idx_i, const int* __restrict__ idx_j,
+    const int* __restrict__ idx_k, const int* __restrict__ case_type, const double* __restrict__ e_triple,
+    const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    double h0, double thr1, double thr2, double* vir_cross)
+{
+    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    double v[9] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    if (tid < n && e_triple[tid] != 0.0) {
+        const int A = idx_i[tid], H = idx_j[tid], B = idx_k[tid];
+        const double hx = cx[H], hy = cy[H], hz = cz[H];
+        double ax, ay, az, bx, by, bz;
+        micPlace(cx, cy, cz, A, hx, hy, hz, ax, ay, az);
+        micPlace(cx, cy, cz, B, hx, hy, hz, bx, by, bz);
+        const double d[9] = { bx - ax, by - ay, bz - az, hx - ax, hy - ay, hz - az, bx - hx, by - hy, bz - hz };
+        const double rab2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+        const double h1 = rab2 / thr1;
+        const double h2 = (case_type[tid] == 1)
+            ? (rab2 + d[3] * d[3] + d[4] * d[4] + d[5] * d[5] + d[6] * d[6] + d[7] * d[7] + d[8] * d[8]) / thr2 : 0.0;
+        if (h2 > h1) vir_cross_add(v, e_triple[tid], h2, h0, d, 3);
+        else         vir_cross_add(v, e_triple[tid], h1, h0, d, 1);
+    }
+    blockReduceAddVirial(v, vir_cross);
+}
+
+/// XB triples: E_XB re-evaluated with the energy statements of k_xbonds_body (frame on X); h = max(r_AB^2/thr_ab,
+/// r_XB^2/r_cut^2).
+__global__ GFNFF_KERNEL_BOUNDS void k_xb_crossing(int n, const int* __restrict__ idx_i, const int* __restrict__ idx_j,
+    const int* __restrict__ idx_k, const int* __restrict__ elem_A, const int* __restrict__ elem_B,
+    const double* __restrict__ q_X, const double* __restrict__ q_B, const double* __restrict__ acidity_X,
+    const double* __restrict__ r_cut, const double* __restrict__ cx, const double* __restrict__ cy,
+    const double* __restrict__ cz, double h0, double thr_ab, double* vir_cross)
+{
+    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    double v[9] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    if (tid < n) {
+        const double XB_SCUT_D = 5.0, XB_BACUT_D = 70.0, HB_ALP_D = 6.0, HB_LONGCUT_XB_D = 70.0;
+        const double XB_ST_D = 15.0, XB_SF_D = 0.03;
+        const int A = idx_i[tid], X = idx_j[tid], B = idx_k[tid];
+        const double xx = cx[X], xy = cy[X], xz = cz[X];
+        double ax, ay, az, bx, by, bz;
+        micPlace(cx, cy, cz, A, xx, xy, xz, ax, ay, az);
+        micPlace(cx, cy, cz, B, xx, xy, xz, bx, by, bz);
+        const double d[6] = { bx - ax, by - ay, bz - az, bx - xx, by - xy, bz - xz };
+        const double r2AX = (xx - ax) * (xx - ax) + (xy - ay) * (xy - ay) + (xz - az) * (xz - az);
+        const double r2AB = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+        const double r2XB = d[3] * d[3] + d[4] * d[4] + d[5] * d[5];
+        const double r_AX = sqrt(r2AX), r_XB = sqrt(r2XB), r_AB = sqrt(r2AB);
+        if (r_XB <= r_cut[tid] && r_XB >= 1e-10 && r_AB >= 1e-10) {
+            const int eA = elem_A[tid] - 1, eB = elem_B[tid] - 1;
+            const double r_vdw_AB = ((eA >= 0 && eA < 100) ? d_cov_radii[eA] : 1.0)
+                                  + ((eB >= 0 && eB < 100) ? d_cov_radii[eB] : 1.0);
+            const double damp_short = d_damping_short_range(r_XB, r_vdw_AB, XB_SCUT_D, HB_ALP_D);
+            const double damp_long = d_damping_long_range(r_XB, HB_LONGCUT_XB_D, HB_ALP_D);
+            const double expo_outl = XB_BACUT_D * ((r_AX + r_XB) / r_AB - 1.0);
+            if (expo_outl <= 15.0) {
+                const double damp_outl = 2.0 / (1.0 + exp(expo_outl));
+                const double Q_X = d_charge_scaling(q_X[tid], XB_ST_D, XB_SF_D);
+                const double Q_B = d_charge_scaling(-q_B[tid], XB_ST_D, XB_SF_D);
+                const double E = -(damp_short * damp_long * damp_outl / (r_XB * r_XB * r_XB)) * Q_B * acidity_X[tid] * Q_X;
+                const double h1 = r2AB / thr_ab;
+                const double h2 = r2XB / (r_cut[tid] * r_cut[tid]);
+                if (h2 > h1) vir_cross_add(v, E, h2, h0, d + 3, 1);
+                else         vir_cross_add(v, E, h1, h0, d, 1);
+            }
+        }
+    }
+    blockReduceAddVirial(v, vir_cross);
+}
 
 /// Exclusive prefix of v over the workgroup (HB_SCAN_THREADS threads); *total receives the sum.
 __device__ inline int hbBlockExclusiveScan(int v, int* s, int* total)
@@ -4993,6 +9804,63 @@ __global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_hb_fill_neighbors_slots(
 // Utility: zero device array
 // ============================================================================
 
+/// Pair test of the CN list: r < cut and r > 1e-10; the root only within 1e-9 of the limit (r2 <= cut^2 (1 + 1e-9)).
+__device__ __forceinline__ bool xe_cn_pair_hip(double r2, double cut)
+{
+    const double c2 = cut * cut;
+    if (r2 > c2 * (1.0 + 1e-9) || r2 < 1e-24) return false;
+    const double r = sqrt(r2);
+    return r < cut && r > 1e-10;
+}
+
+/// k_generate_cn_pairs_count (WRITE false) / _write (WRITE true) over the spheres, no cell: one wave per row i.
+template <bool WRITE>
+__global__ __launch_bounds__(128) void k_cn_pairs_spheres(int N, const double* __restrict__ cx, const double* __restrict__ cy,
+    const double* __restrict__ cz, const int* __restrict__ atom_types, double cutoff_factor, double extra_bohr, int* d_counter,
+    int* idx_i, int* idx_j, double* rcov_sum, const float4* __restrict__ sphere)
+{
+    constexpr double CN_RCOV_SCALE = 4.0 / 3.0;
+    const int lane = threadIdx.x & 31, warps = (gridDim.x * blockDim.x) >> 5;
+    double rmax = 0.0;   // largest radius of the table: most pairs are rejected without the type of j
+    for (int z = lane; z < 86; z += 32) rmax = fmax(rmax, d_rcov_d3[z]);
+    for (int o = 16; o > 0; o >>= 1) rmax = fmax(rmax, __shfl_xor(rmax, o, 32));
+    rmax *= CN_RCOV_SCALE;
+    int total = 0;
+    for (int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5; i < N; i += warps) {
+        const int zi = atom_types[i];
+        if (zi < 1 || zi > 86) continue;
+        const double xi = cx[i], yi = cy[i], zic = cz[i], ri = d_rcov_d3[zi - 1] * CN_RCOV_SCALE;
+        const double far = cutoff_factor * (ri + rmax) + extra_bohr, far2 = far * far * (1.0 + 1e-9);
+        xe_near_hip(N, i + 1, xi, yi, zic, far, sphere, [&](int j, bool valid) {
+            bool in = false;
+            double rs = 0.0;
+            if (valid) {
+                const double dx = xi - cx[j], dy = yi - cy[j], dz = zic - cz[j];
+                const double r2 = dx * dx + dy * dy + dz * dz;
+                if (!(r2 > far2)) {
+                    const int zj = atom_types[j];
+                    if (zj >= 1 && zj <= 86) {
+                        const double rj = d_rcov_d3[zj - 1] * CN_RCOV_SCALE;
+                        rs = ri + rj;
+                        const double cut = cutoff_factor * rs + extra_bohr;
+                        in = xe_cn_pair_hip(r2, cut);
+                    }
+                }
+            }
+            if (!WRITE) { total += in ? 1 : 0; return; }
+            const unsigned m = static_cast<unsigned>(__ballot_sync(0xFFFFFFFFFFFFFFFFull, in));
+            if (!m) return;
+            int pos = lane == 0 ? atomicAdd(d_counter, __popc(m)) : 0;
+            pos = __shfl(pos, 0, 32) + __popc(m & ((1u << lane) - 1u));
+            if (in) { idx_i[pos] = i; idx_j[pos] = j; rcov_sum[pos] = rs; }
+        });
+    }
+    if (!WRITE) {
+        for (int o = 16; o > 0; o >>= 1) total += __shfl_xor(total, o, 32);
+        if (lane == 0 && total > 0) atomicAdd(d_counter, total);
+    }
+}
+
 // ============================================================================
 // GPU CN pair list generation (Apr 2026)
 // Two-pass kernels replacing CPU generateCNPairList() O(N^2) loop.
@@ -5009,8 +9877,8 @@ __global__ GFNFF_KERNEL_BOUNDS void k_generate_cn_pairs_count(
     double        extra_bohr,    // K1 (Oct 2026, Claude Generated): 2*skin of the Verlet list, 0 = legacy
     int*          d_count)
 {
-    int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    int n_total = N * (N - 1) / 2;
+    const long long tid = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;   // GA3: 64-bit
+    const long long n_total = static_cast<long long>(N) * (N - 1) / 2;
     if (tid >= n_total) return;
 
     // Map linear tid to upper-triangle (i,j) with i<j
@@ -5018,10 +9886,11 @@ __global__ GFNFF_KERNEL_BOUNDS void k_generate_cn_pairs_count(
     // Solve i*(2*N - i - 1)/2 <= tid for i
     int i = static_cast<int>((2.0 * N - 1.0 - sqrt((2.0 * N - 1.0) * (2.0 * N - 1.0) - 8.0 * tid)) * 0.5);
     // Correct rounding drift
-    while (i > 0 && i * (2 * N - i - 1) / 2 > tid) --i;
-    while (i + 1 < N && (i + 1) * (2 * N - (i + 1) - 1) / 2 <= tid) ++i;
-    int offset_i = i * (2 * N - i - 1) / 2;
-    int j = tid - offset_i + i + 1;
+    const long long n2 = 2LL * N;
+    while (i > 0 && static_cast<long long>(i) * (n2 - i - 1) / 2 > tid) --i;
+    while (i + 1 < N && static_cast<long long>(i + 1) * (n2 - (i + 1) - 1) / 2 <= tid) ++i;
+    const long long offset_i = static_cast<long long>(i) * (n2 - i - 1) / 2;
+    int j = static_cast<int>(tid - offset_i + i + 1);
 
     if (j >= N) return;
 
@@ -5060,16 +9929,17 @@ __global__ GFNFF_KERNEL_BOUNDS void k_generate_cn_pairs_write(
     int*          idx_j,
     double*       rcov_sum)
 {
-    int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    int n_total = N * (N - 1) / 2;
+    const long long tid = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;   // GA3: 64-bit
+    const long long n_total = static_cast<long long>(N) * (N - 1) / 2;
     if (tid >= n_total) return;
 
     // Same mapping as Pass 1
     int i = static_cast<int>((2.0 * N - 1.0 - sqrt((2.0 * N - 1.0) * (2.0 * N - 1.0) - 8.0 * tid)) * 0.5);
-    while (i > 0 && i * (2 * N - i - 1) / 2 > tid) --i;
-    while (i + 1 < N && (i + 1) * (2 * N - (i + 1) - 1) / 2 <= tid) ++i;
-    int offset_i = i * (2 * N - i - 1) / 2;
-    int j = tid - offset_i + i + 1;
+    const long long n2 = 2LL * N;
+    while (i > 0 && static_cast<long long>(i) * (n2 - i - 1) / 2 > tid) --i;
+    while (i + 1 < N && static_cast<long long>(i + 1) * (n2 - (i + 1) - 1) / 2 <= tid) ++i;
+    const long long offset_i = static_cast<long long>(i) * (n2 - i - 1) / 2;
+    int j = static_cast<int>(tid - offset_i + i + 1);
 
     if (j >= N) return;
 
@@ -5112,7 +9982,8 @@ __global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_cn_compute_pairs(
     const double* __restrict__ cy,
     const double* __restrict__ cz,
     double*       __restrict__ cn_raw,
-    double        kn)
+    double        kn,
+    double        r2_max)
 {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= n_pairs) return;
@@ -5124,7 +9995,10 @@ __global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_cn_compute_pairs(
     double dy = cy[i] - cy[j];
     double dz = cz[i] - cz[j];
     applyMIC(dx, dy, dz);
-    double r = __dsqrt_rn(dx*dx + dy*dy + dz*dz);
+    // B10 (Nov 2026, Claude Generated): the CPU CN range, as the CUDA kernel (A16); the list reaches f*rs + 2 skin
+    const double r2 = dx*dx + dy*dy + dz*dz;
+    if (r2 > r2_max) return;
+    double r = __dsqrt_rn(r2);
     if (r < 1e-10) return;
 
     // erf-based CN contribution (same formula as k_cn_compute)
@@ -5526,7 +10400,7 @@ __global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_eeq_build_fragment_matrices(
             double r          = sqrt(r_sq);
             const double asum = alpha[gi] + alpha[gj];
             double val;
-            if (r_sq >= 36.0 * asum) val = 1.0 / r;   // far field: erf == 1.0, bit-identical
+            if (r_sq >= d_cff_x2 * asum) val = 1.0 / r;   // far field: erf == 1.0, bit-identical
             else                     val = erf((1.0 / sqrt(asum)) * r) / r;
             Af[lj * Nf + li] = val;  // lower triangle (col=lj, row=li)
             Af[li * Nf + lj] = val;  // upper triangle (col=li, row=lj)
@@ -5595,7 +10469,7 @@ __global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_eeq_gather_rhs_fragments(
 #include "../ff_terms.h"   // Bond, Angle, Dihedral, Inversion structs
 #include "src/core/energy_calculators/ff_methods/gfnff_par.h"  // covalent_rad_d3
 
-#include <cstdlib>  // std::getenv (CURCUMA_GFNFF_GPU_FREEZE_HBQ opt-out)
+#include <cstdlib>  // (no environment variable is read here)
 #include <thread>
 #include <mutex>   // WP10: setGfnffFixModeHip
 #include <limits>  // WP10: quiet_NaN
@@ -5611,6 +10485,7 @@ __global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_eeq_gather_rhs_fragments(
 #include <algorithm>
 #include <cstdio>
 #include "src/core/gpu_fallback.h"   // WP9: counted fallbacks of the device repulsion rebuild
+#include "src/core/energy_calculators/qm_methods/rocm/rocm_solver_guard.h"   // Dec 3, 2026: process-wide rocm_solver_lock
 
 /// Claude Generated (Oct 2026, WP9): thread-local slot of the ROCm GFN-FF switches (ff_workspace_hip.h).
 const RocmGfnffOptions*& rocmGfnffOptionsSlot()
@@ -5679,6 +10554,15 @@ static inline LaunchConfig getLaunchConfig(int n_elements, int block_size_overri
     // Phase 8 (Claude Generated March 2026): min 1 block so n=0 launches a no-op block
     // instead of gridSize=0 (undefined in CUDA). All kernels early-return for i >= n.
     cfg.gridSize = std::max(1, (n_elements + cfg.blockSize - 1) / cfg.blockSize);
+    return cfg;
+}
+
+/// Dec 2026 (Claude Generated, port of CUDA GA3): launch over a 64-bit element count (N (N-1)/2 above 46341 atoms);
+/// same block size rule as getLaunchConfig, the grid formed in 64 bit.
+static inline LaunchConfig getLaunchConfig64(long long n_elements, int block_size_override = 0) {
+    const long long cap = 1LL << 30;
+    LaunchConfig cfg = getLaunchConfig(static_cast<int>(n_elements > cap ? cap : n_elements), block_size_override);
+    cfg.gridSize = static_cast<int>(std::max<long long>(1, (n_elements + cfg.blockSize - 1) / cfg.blockSize));
     return cfg;
 }
 
@@ -5770,6 +10654,8 @@ struct HipHBDetectDev {
     CudaBuffer<int>    row_cnt, row_off, row_fill;   ///< rows (case, A) or A: counts, offsets [R+1], fill cursors
     CudaBuffer<int>    slot_cnt, slot_atom, atom_cnt; ///< gradient slots per triple, owning atom per slot, per atom
     CudaBuffer<int>    scan_tiles, totals;           ///< scan scratch; [5] totals (nb_B, nb_C, slots, longest rows)
+    CudaBuffer<int>    hnb_cnt, hnb_off, hnb_idx;    ///< L1 (Nov 2026): HB hydrogens near each AB atom (k_hb_hnb)
+    CudaBuffer<int>    cl_cid, cl_cnt, cl_start, cl_fill, cl_atom;   ///< Dec 2026: own cell list of the detection (see buildHbCellsHip)
     int ab_cap = 0, cap = 0;
     int*   pin = nullptr;                           ///< pinned host stage of the (A, H, B) download
     size_t pin_n = 0;
@@ -6584,7 +11470,7 @@ struct FFWorkspaceHipImpl {
     /// k_hbonds only while setRecordHBondEnergies(true); allocated on first use, never otherwise.
     CudaBuffer<double> hb_triple_energy;
     /// Claude Generated (Oct 2026): device triple m is list entry hb_perm[m] (hbCasePermutation); empty =
-    /// identity (CURCUMA_ROCM_HB_GATHER=0). Kept for downloadHBondEnergies(), which returns list order.
+    /// identity (-gfnff.dev_rocm_hb_gather=0). Kept for downloadHBondEnergies(), which returns list order.
     std::vector<int> hb_perm;
 
     // Claude Generated (Oct 2026): atomic-free gather tables (FP64 atomicAdd is a CAS loop on gfx1200).
@@ -6594,19 +11480,42 @@ struct FFWorkspaceHipImpl {
     HBSlotTables hb_slots;
     HipHBDetectDev hbdet;            ///< Claude Generated (Oct 2026): device-side H-bond detection buffers
     HipRepStage    rep_stage;        ///< Claude Generated (Oct 2026): pinned stage of the repulsion list refresh
-    bool rep_gather_enabled = true;  ///< CURCUMA_ROCM_REP_GATHER=0 restores the pair kernel k_repulsion (non-bonded list)
+    bool rep_gather_enabled = true;  ///< -gfnff.dev_rocm_rep_gather=0 restores the pair kernel k_repulsion (non-bonded list)
     // WP9-A (Claude Generated, Oct 2026): tables and scratch of the device repulsion rebuild
     // (generateNonbondedRepulsionOnGPU); topology-constant, uploaded at every rebuild (small).
     CudaBuffer<int>       rep_valid, rep_metal, rep_hh_dist, rep_lo, rep_hi, rep_rowoff;
     CudaBuffer<double>    rep_dum, rep_repz;
     CudaBuffer<long long> rep_bond_keys, rep_hh_keys;
+    // Claude Generated (Dec 2026, port of CUDA d8a5547f / 09930654): cell list of the periodic CN and repulsion pair
+    // builds (buildPairCellListHip) and the partner rows of a repulsion cell build without the gather CSR
+    CudaBuffer<int>       cl_cid, cl_cnt, cl_start, cl_fill, cl_atom, cl_scan_tiles, cl_types;
+    CudaBuffer<int>       rep_cell_off, rep_cell_partner;
     long rep_device_builds = 0;      ///< device rebuilds done (verbosity-2 summary at destruction)
     long rep_host_fallbacks = 0;     ///< device rebuilds that failed and were replaced by the host build
     bool rep_device_off = false;     ///< set after a failure: later rebuilds take the host build directly
-    bool hb_gather_enabled  = true;  ///< CURCUMA_ROCM_HB_GATHER=0 restores k_hbonds with atomicAdd
+    CudaBuffer<float2> d4p_uv, d4p_gw, d4p_dgw, d4p_tab, d4p_zeta, d4p_xyz;   ///< Dec 2026: FP32 pair copies for k_dispersion_halfgather_pairs_hip
+    long long d4p_N = -1;
+    CudaBuffer<float4> d_spheres;    ///< Dec 2026: spheres of 32 consecutive atoms (k_spheres_hip), list rebuilds without a cell
+    bool hb_light = true;            ///< -gfnff.dev_rocm_hb_light=0: no k_hbonds_c12 (cases 1 and 2 by k_hbonds)
+    bool hb_gather_enabled  = true;  ///< -gfnff.dev_rocm_hb_gather=0 restores k_hbonds with atomicAdd
     /// WP10 (Claude Generated, Oct 2026): fixed-point step accumulators (-gfnff.rocm_fixed_point, see fix_add);
     /// d_grad, d_dEdcn, d_energies, d_zz_hb, d_cn_raw and d_hb_cn_per_atom hold integers until k_fix_to_double.
     bool fixed_point = false;
+    /// Claude Generated (Dec 3, 2026): kernel switches from RocmGfnffOptions (-gfnff.rocm_coul_fast, _disp_half,
+    /// _gather_shfl, _hb_waves8), copied in the constructor; environment variables CURCUMA_ROCM_* until Dec 3, 2026.
+    bool coul_fast = true;
+    bool coul_pairs = true;   ///< -gfnff.dev_rocm_coul_pairs 0: no k_coulomb_tiles_pairs_hip (far pairs in FP64)
+    bool disp_half = true;
+    bool gather_shfl = true;
+    bool hb_waves8 = false;
+    /// Claude Generated (Dec 2026, P4 F1): -gfnff.rocm_eeq_event_order; event_eeq_inputs is recorded on the main stream
+    /// after k_build_eeq_rhs (recordEEQInputsReady) and the device PPCG waits on it instead of the null stream.
+    bool eeq_event_order = false;
+    hipEvent_t event_eeq_inputs = nullptr;
+    /// Claude Generated (Dec 2026, P4 F2): -gfnff.rocm_disp_early; event_disp_ready orders the early D4 gather on
+    /// stream_pairwise after the Gaussian weights / u,v vectors on the main stream.
+    bool disp_early = false;
+    hipEvent_t event_disp_ready = nullptr;
     int* h_fix_bad = nullptr;        ///< pinned read-back of d_gfnff_fix_bad (fixed_point only)
     long fix_bad_steps = 0;          ///< steps whose fixed-point accumulation saw a non-finite / out-of-range value
 
@@ -6639,14 +11548,15 @@ struct FFWorkspaceHipImpl {
     CudaBuffer<double> d_coul_gam;      ///< [N]
     CudaBuffer<double> d_coul_alp;      ///< [N]
     bool               coul_self_on_gpu = false;
-    bool               use_mixed_precision = false;  ///< TODO: Restore to true after GPU gradient debugging complete
+    bool               use_mixed_precision = false;  ///< INACTIVE (2026-12-05): no caller sets it, so the *_mixed
+                                                     ///< kernels never run; switch: none (K15, TODO.md section 7)
 
     // GPU topology displacement check buffers (Claude Generated March 2026)
     RefCoordSoA ref_coords;  ///< Reference geometry SoA (rx[N], ry[N], rz[N]) — Phase 10, March 2026
     CudaBuffer<int>    d_disp_flag;       ///< [1] exceeded flag for displacement check
     RefCoordSoA        cn_ref_coords;     ///< K1 (Oct 2026, Claude Generated): geometry of the last CN pair-list build
     CudaBuffer<int>    d_cn_disp_flag;    ///< K1 (Oct 2026, Claude Generated): [1] flag for cnPairListStale()
-    // Claude Generated (Oct 2026): lean per-step bookkeeping (CURCUMA_ROCM_LEAN_STEP=0 restores the former
+    // Claude Generated (Oct 2026): lean per-step bookkeeping (-gfnff.dev_rocm_lean_step=0 restores the former
     // sequence): both displacement tests in one launch with one pinned read-back, no dc6dcn skip test
     // (its flag has no reader), CN host copies only when finalizeCNForCPU() asks, one zeroing kernel.
     bool               lean_step = true;
@@ -6654,7 +11564,7 @@ struct FFWorkspaceHipImpl {
     int*               h_disp_flags = nullptr;   ///< pinned [2] read-back of d_disp_flags2
     double             cn_stale_thr = -1.0;      ///< threshold of the last cnPairListStale() call (Bohr)
     /// Claude Generated (Oct 2026): all per-step kernels on the main stream (no worker streams, no
-    /// cross-stream events) below kRocmSingleStreamMaxAtoms; CURCUMA_ROCM_SINGLE_STREAM=1/0 forces it.
+    /// cross-stream events) below kRocmSingleStreamMaxAtoms; -gfnff.dev_rocm_single_stream=1/0 forces it.
     bool               single_stream = false;
     /// Claude Generated (Oct 2026): host mirrors of the two displacement references (x, y, z blocks of N),
     /// copied from the pinned geometry that setGeometry() uploaded. With single_stream the displacement
@@ -6703,9 +11613,72 @@ struct FFWorkspaceHipImpl {
         E_DISP = 0, E_BREP = 1, E_NBREP = 2, E_COUL = 3, E_BOND = 4,
         E_ANGLE = 5, E_DIHED = 6, E_INV = 7, E_STORS = 8, E_BATM = 9,
         E_ATM = 10, E_XBOND = 11, E_HBOND = 12, E_COUL_SELF = 13,
-        N_ENERGY_SLOTS = 14
+        E_DISP_TAIL = 14,   ///< A2 (Nov 2026, CUDA S1): homogeneous D4 tail (periodic cell only)
+        N_ENERGY_SLOTS = 15
     };
     CudaBuffer<double> d_energies;      ///< [N_ENERGY_SLOTS] all per-term energies
+    CudaBuffer<double> d_virial;        ///< B2 (Nov 24, 2026): [GFNFF_VIR_BUFFER] fixed-point virial slots (gfnff_virial_slots.h)
+
+    // A2 (Nov 2026, Claude Generated; CUDA S1): homogeneous D4 tail (setDispersionTail): per-atom element slot,
+    // per-slot tables, W[K*MAX_REF]
+    bool               tail_active = false;
+    int                tail_K = 0;
+    double             tail_pref6 = 0.0, tail_pref8 = 0.0;
+    CudaBuffer<int>    d_tail_slot_of_atom, d_tail_slot_elem, d_tail_nref;
+    CudaBuffer<double> d_tail_sqz, d_tail_zeta, d_tail_W;
+
+    // A2 (Nov 2026, Claude Generated): cell state of this workspace (setUnitCell). pbc_active selects the k_*<true>
+    // image-frame kernels; h_lat / h_lat_inv (column-major, Bohr) serve the host displacement tests of the
+    // single-stream mode (hostDisplacementExceeded), which must not count a wrap as motion either.
+    bool               pbc_active = false;
+    double             h_lat[9] = {}, h_lat_inv[9] = {};
+    double             pbc_L[3] = { 0, 0, 0 };   ///< Dec 2026: orthorhombic edges (Bohr), 0: no cell or not orthorhombic (cell lists off)
+    double             pbc_skew_w[3] = { 0, 0, 0 };   ///< Dec 23, 2026: skewed cell, perpendicular widths 1/|row a of Ainv|, else 0
+
+    // Claude Generated (Nov 2026, ROCM_PARITY_SPL; CUDA reference FFWorkspaceGPUImpl::CoulSplitPart / DispSplitPart
+    // in cuda/ff_workspace_gpu.cu): multi-GPU split of the implicit Coulomb tiles and of the D4 dispersion of ONE
+    // molecule (see "Multi-GPU Coulomb-tile and D4 split" below). Never run with more than one physical device.
+    struct CoulSplitPartHip {
+        int dev = -1, r0 = 0, r1 = 0;     ///< tile rows [r0, r1) of k_coulomb_tiles_hip
+        hipStream_t stream = nullptr;
+        hipEvent_t  done   = nullptr;
+        CudaBuffer<double> x, y, z, q, alp, grad, E;
+    };
+    struct DispSplitPartHip {
+        int dev = -1;
+        int a0 = 0, a1 = 0;               ///< gather rows (atoms) [a0, a1): gradient path
+        int p0 = 0, p1 = 0;               ///< pairs [p0, p1): energy-only pair kernel
+        hipStream_t stream = nullptr;
+        hipEvent_t  done   = nullptr;
+        CudaBuffer<int>    csr_off, csr_partner, csr_pairidx, atom_ctype;   ///< row-local CSR of [a0, a1)
+        CudaBuffer<double> e_r4r2ij, e_r0_sq, e_zetac6, e_r_cut;            ///< pair parameters per local edge
+        CudaBuffer<int>    idx_i, idx_j;                                    ///< pair slice [p0, p1)
+        CudaBuffer<double> C6, r4r2ij, r0_sq, zetac6, r_cut;                ///< pair slice [p0, p1)
+        CudaBuffer<double> x, y, z, gw, uv, grad, dEdcn, E;
+    };
+    int  own_device = -1;
+    bool split_same_device = false;       ///< test hook -gfnff.dev_rocm_split_same_device=1 (helpers may name this device)
+    bool split_same_device_streams = false; ///< hook value "streams": a same-device helper gets its own stream
+    std::vector<int> coul_split_devs;     ///< helper devices of both splits (empty = off)
+    int  coul_split_min_atoms = 0;
+    std::vector<std::unique_ptr<CoulSplitPartHip>> coul_parts;
+    int  coul_split_natoms = -1, coul_own_rows = 0, coul_split_ti = 0, coul_split_tj = 0;
+    CudaBuffer<double> d_coul_part_grad, d_coul_part_E;   ///< [nh * 3N], [nh] helper parts on this device
+    hipEvent_t ev_coul = nullptr;
+    bool coul_split_failed = false;
+    std::string coul_split_status;
+    long coul_split_calls = 0;
+    std::vector<std::unique_ptr<DispSplitPartHip>> disp_parts;
+    long disp_gen = 0;                    ///< bumped whenever the D4 pair list / gather CSR is replaced
+    long disp_split_gen = -1;             ///< disp_gen the helper copies belong to
+    int  disp_split_natoms = -1, disp_own_rows = 0, disp_own_pairs = 0;
+    CudaBuffer<double> d_disp_part_grad, d_disp_part_dEdcn, d_disp_part_E;
+    hipEvent_t ev_disp_in = nullptr;
+    bool disp_split_failed = false;
+    std::string disp_split_status;
+    long disp_split_grad_calls = 0, disp_split_energy_calls = 0, disp_unsplit_calls = 0;
+    void releaseCoulSplit();
+    void releaseDispSplit();
 
     // Phase 2: GPU dc6dcn per-pair computation (Claude Generated March 2026)
     // Gaussian weights and C6 reference table for on-GPU dc6dcn computation.
@@ -6725,11 +11698,21 @@ struct FFWorkspaceHipImpl {
     bool disp_uv_valid        = false; ///< d_disp_uv matches d_gw/d_dgw (cleared when the pair list is replaced)
     bool disp_pair_c6_current = true;  ///< disp.C6 / dc6dcn_* hold the values of the last d_disp_uv
     bool c6_table_symmetric   = false; ///< C6ref(Zi,Zj,ri,rj) == C6ref(Zj,Zi,rj,ri) bitwise (fused gather allowed)
-    bool disp_fused_enabled   = true;  ///< CURCUMA_ROCM_DISP_FUSED=0 switches the fused gather off
-    // WP9-B (Claude Generated, Oct 2026): tabulated dc6dcn (-gfnff.rocm_dc6dcn_tables, CURCUMA_DC6DCN_TABLES
+    bool disp_fused_enabled   = true;  ///< -gfnff.dev_rocm_disp_fused=0 switches the fused gather off
+    // WP9-B (Claude Generated, Oct 2026): tabulated dc6dcn (-gfnff.rocm_dc6dcn_tables, -gfnff.dev_dc6dcn_tables
     // overrides): per-pair C6/dc6dcn from k_d4_partner_tables + k_dc6dcn_per_pair_tab; the fused gather is off.
     bool dc6_tab_enabled      = false;
     CudaBuffer<double> d_tabA, d_tabW;          ///< [N * disp_ntypes * D4_MAX_REF] each
+    // Compact D4 list (Claude Generated (Dec 2026), port of CUDA GA2): while disp_compact is set, disp.idx_i/idx_j and
+    // the gather CSR hold the list and the seven double columns of DispersionSoA are empty (see the kernel section
+    // "Compact D4 pair list" and generateDispersionPairListOnGPU).
+    bool   disp_compact = false;
+    bool   disp_compact_allowed = true;     ///< false once helper devices are configured (the D4 split copies columns)
+    double disp_compact_rcut = 0.0;         ///< r_cut every pair of the full list would hold
+    double disp_a1 = 0.0, disp_a2 = 0.0;    ///< BJ parameters of the last build (expansion to the full list)
+    CudaBuffer<double> d_disp_r4r2_tab, d_disp_r0sq_tab;   ///< [disp_ntypes^2] per ordered compact type pair
+    CudaBuffer<double> d_disp_zeta_atom;    ///< [N] zeta charge scaling per atom
+    std::string disp_compact_off;           ///< why the last build stayed full (diagnostics)
 
     // WP-A (Jun 2026): on-device D4 dispersion pair-list build buffers
     CudaBuffer<double> d_sqrtzr4r2;        ///< [118] sqrt(Z·r4/r2) per element
@@ -6788,6 +11771,9 @@ struct FFWorkspaceHipImpl {
     hipEvent_t timing_sC_start = nullptr, timing_sC_end = nullptr;  ///< 3-body (4 kernels)
     hipEvent_t timing_p2_start = nullptr, timing_p2_end = nullptr;  ///< Phase 2 (Coulomb + post)
 
+    // INACTIVE (2026-12-05): graph capture never runs, d_grad_snapshot is always allocated and keeps
+    // need_snapshots/p2_snapshot_guard true (capture failed on RTX 5080, Blackwell); switch: none. Deletion candidate F6,
+    // TODO.md section 7 (Loeschkandidaten).
     // === CUDA Graph Capture — Phase 8 (Claude Generated March 2026) ===
     // For topology-stable MD steps, the entire charge-independent kernel sequence is
     // captured once into m_graph_phase1 and replayed via hipGraphLaunch() — near-zero
@@ -7082,6 +12068,8 @@ FFWorkspaceHip::FFWorkspaceHip(const GFNFFParameterSet& params,
     checkCuda(hipStreamCreate(&m_impl->stream_threebody), "hipStreamCreate threebody");
     checkCuda(hipEventCreateWithFlags(&m_impl->event_cn_ready, hipEventDisableTiming), "hipEventCreate cn_ready");
     checkCuda(hipEventCreateWithFlags(&m_impl->event_eeq_order, hipEventDisableTiming), "hipEventCreate eeq_order");
+    checkCuda(hipEventCreateWithFlags(&m_impl->event_eeq_inputs, hipEventDisableTiming), "hipEventCreate eeq_inputs");
+    checkCuda(hipEventCreateWithFlags(&m_impl->event_disp_ready, hipEventDisableTiming), "hipEventCreate disp_ready");
     checkCuda(hipHostMalloc(reinterpret_cast<void**>(&m_impl->h_charges_stage), std::max(1, natoms) * sizeof(double)),
               "pinned alloc h_charges_stage");
     checkCuda(hipEventCreateWithFlags(&m_impl->event_pairwise, hipEventDisableTiming), "hipEventCreate pairwise");
@@ -7223,14 +12211,26 @@ FFWorkspaceHip::FFWorkspaceHip(const GFNFFParameterSet& params,
     m_impl->nonbonded_rep.upload(params.nonbonded_repulsions, stream);
     // Claude Generated (Oct 2026): atomic-free gathers for the non-bonded repulsion and the H bonds.
     {
-        const char* env_rep = std::getenv("CURCUMA_ROCM_REP_GATHER");
-        const char* env_hb  = std::getenv("CURCUMA_ROCM_HB_GATHER");
+        const char* env_rep = curcuma::gfnff::devopt("dev_rocm_rep_gather");
+        const char* env_hb  = curcuma::gfnff::devopt("dev_rocm_hb_gather");
         m_impl->rep_gather_enabled = !(env_rep && std::string(env_rep) == "0");
         m_impl->hb_gather_enabled  = !(env_hb  && std::string(env_hb)  == "0");
+        const char* env_hl = curcuma::gfnff::devopt("dev_rocm_hb_light");
+        m_impl->hb_light = !(env_hl && std::string(env_hl) == "0");
     }
     {   // WP10 (Claude Generated, Oct 2026): fixed-point step accumulators, -gfnff.rocm_fixed_point (method options)
         const RocmGfnffOptions* opt = rocmGfnffOptionsSlot();
         m_impl->fixed_point = opt ? opt->fixed_point : RocmGfnffOptions{}.fixed_point;
+        // Claude Generated (Dec 3, 2026): the kernel switches of the same options
+        const RocmGfnffOptions o = opt ? *opt : RocmGfnffOptions{};
+        m_impl->coul_fast = o.coul_fast;
+        {   const char* e = curcuma::gfnff::devopt("dev_rocm_coul_pairs"); m_impl->coul_pairs = !(e && std::string(e) == "0"); }
+        m_impl->disp_half = o.disp_half;
+        m_impl->gather_shfl = o.gather_shfl;
+        m_impl->hb_waves8 = o.hb_waves8;
+        m_impl->eeq_event_order = o.eeq_event_order;   // Dec 2026 (P4 F1)
+        m_impl->disp_early = o.disp_early;             // Dec 2026 (P4 F2)
+        curcuma_rocm::rocmRequestSolverLock(o.solver_lock);   // process-wide, OR (rocm_solver_guard.h)
         setGfnffFixModeHip(m_impl->fixed_point);
         if (m_impl->fixed_point) {
             checkCuda(hipHostMalloc(reinterpret_cast<void**>(&m_impl->h_fix_bad), sizeof(int)), "pinned alloc h_fix_bad");
@@ -7290,9 +12290,13 @@ FFWorkspaceHip::FFWorkspaceHip(const GFNFFParameterSet& params,
 
     // Per-term energy accumulators — single contiguous buffer
     m_impl->d_energies.alloc(FFWorkspaceHipImpl::N_ENERGY_SLOTS);
+    m_impl->d_virial.alloc(GFNFF_VIR_BUFFER);   // B2: 117 + 1 doubles, used only with setWantVirial(true)
 
     // dEdcn snapshot — always needed: dEdcnTotal() is public API (Coulomb chain-rule)
     m_impl->d_dEdcn_snapshot.alloc(natoms);
+    // INACTIVE (2026-12-05): graph capture never runs, d_grad_snapshot is always allocated and keeps
+    // need_snapshots/p2_snapshot_guard true (capture failed on RTX 5080, Blackwell); switch: none. Deletion candidate F6,
+    // TODO.md section 7 (Loeschkandidaten).
     // grad snapshot — always allocated to keep need_snapshots=true, which disables
     // Phase-1 CUDA graph capture. Graph capture fails on RTX 5080 (Blackwell): the
     // hipStreamBeginCapture path captures kernels without executing them; if
@@ -7315,20 +12319,27 @@ FFWorkspaceHip::FFWorkspaceHip(const GFNFFParameterSet& params,
 
     // WP5-C (May 2026): GPU-side D4 dc6dcn skip-check buffers
     m_impl->d_cn_d4_ref.alloc(natoms);
+    // Fix (Dec 24, 2026, Claude Generated): the snapshot was uninitialised, so the first skip test compared the CN with
+    // whatever the memory held and could skip the first Gaussian-weight / dC6/dCN rebuild (found by compute-sanitizer
+    // initcheck; a 1-ulp gradient change that came and went with the memory content). A huge value never skips.
+    {
+        const std::vector<double> never_skip(natoms, 1e30);
+        hipMemcpy(m_impl->d_cn_d4_ref.ptr, never_skip.data(), sizeof(double) * natoms, hipMemcpyHostToDevice);
+    }
     // d_dc6dcn_block_max sized for max possible blocks (~8 for N=2000, blockSize=256)
     m_impl->d_dc6dcn_block_max.alloc(32);
     m_impl->d_dc6dcn_skip.alloc(1);
     hipHostAlloc(&m_impl->h_dc6dcn_skip, sizeof(int), hipHostMallocDefault);
     if (m_impl->h_dc6dcn_skip) *m_impl->h_dc6dcn_skip = 0;
     {   // Claude Generated (Oct 2026): lean per-step bookkeeping, see FFWorkspaceHipImpl::lean_step
-        const char* env = std::getenv("CURCUMA_ROCM_LEAN_STEP");
+        const char* env = curcuma::gfnff::devopt("dev_rocm_lean_step");
         m_impl->lean_step = !(env && std::string(env) == "0");
         m_impl->d_disp_flags2.alloc(2);
         if (!m_impl->h_disp_flags)
             checkCuda(hipHostMalloc(reinterpret_cast<void**>(&m_impl->h_disp_flags), 2 * sizeof(int)),
                       "pinned alloc h_disp_flags");
         m_impl->h_disp_flags[0] = m_impl->h_disp_flags[1] = 0;
-        const char* env_ss = std::getenv("CURCUMA_ROCM_SINGLE_STREAM");
+        const char* env_ss = curcuma::gfnff::devopt("dev_rocm_single_stream");
         if (env_ss && *env_ss) m_impl->single_stream = (*env_ss != '0');
         else                   m_impl->single_stream = m_impl->lean_step && natoms < kRocmSingleStreamMaxAtoms;
         m_impl->hb_slots.arena.enabled = m_impl->single_stream;   // staged HB list uploads (HipUploadArena)
@@ -7352,18 +12363,18 @@ FFWorkspaceHip::FFWorkspaceHip(const GFNFFParameterSet& params,
         m_impl->d_atom_ctype.upload(atom_ctype, stream);
         m_impl->d_disp_uv.alloc(natoms * m_impl->disp_ntypes * 2 * D4_MAX_REF);
         // WP9-B (Claude Generated, Oct 2026): tabulated dc6dcn. Switch from the method options, the CUDA
-        // environment name CURCUMA_DC6DCN_TABLES (0/1) overrides it; CURCUMA_ROCM_FAIL_DC6TAB=1 makes the table
+        // environment name -gfnff.dev_dc6dcn_tables (0/1) overrides it; -gfnff.dev_rocm_fail_dc6tab=1 makes the table
         // allocation fail (fault injection). A failed allocation keeps the k_disp_uv path, counted as a fallback.
         {
             const RocmGfnffOptions* opt = rocmGfnffOptionsSlot();
             bool tab = opt ? opt->dc6dcn_tables : RocmGfnffOptions{}.dc6dcn_tables;
-            const char* e = std::getenv("CURCUMA_DC6DCN_TABLES");
+            const char* e = curcuma::gfnff::devopt("dev_dc6dcn_tables");
             if (e && *e) tab = std::string(e) != "0";
             if (tab) {
                 try {
-                    const char* f = std::getenv("CURCUMA_ROCM_FAIL_DC6TAB");
+                    const char* f = curcuma::gfnff::devopt("dev_rocm_fail_dc6tab");
                     if (f && *f && std::string(f) != "0")
-                        throw std::runtime_error("fault injection CURCUMA_ROCM_FAIL_DC6TAB");
+                        throw std::runtime_error("fault injection -gfnff.dev_rocm_fail_dc6tab");
                     const int sz = natoms * m_impl->disp_ntypes * D4_MAX_REF;
                     m_impl->d_tabA.alloc(sz);
                     m_impl->d_tabW.alloc(sz);
@@ -7476,6 +12487,34 @@ FFWorkspaceHip::FFWorkspaceHip(const GFNFFParameterSet& params,
 // Destructor
 // ============================================================================
 
+// Claude Generated (Dec 2026): VRAM report of the shared wrapper (-gfnff.dev_vram=1 or verbosity >= 3).
+// Bookkeeping only: element count times element size of the CudaBuffers; the groups of the big pair lists are
+// itemised, the rest of the workspace is not listed (the wrapper prints the device total beside it).
+template <class T>
+static size_t wsBufBytes(const CudaBuffer<T>& b) { return b.ptr ? static_cast<size_t>(b.n) * sizeof(T) : 0; }
+template <class... B>
+static size_t wsBufSum(const B&... b) { return (size_t{0} + ... + wsBufBytes(b)); }
+
+void FFWorkspaceHip::deviceMemoryReport(std::vector<std::pair<std::string, std::size_t>>& out) const
+{
+    const auto& I = *m_impl;
+    out.emplace_back("D4 pairs idx_i + idx_j (int)", wsBufSum(I.disp.idx_i, I.disp.idx_j));
+    out.emplace_back("D4 pairs C6, r4r2ij, r0_sq, zetac6, r_cut",
+                     wsBufSum(I.disp.C6, I.disp.r4r2ij, I.disp.r0_sq, I.disp.zetac6, I.disp.r_cut));
+    out.emplace_back("D4 pairs dc6dcn_ij + dc6dcn_ji", wsBufSum(I.disp.dc6dcn_ij, I.disp.dc6dcn_ji));
+    out.emplace_back(I.disp_compact ? "D4 compact list: type-pair tables + per-atom zeta" : "D4 type-pair tables (full list in use)",
+                     wsBufSum(I.d_disp_r4r2_tab, I.d_disp_r0sq_tab, I.d_disp_zeta_atom));
+    out.emplace_back("D4 gather CSR (partner, pairidx, is_i, off)",
+                     wsBufSum(I.disp.csr_off, I.disp.csr_partner, I.disp.csr_pairidx, I.disp.csr_is_i));
+    out.emplace_back("D4 Gaussian weights, C6 table, u/v and dc6dcn tables",
+                     wsBufSum(I.d_gw, I.d_dgw, I.d_c6_flat, I.d_disp_uv, I.d_tabA, I.d_tabW));
+    auto rep = [](const RepulsionSoA& r) { return wsBufSum(r.idx_i, r.idx_j, r.alpha, r.repab, r.r_cut); };
+    out.emplace_back("repulsion pairs, non-bonded", rep(I.nonbonded_rep));
+    out.emplace_back("repulsion pairs, bonded", rep(I.bonded_rep));
+    out.emplace_back("Coulomb pair list", wsBufSum(I.coulomb.idx_i, I.coulomb.idx_j, I.coulomb.gamma_ij, I.coulomb.r_cut));
+    out.emplace_back("CN pair list", wsBufSum(I.d_cn_idx_i, I.d_cn_idx_j, I.d_cn_rcov_sum));
+}
+
 FFWorkspaceHip::~FFWorkspaceHip()
 {
     if (m_impl && g_rocm_small_eeq_stream == m_impl->stream) {
@@ -7490,6 +12529,14 @@ FFWorkspaceHip::~FFWorkspaceHip()
     if (m_impl) {
         // Synchronize all streams before destroying
         if (m_impl->stream)          hipStreamSynchronize(m_impl->stream);
+        // Claude Generated (Nov 2026, ROCM_PARITY_SPL): helper buffers of the split are freed on their own device.
+        // The wrapper reports the split after the second calculation only; a single point says it here.
+        if (!m_impl->coul_split_devs.empty() && CurcumaLogger::get_verbosity() >= 2)
+            CurcumaLogger::info("ROCm GFN-FF multi-GPU: " + coulombSplitStatus() + "; " + dispSplitStatus());
+        m_impl->releaseDispSplit();
+        m_impl->releaseCoulSplit();
+        if (m_impl->ev_coul)    (void)hipEventDestroy(m_impl->ev_coul);
+        if (m_impl->ev_disp_in) (void)hipEventDestroy(m_impl->ev_disp_in);
         if (m_impl->stream_pairwise) hipStreamSynchronize(m_impl->stream_pairwise);
         if (m_impl->stream_bonded)   hipStreamSynchronize(m_impl->stream_bonded);
         if (m_impl->stream_threebody)hipStreamSynchronize(m_impl->stream_threebody);
@@ -7507,6 +12554,8 @@ FFWorkspaceHip::~FFWorkspaceHip()
         if (m_impl->stream_threebody)hipStreamDestroy(m_impl->stream_threebody);
         if (m_impl->event_cn_ready)  (void)hipEventDestroy(m_impl->event_cn_ready);
         if (m_impl->event_eeq_order) (void)hipEventDestroy(m_impl->event_eeq_order);
+        if (m_impl->event_eeq_inputs) (void)hipEventDestroy(m_impl->event_eeq_inputs);
+        if (m_impl->event_disp_ready) (void)hipEventDestroy(m_impl->event_disp_ready);
         if (m_impl->h_charges_stage) (void)hipHostFree(m_impl->h_charges_stage);
 
         // Phase 8: destroy phase-1 graph objects
@@ -7542,6 +12591,8 @@ FFWorkspaceHip::~FFWorkspaceHip()
 
 // ============================================================================
 // Phase 8: CUDA Graph invalidation (Claude Generated March 2026)
+// INACTIVE (2026-12-05): no graph is ever captured (F6), so this only resets null handles; it stays
+// because the shared wrapper calls it on every topology change. Switch: none.
 // ============================================================================
 
 void FFWorkspaceHip::invalidateGraph()
@@ -7639,20 +12690,47 @@ void FFWorkspaceHip::updateHBAlphaPairs(const std::vector<BondHBEntry>& bond_hb_
     constexpr double rcov_43 = 4.0 / 3.0;
     constexpr double rcov_scal = 1.78;
 
-    std::vector<int> hb_h_idx, hb_b_idx;
-    std::vector<double> hb_rcov;
-    for (const auto& entry : bond_hb_data) {
-        int H = entry.H;
-        int ati = (H < m_natoms) ? atom_types[H] : 0;
-        for (int B : entry.B_atoms) {
-            int atj = (B < m_natoms) ? atom_types[B] : 0;
-            if (ati < 1 || atj < 1) continue;
-            double rcovij = rcov_scal * rcov_43 * (rcov_d3[ati - 1] + rcov_d3[atj - 1]);
-            hb_h_idx.push_back(H);
-            hb_b_idx.push_back(B);
-            hb_rcov.push_back(rcovij);
-        }
+    // Dec 2026 (Claude Generated, port of CUDA 3bc3e979): offsets first, then the entries in parallel; same order and
+    // values as the former serial pass
+    const size_t ne = bond_hb_data.size();
+    std::vector<size_t> off(ne + 1, 0);
+    for (size_t e = 0; e < ne; ++e) {
+        const int H = bond_hb_data[e].H;
+        size_t c = 0;
+        if (((H < m_natoms) ? atom_types[H] : 0) >= 1)
+            for (int B : bond_hb_data[e].B_atoms)
+                c += ((B < m_natoms) ? atom_types[B] : 0) >= 1;
+        off[e + 1] = off[e] + c;
     }
+    std::vector<int> hb_h_idx(off[ne]), hb_b_idx(off[ne]);
+    std::vector<double> hb_rcov(off[ne]);
+    auto fill = [&](size_t a, size_t b) {
+        for (size_t e = a; e < b; ++e) {
+            const int H = bond_hb_data[e].H;
+            const int ati = (H < m_natoms) ? atom_types[H] : 0;
+            if (ati < 1) continue;
+            size_t q = off[e];
+            for (int B : bond_hb_data[e].B_atoms) {
+                const int atj = (B < m_natoms) ? atom_types[B] : 0;
+                if (atj < 1) continue;
+                hb_h_idx[q] = H;
+                hb_b_idx[q] = B;
+                hb_rcov[q] = rcov_scal * rcov_43 * (rcov_d3[ati - 1] + rcov_d3[atj - 1]);
+                ++q;
+            }
+        }
+    };
+    const int T = off[ne] < 200000 ? 1 : std::max(1, m_host_threads);
+    if (T == 1) {
+        fill(0, ne);
+    } else {
+        std::vector<std::thread> workers;
+        for (int t = 0; t < T; ++t)
+            workers.emplace_back(fill, ne * t / T, ne * (t + 1) / T);
+        for (auto& w : workers) w.join();
+    }
+    static const bool ha_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
+    if (ha_log) fmt::print(stderr, "HBALPHA pairs {} threads {}\n", off[ne], T);
     // Claude Generated (Oct 2026): unchanged pair list -> device arrays unchanged (single_stream mode only).
     if (m_impl->single_stream) {
         if (m_impl->prev_alpha_valid && hb_h_idx == m_impl->prev_alpha_h && hb_b_idx == m_impl->prev_alpha_b
@@ -7925,12 +13003,91 @@ static void hbDeviceExclusiveScan(const int* in, int* out, int n, CudaBuffer<int
     checkCuda(hipGetLastError(), "hb scan launch");
 }
 
+/// Claude Generated (Dec 2026, ROCm port of the CUDA cell lists of d8a5547f / 09930654): cells of edge >= edge_bohr
+/// over the orthorhombic cell impl.pbc_L; false (nothing built) without such a cell or with fewer than 3 cells per
+/// edge. On true: impl.cl_start[ncell + 1] and impl.cl_atom[N] hold the atoms grouped by cell, nc the grid.
+static bool buildPairCellListHip(FFWorkspaceHipImpl& impl, const double* cx, const double* cy, const double* cz, int N,
+                                 double edge_bohr, int3& nc)
+{
+    if (!impl.pbc_active || impl.pbc_L[0] <= 0.0 || impl.pbc_L[1] <= 0.0 || impl.pbc_L[2] <= 0.0 || N <= 0
+        || !(edge_bohr > 0.0))
+        return false;
+    const double e = edge_bohr * 1.001 + 0.05;   // as CUDA: margin against rounding at the cell faces
+    const double fx = impl.pbc_L[0] / e, fy = impl.pbc_L[1] / e, fz = impl.pbc_L[2] / e;
+    if (fx < 3.0 || fy < 3.0 || fz < 3.0 || fx > 1024.0 || fy > 1024.0 || fz > 1024.0) return false;
+    nc = make_int3(static_cast<int>(fx), static_cast<int>(fy), static_cast<int>(fz));
+    const int ncell = nc.x * nc.y * nc.z;
+    hipStream_t stream = impl.stream;
+    impl.cl_cid.ensure(N); impl.cl_atom.ensure(N);
+    impl.cl_cnt.ensure(ncell); impl.cl_fill.ensure(ncell); impl.cl_start.ensure(ncell + 1);
+    checkCuda(hipMemsetAsync(impl.cl_cnt.ptr, 0, sizeof(int) * ncell, stream), "cell list count reset");
+    checkCuda(hipMemsetAsync(impl.cl_fill.ptr, 0, sizeof(int) * ncell, stream), "cell list fill reset");
+    const LaunchConfig c = getLaunchConfigLight(N);
+    k_pcell_count<<<c.gridSize, c.blockSize, 0, stream>>>(N, nullptr, cx, cy, cz, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc,
+                                                         impl.cl_cid.ptr, impl.cl_cnt.ptr);
+    hbDeviceExclusiveScan(impl.cl_cnt.ptr, impl.cl_start.ptr, ncell, impl.cl_scan_tiles, nullptr, stream);
+    k_pcell_scatter<<<c.gridSize, c.blockSize, 0, stream>>>(N, impl.cl_cid.ptr, impl.cl_start.ptr, impl.cl_fill.ptr,
+                                                           impl.cl_atom.ptr);
+    checkCuda(hipGetLastError(), "pair cell list launch");
+    return true;
+}
+
+/// Claude Generated (Dec 20, 2026, port of the CUDA build_cells lambda of detectHBondsOnDevice): cell list of n atoms
+/// (list == nullptr: atoms 0..n-1, else the atoms list[0..n-1], stored as positions) with cell edge >= sqrt(thr) in the
+/// DETECTION's own buffers (D.cl_*), so it never touches the lists of the CN and repulsion builds. false = all-pairs search:
+/// -gfnff.dev_hb_cells 0, no orthorhombic cell, fewer than 3 cells per edge, or the cell list switched off by
+/// setListFastRebuild(false). On true: D.cl_start[ncell + 1], D.cl_atom[n], nc.
+static bool buildHbCellsHip(FFWorkspaceHipImpl& impl, HipHBDetectDev& D, bool fast_rebuild, const double* cx,
+                            const double* cy, const double* cz, const int* list, int n, double thr, int3& nc)
+{
+    static const bool hb_cells_on = [] { const char* e = curcuma::gfnff::devopt("dev_hb_cells"); return !e || std::string(e) != "0"; }();
+    if (impl.pbc_skew_w[0] > 0.0) {   // Dec 23, 2026 (triclinic stage 6, as CUDA): fractional cells of a skewed cell
+        if (!hb_cells_on || !impl.pbc_active || !fast_rebuild || n <= 0 || !(thr > 0.0)) return false;
+        const double e = std::sqrt(thr) * 1.001 + 0.05;
+        const double fx = impl.pbc_skew_w[0] / e, fy = impl.pbc_skew_w[1] / e, fz = impl.pbc_skew_w[2] / e;
+        if (fx < 3.0 || fy < 3.0 || fz < 3.0 || fx > 1024.0 || fy > 1024.0 || fz > 1024.0) return false;
+        nc = make_int3(static_cast<int>(fx), static_cast<int>(fy), static_cast<int>(fz));
+        const int ncell = nc.x * nc.y * nc.z;
+        hipStream_t stream = impl.stream;
+        D.cl_cid.ensure(n); D.cl_atom.ensure(n);
+        D.cl_cnt.ensure(ncell); D.cl_fill.ensure(ncell); D.cl_start.ensure(ncell + 1);
+        checkCuda(hipMemsetAsync(D.cl_cnt.ptr, 0, sizeof(int) * ncell, stream), "hb cell list count reset");
+        checkCuda(hipMemsetAsync(D.cl_fill.ptr, 0, sizeof(int) * ncell, stream), "hb cell list fill reset");
+        const LaunchConfig c = getLaunchConfigLight(n);
+        k_pcell_count_skew<<<c.gridSize, c.blockSize, 0, stream>>>(n, list, cx, cy, cz, nc, D.cl_cid.ptr, D.cl_cnt.ptr);
+        hbDeviceExclusiveScan(D.cl_cnt.ptr, D.cl_start.ptr, ncell, D.scan_tiles, nullptr, stream);
+        k_pcell_scatter<<<c.gridSize, c.blockSize, 0, stream>>>(n, D.cl_cid.ptr, D.cl_start.ptr, D.cl_fill.ptr, D.cl_atom.ptr);
+        checkCuda(hipGetLastError(), "hb cell list (skew) launch");
+        return true;
+    }
+    if (!hb_cells_on || !impl.pbc_active || !fast_rebuild || impl.pbc_L[0] <= 0.0 || impl.pbc_L[1] <= 0.0
+        || impl.pbc_L[2] <= 0.0 || n <= 0 || !(thr > 0.0))
+        return false;
+    const double e = std::sqrt(thr) * 1.001 + 0.05;
+    const double fx = impl.pbc_L[0] / e, fy = impl.pbc_L[1] / e, fz = impl.pbc_L[2] / e;
+    if (fx < 3.0 || fy < 3.0 || fz < 3.0 || fx > 1024.0 || fy > 1024.0 || fz > 1024.0) return false;
+    nc = make_int3(static_cast<int>(fx), static_cast<int>(fy), static_cast<int>(fz));
+    const int ncell = nc.x * nc.y * nc.z;
+    hipStream_t stream = impl.stream;
+    D.cl_cid.ensure(n); D.cl_atom.ensure(n);
+    D.cl_cnt.ensure(ncell); D.cl_fill.ensure(ncell); D.cl_start.ensure(ncell + 1);
+    checkCuda(hipMemsetAsync(D.cl_cnt.ptr, 0, sizeof(int) * ncell, stream), "hb cell list count reset");
+    checkCuda(hipMemsetAsync(D.cl_fill.ptr, 0, sizeof(int) * ncell, stream), "hb cell list fill reset");
+    const LaunchConfig c = getLaunchConfigLight(n);
+    k_pcell_count<<<c.gridSize, c.blockSize, 0, stream>>>(n, list, cx, cy, cz, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc,
+                                                         D.cl_cid.ptr, D.cl_cnt.ptr);
+    hbDeviceExclusiveScan(D.cl_cnt.ptr, D.cl_start.ptr, ncell, D.scan_tiles, nullptr, stream);
+    k_pcell_scatter<<<c.gridSize, c.blockSize, 0, stream>>>(n, D.cl_cid.ptr, D.cl_start.ptr, D.cl_fill.ptr, D.cl_atom.ptr);
+    checkCuda(hipGetLastError(), "hb cell list launch");
+    return true;
+}
+
 /// Claude Generated (Oct 2026): ROCm port of FFWorkspaceGPU::detectHBondsOnDevice() (cuda/ff_workspace_gpu.cu).
 /// Same tests as the CUDA kernels (here k_hb_ab_rows, k_hb_detect_rows); the order is built without a sort of 64-bit keys: each
 /// triple is counted into its row (case, A) while it is emitted, the rows get their offsets by a device scan, the
 /// triples are scattered into their rows and k_hb_row_sort orders each row by (H, B). The result is the list
 /// sorted by (A, H, B) (the CUDA order) and then grouped by case type, stably, i.e. exactly what fillHBondSoA()
-/// with hbCasePermutation() uploads from that list. With CURCUMA_ROCM_HB_GATHER=0 the rows are the A alone (no
+/// with hbCasePermutation() uploads from that list. With -gfnff.dev_rocm_hb_gather=0 the rows are the A alone (no
 /// case grouping, no slot tables), as in updateHBonds(). The gradient-slot tables of the gather mode
 /// (buildHBSlotTables()) are built on the device as well: slot ranges by a scan, the per-atom slot lists by
 /// counting, scatter and a per-atom row sort of the slot indices (ascending, as on the host).
@@ -7945,6 +13102,16 @@ int FFWorkspaceHip::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     const int N = m_natoms;
     hipStream_t stream = impl.stream;
     const bool gather = impl.hb_gather_enabled;   // case-grouped order and slot tables (fillHBondSoA with T)
+    // -gfnff.dev_stepphase=1: phase times on stderr (timing only, synchronises the stream), Claude Generated (L1, Nov 2026)
+    static const bool hd_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
+    auto hd_t = std::chrono::steady_clock::now();
+    auto hd_lap = [&](const char* what) {
+        if (!hd_log) return;
+        checkCuda(hipStreamSynchronize(stream), "hb detect lap");
+        const auto now = std::chrono::steady_clock::now();
+        fmt::print(stderr, "HBDEV {} {:.3f}\n", what, std::chrono::duration<double, std::milli>(now - hd_t).count());
+        hd_t = now;
+    };
 
     // the device list replaces whatever updateHBonds() uploaded last
     impl.prev_hb_valid = false;
@@ -7975,8 +13142,23 @@ int FFWorkspaceHip::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     // pass 1: AB pairs (compacted, arrival order); pass 2: one workgroup per AB pair. Both
     // count past the capacity on overflow; the pass is then rerun with a larger buffer.
     D.fx.ensure(N); D.fy.ensure(N); D.fz.ensure(N);
+    // Dec 23, 2026 (triclinic stage 6, as CUDA): a skewed cell keeps wrapped fractional floats in fx/fy/fz (HbSkewF)
+    const bool hb_skew = impl.pbc_skew_w[0] > 0.0;
+    HbSkewF skf {};
+    if (hb_skew) {
+        double amax = 0.0;   // max_c sum_a |A_ca|: bound of the float error of d
+        for (int c = 0; c < 3; ++c)
+            amax = std::max(amax, std::abs(impl.h_lat[c]) + std::abs(impl.h_lat[3 + c]) + std::abs(impl.h_lat[6 + c]));
+        const double delta = std::sqrt(3.0) * amax * 3e-7;
+        for (int e = 0; e < 9; ++e) skf.A[e] = static_cast<float>(impl.h_lat[e]);
+        skf.thr2_hi = static_cast<float>(in.hbthr2 + 8.0 * delta * std::sqrt(in.hbthr2) + 1e-4 * in.hbthr2);
+    }
     {
         const LaunchConfig c = getLaunchConfigLight(N, m_block_size);
+        if (hb_skew)
+            k_hb_to_frac_skew<<<c.gridSize, c.blockSize, 0, stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
+                impl.coords.d_z.ptr, D.fx.ptr, D.fy.ptr, D.fz.ptr);
+        else
         k_hb_to_float<<<c.gridSize, c.blockSize, 0, stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
             impl.coords.d_z.ptr, D.fx.ptr, D.fy.ptr, D.fz.ptr);
         checkCuda(hipGetLastError(), "k_hb_to_float launch");
@@ -7991,9 +13173,23 @@ int FFWorkspaceHip::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     }
     int n_ab = 0;
     int ab_cap = std::max(D.ab_cap, 1 << 17);
+    // Dec 20, 2026 (ROCm port of the CUDA cell lists of the detection): AB pairs over the 27 cells around each atom
+    int3 nc_ab = make_int3(0, 0, 0);
+    const bool ab_cells = buildHbCellsHip(impl, D, m_list_fast_rebuild, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
+                                          impl.coords.d_z.ptr, nullptr, N, in.hbthr1, nc_ab);
     for (int attempt = 0; attempt < 4; ++attempt) {
         D.ab_i.ensure(ab_cap); D.ab_j.ensure(ab_cap);
         checkCuda(hipMemsetAsync(D.ab_counter.ptr, 0, sizeof(int), stream), "hb ab counter reset");
+        if (ab_cells && hb_skew)
+            k_hb_ab_rows_cells_skew<<<std::max(1, N), 256, 0, stream>>>(
+                N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, D.bas.ptr, D.aci.ptr, D.ab_ok.ptr,
+                in.hbthr1, nc_ab, D.cl_start.ptr, D.cl_atom.ptr, ab_cap, D.ab_counter.ptr, D.ab_i.ptr, D.ab_j.ptr);
+        else if (ab_cells)
+            k_hb_ab_rows_cells<<<std::max(1, N), 256, 0, stream>>>(
+                N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, D.bas.ptr, D.aci.ptr, D.ab_ok.ptr,
+                in.hbthr1, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc_ab, D.cl_start.ptr, D.cl_atom.ptr, ab_cap,
+                D.ab_counter.ptr, D.ab_i.ptr, D.ab_j.ptr);
+        else
         k_hb_ab_rows<<<std::max(1, N), 256, 0, stream>>>(
             N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, D.bas.ptr, D.aci.ptr, D.ab_ok.ptr,
             in.hbthr1, ab_cap, D.ab_counter.ptr, D.ab_i.ptr, D.ab_j.ptr);
@@ -8006,6 +13202,51 @@ int FFWorkspaceHip::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     D.ab_cap = std::max(D.ab_cap, ab_cap);
     if (n_ab > ab_cap) throw std::runtime_error("ROCm H-bond detection: AB pair count exceeds the buffer after reruns");
 
+    hd_lap("ab_pairs");
+
+    // L1 (Nov 2026, Claude Generated): with a cell, the hydrogens near each AB atom for k_hb_detect_rows_pbc (CUDA
+    // detectHBondsOnDevice, commit ae154fe3); setListFastRebuild(false) keeps the former kernel
+    const bool hb_fast = impl.pbc_active && m_list_fast_rebuild;
+    const int n_hyd_all = static_cast<int>(in.hb_hyd_list.size());
+    if (hb_fast && n_ab > 0) {
+        D.hnb_cnt.ensure(N); D.hnb_off.ensure(N + 1);
+        const LaunchConfig c = getLaunchConfigLight(N, m_block_size);
+        int3 nc_h = make_int3(0, 0, 0);
+        const bool hnb_cells = buildHbCellsHip(impl, D, m_list_fast_rebuild, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
+                                               impl.coords.d_z.ptr, D.hyd_list.ptr, n_hyd_all, in.hbthr2, nc_h);
+        if (hnb_cells && hb_skew)
+            k_hb_hnb_cells_skew<<<c.gridSize, c.blockSize, 0, stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
+                impl.coords.d_z.ptr, D.fx.ptr, D.fy.ptr, D.fz.ptr, D.ab_ok.ptr, D.hyd_list.ptr, skf, nc_h, D.cl_start.ptr,
+                D.cl_atom.ptr, D.hnb_cnt.ptr, nullptr, nullptr);
+        else if (hnb_cells)
+            k_hb_hnb_cells<<<c.gridSize, c.blockSize, 0, stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
+                impl.coords.d_z.ptr, D.ab_ok.ptr, D.hyd_list.ptr, in.hbthr2, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2],
+                nc_h, D.cl_start.ptr, D.cl_atom.ptr, D.hnb_cnt.ptr, nullptr, nullptr);
+        else
+        k_hb_hnb<<<c.gridSize, c.blockSize, 0, stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            D.ab_ok.ptr, D.hyd_list.ptr, n_hyd_all, in.hbthr2, D.hnb_cnt.ptr, nullptr, nullptr);
+        checkCuda(hipGetLastError(), "k_hb_hnb (count) launch");
+        hbDeviceExclusiveScan(D.hnb_cnt.ptr, D.hnb_off.ptr, N, D.scan_tiles, nullptr, stream);
+        int total = 0;
+        checkCuda(hipMemcpyAsync(&total, D.hnb_off.ptr + N, sizeof(int), hipMemcpyDeviceToHost, stream), "hnb total");
+        checkCuda(hipStreamSynchronize(stream), "hnb count sync");
+        D.hnb_idx.ensure(std::max(total, 1));
+        if (hnb_cells && hb_skew)
+            k_hb_hnb_cells_skew<<<c.gridSize, c.blockSize, 0, stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
+                impl.coords.d_z.ptr, D.fx.ptr, D.fy.ptr, D.fz.ptr, D.ab_ok.ptr, D.hyd_list.ptr, skf, nc_h, D.cl_start.ptr,
+                D.cl_atom.ptr, nullptr, D.hnb_off.ptr, D.hnb_idx.ptr);
+        else if (hnb_cells)
+            k_hb_hnb_cells<<<c.gridSize, c.blockSize, 0, stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
+                impl.coords.d_z.ptr, D.ab_ok.ptr, D.hyd_list.ptr, in.hbthr2, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2],
+                nc_h, D.cl_start.ptr, D.cl_atom.ptr, nullptr, D.hnb_off.ptr, D.hnb_idx.ptr);
+        else
+        k_hb_hnb<<<c.gridSize, c.blockSize, 0, stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            D.ab_ok.ptr, D.hyd_list.ptr, n_hyd_all, in.hbthr2, nullptr, D.hnb_off.ptr, D.hnb_idx.ptr);
+        checkCuda(hipGetLastError(), "k_hb_hnb (write) launch");
+        if (hd_log) fmt::print(stderr, "HBDEV n_ab {} hnb_total {} cells ab {} hnb {}\n", n_ab, total, ab_cells ? 1 : 0, hnb_cells ? 1 : 0);
+        hd_lap("h_neighbours");
+    }
+
     const int R = gather ? 4 * N : N;   // rows: (case - 1) * N + A, or A
     D.row_cnt.ensure(R); D.row_off.ensure(R + 1); D.row_fill.ensure(std::max(R, N));
     int cap = std::max(D.cap, 1 << 20);
@@ -8014,6 +13255,23 @@ int FFWorkspaceHip::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         D.e_A.ensure(cap); D.e_H.ensure(cap); D.e_B.ensure(cap); D.e_ct.ensure(cap); D.e_par.ensure(cap);
         checkCuda(hipMemsetAsync(D.counter.ptr, 0, sizeof(int), stream), "hb counter reset");
         checkCuda(hipMemsetAsync(D.row_cnt.ptr, 0, sizeof(int) * R, stream), "hb row count reset");
+        if (hb_fast && hb_skew)   // Dec 23, 2026 (triclinic stage 6): skewed-cell pre-screen, same triples
+            k_hb_detect_rows_skew<<<n_ab, HB_DETECT_THREADS, 0, stream>>>(
+                n_ab, D.ab_i.ptr, D.ab_j.ptr, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                D.fx.ptr, D.fy.ptr, D.fz.ptr, N, impl.d_atom_types.ptr, D.bas.ptr, D.aci.ptr, D.q.ptr,
+                D.hyd_list.ptr, D.hpos.ptr, n_hyd_all,
+                D.bond_off.ptr, D.bond_idx.ptr, D.hyd_off.ptr, D.hyd_idx.ptr, D.nbr_off.ptr, D.nbr_idx.ptr,
+                in.hbthr2, in.min_pair_energy, gather ? 1 : 0, cap, D.counter.ptr, D.row_cnt.ptr,
+                D.e_A.ptr, D.e_H.ptr, D.e_B.ptr, D.e_ct.ptr, D.e_par.ptr, D.hnb_off.ptr, D.hnb_idx.ptr, skf);
+        else if (hb_fast)   // L1 (Nov 2026): neighbour-limited walk with float minimum-image pre-filters, same triples
+            k_hb_detect_rows_pbc<<<n_ab, HB_DETECT_THREADS, 0, stream>>>(
+                n_ab, D.ab_i.ptr, D.ab_j.ptr, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                D.fx.ptr, D.fy.ptr, D.fz.ptr, N, impl.d_atom_types.ptr, D.bas.ptr, D.aci.ptr, D.q.ptr,
+                D.hyd_list.ptr, D.hpos.ptr, n_hyd_all,
+                D.bond_off.ptr, D.bond_idx.ptr, D.hyd_off.ptr, D.hyd_idx.ptr, D.nbr_off.ptr, D.nbr_idx.ptr,
+                in.hbthr2, in.min_pair_energy, gather ? 1 : 0, cap, D.counter.ptr, D.row_cnt.ptr,
+                D.e_A.ptr, D.e_H.ptr, D.e_B.ptr, D.e_ct.ptr, D.e_par.ptr, D.hnb_off.ptr, D.hnb_idx.ptr);
+        else
         k_hb_detect_rows<<<n_ab, HB_DETECT_THREADS, 0, stream>>>(
             n_ab, D.ab_i.ptr, D.ab_j.ptr, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
             D.fx.ptr, D.fy.ptr, D.fz.ptr, N, impl.d_atom_types.ptr, D.bas.ptr, D.aci.ptr, D.q.ptr,
@@ -8030,6 +13288,7 @@ int FFWorkspaceHip::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         cap = count + count / 4;
     }
     D.cap = std::max(D.cap, cap);
+    hd_lap("detect");
     if (count > cap) throw std::runtime_error("ROCm H-bond detection: entry count exceeds the buffer after reruns");
 
     const int n = count;
@@ -8141,6 +13400,17 @@ int FFWorkspaceHip::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         hb_j.assign(pin + n, pin + 2 * static_cast<size_t>(n));
         hb_k.assign(pin + 2 * static_cast<size_t>(n), pin + 3 * static_cast<size_t>(n));
     }
+    hd_lap("order_fill_download");
+    {   // -gfnff.dev_listhash=1: FNV-1a hash of the (A, H, B) triples (L1 gate, as CUDA), Claude Generated (Nov 2026)
+        static const bool hash_log = [] { const char* e = curcuma::gfnff::devopt("dev_listhash"); return e && *e && std::string(e) != "0"; }();
+        if (hash_log) {
+            std::uint64_t h = 1469598103934665603ull;
+            for (const auto* v : { &hb_i, &hb_j, &hb_k })
+                for (int x : *v)
+                    for (int k = 0; k < 4; ++k) { h ^= (static_cast<unsigned>(x) >> (8 * k)) & 0xffu; h *= 1099511628211ull; }
+            fmt::print(stderr, "LISTHASH hbtriples {} {:016x}\n", n, h);
+        }
+    }
 
     if (CurcumaLogger::get_verbosity() >= 3) {
         const double cand_mb = (5.0 * D.e_A.n + D.order.n) * sizeof(int) / 1048576.0;
@@ -8173,7 +13443,7 @@ void FFWorkspaceHip::updateRepulsion(const std::vector<GFNFFRepulsion>& bonded_r
     // for the ROCm plugin. See GFNFF::updateNonbondedRepulsionIfNeeded().
     // Claude Generated (Oct 2026): -gfnff.gpu_staged_list_upload (default true) takes the pinned staged path with the
     // -threads host threads, same device bytes; false, or no pinned memory, keeps the serial path below.
-    dumpRepulsionListHip("host", nonbonded_reps);   // Claude Generated (Oct 2026): CURCUMA_ROCM_REP_DUMP only
+    dumpRepulsionListHip("host", nonbonded_reps);   // Claude Generated (Oct 2026): -gfnff.dev_rocm_rep_dump only
     if (m_staged_list_upload
         && stagedRepulsionUploadHip(*m_impl, bonded_reps, nonbonded_reps, m_impl->rep_gather_enabled, m_natoms,
                                     m_host_threads))
@@ -8185,11 +13455,11 @@ void FFWorkspaceHip::updateRepulsion(const std::vector<GFNFFRepulsion>& bonded_r
 }
 
 /// Claude Generated (Oct 2026, WP9-A): test dump of a non-bonded repulsion list, sorted by (i, j), to the file
-/// named by CURCUMA_ROCM_REP_DUMP (appended, one block per refresh: "# refresh <n> <source> <pairs>", then
+/// named by -gfnff.dev_rocm_rep_dump (appended, one block per refresh: "# refresh <n> <source> <pairs>", then
 /// "i j alpha repab r_cut" with 17 digits). Lets the device list be compared with the host list of the same geometry.
 static void dumpRepulsionListHip(const char* source, std::vector<GFNFFRepulsion> v)
 {
-    static const char* path = std::getenv("CURCUMA_ROCM_REP_DUMP");
+    static const char* path = curcuma::gfnff::devopt("dev_rocm_rep_dump");
     if (!path || !*path) return;
     static long refresh = 0;
     std::sort(v.begin(), v.end(), [](const GFNFFRepulsion& a, const GFNFFRepulsion& b) {
@@ -8258,25 +13528,192 @@ static std::vector<GFNFFRepulsion> repulsionHostBuildFromTables(const GFNFF::Rep
  * row build of the ROCm D4 list (k_rep_rows_count, two row-offset scans on the host, k_rep_rows_build,
  * k_rep_pairs_static, k_disp_csr_lower for the lower CSR half): pairs in ascending (i, j) and the gather CSR
  * built on the device (no host list, no index download). The bonded list is not touched (topology only).
- * A failure (or CURCUMA_ROCM_FAIL_REPDEV=1) builds the list on the host from the same tables and the host
+ * A failure (or -gfnff.dev_rocm_fail_repdev=1) builds the list on the host from the same tables and the host
  * coordinate mirror, uploads it as updateRepulsion() does, counts a GPU fallback and keeps the host build
  * for the rest of the run. Selected by -gfnff.gpu_rep_pairs_on_device (wrapper, trait has_device_repulsion_build).
  */
+// ----------------------------------------------------------------------------
+// -gfnff.dev_listhash=1 (Claude Generated, Nov 2026, L1 gate; the CUDA listHashDisp / listHashRep of
+// cuda/ff_workspace_gpu.cu): FNV-1a hashes of the device D4 pair list (indices and the five per-pair columns), of its
+// gather CSR, and of the device repulsion list (as a set, sorted by (i, j) on the host), on stderr after each build.
+// Diagnostics only (downloads the lists, no effect on the numbers).
+// ----------------------------------------------------------------------------
+static bool listHashOn()
+{
+    static const bool on = [] { const char* e = curcuma::gfnff::devopt("dev_listhash"); return e && *e && std::string(e) != "0"; }();
+    return on;
+}
+
+struct Fnv1a {
+    std::uint64_t h = 1469598103934665603ull;
+    void mix(const void* p, size_t bytes)
+    {
+        const unsigned char* c = static_cast<const unsigned char*>(p);
+        for (size_t k = 0; k < bytes; ++k) { h ^= c[k]; h *= 1099511628211ull; }
+    }
+};
+
+/// VRAM report switch (Claude Generated, Dec 2026; CUDA vramReportEnabled): -gfnff.dev_vram 1 or verbosity >= 3. Output only.
+static bool vramReportOnHip(int verbosity)
+{
+    const char* e = curcuma::gfnff::devopt("dev_vram");
+    return (e && *e && *e != '0') || verbosity >= 3;
+}
+
+/// Compact D4 list (Claude Generated, Dec 2026): run k_disp_pairs_static (the writer of the full columns) on the pairs
+/// [0, n) of the current list in chunks of 2^21 pairs into temporary columns and call
+/// fn(o, c, C6, r4r2, r0sq, zeta, rcut) with the device columns of the chunk [o, o + c) after its launch (same stream).
+/// C6 uses the current d_gw: during a build these are the host weights of the build, as for the full list.
+template <class Fn>
+static void dispStaticChunksHip(FFWorkspaceHipImpl& impl, int n, int block, Fn&& fn)
+{
+    if (n <= 0) return;
+    constexpr int kChunk = 1 << 21;
+    const int m = std::min(n, kChunk);
+    CudaBuffer<double> tC6, t4, t0, tz, trc;
+    tC6.alloc(m); t4.alloc(m); t0.alloc(m); tz.alloc(m); trc.alloc(m);
+    for (int o = 0; o < n; o += kChunk) {
+        const int c = std::min(kChunk, n - o);
+        LaunchConfig cfg = getLaunchConfig(c, block);
+        k_disp_pairs_static<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
+            c, impl.disp.idx_i.ptr + o, impl.disp.idx_j.ptr + o, impl.d_atom_types.ptr,
+            impl.d_gw.ptr, impl.d_c6_flat.ptr, impl.d_sqrtzr4r2.ptr, impl.d_topo_q.ptr,
+            impl.d_zeta_zeff.ptr, impl.d_zeta_c.ptr, impl.disp_a1, impl.disp_a2, impl.disp_compact_rcut,
+            tC6.ptr, t4.ptr, t0.ptr, tz.ptr, trc.ptr);
+        checkCuda(hipGetLastError(), "compact D4: k_disp_pairs_static chunk");
+        fn(o, c, tC6.ptr, t4.ptr, t0.ptr, tz.ptr, trc.ptr);
+    }
+    checkCuda(hipStreamSynchronize(impl.stream), "compact D4: chunks done");   // before the temporaries are freed
+}
+
+/// Number of pairs whose compact values (type-pair tables, per-atom zeta, the one r_cut) differ in any bit from the
+/// columns k_disp_pairs_static writes for them. Claude Generated (Dec 2026).
+static long long countCompactDispMismatchesHip(FFWorkspaceHipImpl& impl, int n, int block)
+{
+    CudaBuffer<int> bad;
+    bad.alloc(1);
+    checkCuda(hipMemsetAsync(bad.ptr, 0, sizeof(int), impl.stream), "compact D4 check: zero");
+    dispStaticChunksHip(impl, n, block, [&](int o, int c, double*, double* r4, double* r0, double* z, double* rc) {
+        k_disp_compact_check<<<(c + 255) / 256, 256, 0, impl.stream>>>(c, impl.disp.idx_i.ptr + o, impl.disp.idx_j.ptr + o,
+            impl.d_atom_ctype.ptr, impl.disp_ntypes, impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr,
+            impl.d_disp_zeta_atom.ptr, impl.disp_compact_rcut, r4, r0, z, rc, bad.ptr);
+        checkCuda(hipGetLastError(), "k_disp_compact_check launch");
+    });
+    int h = 0;
+    bad.download(&h, 1, impl.stream);
+    checkCuda(hipStreamSynchronize(impl.stream), "compact D4 check: download");
+    return h;
+}
+
+/// Turn a compact D4 list into the full one (all seven columns allocated, C6 .. r_cut by k_disp_pairs_static from the
+/// current d_gw). Called when helper devices are configured (the D4 split copies the columns), during the set-up,
+/// when d_gw still holds the weights of the build: the result equals the full build. Claude Generated (Dec 2026).
+static void expandCompactDispersionHip(FFWorkspaceHipImpl& impl, int block)
+{
+    if (!impl.disp_compact) return;
+    impl.disp_compact = false;
+    impl.disp_compact_off = "expanded for the multi-GPU split";
+    DispersionSoA& d = impl.disp;
+    const int n = d.n;
+    if (n <= 0) return;
+    d.C6.ensure(n); d.r4r2ij.ensure(n); d.r0_sq.ensure(n); d.zetac6.ensure(n); d.r_cut.ensure(n);
+    d.dc6dcn_ij.ensure(n); d.dc6dcn_ji.ensure(n);
+    LaunchConfig cfg = getLaunchConfig(n, block);
+    k_disp_pairs_static<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
+        n, d.idx_i.ptr, d.idx_j.ptr, impl.d_atom_types.ptr, impl.d_gw.ptr, impl.d_c6_flat.ptr,
+        impl.d_sqrtzr4r2.ptr, impl.d_topo_q.ptr, impl.d_zeta_zeff.ptr, impl.d_zeta_c.ptr,
+        impl.disp_a1, impl.disp_a2, impl.disp_compact_rcut,
+        d.C6.ptr, d.r4r2ij.ptr, d.r0_sq.ptr, d.zetac6.ptr, d.r_cut.ptr);
+    checkCuda(hipGetLastError(), "compact D4 expand launch");
+    checkCuda(hipStreamSynchronize(impl.stream), "compact D4 expand sync");
+}
+
+static void listHashDispHip(FFWorkspaceHipImpl& impl, int n)
+{
+    if (!listHashOn() || n <= 0) return;
+    if (impl.disp_compact) {
+        // Claude Generated (Dec 2026): a compact list is hashed as the full list it stands for; the columns come from
+        // k_disp_pairs_static (the full-list writer, checked bitwise against the compact values at the build).
+        Fnv1a f;
+        std::vector<int> vi(n);
+        for (int* col : { impl.disp.idx_i.ptr, impl.disp.idx_j.ptr }) {
+            checkCuda(hipMemcpy(vi.data(), col, sizeof(int) * n, hipMemcpyDeviceToHost), "listhash");
+            f.mix(vi.data(), sizeof(int) * n);
+        }
+        std::vector<double> vd;
+        for (int col = 0; col < 5; ++col)
+            dispStaticChunksHip(impl, n, 256, [&](int, int c, double* C6, double* r4, double* r0, double* z, double* rc) {
+                double* cols[5] = { C6, r4, r0, z, rc };
+                vd.resize(c);
+                checkCuda(hipStreamSynchronize(impl.stream), "listhash chunk");
+                checkCuda(hipMemcpy(vd.data(), cols[col], sizeof(double) * c, hipMemcpyDeviceToHost), "listhash");
+                f.mix(vd.data(), sizeof(double) * c);
+            });
+        fmt::print(stderr, "LISTHASH d4pairs {} {:016x}\n", n, f.h);
+        Fnv1a g;
+        std::vector<int> vc(2 * static_cast<size_t>(n));
+        for (int* col : { impl.disp.csr_partner.ptr, impl.disp.csr_pairidx.ptr, impl.disp.csr_is_i.ptr }) {
+            checkCuda(hipMemcpy(vc.data(), col, sizeof(int) * vc.size(), hipMemcpyDeviceToHost), "listhash");
+            g.mix(vc.data(), sizeof(int) * vc.size());
+        }
+        fmt::print(stderr, "LISTHASH d4csr {} {:016x}\n", n, g.h);
+        return;
+    }
+    Fnv1a f;
+    std::vector<int> vi(n);
+    std::vector<double> vd(n);
+    for (int* col : { impl.disp.idx_i.ptr, impl.disp.idx_j.ptr }) {
+        checkCuda(hipMemcpy(vi.data(), col, sizeof(int) * n, hipMemcpyDeviceToHost), "listhash");
+        f.mix(vi.data(), sizeof(int) * n);
+    }
+    for (double* col : { impl.disp.C6.ptr, impl.disp.r4r2ij.ptr, impl.disp.r0_sq.ptr, impl.disp.zetac6.ptr, impl.disp.r_cut.ptr }) {
+        checkCuda(hipMemcpy(vd.data(), col, sizeof(double) * n, hipMemcpyDeviceToHost), "listhash");
+        f.mix(vd.data(), sizeof(double) * n);
+    }
+    fmt::print(stderr, "LISTHASH d4pairs {} {:016x}\n", n, f.h);
+    Fnv1a g;
+    std::vector<int> vc(2 * static_cast<size_t>(n));
+    for (int* col : { impl.disp.csr_partner.ptr, impl.disp.csr_pairidx.ptr, impl.disp.csr_is_i.ptr }) {
+        checkCuda(hipMemcpy(vc.data(), col, sizeof(int) * vc.size(), hipMemcpyDeviceToHost), "listhash");
+        g.mix(vc.data(), sizeof(int) * vc.size());
+    }
+    fmt::print(stderr, "LISTHASH d4csr {} {:016x}\n", n, g.h);
+}
+
+static void listHashRepHip(FFWorkspaceHipImpl& impl, int n)
+{
+    if (!listHashOn() || n <= 0) return;
+    auto& nb = impl.nonbonded_rep;
+    std::vector<int> vi(n), vj(n);
+    std::vector<double> va(n), vr(n), vc(n);
+    checkCuda(hipMemcpy(vi.data(), nb.idx_i.ptr, sizeof(int) * n, hipMemcpyDeviceToHost), "listhash");
+    checkCuda(hipMemcpy(vj.data(), nb.idx_j.ptr, sizeof(int) * n, hipMemcpyDeviceToHost), "listhash");
+    checkCuda(hipMemcpy(va.data(), nb.alpha.ptr, sizeof(double) * n, hipMemcpyDeviceToHost), "listhash");
+    checkCuda(hipMemcpy(vr.data(), nb.repab.ptr, sizeof(double) * n, hipMemcpyDeviceToHost), "listhash");
+    checkCuda(hipMemcpy(vc.data(), nb.r_cut.ptr, sizeof(double) * n, hipMemcpyDeviceToHost), "listhash");
+    std::vector<int> perm(n);
+    for (int k = 0; k < n; ++k) perm[k] = k;
+    std::sort(perm.begin(), perm.end(), [&](int a, int b) { return vi[a] != vi[b] ? vi[a] < vi[b] : vj[a] < vj[b]; });
+    Fnv1a f;
+    for (int k : perm) { f.mix(&vi[k], 4); f.mix(&vj[k], 4); f.mix(&va[k], 8); f.mix(&vr[k], 8); f.mix(&vc[k], 8); }
+    fmt::print(stderr, "LISTHASH reppairs {} {:016x}\n", n, f.h);
+}
+
 void FFWorkspaceHip::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDeviceInputs& in)
 {
     auto& impl = *m_impl;
     const int N = m_natoms;
     if (N <= 1) return;
     static const bool fail_inject = [] {
-        const char* e = std::getenv("CURCUMA_ROCM_FAIL_REPDEV");
+        const char* e = curcuma::gfnff::devopt("dev_rocm_fail_repdev");
         return e && *e && std::string(e) != "0";
     }();
-    static const bool dump = [] { const char* e = std::getenv("CURCUMA_ROCM_REP_DUMP"); return e && *e; }();
+    static const bool dump = [] { const char* e = curcuma::gfnff::devopt("dev_rocm_rep_dump"); return e && *e; }();
     const bool gather = impl.rep_gather_enabled;
     bool ok = !impl.rep_device_off;
     int n = 0;
     try {
-        if (ok && fail_inject) throw std::runtime_error("fault injection CURCUMA_ROCM_FAIL_REPDEV");
+        if (ok && fail_inject) throw std::runtime_error("fault injection -gfnff.dev_rocm_fail_repdev");
         if (ok) {
             impl.rep_valid.upload(in.valid);
             impl.rep_metal.upload(in.metal);
@@ -8297,6 +13734,41 @@ void FFWorkspaceHip::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
             impl.rep_lo.ensure(N);
             impl.rep_hi.ensure(N);
             impl.rep_rowoff.ensure(N + 1);
+            // L1 (Nov 2026, Claude Generated): with a cell the row kernels with the float band pre-filter (same list)
+            const bool rows_fast = impl.pbc_active && m_list_fast_rebuild;
+            static const bool rb_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
+            const auto rb_t0 = std::chrono::steady_clock::now();
+            // Dec 2026 (Claude Generated, port of CUDA 09930654): with a cell of at least 3 build radii per edge, the
+            // candidates from a cell list; rows sorted afterwards, same list and CSR. -gfnff.dev_rep_cells 0: row kernels.
+            static const bool rep_cells_on = [] { const char* e = curcuma::gfnff::devopt("dev_rep_cells"); return !e || std::string(e) != "0"; }();
+            int3 nc = make_int3(0, 0, 0);
+            const bool cells = rep_cells_on && rows_fast
+                && buildPairCellListHip(impl, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, N,
+                                        in.build_radius_bohr, nc);
+            // Dec 2026 (SYCL port): without a cell the partners come from spheres around 32 consecutive atoms (same list).
+            static const bool rep_sph_on = [] { const char* e = curcuma::gfnff::devopt("dev_rocm_spheres"); return !e || std::string(e) != "0"; }();
+            const bool rep_spheres = !cells && !impl.pbc_active && rep_sph_on && N >= 256;
+            const int sph_grid_rep = std::max(1, std::min((N + 3) / 4, 8192));
+            if (rep_spheres) {
+                const int nbk = (N + 31) / 32;
+                if (impl.d_spheres.n < nbk) impl.d_spheres.alloc(nbk);
+                k_spheres_hip<<<std::max(1, std::min((nbk + 3) / 4, 8192)), 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr,
+                    impl.coords.d_y.ptr, impl.coords.d_z.ptr, impl.d_spheres.ptr);
+            }
+            if (cells)
+                k_rep_rows_count_cells<<<N, DISP_ROW_BLOCK, 0, impl.stream>>>(
+                    N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, cut_sq, t,
+                    impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.cl_start.ptr, impl.cl_atom.ptr,
+                    impl.rep_lo.ptr, impl.rep_hi.ptr);
+            else if (rows_fast)
+                k_rep_rows_count_pbc<<<N, DISP_ROW_BLOCK, 0, impl.stream>>>(
+                    N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, cut_sq, t,
+                    impl.rep_lo.ptr, impl.rep_hi.ptr);
+            else if (rep_spheres)
+                k_rep_rows_count_sph<<<sph_grid_rep, 128, 0, impl.stream>>>(
+                    N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, cut_sq, t,
+                    impl.rep_lo.ptr, impl.rep_hi.ptr, impl.d_spheres.ptr);
+            else
             k_rep_rows_count<<<N, DISP_ROW_BLOCK, 0, impl.stream>>>(
                 N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, cut_sq, t,
                 impl.rep_lo.ptr, impl.rep_hi.ptr);
@@ -8306,9 +13778,11 @@ void FFWorkspaceHip::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
             impl.rep_hi.download(h_hi.data(), N, impl.stream);
             checkCuda(hipStreamSynchronize(impl.stream), "k_rep_rows_count sync");
             std::vector<int> rowoff(N + 1, 0), off(N + 1, 0);
+            int max_row = 0;
             for (int a = 0; a < N; ++a) {
                 rowoff[a + 1] = rowoff[a] + h_hi[a];
                 off[a + 1]    = off[a] + h_lo[a] + h_hi[a];
+                max_row = std::max(max_row, h_lo[a] + h_hi[a]);
             }
             n = rowoff[N];
             if (off[N] != 2 * n)
@@ -8328,6 +13802,39 @@ void FFWorkspaceHip::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
             }
             if (n > 0) {
                 impl.rep_rowoff.upload(rowoff);
+                if (cells) {   // Dec 2026: unordered rows, sorted ascending, then the pair list from the rows
+                    const int* d_off = impl.nb_rep_csr.off.ptr;
+                    int* d_partner = gather ? impl.nb_rep_csr.partner.ptr : nullptr;
+                    if (!gather) {
+                        impl.rep_cell_off.ensure(N + 1);
+                        impl.rep_cell_off.upload(off);
+                        impl.rep_cell_partner.ensure(2 * n);
+                        d_off = impl.rep_cell_off.ptr;
+                        d_partner = impl.rep_cell_partner.ptr;
+                    }
+                    k_rep_rows_fill_cells<<<N, DISP_ROW_BLOCK, 0, impl.stream>>>(
+                        N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, cut_sq, t,
+                        impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.cl_start.ptr, impl.cl_atom.ptr,
+                        d_off, d_partner);
+                    checkCuda(hipGetLastError(), "k_rep_rows_fill_cells launch");
+                    hbLaunchRowSort(N, d_off, d_partner, nullptr, nullptr, N, max_row, impl.stream);
+                    k_rep_rows_from_csr<<<N, DISP_ROW_BLOCK, 0, impl.stream>>>(
+                        N, impl.rep_lo.ptr, impl.rep_rowoff.ptr, d_off, d_partner, nb.idx_i.ptr, nb.idx_j.ptr,
+                        gather ? impl.nb_rep_csr.pairidx.ptr : nullptr);
+                } else if (rows_fast)
+                    k_rep_rows_build_pbc<<<N, DISP_ROW_BLOCK, 0, impl.stream>>>(
+                        N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, cut_sq, t,
+                        impl.rep_lo.ptr, impl.rep_rowoff.ptr, gather ? impl.nb_rep_csr.off.ptr : nullptr,
+                        nb.idx_i.ptr, nb.idx_j.ptr,
+                        gather ? impl.nb_rep_csr.partner.ptr : nullptr, gather ? impl.nb_rep_csr.pairidx.ptr : nullptr);
+                else if (rep_spheres)
+                    k_rep_rows_build_sph<<<sph_grid_rep, 128, 0, impl.stream>>>(
+                        N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, cut_sq, t,
+                        impl.rep_lo.ptr, impl.rep_rowoff.ptr, gather ? impl.nb_rep_csr.off.ptr : nullptr,
+                        nb.idx_i.ptr, nb.idx_j.ptr,
+                        gather ? impl.nb_rep_csr.partner.ptr : nullptr, gather ? impl.nb_rep_csr.pairidx.ptr : nullptr,
+                        impl.d_spheres.ptr);
+                else
                 k_rep_rows_build<<<N, DISP_ROW_BLOCK, 0, impl.stream>>>(
                     N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, cut_sq, t,
                     impl.rep_lo.ptr, impl.rep_rowoff.ptr, gather ? impl.nb_rep_csr.off.ptr : nullptr,
@@ -8348,6 +13855,11 @@ void FFWorkspaceHip::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
             }
             // The repulsion kernels run on another stream: finish the build here.
             checkCuda(hipStreamSynchronize(impl.stream), "k_rep_rows_build sync");
+            if (rb_log)
+                fmt::print(stderr, "REPBUILD rows {:.3f} n {} fast {} cells {}\n",
+                           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - rb_t0).count(), n,
+                           rows_fast ? 1 : 0, cells ? fmt::format("{}x{}x{}", nc.x, nc.y, nc.z) : std::string("0"));
+            listHashRepHip(impl, n);
             ++impl.rep_device_builds;
             if (dump) {
                 std::vector<GFNFFRepulsion> v(n);
@@ -8395,7 +13907,9 @@ void FFWorkspaceHip::updateDispersion(const std::vector<GFNFFDispersion>& pairs)
     // pairs. Mechanical mirror, unverified (no ROCm SDK here).
     auto& impl = *m_impl;
     impl.disp.upload(pairs, m_natoms, impl.stream);
+    impl.disp_compact = false;   // Dec 2026: a host-built list is always the full one
     { impl.disp_uv_valid = false; impl.disp_pair_c6_current = true; }  // Oct 2026: new pair list, d_disp_uv stale
+    ++impl.disp_gen;   // Claude Generated (Nov 2026, ROCM_PARITY_SPL): helper copies of the D4 split are stale
     const int nd = impl.disp.n;
     if (impl.dc6dcn_gpu_ready && nd > 0) {
         impl.disp.dc6dcn_ij.ensure(nd);
@@ -8423,16 +13937,632 @@ void FFWorkspaceHip::setHBondEnabled(bool v)        { m_hbond_enabled = v; }
 void FFWorkspaceHip::setRepulsionEnabled(bool v)    { m_repulsion_enabled = v; }
 void FFWorkspaceHip::setCoulombEnabled(bool v)      { m_coulomb_enabled = v; }
 
+// ============================================================================
+// Multi-GPU Coulomb-tile and D4 split (Claude Generated, Nov 2026, docs/ROCM_PARITY_SPL.md).
+// Port of the CUDA split of ONE molecule (cuda/ff_workspace_gpu.cu: setCoulombSplitDevices, prepareCoulombSplit,
+// launchCoulombSplit, prepareDispSplit, launchDispSplitHelpers, appendDispSplitParts; docs/MULTI_GPU_GAPS.md F-3).
+// Opt-in on ROCm (-gfnff.rocm_multi_gpu_split true, wrapper gate of A6); only HIP peer copies, no RCCL. Never run
+// with more than one physical device; -gfnff.dev_rocm_split_same_device=1 lets helper entries name the calculation's
+// own device (device-local copies), which runs every partition code path on one GPU: such a helper has no stream of
+// its own and its part runs on the calling stream before the own part (partitions one after the other). With the
+// value "streams" a same-device helper gets its own stream and event as a real helper device would; see
+// docs/ROCM_PARITY_SPL.md for the stall measured with that mode and 4 participants.
+//
+// Coulomb: the tile ROWS bi of k_coulomb_tiles_hip (2-D grid, tile shape of the full N) are divided into ranges of
+// equal pair count; the own device takes the first range. A range [r0, r1) is launched with every atom pointer
+// shifted by off = r0 * TI (a multiple of TI and TJ), N - off atoms and r1 - r0 grid rows: the blocks with pairs and
+// the arithmetic inside each block are those of the unsplit launch, so no new kernel is needed (CUDA divides its
+// tile-pair list in the same spirit). Off for periodic systems (as CUDA).
+// D4 dispersion, ROCm-specific because the gradient path is the per-atom gather (k_dispersion_gather_uv), not the
+// CUDA pair kernel: helpers take contiguous ATOM ranges of equal edge count of the gather CSR and evaluate them with
+// k_dispersion_gather_uv_rows (copy of k_dispersion_gather_uv with a row offset and row-local CSR; per-edge pair
+// parameters gathered on the own device by k_split_edge_params_hip); per step coordinates, d_gw and d_disp_uv are
+// copied. Energy-only calls (pair k_dispersion) split contiguous PAIR ranges as CUDA does; the per-pair C6 slice is
+// copied per call. Other dispersion paths (per-pair gather without the fused C6: -gfnff.dev_rocm_disp_fused=0,
+// tabulated dc6dcn, no per-step C6 refresh) stay on the own device for that call (counted in the status).
+// Partial gradient, dE/dCN and energy come back into part buffers on the own device and are added by
+// k_add_split_parts_hip (integer sums with -gfnff.rocm_fixed_point, as k_add_coulomb_parts / k_add_disp_parts).
+// ============================================================================
+
+/// true while `s` records a graph (the split then stays off for that launch: a graph must not switch devices).
+static bool ffStreamCapturingHip(hipStream_t s)
+{
+    hipStreamCaptureStatus st = hipStreamCaptureStatusNone;
+    if (hipStreamIsCapturing(s, &st) != hipSuccess) { (void)hipGetLastError(); return false; }
+    return st != hipStreamCaptureStatusNone;
+}
+
+/// Copy between devices; a device-local copy when both are the same device (test hook).
+static hipError_t ffSplitCopyHip(void* dst, int dst_dev, const void* src, int src_dev, size_t bytes, hipStream_t s)
+{
+    if (dst_dev == src_dev) return hipMemcpyAsync(dst, src, bytes, hipMemcpyDeviceToDevice, s);
+    return hipMemcpyPeerAsync(dst, dst_dev, src, src_dev, bytes, s);
+}
+
+/// Enable peer access from the current device to `peer` (no-op for the same device, "already enabled" is fine).
+static void ffSplitEnablePeerHip(int cur, int peer)
+{
+    if (cur == peer) return;
+    int can = 0;
+    (void)hipDeviceCanAccessPeer(&can, cur, peer);
+    if (can) (void)hipDeviceEnablePeerAccess(peer, 0);
+    (void)hipGetLastError();
+}
+
+/// Stream + event of a helper on the current device (helper's device already selected).
+static void ffSplitStreamHip(hipStream_t& s, hipEvent_t& e, int dev, bool low_priority)
+{
+    int prio_lo = 0, prio_hi = 0;
+    (void)hipDeviceGetStreamPriorityRange(&prio_lo, &prio_hi);
+    if (hipStreamCreateWithPriority(&s, hipStreamDefault, low_priority ? prio_lo : prio_hi) != hipSuccess
+        || hipEventCreateWithFlags(&e, hipEventDisableTiming) != hipSuccess)
+        throw std::runtime_error("stream/event setup failed on device " + std::to_string(dev));
+}
+
+/// The fixed-point switch on a helper device (constant memory is per device); the own device keeps its value from
+/// setGfnffFixModeHip. Nothing to do for a helper equal to the own device.
+static void ffSplitFixModeOnHelperHip(int helper_dev, int own_dev, bool fixed_point)
+{
+    if (helper_dev == own_dev) return;
+    const int v = fixed_point ? 1 : 0;
+    checkCuda(hipMemcpyToSymbol(HIP_SYMBOL(d_gfnff_fix), &v, sizeof(int)), "upload d_gfnff_fix (split helper)");
+}
+
+void FFWorkspaceHipImpl::releaseCoulSplit()
+{
+    for (auto& pp : coul_parts) {
+        if (!pp) continue;
+        (void)hipSetDevice(pp->dev);
+        if (pp->stream) (void)hipStreamSynchronize(pp->stream);
+        pp->x.free(); pp->y.free(); pp->z.free(); pp->q.free(); pp->alp.free(); pp->grad.free(); pp->E.free();
+        if (pp->done)   (void)hipEventDestroy(pp->done);
+        if (pp->stream) (void)hipStreamDestroy(pp->stream);
+    }
+    coul_parts.clear();
+    if (own_device >= 0) (void)hipSetDevice(own_device);
+    d_coul_part_grad.free(); d_coul_part_E.free();
+    coul_split_natoms = -1;
+    coul_own_rows = 0;
+}
+
+void FFWorkspaceHipImpl::releaseDispSplit()
+{
+    for (auto& pp : disp_parts) {
+        if (!pp) continue;
+        (void)hipSetDevice(pp->dev);
+        if (pp->stream) (void)hipStreamSynchronize(pp->stream);
+        pp->csr_off.free(); pp->csr_partner.free(); pp->csr_pairidx.free(); pp->atom_ctype.free();
+        pp->e_r4r2ij.free(); pp->e_r0_sq.free(); pp->e_zetac6.free(); pp->e_r_cut.free();
+        pp->idx_i.free(); pp->idx_j.free();
+        pp->C6.free(); pp->r4r2ij.free(); pp->r0_sq.free(); pp->zetac6.free(); pp->r_cut.free();
+        pp->x.free(); pp->y.free(); pp->z.free(); pp->gw.free(); pp->uv.free();
+        pp->grad.free(); pp->dEdcn.free(); pp->E.free();
+        if (pp->done)   (void)hipEventDestroy(pp->done);
+        if (pp->stream) (void)hipStreamDestroy(pp->stream);
+    }
+    disp_parts.clear();
+    if (own_device >= 0) (void)hipSetDevice(own_device);
+    d_disp_part_grad.free(); d_disp_part_dEdcn.free(); d_disp_part_E.free();
+    disp_split_gen = -1; disp_split_natoms = -1; disp_own_rows = 0; disp_own_pairs = 0;
+}
+
+// Claude Generated (Nov 2026, ROCM_PARITY_SPL): configuration (CUDA FFWorkspaceGPU::setCoulombSplitDevices). The
+// own device is dropped from the helper list unless the test hook -gfnff.dev_rocm_split_same_device=1 is set; with
+// the hook the first entry is the calculation's own device itself ("0,0" = two participants on device 0), as in
+// EEQSolverHip::setSplitDevices.
+void FFWorkspaceHip::setCoulombSplitDevices(const std::vector<int>& helper_devices, int min_atoms, bool /*split_dispersion*/)
+{
+    auto& impl = *m_impl;
+    if (impl.own_device < 0) (void)hipGetDevice(&impl.own_device);
+    {
+        const char* e = curcuma::gfnff::devopt("dev_rocm_split_same_device");
+        impl.split_same_device = e && *e && *e != '0';
+        impl.split_same_device_streams = e && std::string(e) == "streams";
+    }
+    impl.releaseDispSplit();
+    impl.releaseCoulSplit();
+    impl.coul_split_devs.clear();
+    for (int d : helper_devices)
+        if (d != impl.own_device || impl.split_same_device) impl.coul_split_devs.push_back(d);
+    if (impl.split_same_device && !impl.coul_split_devs.empty() && impl.coul_split_devs.front() == impl.own_device)
+        impl.coul_split_devs.erase(impl.coul_split_devs.begin());
+    // Claude Generated (Dec 2026, compact D4 list): the D4 split copies the per-pair columns, so with helper devices
+    // the list stays full; a compact list of the set-up build is expanded here (same values as the full build).
+    if (!impl.coul_split_devs.empty()) {
+        impl.disp_compact_allowed = false;
+        expandCompactDispersionHip(impl, m_block_size);
+    }
+    impl.coul_split_min_atoms = min_atoms;
+    impl.coul_split_failed = false;
+    impl.coul_split_status.clear();
+    impl.disp_split_failed = false;
+    impl.disp_split_status.clear();
+}
+
+std::string FFWorkspaceHip::coulombSplitStatus() const
+{
+    const auto& I = *m_impl;
+    if (I.coul_split_devs.empty()) return {};
+    if (!I.coul_split_status.empty()) return I.coul_split_status;
+    if (I.coul_parts.empty())
+        return "configured, not used (needs implicit Coulomb, no PBC and N >= "
+               + std::to_string(I.coul_split_min_atoms) + ")";
+    std::string list = std::to_string(I.own_device);
+    for (int d : I.coul_split_devs) list += "," + std::to_string(d);
+    return "Coulomb tiles on devices [" + list + "], " + std::to_string(I.coul_split_calls) + " calls";
+}
+
+std::string FFWorkspaceHip::dispSplitStatus() const
+{
+    const auto& I = *m_impl;
+    if (I.coul_split_devs.empty()) return {};
+    if (!I.disp_split_status.empty()) return I.disp_split_status;
+    if (I.disp_parts.empty())
+        return "dispersion split configured, not used (needs N >= " + std::to_string(I.coul_split_min_atoms)
+               + ", >= 200000 D4 pairs, no PBC)";
+    std::string list = std::to_string(I.own_device);
+    for (auto& pp : I.disp_parts) list += "," + std::to_string(pp->dev);
+    return "dispersion on devices [" + list + "], " + std::to_string(I.disp_split_grad_calls) + " gradient + "
+           + std::to_string(I.disp_split_energy_calls) + " energy calls split, "
+           + std::to_string(I.disp_unsplit_calls) + " on one device (path without fused C6)";
+}
+
+bool FFWorkspaceHip::prepareCoulombSplit()
+{
+    auto& impl = *m_impl;
+    if (impl.coul_split_devs.empty() || impl.coul_split_failed || impl.pbc_active
+        || m_natoms < impl.coul_split_min_atoms || !impl.coulomb_implicit) {
+        if (!impl.coul_parts.empty()) impl.releaseCoulSplit();
+        return false;
+    }
+    if (impl.coul_split_natoms == m_natoms && !impl.coul_parts.empty()) return true;
+    impl.releaseCoulSplit();
+    const int N = m_natoms;
+    int ti = GFNFF_COUL_TILE_HIP, tj = GFNFF_COUL_TILE_HIP;
+    coulombTileShapeHip(N, ti, tj);   // the shape of the unsplit launch: same blocks, same arithmetic per block
+    const int nrows = (N + ti - 1) / ti;
+    const int nparts = static_cast<int>(impl.coul_split_devs.size()) + 1;
+    // Equal pair count per range: row bi holds the pairs (i, j > i) of atoms i in [bi*ti, bi*ti + ti).
+    std::vector<long long> cum(nrows + 1, 0);
+    for (int r = 0; r < nrows; ++r) {
+        long long p = 0;
+        for (int i = r * ti; i < std::min(N, r * ti + ti); ++i) p += N - 1 - i;
+        cum[r + 1] = cum[r] + p;
+    }
+    std::vector<int> bounds(nparts + 1, nrows);
+    bounds[0] = 0;
+    for (int k = 1; k < nparts; ++k) {
+        const long long target = cum[nrows] * k / nparts;
+        int r = bounds[k - 1];
+        while (r < nrows && cum[r] < target) ++r;
+        bounds[k] = r;
+    }
+    try {
+        for (int h = 0; h < nparts - 1; ++h) {
+            auto part = std::make_unique<FFWorkspaceHipImpl::CoulSplitPartHip>();
+            part->dev = impl.coul_split_devs[h];
+            part->r0 = bounds[h + 1];
+            part->r1 = bounds[h + 2];
+            if (hipSetDevice(part->dev) != hipSuccess)
+                throw std::runtime_error("hipSetDevice(" + std::to_string(part->dev) + ") failed");
+            ffSplitEnablePeerHip(part->dev, impl.own_device);
+            ffSplitFixModeOnHelperHip(part->dev, impl.own_device, impl.fixed_point);
+            if (part->dev != impl.own_device || impl.split_same_device_streams)
+                ffSplitStreamHip(part->stream, part->done, part->dev, /*low_priority=*/false);
+            part->x.alloc(N); part->y.alloc(N); part->z.alloc(N); part->q.alloc(N); part->alp.alloc(N);
+            part->grad.alloc(3 * N); part->E.alloc(1);
+            impl.coul_parts.push_back(std::move(part));
+        }
+        (void)hipSetDevice(impl.own_device);
+        for (int d : impl.coul_split_devs) ffSplitEnablePeerHip(impl.own_device, d);
+        impl.d_coul_part_grad.alloc(3 * N * (nparts - 1));
+        impl.d_coul_part_E.alloc(nparts - 1);
+        if (!impl.ev_coul && hipEventCreateWithFlags(&impl.ev_coul, hipEventDisableTiming) != hipSuccess)
+            throw std::runtime_error("event setup failed on the own device");
+        impl.coul_own_rows = bounds[1];
+        impl.coul_split_ti = ti;
+        impl.coul_split_tj = tj;
+        impl.coul_split_natoms = N;
+    } catch (const std::exception& e) {
+        impl.releaseCoulSplit();
+        (void)hipSetDevice(impl.own_device);
+        impl.coul_split_failed = true;
+        impl.coul_split_status = std::string("unavailable: ") + e.what();
+        return false;
+    }
+    return true;
+}
+
+/// Claude Generated (Nov 2026, ROCM_PARITY_SPL): k_coulomb_tiles_hip<TI, TJ> on the tile rows [r0, r1) only. All
+/// atom arrays are shifted by off = r0 * TI; the kernel then sees N - off atoms and r1 - r0 rows, and its blocks
+/// are the blocks (bj + off / TJ, bi + r0) of the full launch with the same pairs in the same order.
+static void launchCoulombTilesRowsHip(int N, int ti, int tj, int r0, int r1, const double* alpha, const double* cx,
+                                      const double* cy, const double* cz, const double* charges, double r_cut,
+                                      double* grad, double* energy, hipStream_t stream, bool fast)
+{
+    if (r1 <= r0) return;
+    const int off = r0 * ti;
+    const int Nloc = N - off;
+    const dim3 grid((Nloc + tj - 1) / tj, r1 - r0);
+    alpha += off; cx += off; cy += off; cz += off; charges += off; grad += 3 * static_cast<size_t>(off);
+#define COUL_ROWS_LAUNCH(A, B) do { \
+        if (fast) k_coulomb_tiles_fast_hip<A, B><<<grid, A, 0, stream>>>(Nloc, alpha, cx, cy, cz, charges, r_cut, grad, energy); \
+        else      k_coulomb_tiles_hip<A, B><<<grid, A, 0, stream>>>(Nloc, alpha, cx, cy, cz, charges, r_cut, grad, energy); \
+    } while (0)
+    if      (ti == 128) COUL_ROWS_LAUNCH(128, 128);
+    else if (ti == 64)  COUL_ROWS_LAUNCH(64, 64);
+    else if (tj == 32)  COUL_ROWS_LAUNCH(32, 32);
+    else if (tj == 16)  COUL_ROWS_LAUNCH(32, 16);
+    else if (tj == 8)   COUL_ROWS_LAUNCH(32, 8);
+    else                COUL_ROWS_LAUNCH(32, 4);
+#undef COUL_ROWS_LAUNCH
+}
+
+/// Coulomb split of one step on stream sP (where coordinates and charges are final). CUDA launchCoulombSplit.
+static void launchCoulombSplitHip(FFWorkspaceHipImpl& impl, int N, hipStream_t sP)
+{
+    const size_t b1 = sizeof(double) * static_cast<size_t>(N);
+    double* E_slot = &impl.d_energies.ptr[impl.E_COUL];
+    checkCuda(hipEventRecord(impl.ev_coul, sP), "Coulomb split: input event");
+    int h = 0;
+    for (auto& pp : impl.coul_parts) {
+        auto& P = *pp;
+        (void)hipSetDevice(P.dev);
+        // Without a stream of its own (same-device helper of the test hook) the part runs on sP, after the parts before.
+        hipStream_t ps = P.stream ? P.stream : sP;
+        bool ok = !P.stream || hipStreamWaitEvent(ps, impl.ev_coul, 0) == hipSuccess;
+        ok = ok && ffSplitCopyHip(P.x.ptr, P.dev, impl.coords.d_x.ptr, impl.own_device, b1, ps) == hipSuccess;
+        ok = ok && ffSplitCopyHip(P.y.ptr, P.dev, impl.coords.d_y.ptr, impl.own_device, b1, ps) == hipSuccess;
+        ok = ok && ffSplitCopyHip(P.z.ptr, P.dev, impl.coords.d_z.ptr, impl.own_device, b1, ps) == hipSuccess;
+        ok = ok && ffSplitCopyHip(P.q.ptr, P.dev, impl.d_charges.ptr, impl.own_device, b1, ps) == hipSuccess;
+        ok = ok && ffSplitCopyHip(P.alp.ptr, P.dev, impl.d_coul_alp.ptr, impl.own_device, b1, ps) == hipSuccess;
+        ok = ok && hipMemsetAsync(P.grad.ptr, 0, 3 * b1, ps) == hipSuccess;
+        ok = ok && hipMemsetAsync(P.E.ptr, 0, sizeof(double), ps) == hipSuccess;
+        launchCoulombTilesRowsHip(N, impl.coul_split_ti, impl.coul_split_tj, P.r0, P.r1, P.alp.ptr, P.x.ptr, P.y.ptr,
+                                  P.z.ptr, P.q.ptr, impl.coulomb_rcut, P.grad.ptr, P.E.ptr, ps, impl.coul_fast);
+        ok = ok && hipGetLastError() == hipSuccess;
+        ok = ok && ffSplitCopyHip(impl.d_coul_part_grad.ptr + static_cast<size_t>(h) * 3 * N, impl.own_device,
+                                  P.grad.ptr, P.dev, 3 * b1, ps) == hipSuccess;
+        ok = ok && ffSplitCopyHip(impl.d_coul_part_E.ptr + h, impl.own_device, P.E.ptr, P.dev, sizeof(double),
+                                  ps) == hipSuccess;
+        ok = ok && (!P.done || hipEventRecord(P.done, ps) == hipSuccess);
+        (void)hipSetDevice(impl.own_device);
+        if (!ok) throw std::runtime_error("Coulomb split: launch on device " + std::to_string(P.dev) + " failed");
+        ++h;
+    }
+    launchCoulombTilesRowsHip(N, impl.coul_split_ti, impl.coul_split_tj, 0, impl.coul_own_rows, impl.d_coul_alp.ptr,
+                              impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, impl.d_charges.ptr,
+                              impl.coulomb_rcut, impl.d_grad.ptr, E_slot, sP, impl.coul_fast);
+    for (auto& pp : impl.coul_parts)
+        if (pp->done) checkCuda(hipStreamWaitEvent(sP, pp->done, 0), "Coulomb split: wait");
+    const int nh = static_cast<int>(impl.coul_parts.size());
+    const int n3 = 3 * N;
+    k_add_split_parts_hip<<<(n3 + 255) / 256, 256, 0, sP>>>(n3, nh, impl.d_coul_part_grad.ptr, impl.d_grad.ptr);
+    k_add_split_parts_hip<<<1, 256, 0, sP>>>(1, nh, impl.d_coul_part_E.ptr, E_slot);
+    ++impl.coul_split_calls;
+}
+
+/// D4 split set-up for the current pair list (CUDA prepareDispSplit). Atom ranges of equal CSR edge count for the
+/// gather, pair ranges of equal size for the energy-only pair kernel. false = this call stays on the own device.
+static bool prepareDispSplitHip(FFWorkspaceHipImpl& impl, int N, bool dispersion_enabled)
+{
+    static const bool env_off = [] {
+        const char* e = curcuma::gfnff::devopt("dev_disp_split");
+        return e && std::string(e) == "0";
+    }();
+    constexpr int kMinPairs = 200000;   // CUDA: below this the peer copies cost more than the kernels
+    if (env_off || !dispersion_enabled || impl.coul_split_devs.empty() || impl.disp_split_failed || impl.disp_compact
+        || impl.pbc_active
+        || N < impl.coul_split_min_atoms || impl.disp.n < kMinPairs || impl.disp.csr_N != N
+        || impl.disp_ntypes <= 0) {
+        if (!impl.disp_parts.empty()) impl.releaseDispSplit();   // helpers hold no state of their own
+        return false;
+    }
+    if (impl.disp_split_gen == impl.disp_gen && impl.disp_split_natoms == N && !impl.disp_parts.empty()) return true;
+    impl.releaseDispSplit();
+    const int nd = impl.disp.n;
+    const int nparts = static_cast<int>(impl.coul_split_devs.size()) + 1;
+    const int nt = impl.disp_ntypes;
+    const int uv_n = N * nt * 2 * D4_MAX_REF;
+    try {
+        checkCuda(hipStreamSynchronize(impl.stream), "D4 split: list ready");
+        std::vector<int> off(N + 1);
+        impl.disp.csr_off.download(off.data(), N + 1);
+        const long long edges = off[N];
+        std::vector<int> abound(nparts + 1, N), pbound(nparts + 1, nd);
+        abound[0] = 0; pbound[0] = 0;
+        for (int k = 1; k < nparts; ++k) {
+            const long long target = edges * k / nparts;
+            int a = abound[k - 1];
+            while (a < N && off[a] < target) ++a;
+            abound[k] = a;
+            pbound[k] = static_cast<int>((static_cast<long long>(nd) * k) / nparts);
+        }
+        for (int h = 0; h < nparts - 1; ++h) {
+            auto part = std::make_unique<FFWorkspaceHipImpl::DispSplitPartHip>();
+            auto& P = *part;
+            P.dev = impl.coul_split_devs[h];
+            P.a0 = abound[h + 1]; P.a1 = abound[h + 2];
+            P.p0 = pbound[h + 1]; P.p1 = pbound[h + 2];
+            const int e0 = off[P.a0], ne = off[P.a1] - e0, nrow = P.a1 - P.a0, np = P.p1 - P.p0;
+            // Row-local CSR offsets and per-edge parameters, built on the own device.
+            std::vector<int> off_loc(nrow + 1), pidx_loc(std::max(ne, 1));
+            for (int r = 0; r <= nrow; ++r) off_loc[r] = off[P.a0 + r] - e0;
+            for (int t = 0; t < ne; ++t) pidx_loc[t] = t;
+            CudaBuffer<double> s_r4, s_r0, s_zc, s_rc;
+            s_r4.alloc(ne); s_r0.alloc(ne); s_zc.alloc(ne); s_rc.alloc(ne);
+            if (ne > 0) {
+                k_split_edge_params_hip<<<(ne + 255) / 256, 256, 0, impl.stream>>>(
+                    ne, impl.disp.csr_pairidx.ptr + e0, impl.disp.r4r2ij.ptr, impl.disp.r0_sq.ptr,
+                    impl.disp.zetac6.ptr, impl.disp.r_cut.ptr, s_r4.ptr, s_r0.ptr, s_zc.ptr, s_rc.ptr);
+                checkCuda(hipGetLastError(), "k_split_edge_params_hip launch");
+            }
+            checkCuda(hipStreamSynchronize(impl.stream), "D4 split: edge parameters");
+            if (hipSetDevice(P.dev) != hipSuccess)
+                throw std::runtime_error("hipSetDevice(" + std::to_string(P.dev) + ") failed");
+            ffSplitEnablePeerHip(P.dev, impl.own_device);
+            ffSplitFixModeOnHelperHip(P.dev, impl.own_device, impl.fixed_point);
+            if (P.dev != impl.own_device || impl.split_same_device_streams)
+                ffSplitStreamHip(P.stream, P.done, P.dev, /*low_priority=*/true);   // CUDA: below the EEQ helper work
+            P.csr_off.upload(off_loc.data(), nrow + 1);
+            P.csr_pairidx.upload(pidx_loc.data(), std::max(ne, 1));
+            P.csr_partner.alloc(std::max(ne, 1));
+            P.e_r4r2ij.alloc(std::max(ne, 1)); P.e_r0_sq.alloc(std::max(ne, 1));
+            P.e_zetac6.alloc(std::max(ne, 1)); P.e_r_cut.alloc(std::max(ne, 1));
+            P.atom_ctype.alloc(N);
+            P.idx_i.alloc(std::max(np, 1)); P.idx_j.alloc(std::max(np, 1));
+            P.C6.alloc(std::max(np, 1)); P.r4r2ij.alloc(std::max(np, 1)); P.r0_sq.alloc(std::max(np, 1));
+            P.zetac6.alloc(std::max(np, 1)); P.r_cut.alloc(std::max(np, 1));
+            P.x.alloc(N); P.y.alloc(N); P.z.alloc(N);
+            P.gw.alloc(N * D4_MAX_REF); P.uv.alloc(uv_n);
+            P.grad.alloc(3 * N); P.dEdcn.alloc(N); P.E.alloc(1);
+            const int own = impl.own_device;
+            const size_t bi = sizeof(int), bd = sizeof(double);
+            bool ok = true;
+            auto cp = [&](void* dst, const void* src, size_t bytes) {
+                if (bytes > 0) ok = ok && ffSplitCopyHip(dst, P.dev, src, own, bytes, P.stream ? P.stream : impl.stream) == hipSuccess;
+            };
+            cp(P.csr_partner.ptr, impl.disp.csr_partner.ptr + e0, bi * ne);
+            cp(P.e_r4r2ij.ptr, s_r4.ptr, bd * ne); cp(P.e_r0_sq.ptr, s_r0.ptr, bd * ne);
+            cp(P.e_zetac6.ptr, s_zc.ptr, bd * ne); cp(P.e_r_cut.ptr, s_rc.ptr, bd * ne);
+            cp(P.atom_ctype.ptr, impl.d_atom_ctype.ptr, bi * N);
+            const size_t o = static_cast<size_t>(P.p0);
+            cp(P.idx_i.ptr, impl.disp.idx_i.ptr + o, bi * np); cp(P.idx_j.ptr, impl.disp.idx_j.ptr + o, bi * np);
+            cp(P.r4r2ij.ptr, impl.disp.r4r2ij.ptr + o, bd * np); cp(P.r0_sq.ptr, impl.disp.r0_sq.ptr + o, bd * np);
+            cp(P.zetac6.ptr, impl.disp.zetac6.ptr + o, bd * np); cp(P.r_cut.ptr, impl.disp.r_cut.ptr + o, bd * np);
+            ok = ok && hipStreamSynchronize(P.stream ? P.stream : impl.stream) == hipSuccess;   // staging dies with this scope
+            (void)hipSetDevice(own);
+            if (!ok) throw std::runtime_error("copies to device " + std::to_string(P.dev) + " failed");
+            impl.disp_parts.push_back(std::move(part));
+        }
+        (void)hipSetDevice(impl.own_device);
+        for (auto& pp : impl.disp_parts) ffSplitEnablePeerHip(impl.own_device, pp->dev);
+        const int nh = nparts - 1;
+        impl.d_disp_part_grad.alloc(3 * N * nh);
+        impl.d_disp_part_dEdcn.alloc(N * nh);
+        impl.d_disp_part_E.alloc(nh);
+        if (!impl.ev_disp_in && hipEventCreateWithFlags(&impl.ev_disp_in, hipEventDisableTiming) != hipSuccess)
+            throw std::runtime_error("event setup failed on the own device");
+        impl.disp_own_rows = abound[1];
+        impl.disp_own_pairs = pbound[1];
+        impl.disp_split_gen = impl.disp_gen;
+        impl.disp_split_natoms = N;
+    } catch (const std::exception& e) {
+        impl.releaseDispSplit();
+        (void)hipSetDevice(impl.own_device);
+        impl.disp_split_failed = true;
+        impl.disp_split_status = std::string("unavailable: ") + e.what();
+        return false;
+    }
+    return true;
+}
+
+/// Helper work of one dispersion call on stream s (inputs final there). gradient: fused gather on the atom ranges
+/// (coordinates, d_gw, d_disp_uv copied); else: pair k_dispersion on the pair ranges (coordinates, C6 slice copied).
+static void launchDispSplitHelpersHip(FFWorkspaceHipImpl& impl, int N, bool gradient, hipStream_t s)
+{
+    const size_t b1 = sizeof(double) * static_cast<size_t>(N);
+    checkCuda(hipEventRecord(impl.ev_disp_in, s), "D4 split: input event");
+    int h = 0;
+    for (auto& pp : impl.disp_parts) {
+        auto& P = *pp;
+        const int own = impl.own_device;
+        (void)hipSetDevice(P.dev);
+        hipStream_t ps = P.stream ? P.stream : s;   // same-device helper of the test hook: sequential on s
+        bool ok = !P.stream || hipStreamWaitEvent(ps, impl.ev_disp_in, 0) == hipSuccess;
+        ok = ok && ffSplitCopyHip(P.x.ptr, P.dev, impl.coords.d_x.ptr, own, b1, ps) == hipSuccess;
+        ok = ok && ffSplitCopyHip(P.y.ptr, P.dev, impl.coords.d_y.ptr, own, b1, ps) == hipSuccess;
+        ok = ok && ffSplitCopyHip(P.z.ptr, P.dev, impl.coords.d_z.ptr, own, b1, ps) == hipSuccess;
+        ok = ok && hipMemsetAsync(P.grad.ptr, 0, 3 * b1, ps) == hipSuccess;
+        ok = ok && hipMemsetAsync(P.dEdcn.ptr, 0, b1, ps) == hipSuccess;
+        ok = ok && hipMemsetAsync(P.E.ptr, 0, sizeof(double), ps) == hipSuccess;
+        if (gradient) {
+            const size_t bw = sizeof(double) * static_cast<size_t>(N) * D4_MAX_REF;
+            const size_t buv = sizeof(double) * static_cast<size_t>(N) * impl.disp_ntypes * 2 * D4_MAX_REF;
+            ok = ok && ffSplitCopyHip(P.gw.ptr, P.dev, impl.d_gw.ptr, own, bw, ps) == hipSuccess;
+            ok = ok && ffSplitCopyHip(P.uv.ptr, P.dev, impl.d_disp_uv.ptr, own, buv, ps) == hipSuccess;
+            const int nrow = P.a1 - P.a0;
+            if (nrow > 0)
+                k_dispersion_gather_uv_rows<<<nrow, 64, 0, ps>>>(
+                    P.a0, nrow, impl.disp_ntypes, P.csr_off.ptr, P.csr_partner.ptr, P.csr_pairidx.ptr,
+                    P.atom_ctype.ptr, P.uv.ptr, P.gw.ptr, P.e_r4r2ij.ptr, P.e_r0_sq.ptr, P.e_zetac6.ptr, P.e_r_cut.ptr,
+                    P.x.ptr, P.y.ptr, P.z.ptr, P.dEdcn.ptr, P.grad.ptr, P.E.ptr);
+        } else {
+            const int np = P.p1 - P.p0;
+            ok = ok && ffSplitCopyHip(P.C6.ptr, P.dev, impl.disp.C6.ptr + P.p0, own, sizeof(double) * np,
+                                      ps) == hipSuccess;
+            LaunchConfig cfg = getLaunchConfig(np, 256);
+            if (np > 0)
+                k_dispersion<<<cfg.gridSize, cfg.blockSize, 0, ps>>>(
+                    np, P.idx_i.ptr, P.idx_j.ptr, P.C6.ptr, P.r4r2ij.ptr, P.r0_sq.ptr, P.zetac6.ptr, P.r_cut.ptr,
+                    nullptr, nullptr, P.x.ptr, P.y.ptr, P.z.ptr, P.dEdcn.ptr, P.grad.ptr, P.E.ptr);
+        }
+        ok = ok && hipGetLastError() == hipSuccess;
+        ok = ok && ffSplitCopyHip(impl.d_disp_part_grad.ptr + static_cast<size_t>(h) * 3 * N, own, P.grad.ptr,
+                                  P.dev, 3 * b1, ps) == hipSuccess;
+        ok = ok && ffSplitCopyHip(impl.d_disp_part_dEdcn.ptr + static_cast<size_t>(h) * N, own, P.dEdcn.ptr, P.dev,
+                                  b1, ps) == hipSuccess;
+        ok = ok && ffSplitCopyHip(impl.d_disp_part_E.ptr + h, own, P.E.ptr, P.dev, sizeof(double),
+                                  ps) == hipSuccess;
+        ok = ok && (!P.done || hipEventRecord(P.done, ps) == hipSuccess);
+        (void)hipSetDevice(own);
+        if (!ok) throw std::runtime_error("D4 split: launch on device " + std::to_string(P.dev) + " failed");
+        ++h;
+    }
+}
+
+/// After the own device's part: wait for the helpers and add their gradient, dE/dCN and energy (CUDA
+/// appendDispSplitParts).
+static void appendDispSplitPartsHip(FFWorkspaceHipImpl& impl, int N, bool gradient, hipStream_t s)
+{
+    for (auto& pp : impl.disp_parts)
+        if (pp->done) checkCuda(hipStreamWaitEvent(s, pp->done, 0), "D4 split: wait");
+    const int nh = static_cast<int>(impl.disp_parts.size());
+    k_add_split_parts_hip<<<(3 * N + 255) / 256, 256, 0, s>>>(3 * N, nh, impl.d_disp_part_grad.ptr, impl.d_grad.ptr);
+    if (gradient)   // energy-only: the pair kernel gets no dC6/dCN, the helper dE/dCN stays zero
+        k_add_split_parts_hip<<<(N + 255) / 256, 256, 0, s>>>(N, nh, impl.d_disp_part_dEdcn.ptr, impl.d_dEdcn.ptr);
+    k_add_split_parts_hip<<<1, 256, 0, s>>>(1, nh, impl.d_disp_part_E.ptr, &impl.d_energies.ptr[impl.E_DISP]);
+}
+
 /// Claude Generated (April 2026): Upload unit cell to GPU constant memory for PBC.
-/// cell_bohr_9 and cell_bohr_inv_9 are column-major 3×3 matrices (9 doubles each).
+/// cell_bohr_9 and cell_bohr_inv_9 are column-major 3x3 matrices (9 doubles each).
 /// Zero overhead when has_pbc==false because applyMIC() returns immediately.
+void FFWorkspaceHip::setFarfieldShortcut(bool on)
+{
+    const double gr = on ? GFNFF_COUL_FARFIELD_GAMMA_R : 1.0e300;
+    const double x2 = on ? GFNFF_COUL_FARFIELD_GAMMA_R * GFNFF_COUL_FARFIELD_GAMMA_R : 1.0e300;
+    hipError_t e = hipMemcpyToSymbol(HIP_SYMBOL(d_cff_gr), &gr, sizeof(double));
+    if (e == hipSuccess) e = hipMemcpyToSymbol(HIP_SYMBOL(d_cff_x2), &x2, sizeof(double));
+    if (e != hipSuccess) throw std::runtime_error(std::string("far-field threshold upload: ") + hipGetErrorString(e));
+}
+
 void FFWorkspaceHip::setUnitCell(const double* cell_bohr_9, const double* cell_bohr_inv_9, bool has_pbc)
 {
-    hipMemcpyToSymbol(HIP_SYMBOL(d_lattice),     cell_bohr_9,     9 * sizeof(double));
-    hipMemcpyToSymbol(HIP_SYMBOL(d_lattice_inv), cell_bohr_inv_9, 9 * sizeof(double));
-    int flag = has_pbc ? 1 : 0;
-    hipMemcpyToSymbol(HIP_SYMBOL(d_has_pbc), &flag, sizeof(int));
+    // A2 (Nov 2026, Claude Generated; mirror of FFWorkspaceGPU::setUnitCell of S1): the constant symbols are one state
+    // per device for the whole process; two workspaces (one with a cell, one without) must not inherit each other's
+    // state, so the wrapper sets them before each step. The copy is skipped while the device state is already the
+    // requested one (no per-step cost for the non-periodic path); the status of the copies is checked.
+    struct CellState { int device = -1; int flag = -1; double L[9] = {}; double Linv[9] = {}; };
+    static CellState s_last[16];
+    static std::mutex s_mutex;
+    const int flag = has_pbc ? 1 : 0;
+    int dev = 0;
+    hipGetDevice(&dev);
+    CellState* st = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        for (auto& c : s_last)
+            if (c.device == dev) { st = &c; break; }
+        if (!st)
+            for (auto& c : s_last)
+                if (c.device < 0) { st = &c; st->device = dev; break; }
+        bool same = st && st->flag == flag;
+        if (same && has_pbc)
+            same = std::memcmp(st->L, cell_bohr_9, 9 * sizeof(double)) == 0
+                && std::memcmp(st->Linv, cell_bohr_inv_9, 9 * sizeof(double)) == 0;
+        if (!same) {
+            checkCuda(gfnffUploadCellHip(cell_bohr_9, cell_bohr_inv_9, flag), "setUnitCell: cell symbols upload");
+            if (st) {
+                st->flag = flag;
+                if (has_pbc) {
+                    std::memcpy(st->L, cell_bohr_9, 9 * sizeof(double));
+                    std::memcpy(st->Linv, cell_bohr_inv_9, 9 * sizeof(double));
+                }
+            }
+        }
+    }
+    m_impl->pbc_active = has_pbc;
+    if (has_pbc) {
+        std::memcpy(m_impl->h_lat, cell_bohr_9, 9 * sizeof(double));
+        std::memcpy(m_impl->h_lat_inv, cell_bohr_inv_9, 9 * sizeof(double));
+    }
+    {   // Dec 2026 (Claude Generated, as CUDA setUnitCell): edges of an orthorhombic cell for the cell-list builds
+        bool ortho = has_pbc;
+        for (int a : { 1, 2, 3, 5, 6, 7 })
+            ortho = ortho && std::abs(cell_bohr_9[a]) < 1e-9;
+        for (int a = 0; a < 3; ++a)
+            m_impl->pbc_L[a] = ortho ? cell_bohr_9[4 * a] : 0.0;
+        // Dec 23, 2026 (triclinic stage 6, as CUDA): widths of a skewed cell for the fractional H-bond cell lists
+        for (int a = 0; a < 3; ++a) {
+            const double b2 = cell_bohr_inv_9[a] * cell_bohr_inv_9[a] + cell_bohr_inv_9[3 + a] * cell_bohr_inv_9[3 + a]
+                + cell_bohr_inv_9[6 + a] * cell_bohr_inv_9[6 + a];
+            m_impl->pbc_skew_w[a] = (has_pbc && !ortho && b2 > 0.0) ? 1.0 / std::sqrt(b2) : 0.0;
+        }
+    }
 }
+
+void FFWorkspaceHip::setDispersionTail(bool active, double rc_bohr, double volume_bohr3,
+                                       const std::vector<double>& zeta_atom, const std::vector<int>& atom_types,
+                                       const std::vector<double>& sqrtzr4r2, const std::vector<int>& refn)
+{
+    // A2 (Nov 2026, Claude Generated; mirror of FFWorkspaceGPU::setDispersionTail, S1): tables of k_d4_tail_W /
+    // k_d4_tail_atoms, the slot layout of D4ParameterGenerator::homogeneousDispersionTail() (elements in order of
+    // first appearance).
+    auto& impl = *m_impl;
+    const int N = m_natoms;
+    impl.tail_active = false;
+    if (!active || N <= 0 || !(rc_bohr > 0.0) || !(volume_bohr3 > 0.0)
+        || static_cast<int>(zeta_atom.size()) != N || static_cast<int>(atom_types.size()) != N)
+        return;
+    std::vector<int> slot_of_atom(N), slot_elem;
+    std::vector<int> slot(D4_MAX_ELEM + 1, -1);
+    for (int i = 0; i < N; ++i) {
+        const int Z = atom_types[i];
+        if (Z < 1 || Z > D4_MAX_ELEM) return;   // the pair list skips such atoms; the tail stays off, as on the CPU
+        if (slot[Z] < 0) { slot[Z] = static_cast<int>(slot_elem.size()); slot_elem.push_back(Z); }
+        slot_of_atom[i] = slot[Z];
+    }
+    const int K = static_cast<int>(slot_elem.size());
+    std::vector<int> nref(K);
+    std::vector<double> sqz(K);
+    for (int s = 0; s < K; ++s) {
+        const int e = slot_elem[s] - 1;
+        nref[s] = std::min<int>(e < static_cast<int>(refn.size()) ? refn[e] : 0, D4_MAX_REF);
+        sqz[s] = e < static_cast<int>(sqrtzr4r2.size()) ? sqrtzr4r2[e] : 0.0;
+    }
+    impl.d_tail_slot_of_atom.upload(slot_of_atom.data(), N);
+    impl.d_tail_slot_elem.upload(slot_elem.data(), K);
+    impl.d_tail_nref.upload(nref.data(), K);
+    impl.d_tail_sqz.upload(sqz.data(), K);
+    impl.d_tail_zeta.upload(zeta_atom.data(), N);
+    if (impl.d_tail_W.n < K * D4_MAX_REF) impl.d_tail_W.alloc(K * D4_MAX_REF);
+    const double pi = 3.14159265358979323846;
+    const double rc3 = rc_bohr * rc_bohr * rc_bohr;
+    const double rc5 = rc3 * rc_bohr * rc_bohr;
+    impl.tail_pref6 = -(2.0 * pi / volume_bohr3) / (3.0 * rc3);
+    impl.tail_pref8 = -(2.0 * pi / volume_bohr3) * 2.0 / (5.0 * rc5);
+    impl.tail_K = K;
+    impl.tail_active = true;
+}
+
+/// A2 (Nov 2026, Claude Generated; local-term launch of the PBC-templated kernels, CUDA S1 launch_k_*): pbc false
+/// launches the former kernel (k_*<false>), true the image-frame variant. Single translation unit: no host wrapper
+/// functions are needed as in the CUDA plugin.
+#define GFNFF_HIP_PBC_LAUNCH(kern, pbc, grid, block, strm, ...)                     \
+    do {                                                                             \
+        if (pbc) kern<true><<<(grid), (block), 0, (strm)>>>(__VA_ARGS__);            \
+        else     kern<false><<<(grid), (block), 0, (strm)>>>(__VA_ARGS__);           \
+    } while (0)
+
+/// B2 (Nov 24, 2026, Claude Generated; CUDA A1-GPU launch_k_*): vir != nullptr (only with a cell and a requested
+/// virial) launches the virial instantiation kern_vir, else the two kernels of GFNFF_HIP_PBC_LAUNCH unchanged.
+#define GFNFF_HIP_PBC_VIR_LAUNCH(kern, pbc, vir, grid, block, strm, ...)               \
+    do {                                                                             \
+        if ((pbc) && (vir)) kern##_vir<<<(grid), (block), 0, (strm)>>>(__VA_ARGS__, (vir)); \
+        else GFNFF_HIP_PBC_LAUNCH(kern, pbc, grid, block, strm, __VA_ARGS__);         \
+    } while (0)
+
+/// P6 (Dec 2, 2026, Claude Generated): w8 launches k_hbonds<false, 8> (no cell), else GFNFF_HIP_PBC_VIR_LAUNCH unchanged.
+#define GFNFF_HIP_HB_LAUNCH(w8, pbc, vir, skip, grid, block, strm, ...)                       \
+    do {                                                                             \
+        if (w8) k_hbonds<false, 8><<<(grid), (block), 0, (strm)>>>(__VA_ARGS__, skip);       \
+        else if ((pbc) && (vir)) k_hbonds_vir<<<(grid), (block), 0, (strm)>>>(__VA_ARGS__, (vir)); \
+        else GFNFF_HIP_PBC_LAUNCH(k_hbonds, pbc, grid, block, strm, __VA_ARGS__, skip);   \
+    } while (0)
+
+/// P6 (Dec 2, 2026, Claude Generated): -gfnff.rocm_hb_waves8 true selects k_hbonds<false, 8> (FFWorkspaceHipImpl::hb_waves8,
+/// Dec 3, 2026). INACTIVE (Dec 2, 2026): kernel 5-7 % shorter, MD step change below the run-to-run spread; switch
+/// -gfnff.rocm_hb_waves8 true.
 
 // ============================================================================
 // GPU-only CN chain-rule setters (Claude Generated March 2026)
@@ -8468,16 +14598,28 @@ static bool copyHostGeometryMirror(bool geom_ok, int N, const double* hx, const 
 
 /// Claude Generated (Oct 2026): true when some atom of (hx, hy, hz) is farther than sqrt(thr_sq) from the
 /// reference ref (x, y, z blocks of N); the per-atom test of k_check_displacement.
+/// A2 (Nov 2026, Claude Generated): with a cell (lat / lat_inv column-major, Bohr; nullptr = none) the displacement is
+/// the minimum image, the arithmetic of the device applyMIC(), so a wrap by a lattice vector is no motion.
 static bool hostDisplacementExceeded(int N, const double* hx, const double* hy, const double* hz,
-                                     const std::vector<double>& ref, double thr_sq)
+                                     const std::vector<double>& ref, double thr_sq,
+                                     const double* lat = nullptr, const double* lat_inv = nullptr)
 {
     const double* rx = ref.data();
     const double* ry = rx + N;
     const double* rz = ry + N;
     for (int i = 0; i < N; ++i) {
-        const double dx = hx[i] - rx[i];
-        const double dy = hy[i] - ry[i];
-        const double dz = hz[i] - rz[i];
+        double dx = hx[i] - rx[i];
+        double dy = hy[i] - ry[i];
+        double dz = hz[i] - rz[i];
+        if (lat) {
+            double fx = lat_inv[0]*dx + lat_inv[3]*dy + lat_inv[6]*dz;
+            double fy = lat_inv[1]*dx + lat_inv[4]*dy + lat_inv[7]*dz;
+            double fz = lat_inv[2]*dx + lat_inv[5]*dy + lat_inv[8]*dz;
+            fx -= std::rint(fx); fy -= std::rint(fy); fz -= std::rint(fz);
+            dx = lat[0]*fx + lat[3]*fy + lat[6]*fz;
+            dy = lat[1]*fx + lat[4]*fy + lat[7]*fz;
+            dz = lat[2]*fx + lat[5]*fy + lat[8]*fz;
+        }
         if (dx*dx + dy*dy + dz*dz > thr_sq) return true;
     }
     return false;
@@ -8498,8 +14640,51 @@ void FFWorkspaceHip::generateCNPairListOnGPU()
     int h_count = 0;
     impl.d_cn_pair_counter.upload(&h_count, 1);  // zero the counter
 
-    int n_total = N * (N - 1) / 2;
-    auto cfg = getLaunchConfig(n_total, m_block_size);
+    const long long n_total = static_cast<long long>(N) * (N - 1) / 2;   // GA3: 64-bit
+    auto cfg = getLaunchConfig64(n_total, m_block_size);
+    // Dec 2026 (Claude Generated, port of CUDA d8a5547f): with a cell, the candidates from a cell list instead of all
+    // N(N-1)/2 pairs (same pair set; the slot order is that of an atomic counter in both paths). The cell edge covers
+    // the largest list radius f * 2 max(rcov) + 2 skin of the elements present. -gfnff.dev_cn_cells 0: all-pairs search.
+    static const bool cn_cells_on = [] { const char* e = curcuma::gfnff::devopt("dev_cn_cells"); return !e || std::string(e) != "0"; }();
+    static const bool cn_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
+    const auto cn_t0 = std::chrono::steady_clock::now();
+    int3 nc = make_int3(0, 0, 0);
+    bool cells = false;
+    if (cn_cells_on && impl.pbc_active && m_list_fast_rebuild && impl.pbc_L[0] > 0.0) {
+        double table[87];
+        std::vector<int> Z(N);
+        impl.d_atom_types.download(Z.data(), N, impl.stream);
+        checkCuda(hipStreamSynchronize(impl.stream), "CN cells: atom types download");
+        double rmax = -1.0;
+        if (hipMemcpyFromSymbol(table, HIP_SYMBOL(d_rcov_d3), sizeof(table)) == hipSuccess) {
+            rmax = 0.0;
+            for (int i = 0; i < N; ++i)
+                if (Z[i] >= 1 && Z[i] <= 86 && table[Z[i] - 1] > rmax) rmax = table[Z[i] - 1];
+            rmax *= 4.0 / 3.0;
+        }
+        if (rmax > 0.0)
+            cells = buildPairCellListHip(impl, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, N,
+                                         m_cn_pair_cutoff_factor * 2.0 * rmax + 2.0 * m_cn_pair_skin_bohr, nc);
+    }
+    // Dec 2026 (SYCL port): without a cell the candidates come from spheres around 32 consecutive atoms (same pair set).
+    static const bool spheres_on = [] { const char* e = curcuma::gfnff::devopt("dev_rocm_spheres"); return !e || std::string(e) != "0"; }();
+    const bool use_spheres = !cells && !impl.pbc_active && spheres_on && N >= 256;
+    const int sph_grid = std::max(1, std::min((N + 3) / 4, 8192));
+    if (use_spheres) {
+        const int nb = (N + 31) / 32;
+        if (impl.d_spheres.n < nb) impl.d_spheres.alloc(nb);
+        k_spheres_hip<<<std::max(1, std::min((nb + 3) / 4, 8192)), 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr,
+            impl.coords.d_y.ptr, impl.coords.d_z.ptr, impl.d_spheres.ptr);
+    }
+    if (cells)
+        k_generate_cn_pairs_cells<<<N, 64, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            impl.d_atom_types.ptr, m_cn_pair_cutoff_factor, 2.0 * m_cn_pair_skin_bohr, impl.pbc_L[0], impl.pbc_L[1],
+            impl.pbc_L[2], nc, impl.cl_start.ptr, impl.cl_atom.ptr, impl.d_cn_pair_counter.ptr, nullptr, nullptr, nullptr);
+    else if (use_spheres)
+        k_cn_pairs_spheres<false><<<sph_grid, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
+            impl.coords.d_z.ptr, impl.d_atom_types.ptr, m_cn_pair_cutoff_factor, 2.0 * m_cn_pair_skin_bohr,
+            impl.d_cn_pair_counter.ptr, nullptr, nullptr, nullptr, impl.d_spheres.ptr);
+    else
     k_generate_cn_pairs_count<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
         N,
         impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
@@ -8531,6 +14716,16 @@ void FFWorkspaceHip::generateCNPairListOnGPU()
     int h_zero = 0;
     impl.d_cn_pair_counter.upload(&h_zero, 1);  // reset counter for write indices
 
+    if (cells)
+        k_generate_cn_pairs_cells<<<N, 64, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            impl.d_atom_types.ptr, m_cn_pair_cutoff_factor, 2.0 * m_cn_pair_skin_bohr, impl.pbc_L[0], impl.pbc_L[1],
+            impl.pbc_L[2], nc, impl.cl_start.ptr, impl.cl_atom.ptr, impl.d_cn_pair_counter.ptr, impl.d_cn_idx_i.ptr,
+            impl.d_cn_idx_j.ptr, impl.d_cn_rcov_sum.ptr);
+    else if (use_spheres)
+        k_cn_pairs_spheres<true><<<sph_grid, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
+            impl.coords.d_z.ptr, impl.d_atom_types.ptr, m_cn_pair_cutoff_factor, 2.0 * m_cn_pair_skin_bohr,
+            impl.d_cn_pair_counter.ptr, impl.d_cn_idx_i.ptr, impl.d_cn_idx_j.ptr, impl.d_cn_rcov_sum.ptr, impl.d_spheres.ptr);
+    else
     k_generate_cn_pairs_write<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
         N,
         impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
@@ -8545,6 +14740,10 @@ void FFWorkspaceHip::generateCNPairListOnGPU()
 
     m_cn_pairs_on_gpu = true;
     ++m_cn_pair_builds;
+    if (cn_log)
+        fmt::print(stderr, "CNBUILD ms {:.3f} n {} cells {}\n",
+                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - cn_t0).count(), h_count,
+                   cells ? fmt::format("{}x{}x{}", nc.x, nc.y, nc.z) : std::string("0"));
 
     // K1 (Oct 2026, Claude Generated): remember the geometry this list was built from, so
     // cnPairListStale() can measure the largest atom displacement since this build.
@@ -8585,7 +14784,7 @@ bool FFWorkspaceHip::cnPairListStale(double max_disp_bohr)
         impl.cn_stale_thr = max_disp_bohr;
         if (impl.single_stream && impl.h_cnref_ok && impl.h_geom_ok)   // host test (see checkDisplacement)
             return hostDisplacementExceeded(m_natoms, m_h_x, m_h_y, m_h_z, impl.h_cnref_xyz,
-                                            max_disp_bohr * max_disp_bohr);
+                                            max_disp_bohr * max_disp_bohr, impl.pbc_active ? impl.h_lat : nullptr, impl.pbc_active ? impl.h_lat_inv : nullptr);
         k_check_displacement_pair<<<1, 1024, 0, impl.stream>>>(
             m_natoms, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
             nullptr, nullptr, nullptr, 0.0,
@@ -8639,7 +14838,7 @@ void FFWorkspaceHip::uploadC6ReferenceTable(const std::vector<double>& c6_flat,
                     for (size_t rj = 0; rj < R; ++rj)
                         if (c6_flat[((ei * E + ej) * R + ri) * R + rj] != c6_flat[((ej * E + ei) * R + rj) * R + ri]) { sym = false; break; }
         impl.c6_table_symmetric = sym;
-        const char* env = std::getenv("CURCUMA_ROCM_DISP_FUSED");
+        const char* env = curcuma::gfnff::devopt("dev_rocm_disp_fused");
         impl.disp_fused_enabled = !(env && std::string(env) == "0");
         if (CurcumaLogger::get_verbosity() >= 3)
             CurcumaLogger::info(fmt::format("  D4 C6 table symmetric: {}, fused dispersion gather: {}",
@@ -8656,7 +14855,7 @@ void FFWorkspaceHip::uploadC6ReferenceTable(const std::vector<double>& c6_flat,
 
     // Pre-allocate dc6dcn output buffers (written by k_dc6dcn_per_pair_uv)
     const int nd = impl.disp.n;
-    if (nd > 0) {
+    if (nd > 0 && !impl.disp_compact) {   // Dec 2026: a compact D4 list has no dC6/dCN columns
         impl.disp.dc6dcn_ij.alloc(nd);
         impl.disp.dc6dcn_ji.alloc(nd);
     }
@@ -8698,6 +14897,12 @@ static void launchDispC6PerPair(FFWorkspaceHipImpl& impl, int natoms, bool c6_up
             natoms, impl.disp_ntypes, impl.d_atom_types.ptr, impl.d_ctype_elem.ptr,
             impl.d_gw.ptr, impl.d_dgw.ptr, impl.d_c6_flat.ptr, impl.d_disp_uv.ptr);
         impl.disp_uv_valid = true;
+    }
+    // Claude Generated (Dec 2026): a compact D4 list has no per-pair columns; its kernels form C6 and dC6/dCN from
+    // d_disp_uv per pair (k_dispersion_compact_energy) or per edge (k_dispersion_halfgather_uv_shfl_compact).
+    if (impl.disp_compact) {
+        impl.disp_pair_c6_current = false;
+        return;
     }
     impl.disp_pair_c6_current = true;
     LaunchConfig cfg = getLaunchConfig(nd, block_size);
@@ -8774,16 +14979,19 @@ void FFWorkspaceHip::uploadRefCN(const std::vector<std::vector<double>>& refcn)
 // Replaces the host O(N^2) GenerateDispersionPairsNative loop + the per-build H2D
 // upload of the pair SoA. ROCm-specific extra step: the per-atom CSR adjacency
 // (k_dispersion_gather). Default (Oct 2026): ordered build k_disp_rows_* with the CSR on
-// the device; CURCUMA_GPU_DISP_SORT=0: atomic-slot build, CSR rebuilt on the host.
+// the device; -gfnff.dev_gpu_disp_sort=0: atomic-slot build, CSR rebuilt on the host.
 // ============================================================================
 
 void FFWorkspaceHip::generateDispersionPairListOnGPU(
     const std::vector<double>& gw_flat,
     const std::vector<double>& sqrtzr4r2,
     const std::vector<double>& topo_charges,
-    double a1, double a2, double cutoff_bohr)
+    double a1, double a2, double cutoff_bohr, double r_cut_eval_bohr)
 {
     auto& impl = *m_impl;
+    // Dec 2026 (Claude Generated, as CUDA generateDispersionPairListOnGPU): bump at entry so the ordered-rows build,
+    // which returns before the arrival-order branch, also marks the helper copies of the D4 split as stale.
+    ++impl.disp_gen;
     const int N = m_natoms;
     if (N <= 0) return;
     if (!impl.dc6dcn_gpu_ready) {
@@ -8795,7 +15003,9 @@ void FFWorkspaceHip::generateDispersionPairListOnGPU(
     // Use the HOST Gaussian weights (the same m_gaussian_weights getChargeWeightedC6
     // uses) for the C6 contraction so the result is bit-identical to the host list.
     // gw_flat is laid out [atom*D4_MAX_REF + ref], zero-padded to D4_MAX_REF.
-    if (static_cast<int>(gw_flat.size()) >= N * D4_MAX_REF)
+    // Dec 2026 (Claude Generated, port of CUDA 2c613e7f): with frozen CN (static_cn) the device weights of the last CN
+    // update stay; the host generator refreshes its weights at every rebuild, which would unfreeze C6.
+    if (static_cast<int>(gw_flat.size()) >= N * D4_MAX_REF && !(m_frozen_cn && impl.d_gw.ptr))
         impl.d_gw.upload(gw_flat.data(), N * D4_MAX_REF);
 
     // Upload the element/atom tables the build kernel needs.
@@ -8814,14 +15024,23 @@ void FFWorkspaceHip::generateDispersionPairListOnGPU(
     if (!impl.d_disp_pair_counter.ptr) impl.d_disp_pair_counter.alloc(1);
 
     // Claude Generated (Oct 2026): ordered build (k_disp_rows_*): pairs in the host order i*N+j and
-    // the gather CSR built on the device, no index download. CURCUMA_GPU_DISP_SORT=0 keeps the
+    // the gather CSR built on the device, no index download. -gfnff.dev_gpu_disp_sort=0 keeps the
     // arrival-order build below (atomic slot, host CSR rebuild), as on CUDA.
-    const char* env_sort = std::getenv("CURCUMA_GPU_DISP_SORT");
+    const char* env_sort = curcuma::gfnff::devopt("dev_gpu_disp_sort");
     if (!(env_sort && env_sort[0] == '0')) {
         const double cut_sq = cutoff_bohr * cutoff_bohr;
+        // L1 (Nov 2026, Claude Generated): with a cell the row kernels with the float band pre-filter (same list)
+        const bool rows_fast = impl.pbc_active && m_list_fast_rebuild;
+        static const bool db_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
+        const auto db_t0 = std::chrono::steady_clock::now();
         CudaBuffer<int> d_lo, d_hi, d_rowoff;
         d_lo.alloc(N);
         d_hi.alloc(N);
+        if (rows_fast)
+            k_disp_rows_count_pbc<<<N, DISP_ROW_BLOCK, 0, impl.stream>>>(
+                N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                impl.d_atom_types.ptr, cut_sq, d_lo.ptr, d_hi.ptr);
+        else
         k_disp_rows_count<<<N, DISP_ROW_BLOCK, 0, impl.stream>>>(
             N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
             impl.d_atom_types.ptr, cut_sq, d_lo.ptr, d_hi.ptr);
@@ -8829,6 +15048,12 @@ void FFWorkspaceHip::generateDispersionPairListOnGPU(
         d_lo.download(h_lo.data(), N, impl.stream);
         d_hi.download(h_hi.data(), N, impl.stream);
         checkCuda(hipStreamSynchronize(impl.stream), "k_disp_rows_count sync");
+        {   // Claude Generated (Dec 2026): pair and CSR indices are int; refuse instead of overflowing above 2^30 pairs
+            long long edges = 0;
+            for (int a = 0; a < N; ++a) edges += static_cast<long long>(h_lo[a]) + h_hi[a];
+            if (edges > static_cast<long long>(std::numeric_limits<int>::max()))
+                throw std::runtime_error(fmt::format("GPU D4 pair build: {} directed edges exceed the 32-bit CSR indices", edges));
+        }
         std::vector<int> rowoff(N + 1, 0), off(N + 1, 0);
         for (int a = 0; a < N; ++a) {
             rowoff[a + 1] = rowoff[a] + h_hi[a];
@@ -8838,6 +15063,31 @@ void FFWorkspaceHip::generateDispersionPairListOnGPU(
         if (off[N] != 2 * n)
             throw std::runtime_error(fmt::format("GPU D4 pair build: CSR size {} != 2 x {} pairs", off[N], n));
 
+        // Compact list (Claude Generated (Dec 2026), port of CUDA GA2): (i, j) and the CSR only when every reader of the
+        // per-pair columns is a compact kernel: the cell is fine (minimum image in the kernels, k_dispersion_virial_gather_compact), the fused uv path
+        // (per-step C6 refresh, symmetric C6 table, fused gather on, rocm_dc6dcn_tables off), the default gradient
+        // kernel (fixed point, half list, shuffle reduction: k_dispersion_halfgather_uv_shfl_compact), no multi-GPU D4 split
+        // (frozen CN is allowed since Dec 20, 2026: the u/v sums of the kept weights are rebuilt after the list, see below), and the values equal bit for bit to what k_disp_pairs_static writes (checked below).
+        // -gfnff.dev_d4_compact false keeps the full list.
+        bool compact = false;
+        impl.disp_compact_off.clear();
+        {
+            const char* e = curcuma::gfnff::devopt("dev_d4_compact");
+            if (e && std::string(e) == "0") impl.disp_compact_off = "dev_d4_compact false";
+            else if (!m_disp_c6_update) impl.disp_compact_off = "per-step C6 refresh off";
+            else if (!impl.c6_table_symmetric || !impl.disp_fused_enabled || impl.dc6_tab_enabled)
+                impl.disp_compact_off = "fused uv gather off (asymmetric C6 table, dev_rocm_disp_fused 0 or rocm_dc6dcn_tables)";
+            else if (!(impl.fixed_point && impl.disp_half && impl.gather_shfl))
+                impl.disp_compact_off = "gradient kernel not the default (rocm_fixed_point, rocm_disp_half, rocm_gather_shfl)";
+            else if (!impl.disp_compact_allowed || !impl.coul_split_devs.empty()) impl.disp_compact_off = "multi-GPU split";
+            else if (impl.disp_ntypes <= 0 || impl.disp_ntypes > 48) impl.disp_compact_off = "element types outside 1..48";
+            else if (n == 0) impl.disp_compact_off = "no pairs";
+            else compact = true;
+        }
+        impl.disp_a1 = a1;
+        impl.disp_a2 = a2;
+        impl.disp_compact_rcut = r_cut_eval_bohr;
+
         { impl.disp_uv_valid = false; impl.disp_pair_c6_current = true; }  // new pair list, d_disp_uv stale
         impl.disp.n = n;
         impl.disp.csr_N = N;
@@ -8846,6 +15096,15 @@ void FFWorkspaceHip::generateDispersionPairListOnGPU(
         // capacity only: the kernels use impl.disp.n, so the buffers are not shrunk (no free + malloc per rebuild)
         impl.disp.idx_i.ensure(n);
         impl.disp.idx_j.ensure(n);
+        if (compact) {   // the seven double columns are not stored
+            impl.disp.C6.free();
+            impl.disp.r4r2ij.free();
+            impl.disp.r0_sq.free();
+            impl.disp.zetac6.free();
+            impl.disp.r_cut.free();
+            impl.disp.dc6dcn_ij.free();
+            impl.disp.dc6dcn_ji.free();
+        } else {
         impl.disp.C6.ensure(n);
         impl.disp.r4r2ij.ensure(n);
         impl.disp.r0_sq.ensure(n);
@@ -8853,34 +15112,85 @@ void FFWorkspaceHip::generateDispersionPairListOnGPU(
         impl.disp.r_cut.ensure(n);
         impl.disp.dc6dcn_ij.ensure(n);
         impl.disp.dc6dcn_ji.ensure(n);
+        }
         impl.disp.csr_partner.ensure(2 * n);
         impl.disp.csr_pairidx.ensure(2 * n);
         impl.disp.csr_is_i.ensure(2 * n);
         impl.disp.csr_off.upload(off, impl.stream);
         if (n > 0) {
             d_rowoff.upload(rowoff, impl.stream);
+            if (rows_fast)
+                k_disp_rows_build_pbc<<<N, DISP_ROW_BLOCK, 0, impl.stream>>>(
+                    N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                    impl.d_atom_types.ptr, cut_sq,
+                    d_lo.ptr, d_rowoff.ptr, impl.disp.csr_off.ptr,
+                    impl.disp.idx_i.ptr, impl.disp.idx_j.ptr,
+                    impl.disp.csr_partner.ptr, impl.disp.csr_pairidx.ptr, impl.disp.csr_is_i.ptr);
+            else
             k_disp_rows_build<<<N, DISP_ROW_BLOCK, 0, impl.stream>>>(
                 N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
                 impl.d_atom_types.ptr, cut_sq,
                 d_lo.ptr, d_rowoff.ptr, impl.disp.csr_off.ptr,
                 impl.disp.idx_i.ptr, impl.disp.idx_j.ptr,
                 impl.disp.csr_partner.ptr, impl.disp.csr_pairidx.ptr, impl.disp.csr_is_i.ptr);
+            if (compact) {
+                // per-atom zeta and type-pair tables, then the bitwise check against k_disp_pairs_static
+                impl.d_disp_zeta_atom.ensure(N);
+                k_disp_atom_zeta_hip<<<(N + 255) / 256, 256, 0, impl.stream>>>(N, impl.d_atom_types.ptr, impl.d_topo_q.ptr,
+                    impl.d_zeta_zeff.ptr, impl.d_zeta_c.ptr, impl.d_disp_zeta_atom.ptr);
+                const int nt = impl.disp_ntypes;
+                impl.d_disp_r4r2_tab.ensure(nt * nt);
+                impl.d_disp_r0sq_tab.ensure(nt * nt);
+                k_disp_type_pair_tables_hip<<<(nt * nt + 127) / 128, 128, 0, impl.stream>>>(nt, impl.d_ctype_elem.ptr,
+                    impl.d_sqrtzr4r2.ptr, a1, a2, impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr);
+                checkCuda(hipGetLastError(), "compact D4 tables launch");
+                const long long nbad = countCompactDispMismatchesHip(impl, n, m_block_size);
+                if (nbad != 0) {
+                    compact = false;
+                    impl.disp_compact_off = fmt::format("bitwise check against k_disp_pairs_static failed for {} of {} pairs", nbad, n);
+                    CurcumaLogger::warn("GFN-FF ROCm: compact D4 pair list not used (" + impl.disp_compact_off + ")");
+                    impl.disp.C6.ensure(n);
+                    impl.disp.r4r2ij.ensure(n);
+                    impl.disp.r0_sq.ensure(n);
+                    impl.disp.zetac6.ensure(n);
+                    impl.disp.r_cut.ensure(n);
+                    impl.disp.dc6dcn_ij.ensure(n);
+                    impl.disp.dc6dcn_ji.ensure(n);
+                }
+            }
+            if (!compact) {
             LaunchConfig cfg_st = getLaunchConfig(n, m_block_size);
             k_disp_pairs_static<<<cfg_st.gridSize, cfg_st.blockSize, 0, impl.stream>>>(
                 n, impl.disp.idx_i.ptr, impl.disp.idx_j.ptr, impl.d_atom_types.ptr,
                 impl.d_gw.ptr, impl.d_c6_flat.ptr,
                 impl.d_sqrtzr4r2.ptr, impl.d_topo_q.ptr,
                 impl.d_zeta_zeff.ptr, impl.d_zeta_c.ptr,
-                a1, a2,
+                a1, a2, r_cut_eval_bohr,
                 impl.disp.C6.ptr, impl.disp.r4r2ij.ptr, impl.disp.r0_sq.ptr,
                 impl.disp.zetac6.ptr, impl.disp.r_cut.ptr);
+            }
             k_disp_csr_lower<<<N, DISP_ROW_BLOCK, 0, impl.stream>>>(
                 N, d_lo.ptr, d_rowoff.ptr, impl.disp.csr_off.ptr,
                 impl.disp.idx_j.ptr, impl.disp.csr_partner.ptr, impl.disp.csr_pairidx.ptr);
             checkCuda(hipGetLastError(), "k_disp_rows_build launch");
         }
+        impl.disp_compact = compact;
+        // Claude Generated (Dec 20, 2026): frozen CN (static_cn). The weight pass that refreshes d_disp_uv is skipped while CN is
+        // frozen, but the list build has just marked it stale; the compact kernels read it, so form the u/v sums of the kept
+        // weights (d_gw/d_dgw of the last CN update, never overwritten here) once per build. The full list needs nothing:
+        // k_disp_pairs_static wrote its columns from the same weights.
+        if (compact && m_frozen_cn)
+            launchDispC6PerPair(impl, N, m_disp_c6_update, m_block_size, impl.stream, /*with_uv=*/true);
+        if (vramReportOnHip(m_verbosity))
+            fmt::print("GFNFF-VRAM d4-build: {} pairs, {} list ({})\n", n, compact ? "compact 32 B/pair" : "full 88 B/pair",
+                       compact ? "checked against k_disp_pairs_static" : impl.disp_compact_off);
         // d_lo / d_rowoff are freed on return: finish the kernels first.
         checkCuda(hipStreamSynchronize(impl.stream), "k_disp_rows_build sync");
+        if (db_log)
+            fmt::print(stderr, "DISPBUILD rows {:.3f} n {} fast {}\n",
+                       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - db_t0).count(), n,
+                       rows_fast ? 1 : 0);
+        listHashDispHip(impl, n);
         impl.disp_built_on_gpu = true;
         if (CurcumaLogger::get_verbosity() >= 2)
             CurcumaLogger::info(fmt::format(
@@ -8889,8 +15199,8 @@ void FFWorkspaceHip::generateDispersionPairListOnGPU(
     }
 
     const double cutoff_sq = cutoff_bohr * cutoff_bohr;
-    const int n_total = N * (N - 1) / 2;
-    LaunchConfig cfg = getLaunchConfig(n_total, m_block_size);
+    const long long n_total = static_cast<long long>(N) * (N - 1) / 2;   // GA3: 64-bit
+    LaunchConfig cfg = getLaunchConfig64(n_total, m_block_size);
 
     // Pass 1: count surviving pairs.
     int h_count = 0;
@@ -8903,6 +15213,8 @@ void FFWorkspaceHip::generateDispersionPairListOnGPU(
     checkCuda(hipStreamSynchronize(impl.stream), "download disp pair count");
 
     { impl.disp_uv_valid = false; impl.disp_pair_c6_current = true; }  // Oct 2026: new pair list, d_disp_uv stale
+    impl.disp_compact = false;   // Dec 2026: the arrival-order build always writes the full list
+    impl.disp_compact_off = "dev_gpu_disp_sort 0 (arrival-order build)";
     // (Re)allocate the DispersionSoA to the device-counted pair count.
     impl.disp.n = h_count;
     impl.disp.idx_i.alloc(h_count);
@@ -8932,7 +15244,7 @@ void FFWorkspaceHip::generateDispersionPairListOnGPU(
         impl.d_gw.ptr, impl.d_c6_flat.ptr,
         impl.d_sqrtzr4r2.ptr, impl.d_topo_q.ptr,
         impl.d_zeta_zeff.ptr, impl.d_zeta_c.ptr,
-        a1, a2,
+        a1, a2, r_cut_eval_bohr,
         impl.d_disp_pair_counter.ptr,
         impl.disp.idx_i.ptr, impl.disp.idx_j.ptr,
         impl.disp.C6.ptr, impl.disp.r4r2ij.ptr, impl.disp.r0_sq.ptr,
@@ -9063,6 +15375,9 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
     g_rocm_small_eeq_event = impl.single_stream ? impl.event_eeq_order : nullptr;
 
     // =========================================================================
+    // INACTIVE (2026-12-05): graph capture never runs, d_grad_snapshot is always allocated and keeps
+    // need_snapshots/p2_snapshot_guard true (capture failed on RTX 5080, Blackwell); switch: none. Deletion candidate F6,
+    // TODO.md section 7 (Loeschkandidaten).
     // Phase 8: CUDA Graph fast path (Claude Generated March 2026)
     // For topology-stable MD steps, the entire charge-independent kernel sequence
     // was captured on the first call and is replayed here via hipGraphLaunch().
@@ -9078,7 +15393,7 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
     // Claude Generated (May 2026): m_record_kernel_timings disables graph replay so
     // per-stream events get recorded each step (graph-replay events don't update times).
     if (impl.m_graph_phase1_valid && !need_snapshots && !force_single_stream
-        && !m_record_kernel_timings) {
+        && !m_record_kernel_timings && !m_want_virial) {   // B2: no graph with the virial
         hipGraphLaunch(impl.m_graph_exec_phase1, stream);
         return;  // GPU executes the graph asynchronously; CPU proceeds to EEQ
     }
@@ -9086,7 +15401,7 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
     // === CAPTURE START: on the first topology-stable step, record this execution ===
     bool capturing = false;
     if (!impl.m_graph_phase1_valid && !need_snapshots && !force_single_stream
-        && !m_record_kernel_timings) {
+        && !m_record_kernel_timings && !m_want_virial) {
         hipError_t cap_err = hipStreamBeginCapture(stream, hipStreamCaptureModeThreadLocal);
         capturing = (cap_err == hipSuccess);
     }
@@ -9106,6 +15421,11 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
     hipMemsetAsync(impl.d_energies.ptr, 0,
                     FFWorkspaceHipImpl::N_ENERGY_SLOTS * sizeof(double), stream);
     }
+    // B2 (Nov 24, 2026, CUDA A1-GPU): virial slots of this step (only on request; the kernels write them only then)
+    const bool want_vir = m_want_virial && gradient && impl.pbc_active;
+    if (want_vir)
+        hipMemsetAsync(impl.d_virial.ptr, 0, GFNFF_VIR_BUFFER * sizeof(double), stream);
+    auto vir_slot = [&](int sl) -> double* { return want_vir ? impl.d_virial.ptr + 9 * sl : nullptr; };
 
     // =========================================================================
     // 2. Upload CN (NOT EEQ charges — those come later)
@@ -9175,9 +15495,27 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
         // energy calls reach this without a weight refresh); fill it from the current d_disp_uv first.
         if (!impl.disp_pair_c6_current && impl.disp_uv_valid)
             launchDispC6PerPair(impl, m_natoms, m_disp_c6_update, m_block_size, sA, /*with_uv=*/false);
-        LaunchConfig cfg = getLaunchConfig(impl.disp.n, m_block_size);
+        // Claude Generated (Nov 2026, ROCM_PARITY_SPL; CUDA launchDispSplitHelpers(false)): multi-GPU D4 split of the
+        // energy-only pair kernel, pairs [disp_own_pairs, n) on the helpers.
+        const bool dsplit = !impl.coul_split_devs.empty() && !ffStreamCapturingHip(sA)
+                            && prepareDispSplitHip(impl, m_natoms, m_dispersion_enabled);
+        if (dsplit) launchDispSplitHelpersHip(impl, m_natoms, /*gradient=*/false, sA);
+        const int nd_own = dsplit ? impl.disp_own_pairs : impl.disp.n;
+        LaunchConfig cfg = getLaunchConfig(nd_own, m_block_size);
+        if (impl.disp_compact) {
+            // Claude Generated (Dec 2026): compact D4 list (never split), C6 from the current d_disp_uv
+            if (!impl.disp_uv_valid)
+                throw std::runtime_error("GFN-FF ROCm: energy-only dispersion on the compact D4 list without current u/v "
+                                         "sums (no weight refresh since the list build); run with -gfnff.dev_d4_compact false");
+            k_dispersion_compact_energy<<<cfg.gridSize, cfg.blockSize, 0, sA>>>(
+                nd_own, impl.disp_ntypes, impl.disp.idx_i.ptr, impl.disp.idx_j.ptr, impl.d_atom_ctype.ptr,
+                impl.d_disp_uv.ptr, impl.d_gw.ptr, impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr,
+                impl.d_disp_zeta_atom.ptr, impl.disp_compact_rcut,
+                impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                impl.d_grad.ptr, &impl.d_energies.ptr[impl.E_DISP]);
+        } else
         k_dispersion<<<cfg.gridSize, cfg.blockSize, 0, sA>>>(
-            impl.disp.n,
+            nd_own,
             impl.disp.idx_i.ptr,  impl.disp.idx_j.ptr,
             impl.disp.C6.ptr,     impl.disp.r4r2ij.ptr,
             impl.disp.r0_sq.ptr,  impl.disp.zetac6.ptr,
@@ -9190,10 +15528,16 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
             impl.d_dEdcn.ptr,
             impl.d_grad.ptr,
             &impl.d_energies.ptr[impl.E_DISP]);
+        if (dsplit) {
+            appendDispSplitPartsHip(impl, m_natoms, /*gradient=*/false, sA);
+            ++impl.disp_split_energy_calls;
+        }
     }
     if (m_repulsion_enabled) {
         // Phase 8: n > 0 guard removed — n=0 produces a 1-block no-op (graph-capture safe)
         LaunchConfig cfg = getLaunchConfig(impl.bonded_rep.n, m_block_size);
+        // INACTIVE (2026-12-05): use_mixed_precision is always false; the *_mixed branches here and in the
+        // BATM/XB launches are dead code (K15, TODO.md section 7); switch: none
         if (impl.use_mixed_precision) {
             k_repulsion_mixed<<<cfg.gridSize, cfg.blockSize, 0, sA>>>(
                 impl.bonded_rep.n,
@@ -9235,7 +15579,9 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
         } else if (impl.rep_gather_enabled && impl.nb_rep_csr.N == N) {
             // Claude Generated (Oct 2026): per-atom gather, one workgroup of 64 lanes per atom (power of two
             // for the tree reduction); no per-pair atomicAdd (a CAS loop on gfx1200).
-            k_repulsion_gather<<<std::max(1, N), 64, 0, sA>>>(
+            // Dec 2, 2026 (P6/K5): wave-shuffle copy (same sums, less LDS); -gfnff.rocm_gather_shfl false the original.
+            auto* rep_gather = impl.gather_shfl ? k_repulsion_gather_shfl : k_repulsion_gather;
+            rep_gather<<<std::max(1, N), 64, 0, sA>>>(
                 impl.nb_rep_csr.N,
                 impl.nb_rep_csr.off.ptr, impl.nb_rep_csr.partner.ptr, impl.nb_rep_csr.pairidx.ptr,
                 impl.nonbonded_rep.alpha.ptr, impl.nonbonded_rep.repab.ptr,
@@ -9303,7 +15649,7 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
     {
         // Phase 8: n > 0 guard removed — n=0 → 1-block no-op, graph-capture safe
         LaunchConfig cfg = getLaunchConfig(impl.angles.n, m_block_size);
-        k_angles<<<cfg.gridSize, cfg.blockSize, 0, sB>>>(
+        GFNFF_HIP_PBC_VIR_LAUNCH(k_angles, impl.pbc_active, vir_slot(VIR_ANGLE), cfg.gridSize, cfg.blockSize, sB,
             impl.angles.n,
             impl.angles.idx_i.ptr,  impl.angles.idx_j.ptr,  impl.angles.idx_k.ptr,
             impl.angles.ati.ptr,    impl.angles.atj.ptr,    impl.angles.atk.ptr,
@@ -9322,7 +15668,7 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
     {
         // Phase 8: n > 0 guard removed — n=0 → 1-block no-op, graph-capture safe
         LaunchConfig cfg = getLaunchConfig(impl.dihedrals.n, m_block_size);
-        k_dihedrals<<<cfg.gridSize, cfg.blockSize, 0, sB>>>(
+        GFNFF_HIP_PBC_VIR_LAUNCH(k_dihedrals, impl.pbc_active, vir_slot(VIR_DIHED), cfg.gridSize, cfg.blockSize, sB,
             impl.dihedrals.n,
             impl.dihedrals.idx_i.ptr, impl.dihedrals.idx_j.ptr,
             impl.dihedrals.idx_k.ptr, impl.dihedrals.idx_l.ptr,
@@ -9342,7 +15688,7 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
     {
         // Phase 8: n > 0 guard removed — n=0 → 1-block no-op, graph-capture safe
         LaunchConfig cfg = getLaunchConfig(impl.inversions.n, m_block_size);
-        k_inversions<<<cfg.gridSize, cfg.blockSize, 0, sB>>>(
+        GFNFF_HIP_PBC_VIR_LAUNCH(k_inversions, impl.pbc_active, vir_slot(VIR_INV), cfg.gridSize, cfg.blockSize, sB,
             impl.inversions.n,
             impl.inversions.idx_i.ptr, impl.inversions.idx_j.ptr,
             impl.inversions.idx_k.ptr, impl.inversions.idx_l.ptr,
@@ -9360,7 +15706,7 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
     {
         // Phase 8: n > 0 guard removed — n=0 → 1-block no-op, graph-capture safe
         LaunchConfig cfg = getLaunchConfig(impl.storsions.n, m_block_size);
-        k_storsions<<<cfg.gridSize, cfg.blockSize, 0, sB>>>(
+        GFNFF_HIP_PBC_VIR_LAUNCH(k_storsions, impl.pbc_active, vir_slot(VIR_STORS), cfg.gridSize, cfg.blockSize, sB,
             impl.storsions.n,
             impl.storsions.idx_i.ptr, impl.storsions.idx_j.ptr,
             impl.storsions.idx_k.ptr, impl.storsions.idx_l.ptr,
@@ -9401,7 +15747,19 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
     {
         // Phase 8: n > 0 guard removed — n=0 → 1-block no-op, graph-capture safe
         LaunchConfig cfg = getLaunchConfig(impl.batm.n, m_block_size);
-        if (impl.use_mixed_precision) {
+        if (want_vir) {   // B2 (CUDA A1): the virial takes the FP64 kernel
+            k_batm_vir<<<cfg.gridSize, cfg.blockSize, 0, sC>>>(
+                impl.batm.n,
+                impl.batm.idx_i.ptr, impl.batm.idx_j.ptr, impl.batm.idx_k.ptr,
+                impl.batm.zb3atm_i.ptr, impl.batm.zb3atm_j.ptr, impl.batm.zb3atm_k.ptr,
+                impl.coords.d_x.ptr,
+                impl.coords.d_y.ptr,
+                impl.coords.d_z.ptr,
+                impl.d_topo_charges.ptr,
+                impl.d_grad.ptr,
+                &impl.d_energies.ptr[impl.E_BATM],
+                vir_slot(VIR_BATM));
+        } else if (impl.use_mixed_precision) {
             k_batm_mixed<<<cfg.gridSize, cfg.blockSize, 0, sC>>>(
                 impl.batm.n,
                 impl.batm.idx_i.ptr, impl.batm.idx_j.ptr, impl.batm.idx_k.ptr,
@@ -9441,10 +15799,12 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
             impl.d_grad.ptr,
             &impl.d_energies.ptr[impl.E_ATM]);
     }
-    {
+    // A2 (Nov 2026, as CUDA S1): the XB term follows the hbond switch, as in the CPU workspace (`hbond false` covers HB
+    // and XB); the FP32 variant has no image frame, so a cell takes the FP64 kernel.
+    if (m_hbond_enabled) {
         // Phase 8: n > 0 guard removed — n=0 → 1-block no-op, graph-capture safe
         LaunchConfig cfg = getLaunchConfig(impl.xbonds.n, m_block_size);
-        if (impl.use_mixed_precision) {
+        if (impl.use_mixed_precision && !impl.pbc_active) {
             k_xbonds_mixed<<<cfg.gridSize, cfg.blockSize, 0, sC>>>(
                 impl.xbonds.n,
                 impl.xbonds.idx_i.ptr, impl.xbonds.idx_j.ptr, impl.xbonds.idx_k.ptr,
@@ -9457,7 +15817,8 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
                 impl.d_grad.ptr,
                 &impl.d_energies.ptr[impl.E_XBOND]);
         } else {
-            k_xbonds<<<cfg.gridSize, cfg.blockSize, 0, sC>>>(
+            GFNFF_HIP_PBC_VIR_LAUNCH(k_xbonds, impl.pbc_active, vir_slot(VIR_XBOND), cfg.gridSize, cfg.blockSize, sC,   // A2: image frames only with a cell
+
                 impl.xbonds.n,
                 impl.xbonds.idx_i.ptr, impl.xbonds.idx_j.ptr, impl.xbonds.idx_k.ptr,
                 impl.xbonds.elem_A.ptr, impl.xbonds.elem_B.ptr,
@@ -9469,13 +15830,43 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
                 impl.d_grad.ptr,
                 &impl.d_energies.ptr[impl.E_XBOND]);
         }
+        if (want_vir && m_hb_cross_on)   // B2 (CUDA HB-X): crossing estimator, own kernel after the term
+            k_xb_crossing<<<cfg.gridSize, cfg.blockSize, 0, sC>>>(impl.xbonds.n,
+                impl.xbonds.idx_i.ptr, impl.xbonds.idx_j.ptr, impl.xbonds.idx_k.ptr,
+                impl.xbonds.elem_A.ptr, impl.xbonds.elem_B.ptr,
+                impl.xbonds.q_X.ptr, impl.xbonds.q_B.ptr, impl.xbonds.acidity_X.ptr, impl.xbonds.r_cut.ptr,
+                impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                m_hb_cross_h0, m_xb_cross_thr2, vir_slot(VIR_XB_CROSS));
     }
     if (m_hbond_enabled) {
         // Phase 8: hbonds.n > 0 guard removed — n=0 → 1-block no-op, graph-capture safe
         LaunchConfig cfg = getLaunchConfig(impl.hbonds.n, m_block_size);
         // Claude Generated (Oct 2026): slot mode (per-triple slots + per-atom gather) unless disabled.
         const bool hb_slots = impl.hb_gather_enabled && impl.hb_slots.N == N && impl.hb_slots.nslots > 0;
-        k_hbonds<<<cfg.gridSize, cfg.blockSize, 0, sC>>>(
+        // B2 (CUDA HB-X): the crossing kernel reads the per-triple energies, so they are recorded with it (the kernel
+        // argument changes from nullptr to the array; the kernel itself is unchanged; no graphs with the virial)
+        const bool want_cross = want_vir && m_hb_cross_on;
+        if (want_cross)
+            ensureHBTripleEnergyBuffer(impl, *this);
+        // P6 (Dec 2, 2026): -gfnff.rocm_hb_waves8 true launches the cell-less kernel with waves_per_eu 8.
+        const bool hb_w8 = !impl.pbc_active && impl.hb_waves8;
+        // Dec 2026 (SYCL port): slot mode without a cell, cases 1 and 2 by the light kernel k_hbonds_c12, the rest by k_hbonds.
+        const bool hb_light = hb_slots && impl.hb_light && !impl.pbc_active
+            && impl.hb_slots.nq == impl.hbonds.n && impl.hbonds.n > 0;
+        if (hb_light)
+            k_hbonds_c12<<<(impl.hbonds.n + 255) / 256, 256, 0, sC>>>(impl.hbonds.n,
+                impl.hbonds.idx_i.ptr, impl.hbonds.idx_j.ptr, impl.hbonds.idx_k.ptr,
+                impl.hbonds.elem_A.ptr, impl.hbonds.elem_B.ptr,
+                impl.hbonds.basicity_A.ptr, impl.hbonds.basicity_B.ptr, impl.hbonds.acidity_A.ptr, impl.hbonds.acidity_B.ptr,
+                impl.hbonds.r_cut.ptr, impl.hbonds.case_type.ptr,
+                impl.hbonds.nb_B_offset.ptr, impl.hbonds.nb_B_count.ptr, impl.hbonds.nb_B_flat.ptr,
+                impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                impl.hb_slots.slot_off.ptr, impl.hb_slots.slot_g.ptr,
+                impl.hb_slots.Qs_H.ptr, impl.hb_slots.Qs_A.ptr, impl.hb_slots.Qs_B.ptr,
+                &impl.d_energies.ptr[impl.E_HBOND],
+                hbTripleEnergyTarget(impl, m_record_hb_energies || want_cross));
+        const int hb_skip = hb_light ? 1 : 0;
+        GFNFF_HIP_HB_LAUNCH(hb_w8, impl.pbc_active, vir_slot(VIR_HBOND), hb_skip, cfg.gridSize, cfg.blockSize, sC,
             impl.hbonds.n,
             impl.hbonds.idx_i.ptr, impl.hbonds.idx_j.ptr, impl.hbonds.idx_k.ptr,
             impl.hbonds.elem_A.ptr, impl.hbonds.elem_B.ptr,
@@ -9500,12 +15891,18 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
             (impl.hb_slots.nq == impl.hbonds.n) ? impl.hb_slots.Qs_B.ptr : nullptr,
             impl.d_grad.ptr,
             &impl.d_energies.ptr[impl.E_HBOND],
-            hbTripleEnergyTarget(impl, m_record_hb_energies));   // Oct 2026: nullptr unless recording
+            hbTripleEnergyTarget(impl, m_record_hb_energies || want_cross));   // Oct 2026: nullptr unless recording
         if (hb_slots) {
-            k_slot_gather<<<std::max(1, N), 64, 0, sC>>>(
+            auto* slot_gather = impl.gather_shfl ? k_slot_gather_shfl : k_slot_gather;   // Dec 2, 2026 (P6/K5)
+            slot_gather<<<std::max(1, N), 64, 0, sC>>>(
                 impl.hb_slots.N, impl.hb_slots.atom_off.ptr, impl.hb_slots.atom_slots.ptr,
                 impl.hb_slots.slot_g.ptr, impl.d_grad.ptr);
         }
+        if (want_cross && impl.hbonds.n > 0)
+            k_hb_crossing<<<cfg.gridSize, cfg.blockSize, 0, sC>>>(impl.hbonds.n,
+                impl.hbonds.idx_i.ptr, impl.hbonds.idx_j.ptr, impl.hbonds.idx_k.ptr, impl.hbonds.case_type.ptr,
+                impl.hb_triple_energy.ptr, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                m_hb_cross_h0, m_hb_cross_thr1, m_hb_cross_thr2, vir_slot(VIR_HB_CROSS));
     }
     // Per-kernel snapshot: after all stream C kernels (Claude Generated April 2026)
     if (gradient && impl.d_grad_after_sC.ptr) {
@@ -9546,12 +15943,12 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
 // GPU's frozen HB charges therefore MATCH the reference; refreshing them to live charges
 // makes MD diverge from CPU/Fortran (verified: acetic-dimer 1000 fs heat-exchange CPU
 // 0.00709227 / GPU-frozen 0.00707467 / GPU-resident 0.00658143). This path is kept only
-// as an opt-in experiment — enable with CURCUMA_GFNFF_GPU_RESIDENT_HBQ=1.
+// as an opt-in experiment — enable with -gfnff.dev_gpu_resident_hbq=1.
 // Called by the orchestrator AFTER launchChargeDependentAndFinish() returns (impl.stream
 // idle, d_charges final) → no stream hazard with the captured graphs.
 void FFWorkspaceHip::refreshHBChargesFromDevice()
 {
-    static const bool resident = (std::getenv("CURCUMA_GFNFF_GPU_RESIDENT_HBQ") != nullptr);
+    static const bool resident = (curcuma::gfnff::devflag("dev_gpu_resident_hbq"));
     if (!resident || !m_hbond_enabled)
         return;
     auto& impl = *m_impl;
@@ -9569,6 +15966,11 @@ void FFWorkspaceHip::refreshHBChargesFromDevice()
     hipStreamSynchronize(impl.stream);
 }
 
+/// Claude Generated (Nov 30, 2026, K3): k_dispersion_halfgather_uv (each D4 pair once, partner terms by fixed-point
+/// atomics) is used for the fused gather in fixed-point mode unless -gfnff.rocm_disp_half false selects the former
+/// full-row kernel (FFWorkspaceHipImpl::disp_half, Dec 3, 2026). Default on (operator decision after measurement:
+/// docs/ROCM_D4_HALF_2026-11-30.md).
+
 /// Claude Generated (Oct 2026): the gradient-mode dispersion gather of Phase 2 (former inline block of
 /// launchChargeDependentAndFinish), also launched early by launchDispersionGradientEarly().
 static void launchDispersionGatherHip(FFWorkspaceHipImpl& impl, hipStream_t sP)
@@ -9577,12 +15979,74 @@ static void launchDispersionGatherHip(FFWorkspaceHipImpl& impl, hipStream_t sP)
         // ROCm: per-atom gather (grad + dEdcn accumulated locally) instead of the pair kernel —
         // the deferred gradient-mode k_dispersion's ~8M FP64 atomicAdd was the dominant MD cost.
         // Fused path (Oct 2026, default): C6 and dC6/dCN per edge from d_disp_uv, no per-pair C6/dc6dcn
-        // arrays. Otherwise (CURCUMA_ROCM_DISP_FUSED=0, no per-step C6 refresh, asymmetric C6 table,
+        // arrays. Otherwise (-gfnff.dev_rocm_disp_fused=0, no per-step C6 refresh, asymmetric C6 table,
         // stale d_disp_uv) the per-pair arrays are read via csr_pairidx. Both equal k_dispersion up to FP rounding.
         const int disp_block = 64;   // one workgroup per atom (power of two for the tree reduction)
         int grid = impl.disp.csr_N;
+        // Claude Generated (Nov 2026, ROCM_PARITY_SPL): multi-GPU D4 split of the fused gather (helpers take the atom
+        // rows [disp_own_rows, N)); the other gather paths stay on this device for the call (counted in the status).
+        if (impl.disp_compact) {
+            // Claude Generated (Dec 2026): compact D4 list. Built only when the default kernel below would run (fused uv,
+            // fixed point, half list, shuffle, no split); its copy reads the type-pair and per-atom tables.
+            if (!impl.disp_uv_valid || impl.disp_pair_c6_current || !impl.fixed_point || !impl.disp_half || !impl.gather_shfl)
+                throw std::runtime_error("GFN-FF ROCm: the compact D4 list needs the fused half-list gather of this step "
+                                         "(u/v sums current, rocm_fixed_point, rocm_disp_half, rocm_gather_shfl); "
+                                         "run with -gfnff.dev_d4_compact false");
+            // Dec 2026 (SYCL port): no cell, the C6 sums, damping and forces in FP32 pairs (-gfnff.dev_rocm_d4_pairs 0 = FP64)
+            static const bool d4p_on = [] { const char* e = curcuma::gfnff::devopt("dev_rocm_d4_pairs"); return !e || std::string(e) != "0"; }();
+            const int d4N = impl.disp.csr_N, d4nt = impl.disp_ntypes;
+            bool d4_pairs = d4p_on && !impl.pbc_active && grid > 0;
+            if (d4_pairs && impl.d4p_N != d4N * 1000LL + d4nt) {
+                if (ffStreamCapturingHip(sP)) d4_pairs = false;   // no allocation while a graph is captured
+                else {
+                    impl.d4p_uv.alloc((int)((long long)d4N * d4nt * 2 * D4_MAX_REF)); impl.d4p_gw.alloc(d4N * D4_MAX_REF);
+                    impl.d4p_dgw.alloc(d4N * D4_MAX_REF); impl.d4p_tab.alloc(2 * d4nt * d4nt);
+                    impl.d4p_zeta.alloc(d4N); impl.d4p_xyz.alloc(3 * d4N);
+                    impl.d4p_N = d4N * 1000LL + d4nt;
+                }
+            }
+            if (d4_pairs) {
+                const long long nprep = std::max<long long>((long long)d4N * d4nt * 2 * D4_MAX_REF, (long long)d4N * D4_MAX_REF);
+                k_d4_pair_prep<<<(int)((nprep + 255) / 256), 256, 0, sP>>>(d4N, d4nt, impl.d_disp_uv.ptr, impl.d_gw.ptr,
+                    impl.d_dgw.ptr, impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr, impl.d_disp_zeta_atom.ptr,
+                    impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, impl.d4p_uv.ptr, impl.d4p_gw.ptr,
+                    impl.d4p_dgw.ptr, impl.d4p_tab.ptr, impl.d4p_zeta.ptr, impl.d4p_xyz.ptr);
+                k_dispersion_halfgather_pairs_hip<<<grid, disp_block, 0, sP>>>(
+                    d4N, d4nt, impl.disp.csr_off.ptr, impl.disp.csr_partner.ptr, impl.d_atom_ctype.ptr,
+                    impl.d4p_uv.ptr, impl.d4p_gw.ptr, impl.d4p_dgw.ptr, impl.d4p_tab.ptr, impl.d4p_zeta.ptr, impl.d4p_xyz.ptr,
+                    impl.disp_compact_rcut, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                    impl.d_dEdcn.ptr, impl.d_grad.ptr, &impl.d_energies.ptr[impl.E_DISP]);
+            } else
+            if (grid > 0)
+                k_dispersion_halfgather_uv_shfl_compact<<<grid, disp_block, 0, sP>>>(
+                    impl.disp.csr_N, impl.disp_ntypes, impl.disp.csr_off.ptr, impl.disp.csr_partner.ptr,
+                    impl.d_atom_ctype.ptr, impl.d_disp_uv.ptr, impl.d_gw.ptr, impl.d_dgw.ptr,
+                    impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr, impl.d_disp_zeta_atom.ptr, impl.disp_compact_rcut,
+                    impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                    impl.d_dEdcn.ptr, impl.d_grad.ptr, &impl.d_energies.ptr[impl.E_DISP]);
+            checkCuda(hipGetLastError(), "k_dispersion_halfgather_uv_shfl_compact launch");
+            return;
+        }
+        const bool split_cfg = !impl.coul_split_devs.empty() && !ffStreamCapturingHip(sP)
+                               && prepareDispSplitHip(impl, impl.disp.csr_N, true);
         if (impl.disp_uv_valid && !impl.disp_pair_c6_current) {
+            if (split_cfg) {
+                launchDispSplitHelpersHip(impl, impl.disp.csr_N, /*gradient=*/true, sP);
+                grid = impl.disp_own_rows;
+            }
             // Claude Generated (Oct 2026): C6 and dC6/dCN formed per edge from d_disp_uv (fused path).
+            // Nov 30, 2026 (K3): half list with fixed-point partner atomics, opt-in, not with the multi-GPU split.
+            const bool half = impl.fixed_point && !split_cfg && impl.disp_half;
+            if (grid > 0 && half)
+            (impl.gather_shfl ? k_dispersion_halfgather_uv_shfl : k_dispersion_halfgather_uv)   // Dec 2, 2026 (P6/K5)
+            <<<grid, disp_block, 0, sP>>>(
+                impl.disp.csr_N, impl.disp_ntypes,
+                impl.disp.csr_off.ptr, impl.disp.csr_partner.ptr, impl.disp.csr_pairidx.ptr,
+                impl.d_atom_ctype.ptr, impl.d_disp_uv.ptr, impl.d_gw.ptr, impl.d_dgw.ptr,
+                impl.disp.r4r2ij.ptr, impl.disp.r0_sq.ptr, impl.disp.zetac6.ptr, impl.disp.r_cut.ptr,
+                impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                impl.d_dEdcn.ptr, impl.d_grad.ptr, &impl.d_energies.ptr[impl.E_DISP]);
+            else if (grid > 0)
             k_dispersion_gather_uv<<<grid, disp_block, 0, sP>>>(
                 impl.disp.csr_N, impl.disp_ntypes,
                 impl.disp.csr_off.ptr, impl.disp.csr_partner.ptr, impl.disp.csr_pairidx.ptr,
@@ -9590,7 +16054,12 @@ static void launchDispersionGatherHip(FFWorkspaceHipImpl& impl, hipStream_t sP)
                 impl.disp.r4r2ij.ptr, impl.disp.r0_sq.ptr, impl.disp.zetac6.ptr, impl.disp.r_cut.ptr,
                 impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
                 impl.d_dEdcn.ptr, impl.d_grad.ptr, &impl.d_energies.ptr[impl.E_DISP]);
+            if (split_cfg) {
+                appendDispSplitPartsHip(impl, impl.disp.csr_N, /*gradient=*/true, sP);
+                ++impl.disp_split_grad_calls;
+            }
         } else {
+        if (split_cfg) ++impl.disp_unsplit_calls;
         k_dispersion_gather<<<grid, disp_block, 0, sP>>>(
             impl.disp.csr_N,
             impl.disp.csr_off.ptr, impl.disp.csr_partner.ptr,
@@ -9633,10 +16102,13 @@ double FFWorkspaceHip::launchChargeDependentAndFinish(bool gradient)
     // are fully synchronized to the main stream before Phase-2 entries execute.
     // Phase-1-internal events (event_bonded, event_threebody) are NOT externally signaled
     // after graph replay → Phase-2 must NOT wait on them in that case.
+    // INACTIVE (2026-12-05): graph capture never runs, d_grad_snapshot is always allocated and keeps
+    // need_snapshots/p2_snapshot_guard true (capture failed on RTX 5080, Blackwell); switch: none. Deletion candidate F6,
+    // TODO.md section 7 (Loeschkandidaten).
     const bool p1_was_graph = impl.m_graph_phase1_valid;
 
-    // WP5-A fix: d_grad_snapshot is only allocated at verbosity >= 3 now.
-    // p2_snapshot_guard is false in normal mode → capture guard is pure verbosity check.
+    // d_grad_snapshot is always allocated (see the setup near its alloc and the Phase-1 comment), so
+    // p2_snapshot_guard is true in every mode and graph capture stays disabled.
     const bool p2_snapshot_guard      = impl.d_dEdcn_snapshot.ptr && impl.d_grad_snapshot.ptr;
     const bool p2_need_snapshots      = (m_verbosity >= 3) || p2_snapshot_guard;
     const bool p2_force_single_stream = (gradient && impl.d_grad_after_bonds.ptr);
@@ -9647,7 +16119,7 @@ double FFWorkspaceHip::launchChargeDependentAndFinish(bool gradient)
     // skipped → energy = 0. Disable Phase-2 capture whenever Phase-1 is graph-active.
     // Claude Generated (May 2026): m_record_kernel_timings disables graph for accurate per-step events.
     const bool p2_capture_disabled    = p2_need_snapshots || p2_force_single_stream || p1_was_graph
-                                          || m_record_kernel_timings;
+                                          || m_record_kernel_timings || m_want_virial;   // B2: no graph with the virial
     bool&            p2_valid = gradient ? impl.m_graph_phase2_grad_valid
                                          : impl.m_graph_phase2_energy_valid;
     hipGraph_t&     p2_graph = gradient ? impl.m_graph_phase2_grad
@@ -9709,14 +16181,23 @@ double FFWorkspaceHip::launchChargeDependentAndFinish(bool gradient)
     impl.disp_launched_early = false;
 
     // k_coulomb (needs EEQ charges)
-    if (m_coulomb_enabled && impl.coulomb_implicit) {
+    // B1 (Nov 24, 2026, Claude Generated; CUDA S2 in cuda/ff_workspace_gpu.cu): the periodic hybrid skips the device
+    // pair sum (m_coulomb_pair_on_device false): the host adds the Ewald pair energy and gradient at these charges
+    // (FFWorkspace::evaluateEwaldCoulomb); self term and TERM 1b (k_coulomb_postprocess below) stay on the device.
+    if (m_coulomb_enabled && m_coulomb_pair_on_device && impl.coulomb_implicit) {
+        // Claude Generated (Nov 2026, ROCM_PARITY_SPL; CUDA prepareCoulombSplit / launchCoulombSplit): tile rows over
+        // the helper devices of the multi-GPU split.
+        if (!impl.coul_split_devs.empty() && !ffStreamCapturingHip(sP) && prepareCoulombSplit()) {
+            launchCoulombSplitHip(impl, m_natoms, sP);
+        } else {
         launchCoulombTilesHip(m_natoms, impl.d_coul_alp.ptr,
             impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
             impl.d_charges.ptr, impl.coulomb_rcut,
             impl.d_grad.ptr,
-            &impl.d_energies.ptr[impl.E_COUL], sP);
+            &impl.d_energies.ptr[impl.E_COUL], sP, impl.coul_fast, impl.coul_pairs && !impl.pbc_active);
+        }
         checkCuda(hipGetLastError(), "k_coulomb_tiles_hip (implicit) launch");
-    } else if (m_coulomb_enabled && impl.coulomb.n > 0) {
+    } else if (m_coulomb_enabled && m_coulomb_pair_on_device && impl.coulomb.n > 0) {
         // ROCm: the pair k_coulomb's ~6M FP64 atomicAdd dominated the MD step. Preferred path is
         // the shared-memory tiled all-pairs kernel (k_coulomb_tiles_hip, each pair once) which also fixes
         // the gather's random-memory bottleneck; it needs the per-atom charge-corrected EEQ alpha
@@ -9736,7 +16217,7 @@ double FFWorkspaceHip::launchChargeDependentAndFinish(bool gradient)
                 impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
                 impl.d_charges.ptr, impl.coulomb.r_cut_scalar,
                 impl.d_grad.ptr,
-                &impl.d_energies.ptr[impl.E_COUL], sP);
+                &impl.d_energies.ptr[impl.E_COUL], sP, impl.coul_fast, impl.coul_pairs && !impl.pbc_active);
             checkCuda(hipGetLastError(), "k_coulomb_tiles_hip launch");
         } else {
             k_coulomb_gather<<<impl.coulomb.csr_N, coul_block, 0, sP>>>(
@@ -9774,6 +16255,23 @@ double FFWorkspaceHip::launchChargeDependentAndFinish(bool gradient)
         fixToDoubleHip(impl.d_dEdcn.ptr, N, GFNFF_FIX_FORCE, stream);
         dEdcn_converted = true;
     };
+    // A2 (Nov 2026, Claude Generated; CUDA S1): homogeneous D4 tail (periodic cell): energy slot E_DISP_TAIL and its
+    // dE/dCN (accumulated into d_dEdcn before the conversion). Reads the Gaussian weights of this step (d_gw / d_dgw,
+    // computed on this stream), so it runs here on the main stream. With frozen CN the weights are those of the last
+    // CN update, like the pair term.
+    if (impl.tail_active && m_dispersion_enabled && impl.dc6dcn_gpu_ready && impl.d_gw.ptr && impl.d_dgw.ptr) {
+        LaunchConfig cfg_w = getLaunchConfigLight(impl.tail_K * D4_MAX_REF, m_block_size);
+        k_d4_tail_W<<<cfg_w.gridSize, cfg_w.blockSize, 0, stream>>>(
+            N, impl.tail_K, impl.d_tail_slot_of_atom.ptr, impl.d_tail_nref.ptr, impl.d_tail_zeta.ptr,
+            impl.d_gw.ptr, impl.d_tail_W.ptr);
+        LaunchConfig cfg_a = getLaunchConfigLight(N, m_block_size);
+        k_d4_tail_atoms<<<cfg_a.gridSize, cfg_a.blockSize, 0, stream>>>(
+            N, impl.tail_K, impl.d_tail_slot_of_atom.ptr, impl.d_tail_slot_elem.ptr, impl.d_tail_nref.ptr,
+            impl.d_tail_sqz.ptr, impl.d_tail_zeta.ptr, impl.d_gw.ptr, impl.d_dgw.ptr, impl.d_c6_flat.ptr,
+            impl.d_tail_W.ptr, impl.tail_pref6, impl.tail_pref8, gradient ? 1 : 0,
+            impl.d_dEdcn.ptr, &impl.d_energies.ptr[impl.E_DISP_TAIL]);
+        checkCuda(hipGetLastError(), "k_d4_tail launch");
+    }
     if (m_coulomb_enabled && impl.coul_self_on_gpu) {
         // Wait for pairwise+bonded streams (dEdcn dependency for qtmp subtraction).
         // event_p2_pairwise: Phase-2-dedicated — always wait (records k_coulomb completion).
@@ -9847,7 +16345,8 @@ double FFWorkspaceHip::launchChargeDependentAndFinish(bool gradient)
             impl.d_dEdcn.ptr,
             impl.d_dlogdcn.ptr,
             impl.d_grad.ptr,
-            m_kn);
+            m_kn,
+            m_cn_r2_max);
         checkCuda(hipGetLastError(), "k_cn_chainrule launch");
     }
 
@@ -9865,6 +16364,83 @@ double FFWorkspaceHip::launchChargeDependentAndFinish(bool gradient)
             hipStreamWaitEvent(stream, impl.event_bonded, 0);
             hipStreamWaitEvent(stream, impl.event_threebody, 0);
         }
+    }
+
+    // B2 (Nov 24, 2026, ROCm parity; CUDA A1-GPU in ff_workspace_gpu.cu): virial of the pair terms and of the two
+    // chain rules, by separate kernels on the main stream after every producer of d_dEdcn / d_zz_hb / hb_cn_H is done
+    // (fence above); the multi-atom terms wrote their slots in Phase 1 (VIR instantiations). The gradient kernels are
+    // not touched. The tensor slots are fixed point in either accumulation mode; the E8 tail slot follows the
+    // energy accumulation mode of k_d4_tail_atoms (blockReduceAddEnergy).
+    m_virial_ready = false;
+    if (gradient && m_want_virial && impl.pbc_active) {
+        convert_dEdcn();   // the CN chain-rule virial reads dE/dCN as doubles
+        double* V = impl.d_virial.ptr;
+        {
+            LaunchConfig c = getLaunchConfig(impl.bonds.n, m_block_size);
+            k_bonds_virial<<<c.gridSize, c.blockSize, 0, stream>>>(impl.bonds.n, impl.bonds.idx_i.ptr, impl.bonds.idx_j.ptr,
+                impl.bonds.r0.ptr, impl.bonds.r0_base_i.ptr, impl.bonds.r0_base_j.ptr, impl.bonds.cnfak_i.ptr,
+                impl.bonds.cnfak_j.ptr, impl.bonds.rabshift.ptr, impl.bonds.ff.ptr, impl.bonds.fc.ptr, impl.bonds.alpha.ptr,
+                impl.bonds.nr_hb.ptr, impl.bonds.hb_cn_H.ptr, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                impl.d_cn.ptr, V + 9 * VIR_BOND);
+        }
+        if (impl.hb_alpha.n > 0 && impl.d_zz_hb.ptr) {   // zz_hb converted to doubles on stream B (k_hb_alpha_chainrule)
+            LaunchConfig c = getLaunchConfig(impl.hb_alpha.n, m_block_size);
+            k_hb_alpha_virial<<<c.gridSize, c.blockSize, 0, stream>>>(impl.hb_alpha.n, impl.hb_alpha.idx_H.ptr,
+                impl.hb_alpha.idx_B.ptr, impl.hb_alpha.rcov_sum.ptr, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
+                impl.coords.d_z.ptr, impl.d_zz_hb.ptr, 27.5, V + 9 * VIR_BOND);
+        }
+        if (m_dispersion_enabled && impl.disp_compact && impl.disp.n > 0 && impl.disp.csr_N == N) {
+            // Claude Generated (Dec 20, 2026): the compact list under a cell; its gradient kernel needs the u/v sums of this step
+            if (!impl.disp_uv_valid || impl.disp_pair_c6_current)
+                throw std::runtime_error("GFN-FF ROCm: dispersion virial on the compact D4 list without current u/v sums; "
+                                         "run with -gfnff.dev_d4_compact false");
+            k_dispersion_virial_gather_compact<<<std::max(1, impl.disp.csr_N), 64, 0, stream>>>(
+                impl.disp.csr_N, impl.disp_ntypes, impl.disp.csr_off.ptr, impl.disp.csr_partner.ptr, impl.d_atom_ctype.ptr,
+                impl.d_disp_uv.ptr, impl.d_gw.ptr, impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr,
+                impl.d_disp_zeta_atom.ptr, impl.disp_compact_rcut, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
+                impl.coords.d_z.ptr, V + 9 * VIR_DISP);
+        } else if (m_dispersion_enabled && impl.disp.n > 0 && impl.disp.csr_N == N) {
+            // the C6 source of this step's gradient kernel (launchDispersionGatherHip)
+            const bool uv = impl.disp_uv_valid && !impl.disp_pair_c6_current;
+            k_dispersion_virial_gather<<<std::max(1, impl.disp.csr_N), 64, 0, stream>>>(
+                impl.disp.csr_N, impl.disp_ntypes, impl.disp.csr_off.ptr, impl.disp.csr_partner.ptr,
+                impl.disp.csr_pairidx.ptr, impl.d_atom_ctype.ptr, uv ? impl.d_disp_uv.ptr : nullptr, impl.d_gw.ptr,
+                impl.disp.C6.ptr, impl.disp.r4r2ij.ptr, impl.disp.r0_sq.ptr, impl.disp.zetac6.ptr, impl.disp.r_cut.ptr,
+                impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, V + 9 * VIR_DISP);
+        }
+        if (m_repulsion_enabled) {
+            if (impl.bonded_rep.n > 0) {
+                LaunchConfig c = getLaunchConfig(impl.bonded_rep.n, m_block_size);
+                k_repulsion_virial<<<c.gridSize, c.blockSize, 0, stream>>>(impl.bonded_rep.n, impl.bonded_rep.idx_i.ptr,
+                    impl.bonded_rep.idx_j.ptr, impl.bonded_rep.alpha.ptr, impl.bonded_rep.repab.ptr, impl.bonded_rep.r_cut.ptr,
+                    impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, V + 9 * VIR_REP);
+            }
+            if (impl.nonbonded_rep.n > 0) {
+                LaunchConfig c = getLaunchConfig(impl.nonbonded_rep.n, m_block_size);
+                k_repulsion_virial<<<c.gridSize, c.blockSize, 0, stream>>>(impl.nonbonded_rep.n, impl.nonbonded_rep.idx_i.ptr,
+                    impl.nonbonded_rep.idx_j.ptr, impl.nonbonded_rep.alpha.ptr, impl.nonbonded_rep.repab.ptr,
+                    impl.nonbonded_rep.r_cut.ptr, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, V + 9 * VIR_REP);
+            }
+        }
+        if (m_cn_pairs_on_gpu && impl.n_cn_pairs > 0 && impl.d_dlogdcn.ptr && !m_frozen_cn) {
+            LaunchConfig c = getLaunchConfig(impl.n_cn_pairs, m_block_size);
+            k_cn_chainrule_virial<<<c.gridSize, c.blockSize, 0, stream>>>(impl.n_cn_pairs, impl.d_cn_idx_i.ptr,
+                impl.d_cn_idx_j.ptr, impl.d_cn_rcov_sum.ptr, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                impl.d_dEdcn.ptr, impl.d_dlogdcn.ptr, m_kn, m_cn_r2_max, V + 9 * VIR_CN);
+        }
+        const bool tail_ran = impl.tail_active && m_dispersion_enabled && impl.dc6dcn_gpu_ready && impl.d_gw.ptr && impl.d_dgw.ptr;
+        if (tail_ran) {   // C8 part of the tail alone (pref6 = 0, no dE/dCN) for the pressure correction E6/E8
+            LaunchConfig cfg_a = getLaunchConfigLight(N, m_block_size);
+            k_d4_tail_atoms<<<cfg_a.gridSize, cfg_a.blockSize, 0, stream>>>(
+                N, impl.tail_K, impl.d_tail_slot_of_atom.ptr, impl.d_tail_slot_elem.ptr, impl.d_tail_nref.ptr,
+                impl.d_tail_sqz.ptr, impl.d_tail_zeta.ptr, impl.d_gw.ptr, impl.d_dgw.ptr, impl.d_c6_flat.ptr,
+                impl.d_tail_W.ptr, 0.0, impl.tail_pref8, 0, impl.d_dEdcn.ptr, V + GFNFF_VIR_TAIL_E8);
+        }
+        fixToDoubleHip(V, 9 * VIR_N_TENSORS, GFNFF_FIX_ENERGY, stream);
+        if (impl.fixed_point)
+            fixToDoubleHip(V + GFNFF_VIR_TAIL_E8, 1, GFNFF_FIX_ENERGY, stream);
+        checkCuda(hipGetLastError(), "virial kernels launch");
+        m_virial_ready = true;
     }
 
     if (impl.fixed_point) {
@@ -10037,6 +16613,7 @@ double FFWorkspaceHip::launchChargeDependentAndFinish(bool gradient)
     const double e_xbond     = m_h_energies[impl.E_XBOND];
     const double e_hbond     = m_h_energies[impl.E_HBOND];
     const double e_coul_self = m_h_energies[impl.E_COUL_SELF];
+    const double e_disp_tail = m_h_energies[impl.E_DISP_TAIL];   // A2: 0 without a cell
 
     // Copy gradient from pinned buffer to Eigen matrix
     if (gradient) {
@@ -10157,6 +16734,7 @@ double FFWorkspaceHip::launchChargeDependentAndFinish(bool gradient)
     m_result_energy.atm           = e_atm;
     m_result_energy.xbond         = e_xbond;
     m_result_energy.hbond         = e_hbond;
+    m_result_energy.disp_tail     = e_disp_tail;
 
     // GPU ENERGY TERMS (verbosity >= 3)
     if (m_verbosity >= 3) {
@@ -10246,10 +16824,9 @@ void FFWorkspaceHip::computeCN(const std::vector<int>& atom_types)
     // Reference: gfnff_cn.f90:66-126, cn_calculator.cpp:99-155
     constexpr double kn = -7.5;          // CN decay constant
     constexpr double cnmax = 4.4;       // Squashing limit
-    // Distance cutoff of the O(N^2) CN sum: 30 Bohr. Sep 2026: dead rcov-based estimate
-    // (overwritten right after, with a CODATA-1986 factor on radii already in Bohr) removed,
-    // mirroring the CUDA file - Claude Generated; uncompiled here (no ROCm SDK).
-    const double threshold_sq = 900.0;
+    // B10 (Nov 2026, Claude Generated): CN range of the CPU reference (cn_cutoff_bohr, or cnthr(cn_accuracy)
+    // with cn_cutoff_bohr = 0), set by setCNCutoffR2Max(); was a fixed 30 Bohr, as the CUDA file before A16.
+    const double threshold_sq = m_cn_r2_max;
 
     setGfnffFixModeHip(impl.fixed_point);   // WP10
     // Ensure CN buffers are allocated
@@ -10278,7 +16855,8 @@ void FFWorkspaceHip::computeCN(const std::vector<int>& atom_types)
             impl.coords.d_y.ptr,
             impl.coords.d_z.ptr,
             impl.d_cn_raw.ptr,
-            kn);
+            kn,
+            m_cn_r2_max);
         if (impl.fixed_point)   // WP10: integer CN sums -> doubles before the log squashing
             fixToDoubleHip(impl.d_cn_raw.ptr, N, GFNFF_FIX_CN, impl.stream);
 
@@ -10311,12 +16889,15 @@ void FFWorkspaceHip::computeCN(const std::vector<int>& atom_types)
     // Stage 2: single block reduces d_block_max[] → d_dc6dcn_skip[0].
     // Asynchronous D2H copy of skip flag (read by caller in next step).
     // Oct 2026 (Claude Generated): skipped on the lean path - nothing reads the flag
-    // (FFWorkspaceGPU::shouldSkipDc6dcn() has no caller); CURCUMA_ROCM_LEAN_STEP=0 restores it.
+    // (FFWorkspaceGPU::shouldSkipDc6dcn() has no caller); -gfnff.dev_rocm_lean_step=0 restores it.
     if (!impl.lean_step) {
         // BOUNDS_LIGHT kernels — cap block at 256.
         LaunchConfig cfg_skip = getLaunchConfigLight(N, m_block_size);
         // Zero d_dc6dcn_skip before Stage 2 writes the final flag.
         hipMemsetAsync(impl.d_dc6dcn_skip.ptr, 0, sizeof(int), impl.stream);
+        // Fix (Dec 17, 2026, port of CUDA 8bda2007): one slot per block; the set-up buffer has 32 slots, so above
+        // 8192 atoms (32 blocks of 256) stage 1 wrote past it.
+        impl.d_dc6dcn_block_max.ensure(cfg_skip.gridSize);
         k_check_dc6dcn_skip<<<cfg_skip.gridSize, cfg_skip.blockSize, 0, impl.stream>>>(
             N, impl.d_cn_final.ptr, impl.d_cn_d4_ref.ptr,
             impl.d_dc6dcn_block_max.ptr);
@@ -10418,6 +16999,12 @@ const Vector& FFWorkspaceHip::dEdcnTotal() const
     return m_dEdcn_total;
 }
 
+/// A2 (Nov 2026, Claude Generated; CUDA S1): number of H-bond triples currently on the device (host or device detection).
+int FFWorkspaceHip::hbondCount() const
+{
+    return m_impl ? m_impl->hbonds.n : 0;
+}
+
 int FFWorkspaceHip::dispersionCount() const
 {
     return m_impl ? m_impl->disp.n : 0;
@@ -10454,21 +17041,46 @@ void FFWorkspaceHip::synchronizeMainStream()
         checkCuda(hipStreamSynchronize(m_impl->stream), "synchronizeMainStream");
 }
 
-/// K3 is not used on ROCm (Claude Generated, Oct 2026): running the device EEQ on its own stream behind an
-/// input event was measured slower (hardware-queue switches); no event, the solve keeps its null-stream order.
-void FFWorkspaceHip::recordEEQInputsReady() {}
-void* FFWorkspaceHip::eeqInputsReadyEvent() const { return nullptr; }
+/// K3 on ROCm (Claude Generated, Dec 2026, P4 F1), -gfnff.rocm_eeq_event_order (default true): everything the device
+/// projected PCG reads that changes per step is written on the main stream before this point (coordinates by
+/// setGeometry(), rhs_atoms by k_build_eeq_rhs in Phase 1; alpha/gam are topology uploads). The solver stream then
+/// waits on this event instead of a blocking null-stream copy, which waited for every blocking stream (Phase-1
+/// workers, dc6dcn). false: no event, the solve keeps its null-stream order (in Oct 2026 an EEQ on its own stream
+/// overlapping Phase 1 was measured slower at 66 atoms, hardware-queue switches; the PPCG runs from 500 atoms).
+void FFWorkspaceHip::recordEEQInputsReady()
+{
+    if (m_impl && m_impl->eeq_event_order && m_impl->event_eeq_inputs)
+        checkCuda(hipEventRecord(m_impl->event_eeq_inputs, m_impl->stream), "recordEEQInputsReady");
+}
+void* FFWorkspaceHip::eeqInputsReadyEvent() const
+{
+    return (m_impl && m_impl->eeq_event_order) ? static_cast<void*>(m_impl->event_eeq_inputs) : nullptr;
+}
 
 /// K2 on ROCm (Claude Generated, Oct 2026), single-stream mode only: the gradient-mode dispersion gather
 /// reads geometry, dc6dcn / d_disp_uv and the Phase-1 topology charges, never the EEQ charges, so it is
 /// enqueued right after the Gaussian weights; while the host solves the EEQ (many-fragment route) the GPU
 /// works on it. Same stream, same order relative to the other gradient writers as in Phase 2, so the
 /// result is unchanged. Returns false (Phase 2 launches it) with worker streams or without dispersion.
+/// Claude Generated (Dec 2026, P4 F2), -gfnff.rocm_disp_early (default true): also with worker streams, on stream_pairwise
+/// behind an event after the Gaussian weights / u,v vectors (main stream), parallel to the EEQ solve. Phase 2 then
+/// queues Coulomb behind it on the same stream, and event_p2_pairwise covers both before the postprocess. With
+/// rocm_fixed_point the gradient sums are integers, so the changed interleaving with the other writers leaves the
+/// bits unchanged; with FP64 atomics the last bits may differ. Not in the per-kernel snapshot mode.
 bool FFWorkspaceHip::launchDispersionGradientEarly()
 {
-    if (!m_impl || !m_impl->single_stream || !m_dispersion_enabled) return false;
-    launchDispersionGatherHip(*m_impl, m_impl->stream);
-    m_impl->disp_launched_early = true;
+    if (!m_impl || !m_dispersion_enabled) return false;
+    auto& impl = *m_impl;
+    if (impl.single_stream) {
+        launchDispersionGatherHip(impl, impl.stream);
+        impl.disp_launched_early = true;
+        return true;
+    }
+    if (!impl.disp_early || impl.d_grad_after_bonds.ptr || !impl.event_disp_ready) return false;
+    checkCuda(hipEventRecord(impl.event_disp_ready, impl.stream), "launchDispersionGradientEarly: record");
+    checkCuda(hipStreamWaitEvent(impl.stream_pairwise, impl.event_disp_ready, 0), "launchDispersionGradientEarly: wait");
+    launchDispersionGatherHip(impl, impl.stream_pairwise);
+    impl.disp_launched_early = true;
     return true;
 }
 
@@ -10528,6 +17140,7 @@ const double* FFWorkspaceHip::getDeviceGamPtr() const
 
 // ---------------------------------------------------------------------------
 // setMixedPrecision — enable/disable FP32 intermediates for repulsion/batm/xbonds
+// INACTIVE (2026-12-05): no caller in src/; switch: none (K15, TODO.md section 7)
 // Claude Generated (March 2026)
 // ---------------------------------------------------------------------------
 void FFWorkspaceHip::setMixedPrecision(bool enable)
@@ -10547,14 +17160,17 @@ bool FFWorkspaceHip::checkDisplacement(double threshold)
 
     // Claude Generated (Oct 2026): lean path - one launch for this test and, when cnPairListStale() has
     // been used before, its test against the CN pair-list reference; one pinned read-back.
+    // Dec 2026 (P4 F5): the host test with worker streams too was measured neutral at 600 to 7320 atoms
+    // (ROCM_STREAM_OVERLAP_2026-12-05), so the device test stays there.
     if (impl.lean_step && impl.single_stream && impl.h_ref_ok && impl.h_geom_ok) {
         // Claude Generated (Oct 2026): host test against the host mirrors, no device round trip.
         const bool want_cn = impl.cn_stale_thr >= 0.0 && !impl.cn_ref_coords.empty() && impl.h_cnref_ok;
         impl.cn_stale_cached = want_cn
             ? (hostDisplacementExceeded(m_natoms, m_h_x, m_h_y, m_h_z, impl.h_cnref_xyz,
-                                        impl.cn_stale_thr * impl.cn_stale_thr) ? 1 : 0)
+                                        impl.cn_stale_thr * impl.cn_stale_thr, impl.pbc_active ? impl.h_lat : nullptr, impl.pbc_active ? impl.h_lat_inv : nullptr) ? 1 : 0)
             : -1;
-        return hostDisplacementExceeded(m_natoms, m_h_x, m_h_y, m_h_z, impl.h_ref_xyz, threshold * threshold);
+        return hostDisplacementExceeded(m_natoms, m_h_x, m_h_y, m_h_z, impl.h_ref_xyz, threshold * threshold,
+                                        impl.pbc_active ? impl.h_lat : nullptr, impl.pbc_active ? impl.h_lat_inv : nullptr);
     }
     if (impl.lean_step && impl.h_disp_flags) {
         const bool want_cn = impl.cn_stale_thr >= 0.0 && !impl.cn_ref_coords.empty();
@@ -10658,6 +17274,32 @@ void FFWorkspaceHip::updateReferenceGeometry()
 #include <sstream>
 #include <iomanip>
 
+// Claude Generated (Nov 24, 2026, ROCm parity B2; CUDA FFWorkspaceGPU::setWantVirial / downloadVirial, A1-GPU):
+// see ff_workspace_gpu.h
+void FFWorkspaceHip::setWantVirial(bool v)
+{
+    if (v == m_want_virial)
+        return;
+    m_want_virial = v;
+    m_virial_ready = false;
+    invalidateGraph();   // the captured graphs hold the non-virial launches
+}
+
+bool FFWorkspaceHip::downloadVirial(std::vector<double>& out)
+{
+    if (!m_virial_ready || !m_impl)
+        return false;
+    out.assign(GFNFF_VIR_BUFFER, 0.0);
+    checkCuda(hipMemcpyAsync(out.data(), m_impl->d_virial.ptr, GFNFF_VIR_BUFFER * sizeof(double),
+                             hipMemcpyDeviceToHost, m_impl->stream), "downloadVirial");
+    checkCuda(hipStreamSynchronize(m_impl->stream), "downloadVirial sync");
+    return true;
+}
+
+/// Claude Generated (Dec 2026): per-atom and fixed part of estimateGFNFFGPUMemoryEeqNoMatrix (calibrated, see there).
+constexpr double kRocmNoMatrixBytesPerAtom = 50000.0;
+constexpr double kRocmNoMatrixFixedMiB = 400.0;
+
 namespace GPUUtils {
 
 bool getGPUMemoryInfo(size_t& free, size_t& total) {
@@ -10718,6 +17360,44 @@ bool checkGPUMemoryAvailable(int natoms, double threshold) {
     }
 
     return required < available;
+}
+
+// Claude Generated (Dec 2026): device memory of -gfnff.rocm_eeq_no_matrix (projected PCG without the N x N matrix).
+// Model: 32 B per D4 pair (compact list, (i, j) and the gather CSR; ROCm GA2) with min((N - 1)/2, 5000 N / (N + 10000))
+// pairs per atom (fit to the D4 lists of water lattices at 24000-81000 atoms, 0.1-1.8 % above them, and 2 % above PEO bulk at
+// 50760 atoms; the CUDA model's 7000 N / (N + 16400) is 19-31 % high there, which at 32 B/pair would refuse runnable
+// sizes), the FP64 tile partials of the no-matrix matvec 8 N ceil(N/128), 50 kB per atom and 400 MiB (context,
+// kernel images, rocBLAS/rocSOLVER, the other lists). Against the rocm-smi peak of 5-step MD on water lattices (24000 to
+// 81000 atoms): +0.2 to +2.6 %, docs/ROCM_EEQ_NOMATRIX_2026-12.md. Not modelled: a cell, the full 88 B D4 list (non-default
+// kernel switches), dense EEQ paths (they allocate 8 N^2 on first use), dilute systems.
+size_t estimateGFNFFGPUMemoryEeqNoMatrix(int natoms) {
+    if (natoms <= 0) return 0;
+    const double N = static_cast<double>(natoms);
+    const double npairs = N * std::min(0.5 * (N - 1.0), 5000.0 * N / (N + 10000.0));
+    const double nT = std::ceil(N / 128.0);
+    return static_cast<size_t>(32.0 * npairs + 8.0 * N * nT + kRocmNoMatrixBytesPerAtom * N
+                               + kRocmNoMatrixFixedMiB * 1048576.0);
+}
+
+bool checkGPUMemoryAvailableEeqNoMatrix(int natoms, double threshold) {
+    size_t free = 0, total = 0;
+    if (!getGPUMemoryInfo(free, total)) return false;
+    const size_t required = estimateGFNFFGPUMemoryEeqNoMatrix(natoms);
+    if (CurcumaLogger::get_verbosity() >= 2) {
+        CurcumaLogger::info("=== GPU Memory Check (rocm_eeq_no_matrix) ===");
+        CurcumaLogger::param("Required", formatMemorySize(required));
+        CurcumaLogger::param("Free", formatMemorySize(free));
+        CurcumaLogger::param("Total", formatMemorySize(total));
+    }
+    if (required > free) {
+        CurcumaLogger::warn("GFN-FF GPU (rocm_eeq_no_matrix): estimated device memory " + formatMemorySize(required)
+                            + " exceeds the free " + formatMemorySize(free));
+        return false;
+    }
+    if (static_cast<double>(required) > threshold * static_cast<double>(free))
+        CurcumaLogger::warn("GFN-FF GPU (rocm_eeq_no_matrix): an estimated " + formatMemorySize(required) + " of the free "
+                            + formatMemorySize(free) + " device memory is needed; little headroom left");
+    return true;
 }
 
 std::string formatMemorySize(size_t bytes) {

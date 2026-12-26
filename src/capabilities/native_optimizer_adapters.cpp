@@ -36,6 +36,24 @@ bool NativeOptimizerAdapter::InitializeOptimizerInternal()
         // Claude Generated 2026 - Route the driver's interactive grab bias into
         // the LBFGS class so native L-BFGS/DIIS/RFO respond to mouse drag.
         m_lbfgs->bindExternalForces(&m_external_forces);
+        // Claude Generated (Dec 2026): the driver's restraints (distance/dihedral, hold_bonds) in the energy and
+        // gradient the native solver steps on; OptimizerDriver::evaluateEnergyAndGradient adds them for the others.
+        if (!m_context.restraints.empty()) {
+            const int natoms = m_molecule.AtomCount();
+            m_lbfgs->bindExtraEnergy([this, natoms](const Vector& x, Vector& gradient) {
+                Geometry geometry(natoms, 3);
+                for (int a = 0; a < natoms; ++a)
+                    for (int c = 0; c < 3; ++c)
+                        geometry(a, c) = x[3 * a + c];
+                return m_context.restraints.apply(geometry, gradient);
+            });
+        }
+
+        // Initialize with current coordinates. Claude Generated (Dec 2026): BEFORE setConstraints(), because
+        // initialize() resets the constraint vector to all-free; it used to run last, so the native solvers
+        // never held an atom.
+        Vector coords = MoleculeToCoordinates(m_molecule);
+        m_lbfgs->initialize(m_molecule.AtomCount(), coords);
 
         // Translate constraints: OptimizerDriver uses per-atom vector<int> (0=fixed, 1=free)
         // LBFGS class uses per-coordinate Vector (0=fixed, 1=free)
@@ -67,10 +85,6 @@ bool NativeOptimizerAdapter::InitializeOptimizerInternal()
             double eigenvalue_shift = m_configuration.value("rfo_eigenvalue_shift", 1e-3);
             m_lbfgs->setRFOParameters(trust_radius, energy_thresh, eigenvalue_shift);
         }
-
-        // Initialize with current coordinates
-        Vector coords = MoleculeToCoordinates(m_molecule);
-        m_lbfgs->initialize(m_molecule.AtomCount(), coords);
 
         return true;
     } catch (const std::exception& e) {

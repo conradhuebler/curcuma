@@ -140,7 +140,9 @@ namespace {
     Eigen::Matrix3d latticeFrom(double a, double b, double c,
         double alpha, double beta, double gamma)
     {
-        const double d2r = pi / 180.0;
+        // Dec 2026 (triclinic stage 0): M_PI, not global.h pi = 3.14159265359 (rel. error 1e-12, the CIF cell
+        // differed from the XYZ unitcell cell of the same parameters by 1.1e-12 A; test xyz_comment_unitcell)
+        const double d2r = M_PI / 180.0;
         const double ca = std::cos(alpha * d2r);
         const double cb = std::cos(beta * d2r);
         const double cg = std::cos(gamma * d2r);

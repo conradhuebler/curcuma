@@ -45,6 +45,7 @@
 #include "qm_methods/qm_gpu_mp2_backend.h"  // qmint::QMGpuMP2Input/Output (WP11)
 #include "qm_methods/qm_gpu_rimp2_backend.h"  // qmint::QMGpuRIMP2Input/Output (RI-MP2)
 #include "qm_methods/qm_gpu_ri_grad_backend.h"  // qmint::QMGpuRIGradInput/Output (RI gradient)
+#include "qm_methods/qm_gpu_pbc_backend.h"  // qmpbc::QMGpuPbcRecip (periodic gradient, Dec 2026)
 
 namespace gpu_plugin {
 
@@ -153,12 +154,22 @@ std::unique_ptr<qmint::QMGpuRI> createQmRI(const std::string& backend, const dou
                                            std::string& why);
 
 /**
+ * Second RI entry point (Nov 2026, docs/QM_RI_GPU_2026-11.md): packed tensor with options (FP64 emulation) or the
+ * column-compact tensor of RIJK (qmint::QMGpuRISetup). Entry point curcuma_<backend>_create_qm_ri_v2. nullptr with a
+ * reason. Claude Generated (Nov 2026).
+ */
+std::unique_ptr<qmint::QMGpuRI> createQmRIv2(const std::string& backend, const qmint::QMGpuRISetup& setup, int device,
+                                             std::string& why);
+
+/**
  * RI-JK metric solve on the device (WP10 scaling): T := L^-1 T in place (T: N x ncol row-major host
  * array, L: N x N lower triangular, column-major), cublasDtrsm on streamed column chunks. False with a
- * reason; `touched` then says whether T was partly overwritten. Claude Generated (Oct 2026).
+ * reason; `touched` then says whether T was partly overwritten. Claude Generated (Oct 2026). emulation (Nov 2026,
+ * -qm.gpu_ri_emulation): 0 = the DTRSM of Oct 2026 (entry curcuma_<backend>_qm_ri_lower_solve), 1 on / 2 auto = the
+ * blocked solve with emulated GEMMs (entry curcuma_<backend>_qm_ri_lower_solve_v2).
  */
 bool qmRiLowerSolve(const std::string& backend, double* T, int N, long ncol, const double* L, int device, int host_threads,
-                    bool& touched, std::string& why);
+                    bool& touched, std::string& why, int emulation = 0);
 
 /**
  * Resource-saving RI contractions (WP10, Oct 2026): the fitted tensor T (nfit x n(n+1)/2 packed rows, host array of
@@ -216,6 +227,22 @@ void* resolveEntryPoint(const std::string& backend, const std::string& symbol);
 /// USE_VULKAN for dispatch (Claude Generated, Sep 2026).
 bool available(const std::string& backend);
 
+/**
+ * @brief Version and variant check of a freshly loaded plugin, before any plugin object is created.
+ *
+ * Calls `curcuma_<backend>_abi_version()` (must equal CURCUMA_GPU_PLUGIN_ABI_VERSION, gpu_plugin_abi.h; a missing
+ * symbol counts as a mismatch) and `curcuma_<backend>_eigen_align()` (must equal EIGEN_MAX_ALIGN_BYTES when present).
+ * @param handle  dlopen/LoadLibrary handle
+ * @param path    file name for the message
+ * @return empty if the plugin may be used, else the reason (one sentence, names path, found and expected value)
+ * Claude Generated (Nov 2026, S0).
+ */
+std::string checkPluginCompatibility(void* handle, const std::string& backend, const std::string& path);
+
+/// Why libcurcuma_<backend>.so was loaded but refused by checkPluginCompatibility() (empty if it was not refused or
+/// is absent). Probes the plugin like available(). Claude Generated (Nov 2026, S0).
+std::string rejectionReason(const std::string& backend);
+
 /// The backend names the loader knows, in priority order.
 const std::vector<std::string>& knownBackends();
 
@@ -238,5 +265,27 @@ json deviceInfo(const std::string& backend, int index);
  * Empty when the plugin does not export the symbol. Claude Generated (Sep 2026).
  */
 std::string mgpuBackends(const std::string& backend);
+
+/**
+ * Reciprocal-space part of the periodic native QM gradient on the device (QM_PERIODIC GPU, Dec 2026,
+ * docs/QM_PERIODIC_2026-11.md): entry point curcuma_<backend>_create_qm_pbc_recip. nullptr with a reason (device
+ * memory, angular momentum above f, missing entry). Claude Generated (Dec 2026).
+ */
+std::unique_ptr<qmpbc::QMGpuPbcRecip> createQmPbcRecip(const std::string& backend, const qmpbc::GpuPbcRecipSetup& setup, int device,
+                                                       std::string& why);
+
+/// Factorised periodic SCF exchange on the device (QM_PERIODIC GPU, Dec 2026): entry point
+/// curcuma_<backend>_create_qm_pbc_exchange. nullptr with a reason. Claude Generated (Dec 2026).
+std::unique_ptr<qmpbc::QMGpuPbcExchange> createQmPbcExchange(const std::string& backend, const qmpbc::GpuPbcExchangeSetup& setup,
+                                                             int device, std::string& why);
+
+/// Batch fit of the packed periodic setup on the device (QM_PERIODIC GPU, Dec 2026): entry point
+/// curcuma_<backend>_create_qm_pbc_fit. nullptr with a reason. Claude Generated (Dec 2026).
+std::unique_ptr<qmpbc::QMGpuPbcFit> createQmPbcFit(const std::string& backend, const qmpbc::GpuPbcFitSetup& setup, int device,
+                                                   std::string& why);
+
+/// Densities of the factorised periodic gradient on the device (QM_PERIODIC GPU, Dec 2026): entry point
+/// curcuma_<backend>_qm_pbc_densities. False with a reason. Claude Generated (Dec 2026).
+bool qmPbcDensities(const std::string& backend, const qmpbc::GpuPbcDensityJob& job, int device, std::string& why);
 
 } // namespace gpu_plugin

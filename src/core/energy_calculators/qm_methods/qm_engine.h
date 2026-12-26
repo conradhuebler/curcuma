@@ -54,6 +54,11 @@ class RIJK;  // qm_ri.h (WP10 density fitting)
 namespace qmcosx {
 class SeminumericalExchange;  // qm_cosx.h (COSX, Nov 2026)
 }
+namespace qmpbc {
+struct System;  // qm_periodic.h (Gamma-point periodic RHF, Nov 2026)
+struct Options;  // qm_periodic.h (QM_PERIODIC GPU: setPeriodicGpuOptions)
+struct PeriodicGridInfo;
+}
 namespace qmint {
 class QMGpuRI;  // qm_gpu_ri_backend.h
 struct MP2Options;  // WP11, qm_mp2.h
@@ -202,6 +207,27 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(ri_storage, String, "auto",
           "How the RI J/K builds get the 3-index quantities: stored (fitted tensor B = L^-1 (P|mn) kept in memory, naux x n(n+1)/2; error above ri_max_memory_mb) | batched (no tensor: the raw 3-index integrals are recomputed in auxiliary-shell batches in every J/K build; J from g = T w, c = J^-1 g in two passes, K exactly from the half-transformed integrals Y^P = T^P C_occ, X = L^-1 Y, K = sum X X^T; memory naux n n_occ, split into occupied batches with more integral passes when that exceeds ri_max_memory_mb; same energies up to rounding, slower) | auto (stored when the tensor fits ri_max_memory_mb, else batched). The RI gradient needs a stored FP64 tensor and builds one when the SCF ran batched or in FP32 (error if it does not fit).",
           "DensityFitting", {})
+    PARAM(ri_kernel, String, "blocked",
+          "Loop order of the CPU RI-JK J/K build on the stored FP64 tensor (Claude Generated, Nov 2026; docs/QM_RI_KERNEL_2026-11.md, docs/QM_RI_SPEED_2026-11.md): blocked (default since Nov 8 2026) = each packed row staged in blocks of 48 rows (cache-sized buffer), two dgemm per block, thread schedule ri_schedule | classic = one dsymm per fit row on the row copied into a full n x n buffer, J accumulated per row (the loop of Oct 2026, bitwise unchanged). Same mathematics, other summation order: J/K agree to rounding (max|dJ|, max|dK| <= 1e-13 measured, energies equal to 10 decimals). Measured 1.4x-1.6x faster per build at 24 threads on one 8P+16E-core machine, 1.1x-1.2x at 8 threads. Batched, FP32, local-fit and device builds ignore it.",
+          "DensityFitting", {})
+    PARAM(ri_schedule, String, "dynamic",
+          "Thread schedule of the blocked RI-JK J/K build (Claude Generated, Nov 8 2026; docs/QM_RI_SPEED_2026-11.md): dynamic (default) = batches of fit rows are taken in order by whichever thread is free and their rank updates accumulated into 64 fixed slots in a fixed order, so J and K are bitwise independent of the thread count and of the schedule (1, 4, 8, 24 threads, P-cores or E-cores: the same bits; measured). Memory 64 n^2 doubles beside the tensor (C32H66/def2-SVP 0.31 GB). static = equal batch ranges per thread, one K per thread summed in thread order (the code of Nov 6 2026): bitwise reproducible only at a fixed thread count; use it if dynamic is slower on a machine. Measured on one 8P+16E-core machine: dynamic 5-6 % faster per build at 24 threads, equal on the 8 P-cores alone.",
+          "DensityFitting", {})
+    PARAM(ri_fit_solve, String, "compact",
+          "Columns of the RI-JK setup solve B = L^-1 (P|mn) (Claude Generated, Nov 2026; docs/QM_RI_SETUP_2026-11.md). A packed column mn whose orbital shell pair fails the Schwarz screen (eri_screening) for every auxiliary shell is exactly zero before and after the solve, so solving it is wasted work (extended molecules: most columns). compact (default since Nov 19 2026) = only the non-zero columns, gathered into chunks of 256, solved and written back: the least work; the last bits of B differ from skip/all (measured |dE| <= 1e-10 Eh, not bitwise) | skip = the 256-column chunks of the old code on the same grid, chunks whose columns are all zero are left out; every solved chunk is the same BLAS call on the same data, so the tensor and the energy keep the bits of all | all = every chunk (the code up to Nov 2026). Host solve of the stored FP64, FP32 and sparse setups; the device solve (gpu_ri_fit) and the batched storage ignore it.",
+          "DensityFitting", {})
+    PARAM(ri_3c_kernel, String, "tables",
+          "Kernel of the 3-index integrals (P|mn) of the RI setup and of the batched RI builds (Claude Generated, Nov 22 2026; docs/QM_RI_SETUP_2026-11.md section 7). tables (default) = the McMurchie-Davidson formula with the partner-independent parts taken out of the block loop: the Hermite coefficients of an orbital shell pair are formed once per pair in the output (spherical) functions and reused for every auxiliary shell, and each auxiliary shell carries the list of its non-zero Hermite terms in the output functions; no threshold, only exactly-zero terms are left out | reference = the general pair-pair kernel with the cartesian-to-spherical transformation per block (the code up to Nov 2026). Both evaluate the same formula in a different summation order: the integrals agree to rounding (measured |dE| <= 1e-10 Eh), not bit for bit. Measured on one machine: the integral phase 1.8 to 2.1 times faster with tables. AI-generated, machine-tested.",
+          "DensityFitting", {})
+    PARAM(ri_colcompact, String, "auto",
+          "Column-compact storage of the fitted RI-JK tensor for the CPU J/K builds (Claude Generated, Nov 19 2026; docs/QM_RI_COLCOMPACT_2026-11.md), exact: a packed column mn whose orbital shell pair fails the Schwarz screen (eri_screening) for every auxiliary shell is exactly zero in B, so only the other columns are stored, staged and streamed (C32H66/def2-SVP 31 % of the columns, C64H130 16 %, (H2O)20 61 %, benzene 99 %); the tensor memory and the memory test of ri_storage shrink by the same factor, the rank update K += X X^T stays dense. auto (default) = used when at most 85 % of the columns are non-zero (measured: 6-46 % faster per build there, 3-4 % slower at 99 %) or when only the compact tensor fits ri_max_memory_mb, and ri_fit_solve is compact | true = whenever it applies (a warning names the reason when it does not) | false = the packed tensor (the builds before Nov 19 2026). Applies to ri jk with the Cholesky metric, stored FP64 storage, ri_kernel blocked on the CPU; sparse, FP32, batched and device (-gpu) builds keep their own layout. Energies agree with the packed tensor to rounding (measured <= 1e-10 Eh), not bitwise. RI-MP2, LMP2, double hybrids and the RI gradient read the rows through the same interface.",
+          "DensityFitting", {})
+    PARAM(ri_rank_tile, Int, 160,
+          "Tile width (columns) of the rank update K += X X^T in the blocked CPU RI-JK build (Claude Generated, Nov 20 2026; docs/QM_RI_RANKUPDATE_2026-11.md), exact: the lower triangle of each K slot is updated in column panels of this width (one SYRK on the diagonal block, one GEMM on the block below it) instead of one SYRK on the whole n x n triangle. Measured with MKL 2026.0 (sequential) on one 8P+16E-core AVX2 machine at 24 threads: the rank update takes 8-9 % less time in the build (in isolation 23-28 % for n >= 700; panels of 200 and more columns are slower than the single SYRK with that library), together with ri_row_blocks band 11 % per build at C32H66 and C64H130/def2-SVP, 2-7 % on smaller systems; with Eigen's own kernels (no BLAS) 13 % at C32H66. 0 = one SYRK (the build before Nov 20 2026, bitwise). A basis with at most this many functions runs the single SYRK anyway. Not measured with another BLAS, CPU or thread count: set 0 if it is slower there. Negative values are an error. J and K agree to rounding, bitwise thread-count independent as before.",
+          "DensityFitting", {})
+    PARAM(ri_row_blocks, String, "band",
+          "Row blocks of the column-compact RI-JK kernel (ri_colcompact; Claude Generated, Nov 20 2026; docs/QM_RI_RANKUPDATE_2026-11.md), exact: band (default) = blocks of 12-96 rows cut where the first non-zero column of the rows changes, so that fewer exact zeros inside the band are staged and multiplied (C32H66/def2-SVP 1.68 -> 1.38 multiplied elements per useful one, C64H130 1.78 -> 1.45; 3 % per build at C32H66 alone) | fixed = whole shells, at least 48 rows (the build of Nov 19 2026, bitwise). Energies agree to rounding. Ignored without the column-compact tensor.",
+          "DensityFitting", {})
     PARAM(ri_batch_mb, Double, 0.0,
           "ri_storage batched: size (MB) of the buffer for one batch of recomputed 3-index rows (0 = auto: an eighth of ri_max_memory_mb, at most 256 MB). Smaller = more, shorter batches; the result does not depend on it.",
           "DensityFitting", {})
@@ -211,6 +237,12 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(gpu_ri_chunk_mb, Double, 0.0,
           "gpu_ri_stream: size (MB) of one streamed tensor chunk (two are in flight; 0 = auto, 512 MB or less if the device is short of memory).",
           "DensityFitting", {})
+    PARAM(gpu_ri_kernel, String, "packed",
+          "Device RI-JK tensor layout with -gpu cuda and -qm.ri jk (Claude Generated, Nov 2026; AI-generated, machine-tested on one RTX 5090 only; docs/QM_RI_GPU_2026-11.md): packed (default) = the packed tensor of Oct 2026, every column uploaded and multiplied | compact = the column-compact tensor of the CPU (-qm.ri_colcompact, used whenever it applies unless -qm.ri_colcompact false): only the non-zero columns are uploaded (C64H130/def2-SVP 16 % of the packed tensor, so it fits the card instead of being streamed), the X step of the exchange runs on the band of each row block of the kernel order; exact, not bitwise the packed result. With -qm.gpu_ri_fit on the device setup solve runs on the compact tensor too. Falls back to the packed device path (a warning) when the setup holds no compact tensor (FP32, batched, sparse, mode j) or it does not fit the device.",
+          "DensityFitting", {})
+    PARAM(gpu_ri_emulation, String, "off",
+          "Device RI-JK exchange GEMMs with the cuBLAS FP64 fixed-point emulation (Claude Generated, Nov 2026; AI-generated, machine-tested on one RTX 5090 only; docs/QM_RI_GPU_2026-11.md): off (default) = native FP64 GEMM and SYRK | on = the GEMMs of the exchange emulated on the integer tensor cores and the rank update K += X X^T as one emulated GEMM (cuBLAS emulates GEMM, not SYRK); FP64 accuracy but not bitwise (measured |dE| against the CPU in the doc) | auto = on such a device (FP32:FP64 > 4 and compute capability >= 12) with a choice per call (Dec 2026): exchange GEMM emulated only for >= 200 columns and inner dimension >= 512, rank update only if enough device memory is free for it before the first build (else native SYRK), off elsewhere. With -qm.gpu_ri_fit on also the setup solve B = L^-1 T (blocked: native TRSM on 512-row diagonal blocks, emulated GEMM updates; cuBLAS does not emulate TRSM). Needs cuBLAS 13; otherwise native FP64 (the RI line says which). Applies to the stored tensor on the device (packed or compact), not to the streamed/FP32/batched paths (warned).",
+          "DensityFitting", {})
     PARAM(ri_mixed_precision, String, "false",
           "RI-JK mixed precision (semantics of the GFN2 -scf_mixed_precision: FP32 far from convergence, FP64 near it): true = the stored tensor B is kept in FP32 (half the memory, host and device; on the device FP32 GEMM/SYRK with FP64 accumulation of the chunk results) for the early SCF iterations; once the density change ||dP|| drops below ri_fp32_switch or stalls, the same FP32 tensor is used with FP64 arithmetic plus the correction (exact - FP32-tensor) J/K from an exact FP64 build in ri_storage batched mode (recomputed integrals), refreshed when the corrected SCF converges; convergence is only accepted on an exact build and the final J/K build is exact, so the convergence test and the final energy are FP64. Memory: FP32 tensor plus the batched buffers. false (default) = FP64 throughout. auto = true only when the FP64 tensor does not fit (host limit, or the device with -gpu) but the FP32 tensor does.",
           "DensityFitting", {})
@@ -219,6 +251,33 @@ BEGIN_PARAMETER_DEFINITION(qm)
           "DensityFitting", {})
     PARAM(ri_fit_radius, Double, 0.0,
           "RI-JK local fitting (an APPROXIMATION with a measured error, docs WP10): 0 = exact global fit (default) | R > 0 = each occupied (Cholesky-localised) orbital fits its exchange densities only with the auxiliary functions on atoms within R Bohr of its centre (robust Dunlap fit, as the LMP2 local fit); J keeps the global fit. Changes energies by the fit-domain error; an RI gradient with R > 0 is an error.",
+          "DensityFitting", {})
+    PARAM(ri_sparse_threshold, Double, 0.0,
+          "RI-JK sparse fitted tensor (Claude Generated, Nov 2026; an APPROXIMATION, docs/QM_RI_SPARSE_2026-11.md): 0 = dense tensor (default, unchanged) | t > 0 = the Cholesky-fitted tensor B is set up in column chunks and kept only in the tiles (auxiliary atom, orbital tile, orbital tile) whose largest |B| exceeds t; J and K are built from the kept tiles. Less memory and faster K builds on extended molecules (C64H130/def2-SVP at t = 1e-8: 19 % of the tensor stored, 1.9x per build); adds an energy error relative to the dense RI-JK that grows with the system (measured on alkanes to C64H130 and water clusters: <= 2.3e-8 Eh at t <= 1e-8, up to 2.7e-6 Eh at 1e-7; t = 1e-5 made one SCF collapse by 10 Eh, so a warning is printed above 1e-7). Needs -qm.ri jk, the Cholesky metric and stored storage, CPU builds only (-gpu: counted fallback qm_ri); an RI gradient with t > 0 is an error.",
+          "DensityFitting", {})
+    PARAM(ri_occ_threshold, Double, 0.0,
+          "EXPERIMENTAL, measured not beneficial, see docs/QM_RI_OCCK_2026-11.md; kept for transparency and reproduction only (INACTIVE, Nov 2026, Claude Generated). occ-RI-K, an APPROXIMATION: 0 = off (default, bitwise unchanged) | t > 0 = the RI-JK exchange is built from a localised factor of the density (pivoted Cholesky + Pipek-Mezey, then P W (W^T P W)^-1/2), dropping factor blocks and blocks of X = B L (auxiliary atom, orbital tile, orbital) whose largest |.| is <= t; J stays exact. Measured: the SCF did not converge on C16H34/def2-TZVP, the extra SCF iterations cancel the per-build gain up to C32H66, and where it is faster (C64H130/def2-SVP) exact integral-direct exchange is still faster. Holds the fitted tensor as tiles (all tiles, or those of -qm.ri_sparse_threshold). Needs -qm.ri jk, the Cholesky metric and stored storage; refused: open shell, an RI gradient, -qm.ri_mixed_precision, -qm.ri_fit_radius, -qm.ri_qcomp_threshold; CPU builds only (-gpu: counted fallback qm_ri).",
+          "DensityFitting", {})
+    PARAM(ri_k_local, Bool, false,
+          "Local RI-K with a fixed selection (Claude Generated, Nov 21 2026; AI-generated, machine-tested only; an APPROXIMATION and opt-in, docs/QM_RI_LOCALK_2026-11.md): false = the dense RI-JK exchange (default, bitwise unchanged) | true = the first SCF builds are dense; the build of iteration ri_k_select_iter is done in localised occupied orbitals (pivoted Cholesky + the rotation of ri_k_loc, default Pipek-Mezey) and records, per atom group of the fit functions (a heavy atom with its hydrogens), atom group of the orbital functions and local orbital, the largest half-transformed integral |X|; every later build forms K only from the blocks above ri_k_tau, with the localised orbitals tracked through the SCF by a Loewdin projection. The set of blocks never changes after the selection build (a set that moves with the density does not converge). J stays the dense fit. The energy is that of the truncated exchange. Measured (HF/def2-SVP, 24 threads, one machine, tau 1e-6): |dE| <= 1e-10 Eh per atom against the dense RI-JK and the same iteration count on four systems; faster than the dense RI-JK on alkane chains (C64H130), not on (H2O)40 or a compact host-guest complex, see the doc. When the selection keeps so much that the dense kernel is estimated faster, the dense kernel runs (exact RI-JK, reported in the RI line at verbosity 2). Needs -qm.ri jk, the Cholesky metric and the stored column-compact FP64 tensor (taken automatically, in an orbital order that keeps atom groups together: the dense builds of such a run are a few percent slower); closed-shell RHF and hybrid Kohn-Sham only. Refused with an error: open shell, double hybrids, MP2/RI-MP2/LMP2/CCSD, -qm.ri j, -qm.ri_colcompact false, storage modes without the compact tensor. Gradient: see the doc. -gpu: CPU RI builds (counted fallback qm_ri).",
+          "DensityFitting", {})
+    PARAM(ri_k_tau, Double, 1.0e-6,
+          "Block threshold of -qm.ri_k_local (Claude Generated, Nov 21 2026): a block X(aux group, AO row block, orbital) is kept when its largest |X| in the selection build exceeds this value. 1e-6 (default) is the value the measurements in docs/QM_RI_LOCALK_2026-11.md were made with; 1e-5 is faster and less accurate; 0 keeps every block that is not exactly zero (the dense K to rounding, for tests). Must be >= 0.",
+          "DensityFitting", {})
+    PARAM(ri_k_select_iter, Int, 2,
+          "SCF iteration whose J/K build fixes the selection of -qm.ri_k_local (Claude Generated, Nov 21 2026): the builds before it are dense with canonical orbitals, this one is dense in localised orbitals, the later ones are local. 2 (default) selects from the density after one iteration; 1 selects from the start density (one dense build less, about twice the energy error in the numpy probe of docs/QM_RI_P2_PROTOTYPE_2026-11.md). Must be >= 1. A second SCF on the same geometry (gradient, restart) keeps the selection it finds.",
+          "DensityFitting", {})
+    PARAM(ri_k_loc, String, "boys",
+          "Local orbitals of the selection build of -qm.ri_k_local (Claude Generated, Nov 21 2026; AI-generated, machine-tested only; docs/QM_RI_LOCALK_2026-11.md sections 10 and 12): boys (default since Nov 22 2026; Foster-Boys, with the dipole integrals of the orbital basis, computed only when -qm.ri_k_local is true) | pm (Pipek-Mezey with coefficient populations, the default until Nov 22 2026) | pm_mulliken (Pipek-Mezey with Mulliken populations) | cholesky (the pivoted Cholesky factor of the density, no rotation). Any choice gives the same K before the selection; they differ in how many blocks pass ri_k_tau. Measured (HF/def2-SVP, tau 1e-6, 24 threads, one machine): boys keeps the fewest blocks and gives the fastest local build ((H2O)40 1.94 s against 2.15 s with pm, C64H130 1.62 against 2.10 s) with the same iteration count and |dE| <= 7e-10 Eh per atom on the systems of the doc; pm_mulliken lies between, cholesky is the slowest on alkane chains. No effect without -qm.ri_k_local true.",
+          "DensityFitting", {})
+    PARAM(ri_k_blocks, String, "group",
+          "AO row blocks of the selection and of the kernel of -qm.ri_k_local (Claude Generated, Nov 21 2026; AI-generated, machine-tested only; docs/QM_RI_LOCALK_2026-11.md section 10): group (default; a heavy atom with its hydrogens, the behaviour before this switch) | atom (single atoms: a finer selection, 9-26 % fewer rank-update flops, but the smaller BLAS calls run at half the rate: measured SLOWER than group on (H2O)40, C32H66 and C64H130 with every ri_k_loc; kept for reproduction and further kernel work, not recommended; the functions of an atom are then stored together inside their group). The fit rows stay in atom groups. No effect without -qm.ri_k_local true.",
+          "DensityFitting", {})
+    PARAM(ri_k_polish, Bool, false,
+          "Dense polish of -qm.ri_k_local (Claude Generated, Nov 22 2026; AI-generated, machine-tested only; docs/QM_RI_LOCALK_2026-11.md section 11): false (default) = the SCF ends on the truncated exchange, as before | true = when the SCF with the local builds meets its convergence test, the builds become dense (the unchanged RI-JK kernel) and the SCF continues until the same test holds with them; convergence is never accepted on a local build. Energy, density, orbitals and gradient are then those of the dense RI-JK to within the SCF convergence (no approximation left in the result; the local builds only shorten the way), the energy surface has no steps from the selection, and -gradient / -opt are allowed with any ri_k_tau. Cost: the dense builds of the polish (measured numbers in the doc). No effect without -qm.ri_k_local true.",
+          "DensityFitting", {})
+    PARAM(ri_qcomp_threshold, Double, 0.0,
+          "EXPERIMENTAL, measured not beneficial, see docs/QM_RI_QCOMP_2026-11.md; kept for transparency and reproduction only (INACTIVE, Nov 2026, Claude Generated). Q-index compression of the RI-JK tensor, an APPROXIMATION: 0 = off (default, bitwise unchanged) | t > 0 = the stored fitted tensor B is projected onto the eigenvectors of its Gram matrix B W B^T with eigenvalue > t (k < naux rows, positive semidefinite fit in a subspace). Measured with def2-universal-JKFIT: at an extra error of ~1e-7 Eh only 0-3 % of the rows are dropped, and the Gram matrix plus projection cost 4-7x the dense setup. Needs -qm.ri jk, the Cholesky metric and the stored FP64 tensor; refused: open shell, an RI gradient, -qm.ri_mixed_precision, -qm.ri_fit_radius, -qm.ri_sparse_threshold, -qm.ri_occ_threshold; RI-MP2/LMP2 build their own uncompressed tensor; CPU builds only (-gpu: counted fallback qm_ri).",
           "DensityFitting", {})
     // Seminumerical exchange (Claude Generated, Nov 2026): chain-of-spheres COSX / RIJCOSX, implementation in qm_cosx.cpp
     PARAM(exchange_method, String, "exact",
@@ -288,6 +347,9 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(scf_guess, String, "atom",
           "SCF initial guess: sad (superposition of atomic densities from each atom's block of the molecular core Hamiltonian; the default until Oct 2026) | atom (superposition of spherically averaged, fractionally occupied atomic RHF densities, one atomic SCF per element in its own basis) | h0 (bare core Hamiltonian, i.e. zero density).",
           "SCF", {})
+    PARAM(scf_guess_idempotent, String, "auto",
+          "Project the sad/atom start density onto an idempotent closed-shell density before the first Fock build (Claude Generated, Nov 8 2026; docs/QM_RI_SPEED_2026-11.md): natural orbitals of P in the overlap metric, the n_occ most occupied kept, P = 2 C C^T (as Psi4's SAD without fractional occupation). auto (default) = only when RI-JK builds the exchange of Hartree-Fock (hf and the methods on it; not Kohn-Sham since Nov 23 2026: the projected density is ionic on polar systems and b3lyp then needed up to 11 more iterations or did not converge, docs/QM_B3LYP_RI_CONVERGENCE_2026-11.md; HF on a 197-atom urea-water cluster also took 22 instead of 16 iterations, use false there) (the cost of a K build grows with the rank of the density: the superposed atomic density has 2-2.3 times n_occ columns, so the first build cost 2.2 steady-state builds at C32H66/def2-SVP, 2.6 at C64H130; with the projection the first build uses the n_occ orbitals directly) | true = always (also the exact path and RI-J) | false = never (the start density of Oct 2026). Changes the SCF path, not its fixed point: final energies differ by at most the SCF threshold (measured <= 1e-10 Eh on seven systems at the default threshold, iteration count the same on six, one more on C16H34/def2-SVP); not applied to warm starts, extrapolated densities, the h0 guess and the UHF/UKS loop.",
+          "SCF", {})
     // Claude Generated (Oct 2026): large-system integral-direct SCF (docs/QM_GPU_ROADMAP.md section 2)
     PARAM(scf_early_screening, Double, 1.0e-10,
           "Integral-direct SCF only: screening threshold of the J/K builds at the start of the SCF (e.g. 1e-10), replaced by eri_screening, with a full J/K build, once ||dP|| < scf_early_switch; convergence is only accepted with eri_screening, and the final J/K build always uses it. Not used for warm starts. 0 = off (eri_screening throughout).",
@@ -305,6 +367,18 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(eri_prim_density, Bool, true,
           "Integral-direct J/K (CPU and device): screen primitive quartets against (eri_screening * 1e-3) / pq, pq = max |P| (|dP| in incremental builds) over the six shell blocks of the quartet, i.e. by their bound on the J/K contribution, instead of against eri_screening * 1e-3 alone.",
           "Performance", {})
+    PARAM(wf_save, String, "",
+          "Write the SCF state (density, and for a converged SCF orbitals, energies, basis) to this file (.json, or .cbor for binary): at the end of the SCF, on a 'stop' file (Ctrl-C), at the iteration limit and every wf_save_interval iterations. Closed and open shell, on the CPU and in the device-resident closed-shell SCF loop (the density is downloaded only when it is written); periodic cells are refused. See WAVEFUNCTION_IO.md.",
+          "Wavefunction", {})
+    PARAM(wf_save_interval, Int, 0,
+          "Also write wf_save every N SCF iterations; 0 writes only at stop, at the iteration limit and at convergence.",
+          "Wavefunction", {})
+    PARAM(wf_orbitals, Bool, true,
+          "Include basis, orbital coefficients, energies and occupations in wf_save of a converged SCF.",
+          "Wavefunction", {})
+    PARAM(wf_restart, String, "",
+          "Start the first SCF of this run from the density of a wf_save file (the SCF continues from that density; the DIIS history is not stored, so iteration counts differ from an uninterrupted run). Another geometry is allowed (the density is then a guess); another basis, element list or electron count is refused. Closed and open shell files can be exchanged.",
+          "Wavefunction", {})
     PARAM(scf_warm_start, Bool, true,
           "Start the SCF of a new geometry (opt/scan/MD step) from the previous converged occupied orbitals, re-orthonormalised in the new overlap metric, instead of from scf_guess. Same molecule only; the first geometry always uses scf_guess.",
           "SCF", {})
@@ -329,6 +403,36 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(cartesian_d, Bool, false,
           "Use cartesian functions (true: 6d, 10f, 15g) instead of spherical ones (false: 5d, 7f, 9g, the ORCA/PySCF def2 default).",
           "Basis", {})
+    // Claude Generated (Nov 2026, QM_PERIODIC P2): Gamma-point periodic RHF, implementation in qm_periodic.cpp
+    PARAM(pbc_omega, Double, 0.0,
+          "Periodic cell (unitcell in the input; hf, lda, pbe, b3lyp): Ewald split omega (Bohr^-1) of the periodic Coulomb kernel (real-space erfc lattice sums + reciprocal erf part, G = 0 removed). 0 = automatic, 1.7 (n_aux/V^2)^(1/6) clamped to [0.1, 1]. Only a speed knob: the energy does not depend on it (checked to 1e-10 Eh for 0.2..1.0); larger = shorter real-space sums, more G vectors.",
+          "Periodic", {})
+    PARAM(pbc_charged, String, "refuse",
+          "Periodic cell with a net charge (-charge != 0): refuse (default, error) | background (uniform neutralising background: the G = 0 term of every Coulomb interaction is dropped and the Ewald nuclear energy carries -pi Q^2/(2 eta^2 V), the convention of PySCF; the energy of a charged cell then converges slowly with the cell size and has no Makov-Payne correction).",
+          "Periodic", {})
+    PARAM(pbc_storage, String, "auto",
+          "Periodic cell: storage of the fitted 3-index tensor. dense (naux x n^2, plus the cartesian setup tensors) | packed (block-built packed lower triangle, about half of B and none of the setup tensors; exact, same quantities) | auto (dense when the estimated dense peak fits below -qm.ri_max_memory_mb, else packed).",
+          "Periodic", {})
+    // S1 (Claude Generated, Nov 2026): factorised, screened periodic exchange, qmpbc::buildKFactorised
+    PARAM(pbc_k_screen, Double, 0.0,
+          "Periodic cell: exchange build. 0 (default) = K = sum_Q B^Q P B^Q per aux function (2 n^3 each). > 0 = factorised exchange K = sum_Q (B^Q L)(B^Q L)^T with P = L L^T (pivoted Cholesky, rank = occupied count), in the SCF, the gradient and the virial; packed storage is used. The value is a screening threshold: Cholesky entries below it are dropped and shell blocks of B^Q L with max|B| max|L| below it are skipped. Use 1e-10 (energy and gradient equal to the unscreened build to 1e-10 Eh on the tested cells); 1e-8 and above made the SCF slow or fail to converge (docs/QM_PERIODIC_2026-11.md S1).",
+          "Periodic", {})
+    PARAM(pbc_virial, Bool, false,
+          "Periodic cell: compute and print the atomic virial Xi = -dE/d(eps) (diagonal of the orthorhombic strain, Eh) after the SCF (-compute_pressure and the barostats request it themselves). Semi-numerical: central differences of the integrals at the converged density (step pbc_virial_step) plus the analytic orbital term -Tr(W dS/d eps); 6 extra integral builds per call.",
+          "Periodic", {})
+    PARAM(pbc_virial_step, Double, 1.0e-4,
+          "Periodic cell: relative strain step of the semi-numerical virial (central difference; error ~ step^2).",
+          "Periodic", {})
+    // QM_PERIODIC GPU (Claude Generated, Dec 2026): device offload of the periodic path with -gpu cuda
+    PARAM(gpu_pbc_emulation, String, "auto",
+          "Periodic cell with -gpu cuda (Claude Generated, Dec 2026; AI-generated, machine-tested on one RTX 5090 only; docs/QM_PERIODIC_2026-11.md section GPU): arithmetic of the device GEMMs of the periodic path. off = native FP64 | on = cuBLAS FP64 fixed-point emulation on the integer tensor cores (FP64 accuracy, not bitwise) | auto (default) = on when the device has a low FP64 rate (FP32:FP64 > 4) and compute capability >= 12. The kernels (Fourier transforms, phases) are FP64 in every mode, and so are the GEMVs, the setup fit and the factor GEMMs of exchange and densities (slower emulated).",
+          "Periodic", {})
+    PARAM(gpu_pbc_real_share, Double, 0.4,
+          "Periodic cell with -gpu cuda (Claude Generated, Dec 2026; docs/QM_PERIODIC_2026-11.md section GPU): share (0..1) of the real-space 3-centre derivatives of the gradient computed on the device while the CPU threads compute the rest. The device FP64 kernel was about as fast as 16 CPU threads on one RTX 5090 but also runs the reciprocal part, so 0.4 (default; 0.3 and 0.5 measured, 0.4 interpolated) balances the two on the 3x3x3 methane cell; 0 = all on the CPU, 1 = all on the device. The assignment of home shells is fixed by a cost estimate, not by timing, so the result is reproducible; it does change the last bits of the gradient.",
+          "Periodic", {})
+    PARAM(pbc_precision, Double, 1.0e-14,
+          "Periodic cell: cutoff of every lattice and reciprocal sum (Gaussian factors below it are dropped). 1e-14 changes the energy by < 1e-11 Eh against 1e-16 on the tested cells.",
+          "Periodic", {})
 END_PARAMETER_DEFINITION
 
 /**
@@ -360,6 +464,22 @@ public:
     /// orbitals). Call before InitialiseMolecule(Mol) when the object is reused for a
     /// DIFFERENT molecule -- InitialiseMolecule() alone keeps cached integrals.
     void resetForNewMolecule();
+    /// QM_PERIODIC P2 (Claude Generated, Nov 2026): orthorhombic cell, edge lengths in Angstrom: the next
+    /// InitialiseMolecule builds the Gamma-point periodic integrals (qm_periodic.cpp; closed-shell HF, RI-JK with the
+    /// JKFIT aux, exxdiv ewald; gradient since G1). clearPeriodicCell(): molecular (default). Call before InitialiseMolecule(Mol).
+    void setPeriodicCell(const double edges_angstrom[3]);
+    void clearPeriodicCell();
+    bool isPeriodic() const { return m_pbc; }
+    /// V1 (Claude Generated, Nov 2026): atomic virial Xi = -dE/d(eps) of the periodic energy (Eh; diagonal of the
+    /// orthorhombic strain, off-diagonal elements 0 = not computed). setWantVirial(true): every Calculation() of a
+    /// converged periodic SCF computes it. updateCell: new edges (Angstrom), the next Calculation() rebuilds everything.
+    void setWantVirial(bool want) { m_pbc_want_virial = want; }
+    bool virialValid() const { return m_pbc && m_pbc_virial_valid; }
+    const Eigen::Matrix3d& virial() const { return m_pbc_virial; }
+    bool updateCell(const double edges_angstrom[3], std::string& why);
+    /// True when the last Calculation() refused or failed the periodic setup (the message in periodicError()).
+    bool periodicFailed() const { return m_pbc_failed; }
+    const std::string& periodicError() const { return m_pbc_error; }
     /// True if the last SCF started from the previous geometry's orbitals.
     bool lastScfWarmStarted() const { return m_last_warm_start; }
     /// Correlated methods (Claude Generated, Oct 25 2026): every SCF of this engine converges with
@@ -369,6 +489,7 @@ public:
     /// Analytic nuclear gradient: closed-shell HF (WP8, Sep 2026) and Kohn-Sham lda/pbe/b3lyp (WP8 DFT, Oct 2026:
     /// HF-like terms with a_x-weighted exchange + XC basis part + optional grid response, -qm.grid_response).
     /// HF and every Kohn-Sham functional incl. the meta-GGAs tpss/scan (WP11 stage 2, Oct 2026).
+    // QM_PERIODIC G1 (Nov 2026): with a cell the periodic RHF gradient (hf only)
     bool hasGradient() const override { return m_functional == QMFunctional::HF || isKohnSham(); }
     /// True for a Kohn-Sham functional (WP5: lda, WP6: pbe, WP7: b3lyp). Claude Generated (Oct 2026).
     bool isKohnSham() const { return m_xc.hasXC(); }
@@ -668,6 +789,9 @@ private:
     long m_geom_serial = 0;                  // incremented by UpdateMolecule()
     long m_dens_hist_serial = -1;            // geometry serial of m_dens_hist.front()
     Matrix buildExtrapolatedGuess() const;   // empty matrix if not applicable
+    /// Idempotent closed-shell projection of P (natural orbitals, n_occ kept; Claude Generated, Nov 8 2026); empty on failure.
+    Matrix projectIdempotent(const Matrix& P, int n_occ, Eigen::MatrixXd& Cocc, double& lam_occ, double& lam_virt) const;
+    bool wantIdempotentGuess() const;        // -qm.scf_guess_idempotent auto|true|false for this SCF
     // Integral-direct SCF (Sep 2026): shell-pair tables for recomputing J/K without
     // the stored tensor; rebuilt lazily per geometry (reset together with the ERI).
     std::string m_scf_direct = "auto";       // auto | on | off
@@ -747,6 +871,40 @@ private:
     std::string m_gpu_ri = "auto";
     mutable std::string m_ri_file;
     mutable std::shared_ptr<qmri::RIJK> m_ri;
+    // QM_PERIODIC P2 (Claude Generated, Nov 2026), qm_periodic.cpp
+    bool m_pbc = false;                          ///< a cell was set (setPeriodicCell)
+    double m_pbc_edges[3] = { 0.0, 0.0, 0.0 };   ///< Bohr
+    double m_pbc_omega = 0.0;                    ///< -qm.pbc_omega (0 = automatic)
+    double m_pbc_precision = 1.0e-14;            ///< -qm.pbc_precision
+    std::string m_pbc_charged = "refuse";        ///< -qm.pbc_charged refuse | background
+    bool m_pbc_virial_print = false;             ///< -qm.pbc_virial
+    std::string m_pbc_storage = "auto";          ///< -qm.pbc_storage auto|dense|packed
+    bool m_pbc_packed = false;                   ///< T1: the current periodic system is packed
+    double m_pbc_virial_step = 1.0e-4;           ///< -qm.pbc_virial_step
+    double m_pbc_k_screen = 0.0;                 ///< -qm.pbc_k_screen (S1, 0 = off)
+    std::string m_gpu_pbc_emulation = "auto";    ///< -qm.gpu_pbc_emulation off|on|auto (QM_PERIODIC GPU, Dec 2026)
+    double m_gpu_pbc_real_share = 0.4;           ///< -qm.gpu_pbc_real_share (QM_PERIODIC GPU, Dec 2026)
+    bool m_pbc_want_virial = false;              ///< V1: requested by EnergyCalculator::setWantVirial (pressure, barostat)
+    bool m_pbc_virial_valid = false;
+    Eigen::Matrix3d m_pbc_virial = Eigen::Matrix3d::Zero();
+    bool periodicVirial();                       ///< V1: Xi = -dE/d eps (diagonal) of the converged state
+    Matrix periodicEnergyWeightedDensity() const;
+    std::shared_ptr<qmpbc::System> m_pbc_sys;    ///< periodic integrals of the current geometry
+    mutable std::shared_ptr<qmpbc::PeriodicGridInfo> m_pbc_grid;  ///< K1: partition data of the periodic DFT grid
+    mutable bool m_pbc_failed = false;
+    mutable std::string m_pbc_error;
+    mutable long m_pbc_builds = 0;
+    mutable double m_pbc_build_ms = 0.0;
+    void readPeriodicConfig(const json& config);
+    bool setupPeriodic();                                              ///< InitialiseMolecule with a cell
+    bool periodicRefusal(bool gradient);                               ///< Calculation: what the periodic path cannot do
+    void periodicBuildJK(const Matrix& P, Matrix& J, Matrix& K) const;
+    double periodicNuclearRepulsion() const;                           ///< Ewald E_nn of the cell
+    void periodicGradient();                                           ///< m_gradient (Eh/Bohr) of the periodic RHF
+    void setPeriodicGpuOptions(qmpbc::Options& opt) const;           ///< QM_PERIODIC GPU: device backend of the periodic path (-gpu cuda)
+    bool periodicGrid(qmgrid::MolecularGrid& grid, std::string& why) const;          ///< K1 periodic DFT grid
+    qmgrid::AOEvaluator periodicAOEvaluator() const;                                  ///< K1 Bloch AO values
+    bool periodicGridWeightGradient(const Vector& edens, Matrix& g, std::string& why) const;  ///< K2
     mutable bool m_ri_failed = false;
     mutable double m_ri_build_ms = 0.0;
     mutable long m_ri_builds = 0;
@@ -759,6 +917,7 @@ private:
     void riReport() const;                   ///< verbosity 2: RI build count/time of the last SCF
     mutable std::shared_ptr<qmint::QMGpuRI> m_gpu_ri_dev;
     mutable bool m_gpu_ri_failed = false, m_gpu_ri_checked = false;
+    mutable bool m_gpu_ri_dev_compact = false;  ///< m_gpu_ri_dev holds the column-compact tensor (Nov 2026)
     void readRIConfig(const json& config);
     void resetRI();                          ///< new geometry / molecule
     bool ensureRI() const;                   ///< setup once per geometry; false = error reported
@@ -773,12 +932,52 @@ private:
     mutable bool m_gpu_ri_fit_failed = false;
     // Resource-saving RI-JK (Claude Generated, Oct 2026): storage, streaming, mixed precision, local fit.
     std::string m_ri_storage = "auto";        ///< stored | batched | auto
+    std::string m_ri_kernel = "blocked";      ///< classic | blocked (stored FP64 CPU J/K loop order, Nov 2026; blocked default since Nov 8 2026)
+    std::string m_ri_3c_kernel = "tables";    ///< tables | reference (kernel of the 3-index integrals, Nov 22 2026)
+    std::string m_ri_fit_solve = "compact";   ///< compact | skip | all (columns of the setup solve B = L^-1 T, Nov 2026)
+    std::string m_ri_schedule = "dynamic";    ///< dynamic | static (thread schedule of the blocked kernel, Nov 8 2026)
+    std::string m_ri_colcompact = "auto";     ///< auto | true | false (column-compact RI-JK tensor, Nov 19 2026)
+    int m_ri_rank_tile = 160;                 ///< tile width of the rank update of the blocked kernel, 0 = one SYRK (Nov 20 2026)
+    std::string m_ri_row_blocks = "band";     ///< band | fixed (row blocks of the column-compact kernel, Nov 20 2026)
+    std::string m_scf_guess_idempotent = "auto";  ///< auto | true | false (idempotent start density, Nov 8 2026)
     double m_ri_batch_mb = 0.0;
     std::string m_gpu_ri_stream = "auto";     ///< auto | on | off
+    std::string m_gpu_ri_kernel = "packed";   ///< packed | compact (Claude Generated, Nov 2026)
+    std::string m_gpu_ri_emulation = "off";   ///< off | on | auto (Claude Generated, Nov 2026)
     double m_gpu_ri_chunk_mb = 0.0;
     std::string m_ri_mixed_precision = "false";  ///< true | false | auto
     double m_ri_fp32_switch = 1.0e-3;
     double m_ri_fit_radius = 0.0;             ///< 0 = exact global fit
+    double m_ri_sparse_threshold = 0.0;       ///< 0 = dense fitted tensor (Nov 2026, -qm.ri_sparse_threshold)
+    double m_ri_occ_threshold = 0.0;          ///< 0 = off (Nov 2026, -qm.ri_occ_threshold, occ-RI-K)
+    double m_ri_qcomp_threshold = 0.0;        ///< 0 = off (Nov 2026, -qm.ri_qcomp_threshold, Q-index compression)
+    // Local RI-K with a fixed selection (Claude Generated, Nov 21 2026; qm_ri.cpp section 4g)
+    bool m_ri_k_local = false;                ///< -qm.ri_k_local
+    double m_ri_k_tau = 1.0e-6;               ///< -qm.ri_k_tau
+    int m_ri_k_select_iter = 2;               ///< -qm.ri_k_select_iter
+    std::string m_ri_k_loc = "boys";          ///< -qm.ri_k_loc (boys | pm | pm_mulliken | cholesky; default boys since Nov 22 2026)
+    std::string m_ri_k_blocks = "group";      ///< -qm.ri_k_blocks (group | atom)
+    mutable bool m_ri_lk_grad_noted = false;  ///< the note about the gradient with -qm.ri_k_local was printed for this RI setup
+    // Dense polish (Claude Generated, Nov 22 2026; -qm.ri_k_polish, doc section 11)
+    bool m_ri_k_polish = false;               ///< -qm.ri_k_polish
+    mutable bool m_ri_lk_polish_now = false;  ///< this RI setup (geometry) has left the local builds: every build is dense
+    mutable int m_ri_lk_polish_iter = 0;      ///< SCF iteration after which the polish began (report)
+    mutable long m_ri_lk_polish_builds = 0;   ///< dense builds since then (report)
+    /// -qm.ri_k_polish: true while the last J/K build used the truncated exchange and a polish is still due (the SCF
+    /// must not accept convergence; its Fock matrix is tagged like an incremental one in the DIIS store).
+    bool riLocalKApprox() const;
+    /// -qm.ri_k_polish: call when the SCF met its convergence test. True when that test was met on a local build: the
+    /// builds are dense from now on and the caller continues the loop (and drops what belongs to the local builds).
+    bool riLocalKStartPolish(int iteration) const;
+    /// -qm.ri_k_polish: the SCF is accepted (on a dense build): later builds of this geometry stay dense.
+    void riLocalKAccepted() const;
+    /// Suffix of the CURCUMA_QM_SCF_TRACE line with -qm.ri_k_local ("" without it): -opt silences the method.
+    std::string riLocalKTrace() const;
+    /// -qm.ri_k_local: false with an error message when the option cannot apply to this calculation (method, mode);
+    /// true otherwise (also when the option is off). Called before the SCF loop.
+    bool riLocalKValidate() const;
+    /// Per SCF iteration (1-based): dense builds before ri_k_select_iter, the local path from then on.
+    void riLocalKBeginIteration(int iteration) const;
     /// Mixed-precision stage: 0 off, 1 FP32 GEMM/SYRK on the FP32 tensor, 2 FP64 arithmetic on the FP32 tensor plus the
     /// correction dJ/dK = exact - FP32-tensor build, refreshed by exact (batched) builds.
     mutable int m_ri_mp_stage = 0;
@@ -945,6 +1144,23 @@ private:
     double gpuFP32Switch() const;             // ||dP|| that ends the FP32 phase           // -qm.scf_early_screening applies to this SCF
     // Density the SCF starts from, selected by m_scf_guess.
     Matrix buildInitialGuess() const;
+
+    // --- Wavefunction / SCF state file (Claude Generated, Dec 2026; qm_wavefunction_io.cpp, docs/WAVEFUNCTION_IO.md) ---
+    std::string m_wf_save, m_wf_restart;       ///< paths, empty = off
+    int m_wf_interval = 0;
+    bool m_wf_orbitals = true;
+    bool m_wf_restart_used = false;            ///< the restart file is read by the first SCF of this engine only
+    bool m_wf_load_failed = false;             ///< wf_restart could not be used (error printed)
+    bool m_wf_stopped = false;                 ///< the last SCF ended on the 'stop' file
+    mutable Matrix m_wf_P, m_wf_Pa, m_wf_Pb;   ///< start densities read from wf_restart (consumed by the SCF guess)
+    mutable bool m_wf_split = false;           ///< m_wf_Pa/m_wf_Pb hold the spin densities of an open-shell file
+    /// Read wf_restart once; false + error printed when the file does not fit this calculation.
+    bool wfLoadRestart();
+    /// Write the SCF state. Pa/Pb null: closed shell (P = m_density). `densities` are the next SCF input.
+    void wfWrite(int iterations, bool converged, const Matrix* P, const Matrix* Pa, const Matrix* Pb, bool with_energy) const;
+    /// True (and m_wf_stopped set) when the 'stop' file exists and wf_save is on.
+    bool wfStopRequested();
+    bool wfActive() const { return !m_wf_save.empty() || !m_wf_restart.empty(); }
 
     // ERI in the active basis (cartesian, or the cartesian tensor transformed by
     // Q to spherical 5d). Built lazily on first SCF; empty Q -> unchanged tensor.

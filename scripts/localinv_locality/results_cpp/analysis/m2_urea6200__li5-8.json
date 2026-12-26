@@ -1,0 +1,26 @@
+{
+ "prefix": "/home/conrad/src/claude_curcuma/localinv_runs/m2/urea6200__li5-8/dump",
+ "N": 6200,
+ "nfrag": 1400,
+ "R": 5,
+ "Rext": 8,
+ "cpp_ok": 1,
+ "A_asym_max": 0.0,
+ "G_asym_max": 0.0,
+ "G_rmax": 4.999964284411465,
+ "G_nnz_row": 7.4793548387096775,
+ "py_iters_diag": 37,
+ "ritz_diag": [
+  0.16502678861414855,
+  2.049838797990156
+ ],
+ "py_iters_li": 12,
+ "py_status_li": "ok",
+ "cpp_iters_li": null,
+ "ritz_li": [
+  0.8570022783260601,
+  1.49540499271993
+ ],
+ "ritz_kappa_li": 1.7449253409697232,
+ "ritz_kappa_diag": 12.421248787570562
+}
