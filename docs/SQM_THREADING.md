@@ -654,6 +654,10 @@ AI-generated, machine-tested. peo201 (1410 atoms, 3222 basis functions), 8 threa
 - The matrices are still built for a GPU path that uploads them and for periodic cells. The factor L is made on demand (LAPACK path, sparse mode).
 - `ctest`: 492 distinct tests of the three gfn groups and the new one, only `cli_confsearch_05_seed_cold_bias` fails (known). SYCL 17 tests; `xtb_sycl_series_gfn2`
   failed once after 360 s when started without the lock on cards shared with another program, and passed alone (58 s).
+- HOMO and LUMO energies (printed from `-verbosity 2` on) no longer make all orbitals: 280 ms (gfn2) and 535 ms (gfn1) of a single point,
+  one run each, same values.
+- `-scf_carry_orbitals true` against this state, ms per MD step, two runs each: gfn2 1815 and 1685 against 1709 and 1680, gfn1 1955 and 1971
+  against 2077 and 2083. No gain left for gfn2, 6 % for gfn1; it stays opt-in.
 - Test: ctest `avx512_inverse_factor`. Not tested: more than 8 threads, OpenBLAS (its threads are not limited in the small LAPACK blocks).
 - For other backends: the damped multipole kernels need no powers either (exponents 3 and 4); the CUDA kernels already do this for the
   pairs made on the fly (`mpShort`).

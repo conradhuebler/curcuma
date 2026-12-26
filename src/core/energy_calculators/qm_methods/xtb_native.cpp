@@ -3937,14 +3937,14 @@ void XTB::buildReferenceOccupations()
  * ------------------------------------------------------------------------- */
 double XTB::getHOMOEnergy() const
 {
-    const_cast<XTB*>(this)->carryEigenvectors();
+    if (m_carry_pending) const_cast<XTB*>(this)->carryEigenvectors();   // else the energies are there, with or without orbitals
     const int homo_idx = static_cast<int>(std::floor(m_wfn.nocc / 2.0)) - 1;
     if (homo_idx < 0 || homo_idx >= m_wfn.eps.size()) return 0.0;
     return m_wfn.eps(homo_idx);
 }
 double XTB::getLUMOEnergy() const
 {
-    const_cast<XTB*>(this)->carryEigenvectors();
+    if (m_carry_pending) const_cast<XTB*>(this)->carryEigenvectors();   // else the energies are there, with or without orbitals
     const int lumo_idx = static_cast<int>(std::floor(m_wfn.nocc / 2.0));
     if (lumo_idx < 0 || lumo_idx >= m_wfn.eps.size()) return 0.0;
     return m_wfn.eps(lumo_idx);
