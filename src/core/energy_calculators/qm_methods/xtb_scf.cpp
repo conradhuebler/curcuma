@@ -613,6 +613,7 @@ bool XTB::solveEigen(const Matrix& F, const Matrix& S)
     const int nao = m_basis.nao;
     m_wfn.W_valid = false;            // only the purification path supplies W directly
     m_carry_pending = false;
+    m_density_pairs = false;          // every solver but the split one writes the whole P
     splitDrop();
     if (m_carry_active) {             // orbitals of the previous geometry (xtb_orbital_carry.cpp, Claude Generated, Dec 2026)
         const auto t0 = std::chrono::steady_clock::now();

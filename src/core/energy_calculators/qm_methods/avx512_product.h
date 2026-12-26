@@ -163,7 +163,9 @@ public:
 
     /// C = alpha op(A) op(B), op(B): k x n; add: C += ..; upper: only the elements r <= c (some below as well) are computed, the others are
     /// zero (add: unchanged). shape: op(A) is square and triangular; shapeB: the same for op(B), its other elements must be zero.
-    template <class Run> bool multiply(const Real* B, std::int64_t ldb, bool transB, int n, Real* C, std::int64_t ldc, Run&& run, bool upper = false, Real alpha = Real(1), bool add = false, Shape shape = Shape::Full, Shape shapeB = Shape::Full)
+    /// tiles (with upper, without add): only the MR x NR tiles with tiles[row / MR + column / NR * rowTiles()] != 0 are computed, the others keep
+    /// what was there.
+    template <class Run> bool multiply(const Real* B, std::int64_t ldb, bool transB, int n, Real* C, std::int64_t ldc, Run&& run, bool upper = false, Real alpha = Real(1), bool add = false, Shape shape = Shape::Full, Shape shapeB = Shape::Full, const unsigned char* tiles = nullptr)
     {
         const int m = m_rows, k = m_cols, groups = (n + NR - 1) / NR;
         // the columns of a full product cost the same: one part per thread; else small parts, the next one to the thread that is free
@@ -178,20 +180,25 @@ public:
                 if (g0 == g1) continue;
                 K* pb = static_cast<K*>(mine.get(sizeof(K) * static_cast<std::size_t>(g1 - g0) * NR * KC));
                 if (!pb) { ok = false; return; }
-                columns(B, ldb, transB, n, C, ldc, g0, g1, pb, upper, alpha, add, shape, shapeB);
+                columns(B, ldb, transB, n, C, ldc, g0, g1, pb, upper, alpha, add, shape, shapeB, tiles);
             }
         });
         return ok;
     }
+    int rowTiles() const { return (m_rows + MR - 1) / MR; }
 
 private:
     static constexpr int PARTS = 6;
 
     /// Columns NR g0 .. NR g1 of the product, pb: space for their part of op(B).
-    void columns(const Real* B, std::int64_t ldb, bool transB, int n, Real* C, std::int64_t ldc, int g0, int g1, K* pb, bool upper, Real alpha, bool add, Shape shape, Shape shapeB)
+    void columns(const Real* B, std::int64_t ldb, bool transB, int n, Real* C, std::int64_t ldc, int g0, int g1, K* pb, bool upper, Real alpha, bool add, Shape shape, Shape shapeB, const unsigned char* tiles)
     {
         const int m = m_rows, k = m_cols;
-        for (int j = g0 * NR; !add && j < std::min(n, g1 * NR); ++j) std::memset(C + j * ldc, 0, sizeof(Real) * m);
+        const auto wanted = [&](int i, int g) { return !tiles || tiles[i / MR + static_cast<std::size_t>(g) * rowTiles()] != 0; };
+        for (int j = g0 * NR; !add && j < std::min(n, g1 * NR); ++j) {
+            if (!tiles) std::memset(C + j * ldc, 0, sizeof(Real) * m);
+            else for (int i = 0; i < std::min(m, (j / NR + 1) * NR); i += MR) if (wanted(i, j / NR)) std::memset(C + j * ldc + i, 0, sizeof(Real) * std::min(MR, m - i));
+        }
         for (int k0 = 0; k0 < k; k0 += KC) {
             const int kc = std::min(KC, k - k0);
             const int ga = shapeB == Shape::Upper ? std::max(g0, k0 / NR) : g0, gb = shapeB == Shape::Lower ? std::min(g1, (k0 + kc + NR - 1) / NR) : g1;
@@ -206,7 +213,7 @@ private:
                 for (int g = ga; g < gb; ++g) {
                     const int end = std::min({ i0 + MC, top, upper ? (g + 1) * NR : m });
                     for (int i = i0; i < end; i += MR)
-                        kernel(kc, panel(i / MR) + static_cast<std::size_t>(k0) * MR, part(g), C + i + static_cast<std::int64_t>(g) * NR * ldc, ldc,
+                        if (wanted(i, g)) kernel(kc, panel(i / MR) + static_cast<std::size_t>(k0) * MR, part(g), C + i + static_cast<std::int64_t>(g) * NR * ldc, ldc,
                                std::min(MR, m - i), std::min(NR, n - g * NR), alpha);
                 }
         }
@@ -220,7 +227,7 @@ private:
 #else
     using Real = std::conditional_t<std::is_same_v<K, BF16>, float, K>;
     template <class Run> bool set(const Real*, std::int64_t, bool, int, int, Run&&) { return false; }
-    template <class Run> bool multiply(const Real*, std::int64_t, bool, int, Real*, std::int64_t, Run&&, bool = false, Real = Real(1), bool = false, Shape = Shape::Full, Shape = Shape::Full) { return false; }
+    template <class Run> bool multiply(const Real*, std::int64_t, bool, int, Real*, std::int64_t, Run&&, bool = false, Real = Real(1), bool = false, Shape = Shape::Full, Shape = Shape::Full, const unsigned char* = nullptr) { return false; }
 #endif
 };
 } // namespace curcuma::avx512

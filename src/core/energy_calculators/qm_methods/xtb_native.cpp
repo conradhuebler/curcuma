@@ -2536,8 +2536,9 @@ double XTB::Calculation(bool gradient)
             {
                 MklThreadScope eig_scope(eig_threads);
                 m_split_ok = true;
+                m_density_pairs_ok = mode == ScfMode::Broyden && m_pair_blocks.valid && (m_mp_initialized || !m_pair_blocks.integrals);
                 eig_ok = spin_pol ? solveEigenUhf(F_alpha, F_beta, m_S) : solveEigen(F, m_S);
-                m_split_ok = false;
+                m_split_ok = m_density_pairs_ok = false;
             }
             if (!eig_ok) {
                 // Claude Generated (Aug 2026): say WHAT was wrong instead of guessing in the message.
@@ -2821,6 +2822,10 @@ double XTB::Calculation(bool gradient)
     // iterations during the extra pass counts as converged.
     if (m_scf_criterion_xtb && xtb_converged_once && !m_scf_converged) m_scf_converged = true;
     m_scf_iterations = iter + 1;
+    if (m_density_pairs) {   // everything below may read the whole density
+        MklThreadScope eig_scope(eig_threads);
+        completeDensity();
+    }
     const auto t_scf_end = clock::now();
     // Converged state (with orbitals), or the state at the iteration limit so that it can be continued.
     // On a GPU path the converged P/C are not on the host yet: that file is written at the end of Calculation.

@@ -1775,6 +1775,8 @@ private:
     template <typename T> bool splitEigensolveT(const Matrix& F, const std::function<void(const std::function<void()>&)>& placed);
     bool splitWeightedDensity(Matrix& W) const;
     void completeOrbitals();
+    template <typename T> bool splitPairDensityT(int m, const Eigen::VectorXd& occ);   // xtb_eigen_split.cpp
+    void completeDensity();   // m_wfn.P of the last split eigensolve outside the pairs of m_pair_blocks as well
     void splitNewOverlap();
     void splitDrop();   // the orbitals of the last split eigensolve are out of date
     // Diagonalise F in S metric, update wavefunction populations.
@@ -2273,6 +2275,8 @@ private:
     int         m_carry_steps = 0;               // rotation steps of this SCF
     bool        m_carry_active = false;          // inside an SCF that uses them
     std::shared_ptr<EigenSplit> m_split;         // state of splitEigensolve()
+    bool        m_density_pairs = false;         // m_wfn.P is valid on the pairs of m_pair_blocks (row atom <= column atom) only
+    bool        m_density_pairs_ok = false;      // the caller of solveEigen() reads no other elements
     bool        m_split_ok = false;              // the caller of solveEigen() can do without m_wfn.C
     bool        m_carry_pending = false;         // m_wfn.C / eps are not eigenvectors yet (carryEigenvectors)
     bool        m_x_pending = false;             // Cholesky factor of S not built, solveEigen does it when needed

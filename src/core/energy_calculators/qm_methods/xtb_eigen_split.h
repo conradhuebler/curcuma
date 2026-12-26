@@ -22,6 +22,8 @@ namespace curcuma::xtb {
 struct EigenSplit {
     template <class T> using Mat = Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic>;
     template <class T> struct Part {
+        std::vector<unsigned char> tiles;   // tiles of the density with a pair of near atoms, empty: not made
+        double tiles_part = 1.0;            // their part of all tiles
         avx512::Packed<T> inv, inv_t;   // L^-1 and L^-T, S = L L^T
         bool ready = false;
         Mat<T> A, Z, C;                 // Householder vectors; workspace n x n; the occupied orbitals

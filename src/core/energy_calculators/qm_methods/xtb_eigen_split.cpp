@@ -148,6 +148,54 @@ bool XTB::splitEigensolveAllowed() const
         && m_X.rows() == m_basis.nao;
 }
 
+/// P = C diag(occ) C^T only where the SCF reads it, on the pairs of m_pair_blocks (row atom <= column atom); elsewhere m_wfn.P keeps old
+/// values. Tiles without a pair are left out. false = most tiles have one, the whole density is as cheap. Claude Generated.
+template <typename T> bool XTB::splitPairDensityT(int m, const Eigen::VectorXd& occ)
+{
+    EigenSplit::Part<T>& p = [&]() -> EigenSplit::Part<T>& { if constexpr (std::is_same_v<T, double>) return m_split->d; else return m_split->f; }();
+    const PairBlocks& B = m_pair_blocks;
+    const int n = m_basis.nao, nat = m_atomcount;
+    constexpr int MR = Packed<T>::MR, NR = Packed<T>::NR;
+    const std::size_t rows = (n + MR - 1) / MR, cols = (n + NR - 1) / NR;
+    if (p.tiles.empty()) {
+        p.tiles.assign(rows * cols, 0);
+        for (int jat = 0; jat < nat; ++jat)
+            for (const int iat : B.columns[jat].atom)
+                for (int g = B.first_ao[jat] / NR; g <= (B.first_ao[jat] + B.n_ao[jat] - 1) / NR; ++g)
+                    for (int i = B.first_ao[iat] / MR; i <= (B.first_ao[iat] + B.n_ao[iat] - 1) / MR; ++i) p.tiles[i + g * rows] = 1;
+        std::size_t all = 0;
+        for (std::size_t g = 0; g < cols; ++g) all += std::min<std::size_t>(rows, ((g + 1) * NR + MR - 1) / MR);
+        p.tiles_part = static_cast<double>(std::count(p.tiles.begin(), p.tiles.end(), 1)) / all;
+    }
+    static const double limit = [] { const char* e = std::getenv("CURCUMA_DENSITY_TILES"); return e ? std::atof(e) : 0.8; }();   // diagnostic, 0: off
+    if (p.tiles_part > limit) return false;
+    Mat<T>&Cw = p.Y, &U = p.Z;
+    if (Cw.rows() != n || Cw.cols() < m) Cw.resize(n, m);
+    U.resize(n, n);
+    onThreads([&](int tid, int nth) { for (int j = tid; j < m; j += nth) Cw.col(j) = static_cast<T>(occ(j)) * p.C.col(j); });
+    Packed<T> left;
+    if (!left.set(Cw.data(), n, false, n, m, run)
+        || !left.multiply(p.C.data(), n, true, n, U.data(), n, run, true, T(1), false, Shape::Full, Shape::Full, p.tiles.data())) return false;
+    m_wfn.P.resize(n, n);
+    onThreads([&](int tid, int nth) {
+        for (int jat = tid; jat < nat; jat += nth)
+            for (const int iat : B.columns[jat].atom)
+                for (int mu = B.first_ao[iat]; mu < B.first_ao[iat] + B.n_ao[iat]; ++mu)
+                    for (int nu = B.first_ao[jat]; nu < B.first_ao[jat] + B.n_ao[jat]; ++nu) m_wfn.P(mu, nu) = U(std::min(mu, nu), std::max(mu, nu));
+    });
+    return true;
+}
+
+/// The whole density of the last SCF step from its occupied orbitals.
+void XTB::completeDensity()
+{
+    if (!m_density_pairs) return;
+    m_density_pairs = false;
+    const bool ok = m_split->pending_f ? weightedSquare(m_split->f, m_split->ncol, m_wfn.focc, m_wfn.P)
+                                       : weightedSquare(m_split->d, m_split->ncol, m_wfn.focc, m_wfn.P);
+    if (!ok) throw std::runtime_error("density of the last SCF iteration: no memory");
+}
+
 template <typename T> bool XTB::splitEigensolveT(const Matrix& F, const std::function<void(const std::function<void()>&)>& placed)
 {
     const int n = m_basis.nao;
@@ -218,7 +266,8 @@ template <typename T> bool XTB::splitEigensolveT(const Matrix& F, const std::fun
     if (!applyQ(p, Y.data(), m) || !p.inv_t.multiply(Y.data(), n, false, m, p.C.data(), n, run, false, T(1), false, Shape::Upper)) return false;
     m_t_back += since(t);
 
-    if (!weightedSquare(p, m, occ, m_wfn.P)) return false;
+    m_density_pairs = m_density_pairs_ok && splitPairDensityT<T>(m, occ);
+    if (!m_density_pairs && !weightedSquare(p, m, occ, m_wfn.P)) return false;
     m_wfn.eps = eps;
     m_wfn.focc = occ;
     m_wfn.C.resize(0, 0);
@@ -273,6 +322,7 @@ bool XTB::splitEigensolveAllowed() const { return false; }
 bool XTB::splitEigensolve(const Matrix&, const std::function<void(const std::function<void()>&)>&) { return false; }
 bool XTB::splitWeightedDensity(Matrix&) const { return false; }
 void XTB::completeOrbitals() {}
+void XTB::completeDensity() {}
 void XTB::splitNewOverlap() { m_pair_blocks.valid = false; }
 void XTB::splitDrop() {}
 #endif

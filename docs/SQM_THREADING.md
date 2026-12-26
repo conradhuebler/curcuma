@@ -601,6 +601,13 @@ small a system, and the former one fails there in pure FP64.
 Tests: ctest `xtb_eigen_split_gfn1`, `_gfn2` (all orbitals, two geometries), `avx512_product` (products and tridiagonal matrix), `avx512_divide_conquer`.
 Not tested: more than 8 threads, two CCDs, more than 1410 atoms. Memory: about 5 n^2 numbers more during the SCF.
 
+### Density on neighbour pairs (Dec 26, 2026)
+
+With Broyden mixing the SCF reads P in the populations and the band energy only, on the pairs of `m_pair_blocks`. `splitPairDensityT` computes
+the tiles (24 or 48 x 8) with such a pair; `completeDensity()` makes the whole P once after the SCF. Used when at most 80 % of the tiles are
+needed (`CURCUMA_DENSITY_TILES` = other limit, 0 = off), so not for compact molecules. Bitwise the same results. 1410 atoms, 8 threads, per
+iteration: 15.1 to 7.6 ms (gfn2), 22.6 to 12.7 ms (gfn1); MD step gfn2 2067 to 2036 ms, gfn1 2295 to 2282 ms (two runs each).
+
 ### Equal runs, equal results (Dec 26, 2026)
 
 From `d89a23af` to `ac290731` two equal runs with several threads differed by about 1e-13 Eh/A: the parts of the divide and conquer went to
