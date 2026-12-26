@@ -595,11 +595,15 @@ set(curcuma_core_SRC
         src/core/energy_calculators/qm_methods/xtb_scf.cpp
         src/core/energy_calculators/qm_methods/xtb_fragment_scf.cpp
         src/core/energy_calculators/qm_methods/xtb_dc.cpp
+        src/core/energy_calculators/qm_methods/xtb_orbital_carry.cpp
+        src/core/energy_calculators/qm_methods/xtb_pair_blocks.cpp
+        src/core/energy_calculators/qm_methods/xtb_eigen_split.cpp
         src/core/energy_calculators/qm_methods/xtb_precond.cpp
         src/core/energy_calculators/qm_methods/xtb_wavefunction_io.cpp
         src/core/wavefunction_file.cpp
         src/core/energy_calculators/qm_methods/xtb_sparse.cpp
         src/core/energy_calculators/qm_methods/native_eigensolver.cpp
+        src/core/energy_calculators/qm_methods/host_lapack.cpp
         src/core/energy_calculators/qm_methods/xtb_multipole.cpp
         src/core/energy_calculators/qm_methods/xtb_response.cpp
         src/core/energy_calculators/qm_methods/xtb_gradient.cpp
@@ -1650,11 +1654,14 @@ if(USE_SYCL)
     set(_gen ${CMAKE_CURRENT_BINARY_DIR}/sycl_gen)
     file(MAKE_DIRECTORY ${_gen})
     set(_gen_files "")
-    foreach(_f gfnff_kernels.cu eeq_solver_gpu.cu ewald_gpu.cu ff_workspace_gpu.cu gfnff_kernels.cuh gfnff_kernels_sycl.cu)
+    foreach(_f gfnff_kernels.cu eeq_solver_gpu.cu ewald_gpu.cu ff_workspace_gpu.cu gfnff_kernels.cuh gfnff_kernels_sycl.cu
+            xtb_gpu_context.cu xtb_gpu_integrals_device.cuh)
         set(_o ${_gen}/${_f})
         set(_i ${_cu}/${_f})
         if(_f STREQUAL "gfnff_kernels_sycl.cu")   # pair kernels tuned for Intel GPUs, started instead of the CUDA ones
             set(_i ${_sy}/${_f})
+        elseif(_f MATCHES "^xtb_")
+            set(_i ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/cuda/${_f})
         endif()
         if(_f MATCHES "\\.cu$")
             set(_o ${_o}.h)
@@ -1681,7 +1688,7 @@ if(USE_SYCL)
     # make does not rebuild a custom command when its options change: the objects depend on this file
     file(GENERATE OUTPUT ${_gen}/flags.txt CONTENT "${_sy_flags}")
     set(_sy_objs "")
-    foreach(_s syclrt syclrt_mkl gfnff_sycl gfnff_sycl_method gpu_plugin_entry_sycl)
+    foreach(_s syclrt syclrt_mkl syclrt_warmup gfnff_sycl gfnff_sycl_method xtb_sycl xtb_sycl_method gpu_plugin_entry_sycl)
         set(_o ${CMAKE_CURRENT_BINARY_DIR}/${_s}.sycl.o)
         add_custom_command(OUTPUT ${_o}
             COMMAND ${ICPX_EXECUTABLE} ${_sy_flags} ${_sy_incs} -MD -MF ${_o}.d -c ${_sy}/${_s}.cpp -o ${_o}

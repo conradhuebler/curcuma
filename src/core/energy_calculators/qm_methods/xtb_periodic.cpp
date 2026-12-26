@@ -544,6 +544,7 @@ double XTB::calcD4DispersionPeriodic(bool need_gradient) const
         p.damping = curcuma::dispersion::DampingFormula::StandardBJ_D4;
         p.per_reference_charge = true;
         m_d4_evaluator = std::make_unique<curcuma::dispersion::D4Evaluator>(m_d4_generator.get(), p);
+        m_d4_evaluator->setParallel([this](int n, const std::function<void(int, int)>& f) { parallelStripes(n, f); });
     }
     const int nat = m_atomcount;
     const Matrix geom_bohr = m_geometry * AA_TO_AU;

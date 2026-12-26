@@ -10,6 +10,7 @@ energy/gradient kernel (`curcuma::dispersion::D4Evaluator`). Native D3 lives in
 
 - `d4param_generator.{h,cpp}` - reference data, CN-Gaussian weights, charge scaling, `dc6/dCN`, GFN-FF pair list
 - `d4_evaluator.{h,cpp}` - `D4Params`, `DampingFormula`, two-body kernel + `computeATM()` (three-body)
+- `d4_pair_kernel.h`, `d4_atm_kernel.h` - two-body (per-reference charges) and three-body sums, eight at a time
 - `d4_charge_model.{h,cpp}` - single-shot dftd4 EEQ with analytic `dq/dx` (`D4ChargeModel`)
 - `d4_ncoord.{h,cpp}` - dftd4 EN-weighted covalent CN (GFN2 path); `d4_charge_scaling.h` - shared dftd4 zeta
 - `d4_dft.{h,cpp}` - DFT-D4 for the native DFT methods (WP12 stage 4): parameter table `d4DftParameters()` with sources, `D4DftDispersion` (EEQ(2019) charges, covalent CN, `ChargeVariant::Eeq`, 2-body + ATM, gradient incl. dq/dR)
@@ -48,7 +49,7 @@ energy/gradient kernel (`curcuma::dispersion::D4Evaluator`). Native D3 lives in
 - `GenerateParameters()` carries two in-code fallbacks for `d4_a1`/`d4_a2`: 0.58/4.80 for the pair `R0`, 0.44/4.60 for the exported `d4_damping` JSON; whether the latter is ever read is not checked
 - GFN2 D4 residuals vs tblite: [docs/GFN2_D4_STATUS.md](../../../../docs/GFN2_D4_STATUS.md); `ctest -L d4_diag` is registered only when `release_tblite/dumps/*_gfn2.json` exist (none in `release/`)
 - curcuma's GFN2 tables differ from dftd4 4.3.1 `reference.inc`: `d4_refq`/`d4_refh_charges` have 10 decimals (dftd4 14), Sc (Z=21) lacks its 4th reference charge (1.0291, refh -0.3430), `d4_refcovcn` has a 4th entry for Sr/Ba (15.121/14.677, dftd4 0); not changed (GFN2 bitwise), effect not measured (`scripts/d4_export_eeq_tables.py` prints the check)
-- DFT-D4 2-body pairs: built at 60 Bohr, evaluated at 50 (`PAIR_EVAL_CUTOFF_BOHR`); dftd4 sums to 60 Bohr: pairs at 50-60 Bohr are missing (no test molecule that large)
+- DFT-D4 2-body pairs: evaluated at 50 Bohr (`PAIR_EVAL_CUTOFF_BOHR`); dftd4 sums to 60 Bohr: pairs at 50-60 Bohr are missing (no test molecule that large)
 
 ### Open: native D3/D4 as a general add-on correction (note of 2026-06-26, full text in the archive)
 

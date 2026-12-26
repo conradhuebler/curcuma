@@ -64,6 +64,10 @@ class CxxThreadPool;
 #include "broyden_mixer.h"
 #include "xtb_precond.h"
 
+namespace CGTO { struct Shell; }
+namespace curcuma::xtb::shellpair { struct Kinds; struct PairWork; }   // xtb_gradient_shellpair.h
+namespace curcuma::xtb { struct EigenSplit; }         // xtb_eigen_split.h
+
 namespace curcuma::xtb {
 
 /* ------------------------------------------------------------------------- *
@@ -915,6 +919,9 @@ struct GpuScfBackend {
     /// fallbacks) and no post-SCF host potential rebuild while S/H0 are still deferred (it only fed the debug Fock
     /// m_F; the gradient rebuilds or takes the device potentials). Default false (CUDA unchanged).
     virtual bool deferHostCopies() const { return false; }
+    /// Claude Generated (Dec 2026): true keeps the converged P and C on the device after every closed-shell resident SCF, not only
+    /// after large ones; the accessors download them on demand (XTB::ensureHostWavefunction).
+    virtual bool lazyHostWavefunction() const { return false; }
     /// Claude Generated (Oct 2026): GFN1 D3(BJ) dispersion on the device (see XtbGpuContext::d3DispersionDevice).
     virtual bool d3DispersionDevice(int nat, const int* Z, const double* xyz_ang, int nt, const int* atom_type,
                                     const double* c6tab, const double* r6tab, const int* nref_tab,
@@ -1132,12 +1139,12 @@ public:
                                 std::vector<double>& zeff, std::vector<double>& refcn,
                                 std::vector<double>& refcovcn, std::vector<double>& refq,
                                 std::vector<int>& nref) const;            // xtb_native.cpp
-    Vector  getOrbitalEnergies() const { return m_wfn.eps; }
-    Matrix  getMOCoefficients() const { return m_wfn.C; }
-    Matrix  MolecularOrbitals() const { return m_mo; }
-    Vector  Energies() const { return m_energies; }
+    Vector  getOrbitalEnergies() const { if (m_carry_pending) const_cast<XTB*>(this)->carryEigenvectors(); return m_wfn.eps; }
+    Matrix  getMOCoefficients() const { const_cast<XTB*>(this)->ensureHostWavefunction(); const_cast<XTB*>(this)->carryEigenvectors(); return m_wfn.C; }
+    Matrix  MolecularOrbitals() const { const_cast<XTB*>(this)->ensureHostWavefunction(); const_cast<XTB*>(this)->carryEigenvectors(); return m_mo; }
+    Vector  Energies() const { if (m_carry_pending) const_cast<XTB*>(this)->carryEigenvectors(); return m_energies; }
     int     NumElectrons() const { return m_num_electrons; }
-    Matrix  getDensity() const { return m_wfn.P; }
+    Matrix  getDensity() const { const_cast<XTB*>(this)->ensureHostWavefunction(); const_cast<XTB*>(this)->completeDensity(); return m_wfn.P; }
     // Converged per-iteration SCC energy components (Eh), cached from the last
     // SCF iteration. Reference for the device SCC-energy reductions (Stage 6,
     // S6.3). Claude Generated.
@@ -1147,16 +1154,16 @@ public:
     const Matrix& getOverlap() const { ensureHostIntegrals(); return m_S; }
     // Bare Hamiltonian H0 (CN-shifted self-energies × hscale × overlap), the
     // reference for the Stage-3b GPU overlap/H0 validation. Claude Generated.
-    const Matrix& getBareHamiltonian() const { ensureHostIntegrals(); return m_H0; }
+    const Matrix& getBareHamiltonian() const { ensureHostIntegrals(); const_cast<XTB*>(this)->completeH0(); return m_H0; }
     // Shell-resolved Coulomb γ matrix (nsh×nsh), the reference for the Stage-3c
     // GPU gamma validation. Claude Generated.
     const Eigen::MatrixXd& getGammaMatrix() const { ensureHostIntegrals(); return m_gamma; }
     // GFN2 dipole (3) / traceless quadrupole (6) AO integral matrices (nao×nao),
     // the reference for the Stage-3d GPU multipole-integral validation. Built by
     // setupMultipole. Claude Generated.
-    const std::array<Eigen::MatrixXd, 3>& getDipoleIntegrals() const { return m_dp_int; }
-    const std::array<Eigen::MatrixXd, 6>& getQuadrupoleIntegrals() const { return m_qp_int; }
-    const Matrix& getFock()    const { return m_F; }
+    const std::array<Eigen::MatrixXd, 3>& getDipoleIntegrals() const { const_cast<XTB*>(this)->ensureHostMultipoleIntegrals(); return m_dp_int; }
+    const std::array<Eigen::MatrixXd, 6>& getQuadrupoleIntegrals() const { const_cast<XTB*>(this)->ensureHostMultipoleIntegrals(); return m_qp_int; }
+    const Matrix& getFock()    const { const_cast<XTB*>(this)->completeFock(); return m_F; }
     double  getHOMOEnergy() const;
     double  getLUMOEnergy() const;
     double  getHOMOLUMOGap() const;
@@ -1455,6 +1462,10 @@ public:
     /// integral build - keeps m_scf_fp32_threshold (1e-3 or the user's value): with the device switch point the
     /// 7320-atom fallback switched to FP64 only at max|dq| 1.7e-5 and its gradient differed from the CPU by 3.2e-4 Eh/A.
     void setFp32ThresholdDevice(double t) { if (t > 0.0) m_scf_fp32_threshold_device = t; }
+    /// Claude Generated (Dec 2026): switch point of a CPU run up to kFp32CpuMaxAtoms atoms. Larger systems keep
+    /// m_scf_fp32_threshold: at 2910 atoms a single FP64 step was left and the rms gradient error rose from 2e-7 to 6e-6 Eh/A.
+    void setFp32ThresholdCpu(double t)  { if (t > 0.0) m_scf_fp32_threshold_cpu = t; }
+    static constexpr int kFp32CpuMaxAtoms = 1500;
     void setGpuPartialDiag(bool b)      { m_gpu_partial_diag = b; }
     void setGpuGfn1Resident(bool b)     { m_gpu_gfn1_resident = b; }
     // CPU pseudo-diagonalisation (opt-in, Claude Generated Oct 2026): replace the eigensolve of the
@@ -1462,6 +1473,9 @@ public:
     // S-orthonormalisation (GEMMs only). See XTB::pseudoDiagStepCpu(). Default off.
     void setPseudoDiagCpu(bool on, double max_dq, int max_steps, int min_nao)
     { m_pseudo_cpu = on; if (max_dq > 0.0) m_pseudo_max_dq = max_dq; if (max_steps > 0) m_pseudo_max_steps = max_steps; if (min_nao >= 0) m_pseudo_min_nao = min_nao; }
+    void setCarryOrbitals(bool on) { m_carry_cpu = on; }   // -scf_carry_orbitals (Claude Generated, Dec 2026)
+    void setCarryMinNao(int n) { m_carry_min_nao = std::max(1, n); }
+    int  carrySteps() const { return m_carry_steps; }      // rotation steps of the last SCF
     int  pseudoDiagCpuCounts(int& rejected) const { rejected = m_pseudo_rejected; return m_pseudo_taken; }
     // Performance knobs, all with their measured defaults (see the PARAM help in
     // native_xtb_method.h). Claude Generated (Sep 2026).
@@ -1650,6 +1664,29 @@ private:
     /// because a large system runs the fully device-resident GPU SCF (Claude Generated,
     /// Sep 2026). Every host path that reads m_dp_int/m_qp_int calls this first.
     void ensureHostMultipoleIntegrals();
+    // Integrals by shell pairs, Fock matrix and populations from blocks of atom pairs (xtb_pair_blocks.cpp, Claude Generated, Dec 2026)
+    bool   isValenceShell(int ish) const;
+    double h0ShellScale(int ish_a, int ish_b) const;
+    struct PairBlocks {
+        struct Column {                 // atom B with all atoms A <= B in reach
+            std::vector<int> atom;
+            std::vector<double> data;   // per pair: S, D (3), Q (6), each n_ao(A) x n_ao(B), row by row
+            std::vector<double> s, h, f, p, w;   // S (GFN1 only), H0, F, P and W, each n_ao(A) x n_ao(B) per pair
+        };
+        bool valid = false;
+        bool integrals = false;         // Column::data is filled (GFN2); GFN1 needs the list of pairs only
+        Matrix geometry;                // Bohr
+        std::vector<int> first_ao, n_ao;
+        std::vector<Column> columns;
+        std::shared_ptr<shellpair::Kinds> kinds;
+        mutable const double* fock = nullptr;   // storage of the last Fock matrix of this geometry: zero outside the pairs
+    };
+    void   shellKinds(const std::vector<CGTO::Shell>& shells, shellpair::Kinds& out) const;
+    bool   overlapH0Blocks(const Vector& se, Matrix& S, Matrix& H0) const;
+    bool   buildPairBlocks(const Vector& se, Matrix& S);   // S as a dense matrix as well; H0 only in the blocks (completeH0)
+    void   completeH0();
+    Matrix fockFromPairBlocks(const Matrix& H0, const Eigen::VectorXd& v_ao, const Potential& pot, Matrix F) const;
+    void   populationsFromPairBlocks(Vector& n_sh);
     /// Download the converged density P and MO coefficients C from the device if a large
     /// GPU single point skipped that (Claude Generated, Sep 2026).
     void ensureHostWavefunction();
@@ -1709,7 +1746,19 @@ private:
                                const Vector& q_at,
                                const Eigen::MatrixXd& dp_at,
                                const Eigen::MatrixXd& qp_at) const;
+    template <class Out> void potentialOfPairBlocks(const Eigen::VectorXd& v_ao, const Potential& pot, Out&& out) const;
+    Vector gammaTimes(const Vector& q) const;                            // xtb_coulomb.cpp
+    void scatterPairBlocks(std::vector<double> PairBlocks::Column::*from, int stride, Matrix& M) const;
+    void gatherPairBlocks(const Matrix& M, std::vector<double> PairBlocks::Column::*to);   // blocks of a dense symmetric matrix
+    void pairFock();                                                     // F of m_pot to Column::f, m_F stays empty (m_fock_pairs)
+    void completeFock();                                                 // m_F from Column::f
+    void shellPairGradient(shellpair::PairWork* work, int nwork, const double* sum_ps, const double* shp, int iat, int jat, bool mp_grad, double* G) const;
+    void addPairBlockGradient(const Vector& se, bool mp_grad, Vector& dEdcn);
+    double bandEnergyFromPairBlocks() const;                             // Tr(P H0), xtb_pair_blocks.cpp
     double energyMultipole() const;                                      // xtb_multipole.cpp
+    void addMultipoleDirectGradient(Matrix& grad, Vector& dEdcn) const;   // xtb_multipole.cpp
+    void addCnChainRuleGradient(const Vector& dEdcn);                    // xtb_gradient.cpp
+    void multipoleSweep(const Vector& q_at, const Eigen::MatrixXd& dp_at, const Eigen::MatrixXd& qp_at, Eigen::MatrixXd& V) const;   // xtb_multipole.cpp
     // Electronic free-energy (Mermin/Fermi entropy) term g = -T*S from the
     // fractional occupations m_wfn.focc (xtb fermismear, scc_core.f90). Claude Generated.
     double electronicFreeEnergy() const;                                 // xtb_scf.cpp
@@ -1727,12 +1776,37 @@ private:
     // GFN2:      adds dp_int·vdp + qp_int·vqp via tblite add_vmp_to_h1.
     Matrix buildFock(const Matrix& H0,
                      const Matrix& S,
-                     const Potential& pot) const;                        // xtb_scf.cpp
+                     const Potential& pot,
+                     Matrix space = Matrix()) const;                        // xtb_scf.cpp
 
     // Build the Löwdin orthonormalizer m_X = S^{-1/2} from m_S. Called once per
     // geometry so solveEigen() can reduce the generalized problem to a standard
     // one each SCF iteration. (xtb_scf.cpp)
     void buildOrthonormalizer();
+    // Orbitals of the previous geometry instead of eigensolves (xtb_orbital_carry.cpp)
+    bool carryWanted() const;
+    bool carryBegin();
+    bool carryStep(const Matrix& F, const Matrix& S);
+    template <typename Real> bool carryStepT(const Matrix& F, const Matrix& S);
+    template <typename Real> void carrySymmetric(const Eigen::Matrix<Real, Eigen::Dynamic, Eigen::Dynamic>& U, Matrix& out);
+    template <class K, class MA, class MB, class MC>
+    void carryProduct(const MA& A, bool ta, const MB& B, bool tb, MC& C, bool upper = false, typename MC::Scalar alpha = 1, bool add = false) const;
+    template <class Mat> double carryEdge(const Mat& G, int sign, int blocks) const;
+    void carryEnd(bool converged);
+    void carryEigenvectors();
+    // Eigensolve in parts, occupied orbitals only (xtb_eigen_split.cpp, Claude Generated, Dec 2026)
+    bool splitEigensolveAllowed() const;
+    bool splitFactorOverlap();
+    int  splitThreads() const;
+    bool splitEigensolve(const Matrix& F, const std::function<void(const std::function<void()>&)>& placed);
+    template <typename T> bool splitEigensolveT(const Matrix& F, const std::function<void(const std::function<void()>&)>& placed);
+    bool splitWeightedDensity(Matrix& W) const;
+    bool splitWeightedPairs();   // the same to PairBlocks::Column::w
+    void completeOrbitals();
+    template <typename T> bool splitPairDensityT(int m, const Eigen::VectorXd& occ, std::vector<double> PairBlocks::Column::*to);   // xtb_eigen_split.cpp
+    void completeDensity();   // m_wfn.P of the last split eigensolve outside the pairs of m_pair_blocks as well
+    void splitNewOverlap();
+    void splitDrop();   // the orbitals of the last split eigensolve are out of date
     // Diagonalise F in S metric, update wavefunction populations.
     bool solveEigen(const Matrix& F, const Matrix& S);                   // xtb_scf.cpp
 
@@ -2001,6 +2075,7 @@ private:
     // guess. Empty/size-mismatched → LOBPCG cold-starts. Claude Generated.
     Eigen::MatrixXd m_eig_seed;
     Eigen::MatrixXd m_gamma;    // shell-resolved Coulomb matrix (nsh × nsh)
+    PairBlocks m_pair_blocks;   // xtb_pair_blocks.cpp
     std::array<Eigen::MatrixXd, 3> m_dp_int;   // dipole integrals (GFN2), each nao×nao
     std::array<Eigen::MatrixXd, 6> m_qp_int;   // quadrupole integrals (GFN2), each nao×nao
 
@@ -2170,6 +2245,7 @@ private:
     // turns this back OFF — it is measured net-negative there (see xtb_vulkan_method.cpp).
     bool        m_scf_mixed_precision = true;
     double      m_scf_fp32_threshold  = 1.0e-3;  // switch FP32→FP64 once max|dq| < this
+    double      m_scf_fp32_threshold_cpu = 0.0;     // CPU run up to kFp32CpuMaxAtoms; 0 = m_scf_fp32_threshold (Dec 2026)
     double      m_scf_fp32_threshold_device = 0.0;  // device-resident loop only; 0 = m_scf_fp32_threshold (Nov 2026)
     bool        m_gpu_gfn1_resident   = true;    // Oct 2026: GFN1 on the fully device-resident loop (scf_gpu_gfn1_resident)
     bool        m_gpu_partial_diag    = false;   // opt-in GPU partial diagonalisation (AP1; net-neutral, see PARAM)
@@ -2204,6 +2280,32 @@ private:
     bool        m_pseudo_c_valid = false;        // m_wfn.C holds this SCF's eigenvectors (full solve or pseudo step)
     int         m_pseudo_consecutive = 0;
     int         m_pseudo_taken = 0, m_pseudo_rejected = 0;
+    // Orbitals of the previous geometry on the CPU (xtb_orbital_carry.cpp, Claude Generated, Dec 2026)
+    bool        m_carry_cpu = false;             // -scf_carry_orbitals
+    int         m_carry_min_nao = 400;             // -scf_carry_min_nao
+    double      m_carry_dq = 0.0;                // max|dq| of the previous iteration
+    double      m_carry_rest = 0.0;              // bound of |C_o^T S C_o - 1| left by steps that only restored the norms
+    int         m_carry_max_age = 200;           // geometries in a row without a full solve
+    double      m_carry_cg_tol = 0.01;           // residual of the rotation angles relative to its start
+    int         m_carry_state = 0;               // 0 = no orbitals, 1 = of the previous geometry or this one
+    int         m_carry_age = 0;
+    int         m_carry_steps = 0;               // rotation steps of this SCF
+    bool        m_carry_active = false;          // inside an SCF that uses them
+    std::shared_ptr<EigenSplit> m_split;         // state of splitEigensolve()
+    bool        m_density_pairs = false;         // P is in PairBlocks::Column::p only, m_wfn.P is not made
+    bool        m_h0_pairs = false;              // H0 is in PairBlocks::Column::h only, m_H0 is empty
+    Matrix      m_S_space;                       // storage of the former overlap matrix: new pages cost more than writing it
+    bool        m_fock_pairs = false;            // F is in PairBlocks::Column::f only, m_F is empty
+    bool        m_density_pairs_ok = false;      // the caller of solveEigen() reads no other elements
+    bool        m_split_ok = false;              // the caller of solveEigen() can do without m_wfn.C
+    bool        m_carry_pending = false;         // m_wfn.C / eps are not eigenvectors yet (carryEigenvectors)
+    bool        m_x_pending = false;             // Cholesky factor of S not built, solveEigen does it when needed
+    bool        m_carry_used = false;            // this iteration was a rotation step
+    bool        m_carry_exact = false;           // its angles were small enough to accept convergence
+    Eigen::MatrixXd m_carry_co, m_carry_goo;     // occupied orbitals (nao x nocc), C_o^T F C_o
+    Eigen::MatrixXf m_carry_cv;                  // virtual orbitals
+    Eigen::MatrixXd m_carry_x;                   // S C_o between two late steps
+    Eigen::MatrixXf m_carry_sf, m_carry_gvv;     // S in FP32, C_v^T F C_v
     // Optional device-resident SCF backend (GPU port Stage 2); non-owning, set by
     // the GPU wrapper, default null → CPU SCF unchanged. Claude Generated.
     GpuScfBackend* m_gpu_scf = nullptr;
@@ -2298,7 +2400,7 @@ private:
     // predict the new-geometry SCC vector from a history of the last few converged
     // steps. m_scf_history holds the packed SCC vectors (packSccState()), most-recent
     // at front(); a poor prediction only costs iterations (guess mode keeps full SCF).
-    //   m_scf_extrapolation: "none" (default, 1-step) | "aspc" | "gauss"
+    //   m_scf_extrapolation: "none" (default, 1-step) | "aspc" | "gauss" | "local"
     //   m_scf_extrap_order : ASPC order k (history k+2) / Gauss polynomial degree
     //   m_scf_extrap_apply : "guess" (full SCF) | "xlbomd" (corrector-only, experimental)
     //   m_scf_xlbomd_correctors: corrector SCF maps per step in xlbomd mode
@@ -2307,6 +2409,8 @@ private:
     std::string m_scf_extrap_apply    = "guess";
     int         m_scf_xlbomd_correctors = 1;
     bool        m_xlbomd_warned       = false; ///< one-shot "xlbomd experimental" notice
+    Eigen::MatrixXd m_scf_geometry;                      ///< geometry of the last SCF (mode "local")
+    std::deque<Eigen::MatrixXd> m_scf_history_geometry;  ///< geometries of m_scf_history (mode "local")
     std::deque<Eigen::VectorXd> m_scf_history; ///< packed converged SCC vectors, front=newest
     // XL-BOMD (apply=xlbomd): the time-reversibly propagated auxiliary SCC trajectory
     // (NOT converged densities — the dynamical variable of the extended Lagrangian).
@@ -2453,6 +2557,8 @@ inline void applyXtbScfConfig(XTB& xtb, const json& cfg)
         lookup("scf_pseudo_diag_cpu_min_nao", [&](const json& v){ if (v.is_number()) pmin = static_cast<int>(std::lround(v.get<double>())); });
         xtb.setPseudoDiagCpu(pd, pdq, pst, pmin);
     }
+    lookup("scf_carry_orbitals", [&](const json& v){ if (v.is_boolean()) xtb.setCarryOrbitals(v.get<bool>()); });
+    lookup("scf_carry_min_nao",  [&](const json& v){ if (v.is_number()) xtb.setCarryMinNao(static_cast<int>(std::lround(v.get<double>()))); });
     // Performance knobs (Claude Generated, Sep 2026). Defaults are the measured ones;
     // these exist so a machine can be tuned without a rebuild (scripts/tuning_sweep.py).
     lookup("eigensolver_max_threads", [&](const json& v){ if (v.is_number()) xtb.setEigensolverMaxThreads(static_cast<int>(v.get<double>())); });

@@ -16,7 +16,7 @@ import zlib
 
 RENAME = {
     "threadIdx.x": "syclrt::tid_x()", "blockIdx.x": "syclrt::bid_x()", "blockIdx.y": "syclrt::bid_y()",
-    "blockDim.x": "syclrt::bdim_x()", "gridDim.x": "syclrt::gdim_x()", "gridDim.y": "syclrt::gdim_y()",
+    "blockDim.x": "syclrt::bdim_x()", "threadIdx.y": "syclrt::tid_y()", "blockDim.y": "syclrt::bdim_y()", "gridDim.x": "syclrt::gdim_x()", "gridDim.y": "syclrt::gdim_y()",
     "__syncthreads": "syclrt::sync_threads", "__syncwarp": "syclrt::sync_warp",
     "__shfl_down_sync": "syclrt::shfl_down", "__ballot_sync": "syclrt::ballot", "__popc": "syclrt::m_popc",
     "atomicAdd": "syclrt::atomic_add", "atomicOr": "syclrt::atomic_or", "atomicMax": "syclrt::atomic_max",
@@ -24,7 +24,8 @@ RENAME = {
     "__dmul_rn": "syclrt::m_dmul_rn", "__dadd_rn": "syclrt::m_dadd_rn", "__dsqrt_rn": "syclrt::m_dsqrt_rn",
     "__float_as_uint": "syclrt::m_bits<unsigned>", "__uint_as_float": "syclrt::m_bits<float>",
     "__float2ll_rn": "syclrt::m_float2ll_rn", "__double2ll_rn": "syclrt::m_double2ll_rn", "sincospi": "syclrt::m_sincospi",
-    "__int_as_float": "syclrt::m_bits<float>",
+    "__int_as_float": "syclrt::m_bits<float>", "__double_as_longlong": "syclrt::m_bits<long long>",
+    "sincos": "syclrt::m_sincos", "lround": "syclrt::m_lround",
 }
 for _f in ("nan", "llrint", "rint", "rintf", "trunc", "copysign", "rsqrt", "rsqrtf", "fma", "fmaf"):
     RENAME[_f] = "syclrt::m_" + _f
@@ -165,9 +166,9 @@ def symbols(s):
         last = m.end()
     s = "".join(out) + s[last:]
     for n in names:
-        s = re.sub(rf"(cudaMemcpy(?:To|From)Symbol(?:Async)?\((?:\w+\s*,\s*)?){n}\b", rf"\1{n}_dg", s)
+        s = re.sub(rf"(cudaMemcpy(?:To|From)Symbol(?:Async)?\((?:&?\w+\s*,\s*)?){n}\b", rf"\1{n}_dg", s)
         s = re.sub(rf"\b{n}\b", f"({n}_dg.get())", s)
-    s = re.sub(r"cudaMemcpyFromSymbol\((\w+), (\w+), ", r"syclrt::from_symbol(\1, \2, ", s)
+    s = re.sub(r"cudaMemcpyFromSymbol\((&?\w+), (\w+), ", r"syclrt::from_symbol(\1, \2, ", s)
     s = re.sub(r"cudaMemcpyFromSymbolAsync\((.*?)\);", r"syclrt::from_symbol(\1, true);", s)
     return s
 

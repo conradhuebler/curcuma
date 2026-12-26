@@ -64,28 +64,35 @@ template <class T> void scan(cudaStream_t s, const T* in, T* out, std::size_t n,
      }).wait_and_throw();
 }
 
-/// Stable sort of (key, value) pairs by a non-negative integer key: radix sort, 6 bits per pass, lowest digit first. Each
-/// work item counts and then places a run of 64 to 256 consecutive pairs in order, which keeps equal keys in their order.
+/// Stable sort of (key, value) pairs by a non-negative integer key: radix sort, 6 bits per pass, lowest digit first. One sub-group
+/// per chunk of consecutive pairs takes 32 at a time; pairs with the same digit find each other by one mask per digit bit, and
+/// their order in the row is their order in the output. With one work item per chunk, pair after pair, 4.1 million pairs took
+/// 37 instead of 3.5 ms (Arc Pro B70, 8 passes).
 template <class K, class V> void sort_pairs(cudaStream_t s, const K* kin, K* kout, const V* vin, V* vout, std::size_t n)
 {
     static_assert(std::is_integral_v<K>);
     if (n == 0) return;
     sycl::queue& q = queue_for(s);
-    constexpr std::size_t W = 64;   // items per group
-    const std::size_t C = std::clamp<std::size_t>(n / 4096, 64, 256);   // pairs per work item
+    constexpr std::size_t W = 256, S = 32;   // items per group and per sub-group
+    const std::size_t C = n < 1000000 ? 256 : 512;   // pairs per sub-group
     constexpr int bits = 6, D = 1 << bits;
     const std::size_t nc = (n + C - 1) / C;
     WorkBuffer hb(q, 2 * nc * sizeof(K), true), kb(q, n * sizeof(K), false), vb(q, n * sizeof(V), false);
     WorkBuffer cb(q, nc * D * sizeof(unsigned), false);
+    const sycl::nd_range<1> items((nc * S + W - 1) / W * W, W);
     K* lim = hb.as<K>();   // smallest and largest key per chunk
-    q.parallel_for(sycl::range<1>(nc), [=](sycl::id<1> c) {
-         K lo = kin[c[0] * C], hi = lo;
-         for (std::size_t i = c[0] * C + 1, e = sycl::min(n, c[0] * C + C); i < e; ++i) {
+    q.parallel_for(items, [=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(S)]] {
+         const auto sg = it.get_sub_group();
+         const std::size_t c = it.get_global_id(0) / S, l = sg.get_local_id()[0];
+         if (c >= nc) return;
+         K lo = kin[c * C], hi = lo;
+         for (std::size_t i = c * C + l, e = sycl::min(n, c * C + C); i < e; i += S) {
              lo = sycl::min(lo, kin[i]);
              hi = sycl::max(hi, kin[i]);
          }
-         lim[2 * c[0]] = lo;
-         lim[2 * c[0] + 1] = hi;
+         lo = sycl::reduce_over_group(sg, lo, sycl::minimum<K>());
+         hi = sycl::reduce_over_group(sg, hi, sycl::maximum<K>());
+         if (l == 0) { lim[2 * c] = lo; lim[2 * c + 1] = hi; }
      }).wait_and_throw();
     const auto mm = std::minmax_element(lim, lim + 2 * nc);
     const K kmin = *mm.first, kmax = *mm.second;
@@ -99,32 +106,44 @@ template <class K, class V> void sort_pairs(cudaStream_t s, const K* kin, K* kou
     V* vt = vb.as<V>();
     for (int p = 0; p < passes; ++p) {
         const int sh = p * bits;
-        const sycl::nd_range<1> items((nc + W - 1) / W * W, W);
-        q.submit([&](sycl::handler& g) {
-            sycl::local_accessor<unsigned, 1> h(W * D, g);
-            g.parallel_for(items, [=](sycl::nd_item<1> it) {
-                const std::size_t c = it.get_global_id(0), l = it.get_local_id(0);
-                if (c >= nc) return;
-                for (int d = 0; d < D; ++d) h[d * W + l] = 0u;
-                for (std::size_t i = c * C, e = sycl::min(n, i + C); i < e; ++i) ++h[((ks[i] >> sh) & (D - 1)) * W + l];
-                for (int d = 0; d < D; ++d) cnt[d * nc + c] = h[d * W + l];
+        for (const bool place : { false, true }) {   // count the digits of every chunk, then write the pairs behind the scanned counts
+            q.submit([&](sycl::handler& g) {
+                sycl::local_accessor<unsigned, 1> h(W / S * D, g);
+                g.parallel_for(items, [=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(S)]] {
+                    const auto sg = it.get_sub_group();
+                    const std::size_t c = it.get_global_id(0) / S;
+                    if (c >= nc) return;
+                    const unsigned l = sg.get_local_id()[0], me = 1u << l;
+                    unsigned* const next = &h[it.get_local_id(0) / S * D];
+                    const auto mask = [&](bool b) { return sycl::reduce_over_group(sg, b ? me : 0u, sycl::bit_or<unsigned>()); };
+                    for (int d = l; d < D; d += S) next[d] = place ? cnt[d * nc + c] : 0u;
+                    sycl::group_barrier(sg);
+                    for (std::size_t i0 = c * C, e = sycl::min(n, c * C + C); i0 < e; i0 += S) {
+                        const std::size_t i = i0 + l;
+                        const bool on = i < e;
+                        const K k = on ? ks[i] : K(0);
+                        const unsigned d = static_cast<unsigned>((k >> sh) & (D - 1));
+                        unsigned same = mask(on);   // pairs of this row with my digit
+                        for (int b = 0; b < bits; ++b) {
+                            const bool set = (d >> b) & 1u;
+                            const unsigned m = mask(on && set);
+                            same &= set ? m : ~m;
+                        }
+                        const unsigned before = sycl::popcount(same & (me - 1u)), o = on ? next[d] : 0u;
+                        if (place && on) {
+                            kt[o + before] = k;
+                            vt[o + before] = vs[i];
+                        }
+                        sycl::group_barrier(sg);
+                        if (on && before == 0) next[d] = o + sycl::popcount(same);
+                        sycl::group_barrier(sg);
+                    }
+                    if (!place)
+                        for (int d = l; d < D; d += S) cnt[d * nc + c] = next[d];
+                });
             });
-        });
-        scan(s, cnt, cnt, nc * D, false);
-        q.submit([&](sycl::handler& g) {
-            sycl::local_accessor<unsigned, 1> h(W * D, g);
-            g.parallel_for(items, [=](sycl::nd_item<1> it) {
-                const std::size_t c = it.get_global_id(0), l = it.get_local_id(0);
-                if (c >= nc) return;
-                for (int d = 0; d < D; ++d) h[d * W + l] = cnt[d * nc + c];
-                for (std::size_t i = c * C, e = sycl::min(n, i + C); i < e; ++i) {
-                    const K k = ks[i];
-                    const unsigned o = h[((k >> sh) & (D - 1)) * W + l]++;
-                    kt[o] = k;
-                    vt[o] = vs[i];
-                }
-            });
-        });
+            if (!place) scan(s, cnt, cnt, nc * D, false);
+        }
         if (p == 0) {   // from now on between the work memory and the output
             ks = kt; vs = vt; kt = kout; vt = vout;
         } else {

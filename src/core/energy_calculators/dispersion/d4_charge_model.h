@@ -65,6 +65,7 @@ public:
      * @param atoms        Atomic numbers (1-based), size N
      * @param geom_bohr    Coordinates in Bohr, N×3
      * @param total_charge Total molecular charge Q
+     * @param threads      Threads of the sums over pairs (same bits for any number)
      * @return Atomic partial charges q (size N)
      *
      * Caches the LU factorisation of the augmented matrix plus the per-atom CN,
@@ -73,7 +74,7 @@ public:
      */
     Vector computeCharges(const std::vector<int>& atoms,
                           const Matrix& geom_bohr,
-                          double total_charge);
+                          double total_charge, int threads = 1);
 
     /**
      * @brief Accumulate the D4 charge-response gradient into grad_out.

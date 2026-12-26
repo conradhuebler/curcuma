@@ -6,9 +6,13 @@
  */
 
 #include "d4_evaluator.h"
+#include "d4_atm_kernel.h"
+#include "d4_pair_kernel.h"
 
 #include "external/CxxThreadPool/include/CxxThreadPool.hpp"
 
+#include <algorithm>
+#include <numeric>
 #include <cassert>
 #include <chrono>
 #include <cmath>
@@ -164,49 +168,18 @@ double D4Evaluator::computeEnergyAndGradient(const std::vector<int>& atoms,
         }
     }
 
-    // Generate pair data on demand (reuses the generator's caches).
-    // GenerateDispersionPairsNative bakes in r0_squared, r4r2ij, zetac6, C6
-    // using the parameters the generator was constructed with — for GFN2
-    // those PARAM defaults are GFN-FF values, so we recompute r0_squared
-    // here per our D4Params instead of trusting the pair's pre-baked one.
-    // Pair list (WP2): geometry-fixed. For the per-reference path (GFN2) its baked C6 is
-    // overridden below from the current charges, so the same cached list is valid across
-    // SCF iterations — regenerate only on a new geometry (invalidatePairCache). The
-    // non-per-reference path keeps the original per-call behaviour (uses pair.C6 directly).
-    const bool use_cache = m_params.per_reference_charge;
-    std::vector<GFNFFDispersion> local_pairs;
-    if (!use_cache) {
-        local_pairs = m_data->GenerateDispersionPairsNative(atoms, geometry_bohr);
-    } else if (!m_pairs_cached) {
-        m_pairs_cache = m_data->GenerateDispersionPairsNative(atoms, geometry_bohr);
-        m_pairs_cached = true;
-    }
-    std::vector<GFNFFDispersion>& pairs = use_cache ? m_pairs_cache : local_pairs;
+    if (m_params.per_reference_charge && m_data->getZetaCharges().size() == natoms)
+        return perReferenceEnergy(atoms, geometry_bohr, with_gradient, gradient_out, dEdCN_out, do_dEdq ? &dEdq_out : nullptr);
 
+    // GenerateDispersionPairsNative bakes in r0_squared, r4r2ij, zetac6, C6 using the parameters the generator was constructed with; R0 is
+    // recomputed here from our D4Params.
+    std::vector<GFNFFDispersion> pairs = m_data->GenerateDispersionPairsNative(atoms, geometry_bohr);
     double E_total = 0.0;
-
-    // AP2 perf (Claude Generated, 2026-06): hoist the per-atom D4 reference weights out
-    // of the O(N²) pair loop. weightedC6Gfn2 rebuilds each atom's RefW (CN-Gaussian ×
-    // charge-zeta) once per pair it appears in (~N times); here it runs once per atom,
-    // and the worker only does the cheap 7×7 contraction (contractC6Gfn2). The condition
-    // and the resulting C6 are bit-identical to the per-pair weightedC6Gfn2 (mirror of
-    // the D3 refC6Block hoist, commit 4b41562).
-    const bool per_ref_global = m_params.per_reference_charge && (m_data != nullptr)
-        && (m_data->getZetaCharges().size() == natoms);
-    std::vector<D4ParameterGenerator::RefW> atom_refw;
-    if (per_ref_global) {
-        const Vector& q = m_data->getZetaCharges();
-        atom_refw.resize(natoms);
-        for (int a = 0; a < natoms; ++a)
-            atom_refw[a] = m_data->buildAtomRefW(atoms[a], static_cast<size_t>(a),
-                                                 q(a), with_gradient, false);
-    }
 
     // Parallel over pairs (WP2 extension, Claude Generated). Each pair contributes to
     // per-atom arrays (gradient/dEdCN/dEdq) that span thread boundaries, so threads
     // accumulate into private partials reduced afterwards (bit-identical up to FP
-    // reassociation). Per-pair generator reads (contractC6Gfn2, getZetaCharges, dc6dcn)
-    // are const and the hoisted atom_refw is read-only → thread-safe. m_threads is
+    // reassociation). Per-pair generator reads (getZetaCharges, dc6dcn) are const → thread-safe. m_threads is
     // pre-gated by the caller (native xTB passes its effectiveIntraThreads, =1 under
     // molecule-level parallelism).
     const int npairs = static_cast<int>(pairs.size());
@@ -252,26 +225,6 @@ double D4Evaluator::computeEnergyAndGradient(const std::vector<int>& atoms,
                 continue;
             }
 
-            // AP6b exact path: replace the CN-only·single-zeta C6 (pair.C6·pair.zetac6)
-            // with the dftd4 per-reference charge-weighted C6. The damping (disp_sum,
-            // dE_dr direction) is unchanged; only the C6 prefactor and its q/CN
-            // derivatives differ. GFN-FF keeps per_reference_charge=false.
-            D4ParameterGenerator::C6Gfn2 c6g;
-            const bool per_ref = per_ref_global;
-            if (per_ref) {
-                c6g = m_data->contractC6Gfn2(atom_refw[pair.i], atom_refw[pair.j],
-                                             atoms[pair.i], atoms[pair.j],
-                                             with_gradient, false);
-                const double denom = pair.C6 * pair.zetac6;
-                const double scale = (std::abs(denom) > 1e-300) ? (c6g.c6 / denom) : 0.0;
-                E_pair = -c6g.c6 * disp_sum;
-                if (with_gradient) {
-                    dE_dr  *= scale;                      // radial: C6 const in r, just rescale
-                    dEdCN_i = -c6g.dc6dcni * disp_sum;    // exact per-reference dC6/dCN
-                    dEdCN_j = -c6g.dc6dcnj * disp_sum;
-                }
-            }
-
             Ep += E_pair;
             if (with_gradient) {
                 g_loc.row(pair.i) += dE_dr.transpose();
@@ -281,21 +234,15 @@ double D4Evaluator::computeEnergyAndGradient(const std::vector<int>& atoms,
 
                 // Charge-response chain rule (first half): dE_D4/dq_A = -dC6/dq · disp_sum.
                 if (do_dEdq) {
-                    if (per_ref) {
-                        dq_loc(pair.i) += -c6g.dc6dqi * disp_sum;
-                        dq_loc(pair.j) += -c6g.dc6dqj * disp_sum;
-                    } else {
-                        // Legacy single-zeta path (GFN-FF-style prefactor).
-                        const Vector& q = m_data->getZetaCharges();
-                        const int Zi = atoms[pair.i];
-                        const int Zj = atoms[pair.j];
-                        const double zeta_i = m_data->getZeta(Zi, q(pair.i));
-                        const double zeta_j = m_data->getZeta(Zj, q(pair.j));
-                        const double dzeta_i = m_data->getZetaDerivative(Zi, q(pair.i));
-                        const double dzeta_j = m_data->getZetaDerivative(Zj, q(pair.j));
-                        dq_loc(pair.i) += -pair.C6 * disp_sum * dzeta_i * zeta_j;
-                        dq_loc(pair.j) += -pair.C6 * disp_sum * zeta_i * dzeta_j;
-                    }
+                    const Vector& q = m_data->getZetaCharges();
+                    const int Zi = atoms[pair.i];
+                    const int Zj = atoms[pair.j];
+                    const double zeta_i = m_data->getZeta(Zi, q(pair.i));
+                    const double zeta_j = m_data->getZeta(Zj, q(pair.j));
+                    const double dzeta_i = m_data->getZetaDerivative(Zi, q(pair.i));
+                    const double dzeta_j = m_data->getZetaDerivative(Zj, q(pair.j));
+                    dq_loc(pair.i) += -pair.C6 * disp_sum * dzeta_i * zeta_j;
+                    dq_loc(pair.j) += -pair.C6 * disp_sum * zeta_i * dzeta_j;
                 }
             }
         }
@@ -310,16 +257,7 @@ double D4Evaluator::computeEnergyAndGradient(const std::vector<int>& atoms,
     if (nthr <= 1) {
         worker(0, 1);
     } else {
-        if (!m_pool) {
-            m_pool = std::make_unique<CxxThreadPool>();
-            m_pool->setProgressBar(CxxThreadPool::ProgressBarType::None);
-        }
-        m_pool->setActiveThreadCount(nthr);
-        std::vector<std::future<void>> fut;
-        fut.reserve(nthr - 1);
-        for (int t = 1; t < nthr; ++t) fut.push_back(m_pool->enqueue(worker, t, nthr));
-        worker(0, nthr);
-        for (auto& f : fut) f.get();
+        onThreads(nthr, worker);
     }
 
     // Reduce thread-local partials into the (already zeroed) output accumulators.
@@ -335,6 +273,137 @@ double D4Evaluator::computeEnergyAndGradient(const std::vector<int>& atoms,
     return E_total;
 }
 
+void D4Evaluator::setPlaces(const std::vector<int>& atoms, const Matrix& geometry_bohr)
+{
+    const std::vector<int>& refn = m_data->getRefN();
+    std::vector<int> sorted(atoms.size());
+    std::iota(sorted.begin(), sorted.end(), 0);
+    std::stable_sort(sorted.begin(), sorted.end(), [&](int a, int b) { return atoms[a] < atoms[b]; });
+    m_elements.clear();
+    m_atom_at.clear();
+    for (const int a : sorted) {
+        const int Z = atoms[a];
+        if (Z < 1 || Z > D4ParameterGenerator::MAX_ELEM) continue;   // no reference data: no dispersion
+        if (m_elements.empty() || m_elements.back().Z != Z) {
+            m_atom_at.resize((m_atom_at.size() + 7) / 8 * 8, -1);
+            m_elements.push_back({ static_cast<int>(m_atom_at.size()), 0, Z, Z <= static_cast<int>(refn.size()) ? std::min<int>(refn[Z - 1], D4ParameterGenerator::MAX_REF) : 0 });
+        }
+        m_atom_at.push_back(a);
+        m_elements.back().count = (static_cast<int>(m_atom_at.size()) - m_elements.back().first + 7) / 8 * 8;
+    }
+    m_atom_at.resize((m_atom_at.size() + 7) / 8 * 8, -1);
+    m_xyz_at.setConstant(m_atom_at.size(), 3, 1.0e6);
+    for (std::size_t s = 0; s < m_atom_at.size(); ++s)
+        if (m_atom_at[s] >= 0) m_xyz_at.row(s) = geometry_bohr.row(m_atom_at[s]);
+}
+
+curcuma::d4pair::Kind D4Evaluator::kind(const Element& a, const Element& b) const
+{
+    const double r4r2 = 3.0 * m_data->getSqrtZr4r2(a.Z) * m_data->getSqrtZr4r2(b.Z), r0 = m_params.a1 * std::sqrt(r4r2) + m_params.a2, r02 = r0 * r0;
+    const double cutoff = m_data->pairEvalCutoffBohr();
+    return { m_params.s6, m_params.s8 * r4r2, r02 * r02 * r02, r02 * r02 * r02 * r02, cutoff * cutoff };
+}
+
+double D4Evaluator::perReferenceEnergy(const std::vector<int>& atoms, const Matrix& geometry_bohr, bool with_gradient, Matrix& gradient, Vector& dEdCN, Vector* dEdq)
+{
+    constexpr int R = D4ParameterGenerator::MAX_REF, N = D4ParameterGenerator::MAX_ELEM;
+    setPlaces(atoms, geometry_bohr);
+    const int n = static_cast<int>(m_atom_at.size()), blocks = std::min(n / 8, 64);
+    if (n == 0) return 0.0;
+    const Vector& q = m_data->getZetaCharges();
+    Eigen::MatrixXd W = Eigen::MatrixXd::Zero(n, R), dWq(R, n), dWc(R, n);
+    runBlocks(blocks, [&](int b) {
+        for (int s = b; s < n; s += blocks) {
+            const int a = m_atom_at[s];
+            if (a < 0) continue;
+            const D4ParameterGenerator::RefW w = m_data->buildAtomRefW(atoms[a], static_cast<std::size_t>(a), q(a), with_gradient, false);
+            for (int r = 0; r < R; ++r) { W(s, r) = w.W[r]; dWq(r, s) = w.dWq[r]; dWc(r, s) = w.dWc[r]; }
+        }
+    });
+    const std::vector<double>& c6 = m_data->getC6FlatCache();
+    const double *const x = m_xyz_at.data(), *const y = x + n, *const z = y + n;
+    std::vector<double> e(n, 0.0);
+    runBlocks(blocks, [&](int b) {   // every atom collects its own values over all partners: the same bits for any number of threads
+        for (const Element& ei : m_elements)
+            for (const Element& ej : m_elements) {
+                const curcuma::d4pair::Kind k = kind(ei, ej);
+                const double* ref = c6.data() + (static_cast<std::size_t>(ei.Z - 1) * N + ej.Z - 1) * R * R;
+                for (int s = ei.first + (b - ei.first % blocks + blocks) % blocks; s < ei.first + ei.count; s += blocks) {
+                    const int a = m_atom_at[s];
+                    if (a < 0) continue;
+                    double u[R] = {}, uq[R] = {}, uc[R] = {}, sum[R], g[3] = {};
+                    for (int i = 0; i < ei.refs; ++i)
+                        for (int j = 0; j < ej.refs; ++j) {
+                            u[j] += W(s, i) * ref[i * R + j];
+                            if (with_gradient) { uq[j] += dWq(i, s) * ref[i * R + j]; uc[j] += dWc(i, s) * ref[i * R + j]; }
+                        }
+                    const double p[3] = { x[s], y[s], z[s] };
+                    curcuma::d4pair::gradient(ej.count, ej.refs, x + ej.first, y + ej.first, z + ej.first, p, k, W.data() + ej.first, n, u, sum, g);
+                    for (int j = 0; j < ej.refs; ++j) e[s] -= 0.5 * u[j] * sum[j];
+                    if (!with_gradient) continue;
+                    for (int c = 0; c < 3; ++c) gradient(a, c) += g[c];
+                    for (int j = 0; j < ej.refs; ++j) {
+                        dEdCN(a) -= uc[j] * sum[j];
+                        if (dEdq) (*dEdq)(a) -= uq[j] * sum[j];
+                    }
+                }
+            }
+    });
+    return std::accumulate(e.begin(), e.end(), 0.0);
+}
+
+void D4Evaluator::chargePotential(const std::vector<int>& atoms, const Matrix& geometry_bohr, const Vector& q, Vector& dEdq_out)
+{
+    assert(m_data != nullptr && m_params.per_reference_charge && q.size() == static_cast<Eigen::Index>(atoms.size()));
+    constexpr int R = D4ParameterGenerator::MAX_REF, N = D4ParameterGenerator::MAX_ELEM;
+    if (!m_damping_cached) setPlaces(atoms, geometry_bohr);
+    const int n = static_cast<int>(m_atom_at.size()), blocks = std::min(n / 8, 64);
+    dEdq_out = Vector::Zero(atoms.size());
+    if (n == 0) return;
+    if (!m_damping_cached) {
+        m_damping.resize(n, n);
+        const double *const x = m_xyz_at.data(), *const y = x + n, *const z = y + n;
+        runBlocks(blocks, [&](int b) {
+            for (const Element& ei : m_elements)
+                for (const Element& ej : m_elements) {
+                    const curcuma::d4pair::Kind k = kind(ei, ej);
+                    for (int s = ei.first + (b - ei.first % blocks + blocks) % blocks; s < ei.first + ei.count; s += blocks) {
+                        const double p[3] = { x[s], y[s], z[s] };
+                        curcuma::d4pair::damping(ej.count, x + ej.first, y + ej.first, z + ej.first, p, k, &m_damping(ej.first, s));
+                    }
+                }
+        });
+        m_damping_cached = true;
+    }
+    Eigen::MatrixXd W = Eigen::MatrixXd::Zero(n, R), dW = Eigen::MatrixXd::Zero(R, n);
+    runBlocks(blocks, [&](int b) {
+        for (int s = b; s < n; s += blocks) {
+            const int a = m_atom_at[s];
+            if (a < 0) continue;
+            const D4ParameterGenerator::RefW w = m_data->buildAtomRefW(atoms[a], static_cast<std::size_t>(a), q(a), true, false);
+            for (int r = 0; r < R; ++r) { W(s, r) = w.W[r]; dW(r, s) = w.dWq[r]; }
+        }
+    });
+    const std::vector<double>& c6 = m_data->getC6FlatCache();
+    runBlocks(blocks, [&](int b) {
+        for (const Element& ei : m_elements)
+            for (int s = ei.first + (b - ei.first % blocks + blocks) % blocks; s < ei.first + ei.count; s += blocks) {
+                if (m_atom_at[s] < 0) continue;
+                double v = 0.0, sum[R];
+                for (const Element& ej : m_elements) {
+                    curcuma::d4pair::contract(ej.count, ej.refs, &m_damping(ej.first, s), W.data() + ej.first, n, sum);
+                    const double* ref = c6.data() + (static_cast<std::size_t>(ei.Z - 1) * N + ej.Z - 1) * R * R;
+                    for (int i = 0; i < ei.refs; ++i) {
+                        double t = 0.0;
+                        for (int j = 0; j < ej.refs; ++j) t += ref[i * R + j] * sum[j];
+                        v -= dW(i, s) * t;
+                    }
+                }
+                dEdq_out(m_atom_at[s]) = v;
+            }
+    });
+}
+
 // Stage T (Claude Generated, Nov 2026): run nblocks work blocks on up to m_threads pool workers. The block
 // decomposition is fixed by the caller (independent of the thread count); worker t takes the blocks
 // b = t, t + T, ... The caller reduces the per-block accumulators in block order.
@@ -345,19 +414,25 @@ void D4Evaluator::runBlocks(int nblocks, const std::function<void(int)>& f)
         for (int b = 0; b < nblocks; ++b) f(b);
         return;
     }
+    onThreads(nthr, [&](int tid, int T) {
+        for (int b = tid; b < nblocks; b += T) f(b);
+    });
+}
+
+/// worker(t, n) for t = 0 .. n - 1: through setParallel() if given, else on an own pool.
+void D4Evaluator::onThreads(int n, const std::function<void(int, int)>& worker)
+{
+    if (m_parallel) { m_parallel(n, worker); return; }
     if (!m_pool) {
         m_pool = std::make_unique<CxxThreadPool>();
         m_pool->setProgressBar(CxxThreadPool::ProgressBarType::None);
     }
-    m_pool->setActiveThreadCount(nthr);
-    auto worker = [&](int tid, int T) {
-        for (int b = tid; b < nblocks; b += T) f(b);
-    };
+    m_pool->setActiveThreadCount(n);
     std::vector<std::future<void>> fut;
-    fut.reserve(nthr - 1);
-    for (int t = 1; t < nthr; ++t) fut.push_back(m_pool->enqueue(worker, t, nthr));
-    worker(0, nthr);
-    for (auto& ff : fut) ff.get();
+    fut.reserve(n - 1);
+    for (int t = 1; t < n; ++t) fut.push_back(m_pool->enqueue(worker, t, n));
+    worker(0, n);
+    for (auto& f : fut) f.get();
 }
 
 // Claude Generated (Nov 2026, WP-PERIODIC-XTB P1): periodic per-reference pair term, see the header.
@@ -494,16 +569,52 @@ static inline double atm_triple_scale(int ii, int jj, int kk)
     return (ii != kk && jj != kk) ? 1.0 : 0.5;    // ijk -> 1 ; ijj'/iji' -> 1/2
 }
 
-double D4Evaluator::computeATM(const std::vector<int>& atoms,
-                               const Matrix& geometry_bohr,
+/// Atoms along a Z curve through cells of 3 Bohr: consecutive atoms are close to each other. Claude Generated (Dec 2026).
+static std::vector<int> spatialOrder(const Matrix& xyz)
+{
+    const int n = static_cast<int>(xyz.rows());
+    const Eigen::RowVector3d low = xyz.leftCols(3).colwise().minCoeff();
+    std::vector<std::pair<unsigned long long, int>> key(n);
+    for (int a = 0; a < n; ++a) {
+        unsigned long long k = 0;
+        for (int c = 0; c < 3; ++c) {
+            const unsigned long long cell = static_cast<unsigned long long>(std::min((xyz(a, c) - low(c)) / 3.0, 1048575.0));
+            for (int bit = 0; bit < 20; ++bit) k |= (cell >> bit & 1ull) << (3 * bit + c);
+        }
+        key[a] = { k, a };
+    }
+    std::sort(key.begin(), key.end());
+    std::vector<int> order(n);
+    for (int a = 0; a < n; ++a) order[a] = key[a].second;
+    return order;
+}
+
+double D4Evaluator::computeATM(const std::vector<int>& atoms_in,
+                               const Matrix& geometry_in,
                                bool with_gradient,
                                Matrix& gradient_out,
                                Vector& dEdCN_out,
                                double cutoff_bohr)
 {
     if (std::abs(m_params.s9) < 1e-300 || m_data == nullptr) return 0.0;
-    const int nat = static_cast<int>(atoms.size());
+    const int nat = static_cast<int>(atoms_in.size());
     if (nat < 3) return 0.0;
+    // setFastPow: the triples in the order of spatialOrder(), so that blocks of eight neighbours are inside or outside the cutoff together
+    std::vector<int> order, atoms_sorted;
+    Matrix geometry_sorted, gradient_sorted;
+    Vector dcn_sorted;
+    if (m_fast_pow) {
+        order = spatialOrder(geometry_in);
+        atoms_sorted.resize(nat);
+        geometry_sorted.resize(nat, 3);
+        for (int a = 0; a < nat; ++a) { atoms_sorted[a] = atoms_in[order[a]]; geometry_sorted.row(a) = geometry_in.row(order[a]); }
+        gradient_sorted = Matrix::Zero(nat, 3);
+        dcn_sorted = Vector::Zero(nat);
+    }
+    const std::vector<int>& atoms = m_fast_pow ? atoms_sorted : atoms_in;
+    const Matrix& geometry_bohr = m_fast_pow ? geometry_sorted : geometry_in;
+    Matrix& gradient_sum = m_fast_pow ? gradient_sorted : gradient_out;
+    Vector& dcn_sum = m_fast_pow ? dcn_sorted : dEdCN_out;
 
     const double s9  = m_params.s9;
     const double a1  = m_params.a1;
@@ -518,24 +629,28 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms,
     // of the N²/2 fill loop (each was rebuilt ~N times by weightedC6Gfn2); bit-identical.
     using atm_clock = std::chrono::steady_clock;   // verbosity-3 split of the ATM time (Nov 2026)
     const auto t_atm0 = atm_clock::now();
-    Matrix c6 = Matrix::Zero(nat, nat);
+    const bool fast_pow = m_fast_pow;   // setFastPow, see below
+    Matrix c6;
     Matrix dc6dcn;
     // dc6dcnT(b, a) = dc6dcn(a, b) (Nov 26, 2026): the triple loop reads every pair quantity along the rows of
     // iat and jat (c6 is symmetric bit for bit, both entries are the same g.c6), so the k index runs along a
     // row in ascending order instead of down a column of a 16 MB matrix. Measured on peo201 without a timing
     // effect of its own (n = 1); kept because the measured build contains it. Candidate for removal.
     Matrix dc6dcnT;
-    if (with_gradient) { dc6dcn = Matrix::Zero(nat, nat); dc6dcnT = Matrix::Zero(nat, nat); }
     // setFastPow, -xtb.fast_cpu lever atm (Claude Generated Nov 27, 2026; GFN2 default since Nov 30, 2026): the damping power factorises,
     // (r0/r)^(alpha/3) = prod over the three pairs of (r0_ab/r_ab)^(alpha/3), with r0 = r0ij r0ik r0jk and
     // r = rij rik rjk. One std::pow per neighbour pair (pw_pair) instead of one per triple; the product of three
     // table entries differs from the direct pow at rounding level.
-    const bool fast_pow = m_fast_pow;
-    Matrix pw_pair;
-    if (fast_pow) pw_pair = Matrix::Zero(nat, nat);
+    Matrix pw_pair, inv_pair;
+    if (fast_pow) {
+        for (Matrix* m : { &c6, &pw_pair, &inv_pair, &dc6dcn, &dc6dcnT }) m->resize(nat, nat);   // row a: fillC6, entries b <= a only
+    } else {
+        c6 = Matrix::Zero(nat, nat);
+        if (with_gradient) { dc6dcn = Matrix::Zero(nat, nat); dc6dcnT = Matrix::Zero(nat, nat); }
+    }
     std::vector<D4ParameterGenerator::RefW> refw0(nat);
     for (int a = 0; a < nat; ++a)
-        refw0[a] = m_data->buildAtomRefW(atoms[a], static_cast<size_t>(a),
+        refw0[a] = m_data->buildAtomRefW(atoms[a], static_cast<size_t>(fast_pow ? order[a] : a),
                                          /*q=*/0.0, with_gradient, false);
 
     // Per-element r4r2 (dftd4 r4r2[Z] == curcuma getSqrtZr4r2(Z)).
@@ -558,16 +673,14 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms,
     // kernel k_d4_atm_nl already does.
     const auto t_atm1 = atm_clock::now();
     std::vector<std::vector<int>> nb(nat);
-    {
-        for (int iat = 0; iat < nat; ++iat) {
-            const Eigen::Vector3d ri = geometry_bohr.row(iat);
-            auto& list = nb[iat];
-            for (int jat = 0; jat < iat; ++jat) {
-                const double r2 = (geometry_bohr.row(jat).transpose() - ri).squaredNorm();
-                if (r2 <= cutoff2 && r2 >= eps) list.push_back(jat);
-            }
+    auto fillNeighbours = [&](int iat) {
+        const Eigen::Vector3d ri = geometry_bohr.row(iat);
+        auto& list = nb[iat];
+        for (int jat = 0; jat < iat; ++jat) {
+            const double r2 = (geometry_bohr.row(jat).transpose() - ri).squaredNorm();
+            if (r2 <= cutoff2 && r2 >= eps) list.push_back(jat);
         }
-    }
+    };
 
     // Claude Generated (Nov 26, 2026): C6 and dC6/dCN only for the neighbour pairs (b in nb[a], b < a). The
     // triple loop reads c6/dc6dcn only for pairs inside the cutoff, which are exactly these (the distance
@@ -576,16 +689,27 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms,
     // are bit-identical; rows a write disjoint entries (a,b) and (b,a), so the fill runs on the pool.
     // peo201 (1410 atoms, 25 Bohr): 340k of 994k pairs.
     auto fillC6 = [&](int a) {
+        fillNeighbours(a);
+        if (fast_pow) for (Matrix* m : { &c6, &pw_pair, &inv_pair, &dc6dcn, &dc6dcnT }) m->row(a).head(a + 1).setZero();
         for (const int b : nb[a]) {
             if (fast_pow) {
                 const double rab = (geometry_bohr.row(a) - geometry_bohr.row(b)).norm();
                 const double r0ab = a1 * std::sqrt(3.0 * m_data->getSqrtZr4r2(atoms[a]) * m_data->getSqrtZr4r2(atoms[b])) + a2;
                 const double p = std::pow(r0ab / rab, alp / 3.0);
                 pw_pair(a, b) = p;
-                pw_pair(b, a) = p;
+                inv_pair(a, b) = 1.0 / rab;
             }
             const D4ParameterGenerator::C6Gfn2 g = m_data->contractC6Gfn2(
                 refw0[a], refw0[b], atoms[a], atoms[b], with_gradient, false);
+            if (fast_pow) {   // tables of curcuma::atm::triples, b < a only
+                const double scale = g.c6 != 0.0 ? 1.0 / g.c6 : 0.0;
+                c6(a, b) = std::sqrt(std::abs(g.c6));
+                if (with_gradient) {
+                    dc6dcn(a, b) = g.dc6dcni * scale;
+                    dc6dcnT(a, b) = g.dc6dcnj * scale;
+                }
+                continue;
+            }
             c6(a, b) = g.c6;
             c6(b, a) = g.c6;
             if (with_gradient) {
@@ -655,9 +779,7 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms,
                 const double r3 = r2 * r1;
                 const double r5 = r3 * r2;
 
-                // once: energy and gradient (same value); fast_pow: product of the per-pair table (see pw_pair)
-                const double pw = fast_pow ? pw_pair(iat, jat) * pw_pair(iat, kat) * pw_pair(jat, kat)
-                                           : std::pow(r0 / r1, alp / 3.0);
+                const double pw = std::pow(r0 / r1, alp / 3.0);   // energy and gradient
                 const double fdmp = 1.0 / (1.0 + 6.0 * pw);
                 const double ang = 0.375 * (r2ij + r2jk - r2ik) * (r2ij - r2jk + r2ik)
                                        * (-r2ij + r2jk + r2ik) / r5
@@ -700,6 +822,53 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms,
         }
     };  // processIat
 
+    // setFastPow: the same triples eight at a time (d4_atm_kernel.h), everything about the neighbours k of iat in arrays of their
+    // order, the values of the pairs (jat, k) gathered from row jat of the tables. Claude Generated (Dec 2026).
+    auto processIatFast = [&](int iat, double& E, Matrix& grad, Vector& dcn) {
+        const auto& nbi = nb[iat];
+        const int n = static_cast<int>(nbi.size()), len = (n + 7) / 8 * 8;
+        if (n < 2) return;
+        std::vector<double> space(static_cast<std::size_t>(len) * 13, 0.0);
+        const auto column = [&](int c) { return space.data() + static_cast<std::size_t>(c) * len; };
+        double *const x = column(0), *const y = column(1), *const z = column(2), *const r2 = column(3);
+        double* const g[4] = { column(9), column(10), column(11), column(12) };
+        const auto rowOf = [&](int a, const double** t) {
+            t[0] = c6.data() + static_cast<std::size_t>(a) * nat;
+            t[1] = pw_pair.data() + static_cast<std::size_t>(a) * nat;
+            t[2] = inv_pair.data() + static_cast<std::size_t>(a) * nat;
+            t[3] = dc6dcn.data() + static_cast<std::size_t>(a) * nat;
+            t[4] = dc6dcnT.data() + static_cast<std::size_t>(a) * nat;
+        };
+        const double* row[5];
+        double* const own[5] = { column(4), column(5), column(6), column(7), column(8) };
+        rowOf(iat, row);
+        curcuma::atm::gatherRow(n, nbi.data(), row, own);
+        for (int k = 0; k < n; ++k) {
+            x[k] = geometry_bohr(nbi[k], 0) - geometry_bohr(iat, 0);
+            y[k] = geometry_bohr(nbi[k], 1) - geometry_bohr(iat, 1);
+            z[k] = geometry_bohr(nbi[k], 2) - geometry_bohr(iat, 2);
+            r2[k] = x[k] * x[k] + y[k] * y[k] + z[k] * z[k];
+        }
+        const curcuma::atm::PairRow ik { own[0], own[1], own[2], own[3], own[4] };
+        double dcn_i = 0.0;
+        for (int j = 1; j < n; ++j) {
+            rowOf(nbi[j], row);
+            const double ij[5] = { -s9 * own[0][j], own[1][j], own[2][j], own[3][j], own[4][j] }, d[4] = { x[j], y[j], z[j], r2[j] };
+            double gj[4] = {};
+            E += curcuma::atm::triples(j, x, y, z, r2, ik, nbi.data(), row, ij, d, alp, g, gj, &dcn_i);
+            for (int c = 0; c < 4; ++c) g[c][j] += gj[c];
+        }
+        if (!with_gradient) return;
+        for (int k = 0; k < n; ++k) {
+            for (int c = 0; c < 3; ++c) { grad(nbi[k], c) += g[c][k]; grad(iat, c) -= g[c][k]; }
+            dcn(nbi[k]) += g[3][k];
+        }
+        dcn(iat) += dcn_i;
+    };
+    const auto process = [&](int iat, double& E, Matrix& grad, Vector& dcn) {
+        if (fast_pow) processIatFast(iat, E, grad, dcn); else processIat(iat, E, grad, dcn);
+    };
+
     // The O(N^3) outer atom loop fans out over the gated intra-thread budget with the
     // same private-partial reduction as the 2-body loop (bit-identical up to FP
     // reassociation). The serial path (nthr=1) writes the outputs directly so it stays
@@ -709,7 +878,7 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms,
         CurcumaLogger::info_fmt("D4 ATM: {} atoms on {} threads (m_threads = {})", nat, nthr, m_threads);
     if (nthr <= 1) {
         for (int iat = 0; iat < nat; ++iat)
-            processIat(iat, E_atm, gradient_out, dEdCN_out);
+            process(iat, E_atm, gradient_sum, dcn_sum);
     } else {
         std::vector<double> E_part(nthr, 0.0);
         std::vector<Matrix> grad_part(nthr);
@@ -724,33 +893,26 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms,
             Vector d_loc = Vector::Zero(nat);
             double E_loc = 0.0;
             for (int iat = tid; iat < nat; iat += T)
-                processIat(iat, E_loc, g_loc, d_loc);
+                process(iat, E_loc, g_loc, d_loc);
             E_part[tid] = E_loc;
             grad_part[tid] = std::move(g_loc);
             dcn_part[tid] = std::move(d_loc);
         };
-        if (!m_pool) {
-            m_pool = std::make_unique<CxxThreadPool>();
-            m_pool->setProgressBar(CxxThreadPool::ProgressBarType::None);
-        }
-        m_pool->setActiveThreadCount(nthr);
-        std::vector<std::future<void>> fut;
-        fut.reserve(nthr - 1);
-        for (int t = 1; t < nthr; ++t) fut.push_back(m_pool->enqueue(worker, t, nthr));
-        worker(0, nthr);
-        for (auto& f : fut) f.get();
+        onThreads(nthr, worker);
         for (int t = 0; t < nthr; ++t) {
             E_atm += E_part[t];
             if (with_gradient) {
-                gradient_out += grad_part[t];
-                dEdCN_out    += dcn_part[t];
+                gradient_sum += grad_part[t];
+                dcn_sum      += dcn_part[t];
             }
         }
     }
+    if (fast_pow && with_gradient)
+        for (int a = 0; a < nat; ++a) { gradient_out.row(order[a]) += gradient_sorted.row(a); dEdCN_out(order[a]) += dcn_sorted(a); }
     if (CurcumaLogger::get_verbosity() >= 3) {
         const auto t_atm3 = atm_clock::now();
         auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
-        CurcumaLogger::info_fmt("D4 ATM split: C6 build {:.2f} ms, neighbour lists {:.2f} ms, triples {:.2f} ms",
+        CurcumaLogger::info_fmt("D4 ATM split: setup {:.2f} ms, neighbour lists and C6 {:.2f} ms, triples {:.2f} ms",
                                 ms(t_atm0, t_atm1), ms(t_atm1, t_atm2), ms(t_atm2, t_atm3));
     }
 

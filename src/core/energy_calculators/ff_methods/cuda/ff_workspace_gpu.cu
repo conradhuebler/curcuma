@@ -718,6 +718,11 @@ struct FFWorkspaceGPUImpl {
     int own_device = -1;
     bool pbc_active = false;
     double pbc_L[3] = { 0, 0, 0 };   ///< orthorhombic edge lengths in Bohr, 0: no cell or not orthorhombic (cell lists off)
+    // SYCL: short (H, B) list built on the device (updateHBAlphaOnDevice), Claude Generated (Dec 2026)
+    CudaBuffer<int> hba_off, hba_A, hba_slot, hba_H, hba_has, hba_counter;
+    int  hba_keys = -1;                    ///< -1 not prepared, 0 not usable for this topology, 1 ready
+    long hba_cn_build = -1;                ///< cnPairListBuilds() the list belongs to; -1: the list came from the host
+    bool hb_triples_on_host = true;        ///< false: detectHBondsOnDevice() does not download the triples
     CudaBuffer<float4> d_sphere, d_sphere_h;          ///< SYCL: spheres around 32 atoms / 32 hydrogens for the list searches
     double pbc_skew_w[3] = { 0, 0, 0 };   ///< skewed cell: perpendicular widths 1/|row a of Ainv| (Bohr), else 0 (Dec 23, 2026)
     double pbc_skew_A[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };   ///< skewed cell: the uploaded lattice (HbSkewF pre-screen)
@@ -1840,6 +1845,10 @@ static bool cudaRowLists(const FFWorkspaceGPUImpl& impl, int bit)
 static const float4* listSpheresCu(FFWorkspaceGPUImpl& impl, int n, const int* list = nullptr)
 {
     if (impl.pbc_active || n <= 0) return nullptr;
+    // Dec 25, 2026 (Claude Generated): -gfnff.dev_cuda_sphere_margin scales the margin of the sphere test (negative control
+    // of the ctest gfnff_gpu_tuned_sphere: far below 1 loses pairs). Empty or 1 = default; the symbol is then never written.
+    static const float margin = [] { const char* e = curcuma::gfnff::devopt("dev_cuda_sphere_margin"); return (e && *e) ? std::strtof(e, nullptr) : 1.0f; }();
+    if (margin != 1.0f) checkCuda(gfnffSetSphereMargin(margin), "sphere margin upload");
     auto& s = list ? impl.d_sphere_h : impl.d_sphere;
     if (s.n < (n + 31) / 32) s.alloc((n + 31) / 32);
     k_spheres_cu<<<(n + 255) / 256, 256, 0, impl.stream>>>(n, list, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, s.ptr);
@@ -2398,7 +2407,87 @@ void FFWorkspaceGPU::updateHBAlphaPairs(const std::vector<BondHBEntry>& bond_hb_
         for (auto& w : workers) w.join();
     }
     m_impl->hb_alpha.upload(hb_h_idx, hb_b_idx, hb_rcov, m_impl->stream);
+    m_impl->hba_cn_build = -1;
 }
+
+/// Prepare the device build of the (H, B) list: slots per hydrogen for the X-H bonds with X = N or O. False: use the host path.
+bool FFWorkspaceGPU::hbAlphaDeviceReady(const std::vector<Bond>& bonds, const std::vector<int>& atom_types)
+{
+#ifdef USE_SYCL
+    static const bool off = [] { const char* e = curcuma::gfnff::devopt("dev_hb_alpha_device"); return e && std::string(e) == "0"; }();
+    if (!m_impl || off || m_impl->pbc_active || m_impl->cn_ref_coords.empty() || !m_cn_pairs_on_gpu) return false;
+    auto& I = *m_impl;
+    const int N = m_natoms, nb = static_cast<int>(bonds.size());
+    if (I.hba_keys >= 0) return I.hba_keys == 1 && I.hba_slot.n >= nb && I.bonds.n == nb;
+    I.hba_keys = 0;
+    if (nb == 0 || I.bonds.n != nb || static_cast<int>(atom_types.size()) < N) return false;
+    std::vector<int> off_h(N + 1, 0), slot(nb, -1), hyd(nb, -1), other(nb, -1);
+    for (int b = 0; b < nb; ++b) {   // same choice of A and H as GFNFF::rebuildBondHBDataCore
+        const int i = bonds[b].i, j = bonds[b].j;
+        if (i < 0 || j < 0 || i >= N || j >= N) continue;
+        const int H = atom_types[i] == 1 ? i : atom_types[j] == 1 ? j : -1, A = H == i ? j : i;
+        if (H < 0 || (atom_types[A] != 7 && atom_types[A] != 8)) continue;
+        hyd[b] = H; other[b] = A;
+        ++off_h[H + 1];
+    }
+    for (int a = 0; a < N; ++a) off_h[a + 1] += off_h[a];
+    if (off_h[N] == 0) return false;
+    std::vector<int> key(off_h[N], -1), fill(off_h.begin(), off_h.end() - 1);
+    for (int b = 0; b < nb; ++b) {
+        if (hyd[b] < 0) continue;
+        for (int q = off_h[hyd[b]]; q < fill[hyd[b]]; ++q)
+            if (key[q] == other[b]) return false;   // the same bond twice: host path
+        slot[b] = fill[hyd[b]]++;
+        key[slot[b]] = other[b];
+    }
+    I.hba_off.upload(off_h.data(), N + 1);
+    I.hba_A.upload(key.data(), off_h[N]);
+    I.hba_slot.upload(slot.data(), nb);
+    I.hba_H.upload(hyd.data(), nb);
+    I.hba_has.alloc(off_h[N]);
+    I.hba_counter.alloc(1);
+    I.hba_keys = 1;
+    return true;
+#else
+    (void)bonds; (void)atom_types;
+    return false;
+#endif
+}
+
+/// (H, B) list, nr_hb and hb_H_atom from the triples on the device; valid until the CN pair list is rebuilt (max_disp_bohr is
+/// its displacement limit). Claude Generated (Dec 2026).
+void FFWorkspaceGPU::updateHBAlphaOnDevice(double max_disp_bohr)
+{
+#ifdef USE_SYCL
+    auto& I = *m_impl;
+    auto& P = I.hb_alpha;
+    const int n = I.hbonds.n, nb = I.bonds.n;
+    cudaMemsetAsync(I.hba_has.ptr, 0, sizeof(int) * I.hba_has.n, I.stream);
+    int count = 0, cap = std::max(P.idx_H.n, 4096);
+    for (int attempt = 0; n > 0 && attempt < 3; ++attempt) {
+        P.idx_H.ensure(cap); P.idx_B.ensure(cap); P.rcov_sum.ensure(cap);
+        cudaMemsetAsync(I.hba_counter.ptr, 0, sizeof(int), I.stream);
+        k_hb_alpha_select_sycl<<<(n + 255) / 256, 256, 0, I.stream>>>(n, I.hbonds.idx_i.ptr, I.hbonds.idx_j.ptr, I.hbonds.idx_k.ptr,
+            I.d_atom_types.ptr, I.hba_off.ptr, I.hba_A.ptr, I.cn_ref_coords.d_rx.ptr, I.cn_ref_coords.d_ry.ptr, I.cn_ref_coords.d_rz.ptr,
+            27.5, 2.0 * max_disp_bohr, cap, I.hba_counter.ptr, I.hba_has.ptr, P.idx_H.ptr, P.idx_B.ptr, P.rcov_sum.ptr);
+        checkCuda(cudaMemcpyAsync(&count, I.hba_counter.ptr, sizeof(int), cudaMemcpyDeviceToHost, I.stream), "hb alpha count");
+        checkCuda(cudaStreamSynchronize(I.stream), "k_hb_alpha_select");
+        if (count <= cap) break;
+        cap = count + count / 4;
+    }
+    if (count > cap) throw std::runtime_error("GPU hydrogen-bond pairs: count exceeds the buffer after reruns");
+    P.n = count;
+    k_hb_alpha_bonds_sycl<<<(nb + 255) / 256, 256, 0, I.stream>>>(nb, I.hba_slot.ptr, I.hba_H.ptr, I.hba_has.ptr, I.bonds.nr_hb.ptr, I.bonds.hb_H_atom.ptr);
+    checkCuda(cudaGetLastError(), "k_hb_alpha_bonds launch");
+    I.hba_cn_build = m_cn_pair_builds;
+#else
+    (void)max_disp_bohr;
+#endif
+}
+
+bool FFWorkspaceGPU::hbAlphaOnDevice() const { return m_impl && m_impl->hba_cn_build >= 0; }
+bool FFWorkspaceGPU::hbAlphaOutdated() const { return hbAlphaOnDevice() && m_impl->hba_cn_build != m_cn_pair_builds; }
+void FFWorkspaceGPU::setHBTriplesOnHost(bool on) { if (m_impl) m_impl->hb_triples_on_host = on; }
 
 // Claude Generated (Apr 2026): Re-upload per-bond nr_hb and hb_H_atom to GPU BondSoA.
 // Called after updateHBAlphaPairs() to keep k_bonds kernel HB modulation current.
@@ -2422,7 +2511,7 @@ void FFWorkspaceGPU::computeBondHBCN()
 {
     auto& impl = *m_impl;
     const int N = m_natoms;
-    if (N <= 0 || impl.hb_alpha.n == 0) return;
+    if (N <= 0 || (impl.hb_alpha.n == 0 && impl.hba_cn_build < 0)) return;   // a short list may be empty: then the CN is zero
 
     // Allocate/zero per-H accumulator
     if (!impl.d_hb_cn_per_atom.ptr || impl.d_hb_cn_per_atom.n < N)
@@ -2430,7 +2519,7 @@ void FFWorkspaceGPU::computeBondHBCN()
     cudaMemsetAsync(impl.d_hb_cn_per_atom.ptr, 0, N * sizeof(double), impl.stream);
 
     // Pass 1: accumulate HB CN per H-atom
-    auto cfg1 = getLaunchConfig(impl.hb_alpha.n, m_block_size);
+    auto cfg1 = getLaunchConfig(std::max(impl.hb_alpha.n, 1), m_block_size);
     k_hb_cn_per_atom<<<cfg1.gridSize, cfg1.blockSize, 0, impl.stream>>>(
         impl.hb_alpha.n,
         impl.hb_alpha.idx_H.ptr,
@@ -2836,7 +2925,7 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     if (n == 0) { soa.total_nb_B = 0; soa.total_nb_C = 0; return 0; }
 
     // deterministic order: sort by (A, H, B)
-    if (D.perm.n < n) D.perm.ensure(n + n / 8);
+    D.perm.ensure(D.cap);
     thrust::device_ptr<int> pp(D.perm.ptr);
     thrust::device_ptr<long long> pk(D.key.ptr);
     thrust::sequence(pol, pp, pp + n);
@@ -2849,9 +2938,14 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     CudaBuffer<double>* dcols[] = { &soa.q_H, &soa.q_A, &soa.q_B, &soa.basicity_A, &soa.basicity_B,
                                     &soa.acidity_A, &soa.acidity_B, &soa.r_cut, &soa.repz_B };
     // with a margin (Dec 2026): a list that grows by a few triples freed and allocated 20 buffers, and every cudaFree waits
-    // for the kernels of the device (18 instead of 2 ms for the fill at 41472 atoms)
-    for (auto* b : icols) if (b->n < n) b->ensure(n + n / 8);
-    for (auto* b : dcols) if (b->n < n) b->ensure(n + n / 8);
+    // for the kernels of the device (18 instead of 2 ms for the fill at 41472 atoms, CUDA; SYCL: 9 ms at 4.1 million entries)
+#ifdef USE_SYCL
+    const auto cap_for = [](int have, int need) { return need <= have ? need : need + need / 16; };
+#else
+    const auto cap_for = [](int have, int need) { return need <= have ? need : need + need / 8; };
+#endif
+    for (auto* b : icols) b->ensure(cap_for(b->n, n));
+    for (auto* b : dcols) b->ensure(cap_for(b->n, n));
     {
         auto cfg = getLaunchConfigLight(n, m_block_size);   // the two fill kernels are __launch_bounds__(256, 4)
         k_hb_fill_columns<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
@@ -2874,8 +2968,8 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         checkCuda(cudaStreamSynchronize(impl.stream), "hb fill sync");
         soa.total_nb_B = lastB[0] + lastB[1];
         soa.total_nb_C = lastC[0] + lastC[1];
-        if (soa.total_nb_B > soa.nb_B_flat.n) soa.nb_B_flat.ensure(soa.total_nb_B + soa.total_nb_B / 8);
-        if (soa.total_nb_C > soa.nb_C_flat.n) soa.nb_C_flat.ensure(soa.total_nb_C + soa.total_nb_C / 8);
+        if (soa.total_nb_B > 0) soa.nb_B_flat.ensure(cap_for(soa.nb_B_flat.n, soa.total_nb_B));
+        if (soa.total_nb_C > 0) soa.nb_C_flat.ensure(cap_for(soa.nb_C_flat.n, soa.total_nb_C));
         k_hb_fill_neighbors<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
             n, soa.idx_k.ptr, soa.case_type.ptr, soa.acceptor_parent.ptr, D.nbr_off.ptr, D.nbr_idx.ptr,
             soa.nb_B_offset.ptr, soa.nb_C_offset.ptr, soa.nb_B_flat.ptr, soa.nb_C_flat.ptr);
@@ -2883,6 +2977,11 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     }
     hd_lap("fill");
 
+    static const bool hash_log = [] { const char* e = curcuma::gfnff::devopt("dev_listhash"); return e && *e && std::string(e) != "0"; }();
+    if (!impl.hb_triples_on_host && !hash_log && !hb_case && !hb_parent) {
+        m_last_hbonds.clear();
+        return n;
+    }
     hb_i.resize(n); hb_j.resize(n); hb_k.resize(n);
     soa.idx_i.download(hb_i.data(), n, impl.stream);
     soa.idx_j.download(hb_j.data(), n, impl.stream);
@@ -2892,7 +2991,6 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     checkCuda(cudaStreamSynchronize(impl.stream), "hb triple download sync");
     hd_lap("download");
     {   // -gfnff.dev_listhash=1: FNV-1a hash of the (A, H, B) triples (L1 gate), Claude Generated (Nov 2026)
-        static const bool hash_log = [] { const char* e = curcuma::gfnff::devopt("dev_listhash"); return e && *e && std::string(e) != "0"; }();
         if (hash_log) {
             std::uint64_t h = 1469598103934665603ull;
             for (const auto* v : { &hb_i, &hb_j, &hb_k })

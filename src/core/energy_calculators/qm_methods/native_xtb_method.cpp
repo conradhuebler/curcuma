@@ -130,6 +130,17 @@ void NativeXtbMethod::applyConfig()
     // controller, reading the "xtb" scope with a top-level fallback.
     curcuma::xtb::applyXtbScfConfig(*m_xtb, m_parameters);
 
+    // CPU default of the FP32 to FP64 switch (operator decision Dec 2026, docs/SQM_THREADING.md). Set here and not in
+    // the XTB class: the host loop and the CPU fallback of a GPU run keep 1e-3. A user value wins. Claude Generated.
+    auto given = [&](const char* key) {
+        return m_parameters.contains(key)
+            || (m_parameters.contains("xtb") && m_parameters["xtb"].is_object() && m_parameters["xtb"].contains(key));
+    };
+    if (!given("scf_fp32_threshold") && !given("fp32_threshold")) {
+        m_xtb->setFp32ThresholdCpu(1.0e-4);
+        if (m_xtb_conductor) m_xtb_conductor->setFp32ThresholdCpu(1.0e-4);
+    }
+
     // CPCM-X: the conductor solver gets the same settings with solvent_model cpcmx (conductor COSMO set), the main
     // solver runs in the gas phase (xtb: cpxcalc = calc without solvation). Claude Generated (Nov 2026).
     if (m_cpcmx && m_xtb_conductor) {

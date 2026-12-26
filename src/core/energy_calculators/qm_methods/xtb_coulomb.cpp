@@ -7,6 +7,7 @@
  * Claude Generated. GPL-3.0.
  */
 
+#include "xtb_gradient_shellpair.h"
 #include "xtb_native.h"
 #include "xtb_coulomb.hpp"
 
@@ -47,10 +48,31 @@ void XTB::buildGammaMatrix()
  *  Add isotropic Coulomb potential to v_sh: v_sh += γ * q_sh         *
  *  Parametrized overload: takes q_sh explicitly (CPSCF kernel base). *
  * ------------------------------------------------------------------ */
+/// gamma q from the upper triangle of gamma, half of the memory traffic of the full product (its limit). Claude Generated (Dec 2026).
+Vector XTB::gammaTimes(const Vector& q) const
+{
+    const int n = static_cast<int>(m_gamma.rows()), threads = effectiveIntraThreads(n);
+    if (n != q.size() || m_gamma.cols() != n) return coulomb::potential_shell(m_gamma, q);
+    std::vector<Eigen::VectorXd> part(threads);
+    parallelStripes(threads, [&](int tid, int nth) {
+        Eigen::VectorXd& y = part[tid];
+        y = Eigen::VectorXd::Zero(n);
+        const int nb = 16;
+        for (int first = tid * nb; first < n; first += nth * nb)
+            for (int j = first; j < std::min(n, first + nb); ++j) {
+                double dot = m_gamma(j, j) * q(j);
+                shellpair::symmetricColumn(j, &m_gamma(0, j), q(j), q.data(), y.data(), dot);
+                y(j) += dot;
+            }
+    });
+    for (int t = 1; t < threads; ++t) part[0] += part[t];
+    return part[0];
+}
+
 void XTB::addCoulombShellPotential(Potential& pot, const Vector& q_sh) const
 {
     ensureHostGamma(__func__);   // Claude Generated (Oct 2026): host copies of S/H0/L/gamma are lazy (G1b: gamma only)
-    pot.v_sh += coulomb::potential_shell(m_gamma, q_sh);
+    pot.v_sh += gammaTimes(q_sh);
 }
 
 void XTB::addCoulombShellPotential(Potential& pot) const
@@ -65,7 +87,7 @@ void XTB::addCoulombShellPotential(Potential& pot) const
 double XTB::energyCoulombShell() const
 {
     ensureHostGamma(__func__);   // Claude Generated (Oct 2026): host copies of S/H0/L/gamma are lazy (G1b: gamma only)
-    return coulomb::energy_iso(m_gamma, m_wfn.q_sh);
+    return 0.5 * m_wfn.q_sh.dot(gammaTimes(m_wfn.q_sh));
 }
 
 } // namespace curcuma::xtb

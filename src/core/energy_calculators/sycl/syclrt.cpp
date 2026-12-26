@@ -255,6 +255,9 @@ cudaError_t cudaDeviceGetAttribute(int* v, cudaDeviceAttr a, int i)
         case cudaDevAttrMultiProcessorCount: *v = static_cast<int>(d.get_info<sycl::info::device::max_compute_units>()) / 8; break;
         // Only read by the cuBLAS stack model of gpu_utils.cpp, which has no counterpart in oneMKL.
         case cudaDevAttrMaxThreadsPerMultiProcessor: *v = 0; break;
+        case cudaDevAttrSingleToDoublePrecisionPerfRatio:   // no such query in SYCL: unknown
+        case cudaDevAttrComputeCapabilityMajor:
+        case cudaDevAttrComputeCapabilityMinor: *v = 0; break;
         case cudaDevAttrMaxSharedMemoryPerBlockOptin: *v = static_cast<int>(d.get_info<sycl::info::device::local_mem_size>()); break;
         }
     });

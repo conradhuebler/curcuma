@@ -84,10 +84,10 @@ up to 7e-5 Eh after 1100 steps (a repeat on one card is identical).
 
 | Atoms | one B70 | two B70 | n | host memory |
 |---|---|---|---|---|
-| 7320 (polymer in water) | 7.1-7.3 ms | 7.1-7.3 ms | 4 / 3 | 0.7 GB |
-| 20736 | 40 ms | 26 ms | 2 | 4.5 GB |
-| 41472 | 115-116 ms | 72 ms | 2 | 12 GB |
-| 77760 | 0.30 s | 0.16 s | 1 | 33 GB |
+| 7320 (polymer in water) | 6.9 ms | 7.1 ms | 1 / 1 | 0.7 GB |
+| 20736 | 36 ms | 23-24 ms | 2 | 4.5 GB |
+| 41472 | 106 ms | 66 ms | 1 | 12 GB |
+| 77760 | 0.25 s | 0.16 s | 1 | 33 GB |
 
 At 7320 atoms the second card neither helps nor costs, at 20736 it already saves 30 %. At 77760 atoms the
 host memory is the next limit on this machine (59 GB). Never run two of this size at once: on Dec 23 that exhausted it. First
@@ -130,6 +130,23 @@ MD step at 41472 atoms 124 -> 115 ms on one card and 78 -> 72 on two; unchanged 
 first card only, a split would now save about 2 ms per rebuild for the repulsion. Checked against the state before: checksums of
 the hydrogen-bond, repulsion and D4 lists, number of CN pairs and the final MD state file identical for ten systems without a cell
 (up to 41472 atoms, one of them 50000 A away from the origin) and one with a cell, cell lists on and off.
+
+Hydrogen-bond list, 4.1 million entries at 41472 atoms: sort 26 -> 5 ms (`sort_pairs`: one sub-group per chunk, equal digits found by
+masks, instead of one work item per chunk; 4.1 million pairs alone 37 -> 3.5 ms), filling the columns 11 -> 1.3 ms (arrays with
+1/16 reserve; before, every rebuild allocated 20 new ones). Same lists and final MD state. Left per rebuild: detection 8.6 ms.
+
+(H, B) list of the hydrogen-bond coordination number: built on the device from the triples (`k_hb_alpha_select_sycl`, 1.3 ms instead
+of about 17 ms for download and host rebuild). It holds only pairs that can contribute until the CN pair list is rebuilt: beyond
+x = 7 in erfc(x) and exp(-x^2) both terms round to zero in the fixed-point sums. Same final MD state as with all pairs on ten
+systems (up to 20736 atoms), same MD energies up to 77760 atoms. Not used with a periodic cell; `-gfnff.dev_hb_alpha_device 0` = host.
+
+Why the hydrogen bonds stay on the first card: the timeline at 41472 atoms shows the first card waiting about 5 ms for D4 on the
+second before the EEQ solve. Moving more work there would lengthen the step. A small part of D4 on the first card
+(`dev_disp_share` 0.8 to 0.92) changed the step by no more than the scatter (1 to 2 ms, n = 1-2).
+
+Tried and removed (Dec 24, 2026): launching the next EEQ direction and product while the residual norm travels to the host. Same
+charges, 25 of 15672 products launched in vain, but slower: 7.3-7.5 instead of 6.9-7.1 ms at 7320 atoms, 39.3 instead of 36.0 at
+20736 (polling pinned memory; waiting for an event 9.3-9.9 at 7320). Cause not found.
 
 What limits now at 41472 atoms (kernel times, one card, per step): Coulomb 31, EEQ products 24 + 9, D4 18, hydrogen bonds 8,
 repulsion 6 ms.
@@ -274,7 +291,7 @@ The tile split and the D4 split run on CUDA since Dec 24, 2026 ([GFNFF_CUDA_MULT
 
 ## Not implemented
 
-- gfn1, gfn2 and the native QM methods: calculation on the CPU, counted as GPU fallback.
+- The native QM methods. gfn1 and gfn2: [SQM_SYCL.md](SQM_SYCL.md).
 - `solve_method sytrf` and `ldlt` (oneMKL has no `sytrs` on the device).
 - Implicit solvent: CPU fallback, as on CUDA. The segmented sort runs on the host.
 - The split of one molecule is off unless `gpu_split_devices` is set. With `cuda_eeq_fp32 false` it uses the FP64 column blocks

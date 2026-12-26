@@ -130,10 +130,17 @@
 //      factorise() and clampRowSums() (row-sum clamp of the local inverse); GFNFFGpuMethodImpl members for the clamp,
 //      EEQSolverGPU::setLocalInverseClamp, LocalInverseDeviceStats::clamps, Backend trait has_localinv_device_clamp.
 // 48 = Dec 20 2026: GFNFF::captureStaticCNFromDevice (new member function the GPU wrapper calls; static_cn on the device path).
+// Two branches used 49 and 50 at the same time (first devel/methods, then feature/sycl-xtb):
 // 49 = Dec 22 2026, triclinic stage 1: GFNFF::m_cell_bohr (was m_cell_bohr_ortho, OrthoCell) and FFWorkspace::m_cell_bohr are
 //      PBCUtils::CellGeometry, D4ParameterGenerator::m_cell too, GFNFF gained m_dev_cell_general/_reduce, SpatialCellList gained
 //      m_skew/m_geom; FFWorkspace::periodicCell() returns a CellGeometry.
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 49
+// 50 = Dec 25 2026: FFWorkspace gained m_num_parts (partitions per thread, CPU load balance); the plugins read FFWorkspace.
+// 49 = Dec 24 2026: GpuScfBackend gained the virtual lazyHostWavefunction.
+// 50 = Dec 25 2026: XTB gained the m_carry_* members (-scf_carry_orbitals) and m_x_pending.
+// 51 = Dec 26 2026: D4Evaluator members of the two-body kernel (m_elements, m_atom_at, m_xyz_at) instead of the pair list.
+// 52 = Dec 26 2026: XTB members of the atom pair blocks (PairBlocks, m_fock_pairs, m_h0_pairs, m_S_space), D4Evaluator::m_parallel.
+// 53 = Dec 26 2026: merge of both branches; no plugin built from either of them fits.
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 53
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

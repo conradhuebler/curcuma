@@ -702,6 +702,17 @@ if(USE_CUDA)
     add_test(NAME gfnff_gpu_farfield
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_gpu_farfield.py $<TARGET_FILE:curcuma> cuda)
     set_tests_properties(gfnff_gpu_farfield PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu" SKIP_RETURN_CODE 77)
+    # Claude Generated (Dec 25, 2026): the -gfnff.dev_cuda_* switches of the SYCL techniques: bitwise A/B (same binary),
+    # negative control of the sphere bound, rounding-changing opt-ins against the CPU, FD gate with coulomb_xe.
+    # docs/GFNFF_CUDA_SYCL_TECHNIQUES_2026-12.md, section "Tests"
+    foreach(_m ab_small ab_large sphere vs_cpu fd)
+        string(REPLACE "vs_cpu" "cpu" _arg ${_m})
+        add_test(NAME gfnff_gpu_tuned_${_m}
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_cuda_tuned.py $<TARGET_FILE:curcuma>
+                         ${CMAKE_CURRENT_SOURCE_DIR}/structures ${_arg})
+        set_tests_properties(gfnff_gpu_tuned_${_m} PROPERTIES TIMEOUT 600 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu" SKIP_RETURN_CODE 77)
+    endforeach()
+    set_tests_properties(gfnff_gpu_tuned_ab_large PROPERTIES LABELS "gfnff_gpu;gpu;pbc")
 endif()
 # Claude Generated (Dec 2026): Intel GPUs, docs/GFNFF_SYCL.md. Separate from USE_CUDA/USE_ROCM: only the plugin is tested.
 if(USE_SYCL)
@@ -711,6 +722,23 @@ if(USE_SYCL)
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_sycl.py $<TARGET_FILE:curcuma>
                          ${CMAKE_CURRENT_SOURCE_DIR}/structures ${_m})
         set_tests_properties(gfnff_sycl_${_m} PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;sycl" SKIP_RETURN_CODE 77)
+    endforeach()
+    foreach(_m sp options periodic md fd)
+        add_test(NAME xtb_sycl_${_m}
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_xtb_sycl.py $<TARGET_FILE:curcuma>
+                         ${CMAKE_CURRENT_SOURCE_DIR}/structures ${_m})
+        set_tests_properties(xtb_sycl_${_m} PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "xtb_gpu;gpu;sycl" SKIP_RETURN_CODE 77)
+    endforeach()
+    # one calculator over 16 geometries (as -md) against fresh ones; the script only checks that a device is there
+    add_executable(test_xtb_gpu_series test_xtb_gpu_series.cpp)
+    target_include_directories(test_xtb_gpu_series PRIVATE ${CMAKE_SOURCE_DIR})
+    target_link_libraries(test_xtb_gpu_series PRIVATE curcuma_core)
+    foreach(_m gfn2 gfn1)
+        add_test(NAME xtb_sycl_series_${_m}
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_xtb_sycl.py $<TARGET_FILE:curcuma>
+                         ${CMAKE_CURRENT_SOURCE_DIR}/structures series_${_m} $<TARGET_FILE:test_xtb_gpu_series>)
+        set_tests_properties(xtb_sycl_series_${_m} PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "xtb_gpu;gpu;sycl" SKIP_RETURN_CODE 77
+            ENVIRONMENT "CURCUMA_PLUGIN_DIR=${CMAKE_BINARY_DIR}")
     endforeach()
     add_test(NAME gfnff_sycl_farfield
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_gpu_farfield.py $<TARGET_FILE:curcuma> sycl)
