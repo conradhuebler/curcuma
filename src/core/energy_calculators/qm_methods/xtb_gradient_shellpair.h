@@ -63,7 +63,7 @@ inline KindPair makeKindPair(int la, const std::vector<double>& aa, const std::v
     return k;
 }
 
-constexpr double kMaxExponent = 46.0;   // exp(-46) = 1e-20
+constexpr double kMaxExponent = 36.0;   // exp(-36) = 2e-16, the rounding of a sum of order 1
 
 /// What the integrals of one shell pair need and give.
 struct PairWork {
@@ -236,5 +236,6 @@ void sums(int ne, const double* p, const double* block, double* s);
 void integrals(PairWork* work, int n, bool mp);
 bool available();
 /// One row of the Coulomb gradient, see xtb_pair_blocks.cpp.
+void symmetricColumn(int n, const double* m, double qj, const double* q, double* y, double& dot);   // y += m qj, dot += m.q
 void coulombRow(int n, const double* x, const double* y, const double* z, const double* q, const double* g, double xi, double yi, double zi, double gi, bool harmonic, double* t);
 } // namespace curcuma::xtb::shellpair

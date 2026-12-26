@@ -65,7 +65,7 @@ class CxxThreadPool;
 #include "xtb_precond.h"
 
 namespace CGTO { struct Shell; }
-namespace curcuma::xtb::shellpair { struct Kinds; }   // xtb_gradient_shellpair.h
+namespace curcuma::xtb::shellpair { struct Kinds; struct PairWork; }   // xtb_gradient_shellpair.h
 namespace curcuma::xtb { struct EigenSplit; }         // xtb_eigen_split.h
 
 namespace curcuma::xtb {
@@ -1154,7 +1154,7 @@ public:
     const Matrix& getOverlap() const { ensureHostIntegrals(); return m_S; }
     // Bare Hamiltonian H0 (CN-shifted self-energies × hscale × overlap), the
     // reference for the Stage-3b GPU overlap/H0 validation. Claude Generated.
-    const Matrix& getBareHamiltonian() const { ensureHostIntegrals(); return m_H0; }
+    const Matrix& getBareHamiltonian() const { ensureHostIntegrals(); const_cast<XTB*>(this)->completeH0(); return m_H0; }
     // Shell-resolved Coulomb γ matrix (nsh×nsh), the reference for the Stage-3c
     // GPU gamma validation. Claude Generated.
     const Eigen::MatrixXd& getGammaMatrix() const { ensureHostIntegrals(); return m_gamma; }
@@ -1163,7 +1163,7 @@ public:
     // setupMultipole. Claude Generated.
     const std::array<Eigen::MatrixXd, 3>& getDipoleIntegrals() const { const_cast<XTB*>(this)->ensureHostMultipoleIntegrals(); return m_dp_int; }
     const std::array<Eigen::MatrixXd, 6>& getQuadrupoleIntegrals() const { const_cast<XTB*>(this)->ensureHostMultipoleIntegrals(); return m_qp_int; }
-    const Matrix& getFock()    const { return m_F; }
+    const Matrix& getFock()    const { const_cast<XTB*>(this)->completeFock(); return m_F; }
     double  getHOMOEnergy() const;
     double  getLUMOEnergy() const;
     double  getHOMOLUMOGap() const;
@@ -1667,9 +1667,24 @@ private:
     // Integrals by shell pairs, Fock matrix and populations from blocks of atom pairs (xtb_pair_blocks.cpp, Claude Generated, Dec 2026)
     bool   isValenceShell(int ish) const;
     double h0ShellScale(int ish_a, int ish_b) const;
+    struct PairBlocks {
+        struct Column {                 // atom B with all atoms A <= B in reach
+            std::vector<int> atom;
+            std::vector<double> data;   // per pair: S, D (3), Q (6), each n_ao(A) x n_ao(B), row by row
+            std::vector<double> s, h, f, p, w;   // S (GFN1 only), H0, F, P and W, each n_ao(A) x n_ao(B) per pair
+        };
+        bool valid = false;
+        bool integrals = false;         // Column::data is filled (GFN2); GFN1 needs the list of pairs only
+        Matrix geometry;                // Bohr
+        std::vector<int> first_ao, n_ao;
+        std::vector<Column> columns;
+        std::shared_ptr<shellpair::Kinds> kinds;
+        mutable const double* fock = nullptr;   // storage of the last Fock matrix of this geometry: zero outside the pairs
+    };
     void   shellKinds(const std::vector<CGTO::Shell>& shells, shellpair::Kinds& out) const;
     bool   overlapH0Blocks(const Vector& se, Matrix& S, Matrix& H0) const;
-    bool   buildPairBlocks();
+    bool   buildPairBlocks(const Vector& se, Matrix& S);   // S as a dense matrix as well; H0 only in the blocks (completeH0)
+    void   completeH0();
     Matrix fockFromPairBlocks(const Matrix& H0, const Eigen::VectorXd& v_ao, const Potential& pot, Matrix F) const;
     void   populationsFromPairBlocks(Vector& n_sh);
     /// Download the converged density P and MO coefficients C from the device if a large
@@ -1731,6 +1746,14 @@ private:
                                const Vector& q_at,
                                const Eigen::MatrixXd& dp_at,
                                const Eigen::MatrixXd& qp_at) const;
+    template <class Out> void potentialOfPairBlocks(const Eigen::VectorXd& v_ao, const Potential& pot, Out&& out) const;
+    Vector gammaTimes(const Vector& q) const;                            // xtb_coulomb.cpp
+    void scatterPairBlocks(std::vector<double> PairBlocks::Column::*from, int stride, Matrix& M) const;
+    void gatherPairBlocks(const Matrix& M, std::vector<double> PairBlocks::Column::*to);   // blocks of a dense symmetric matrix
+    void pairFock();                                                     // F of m_pot to Column::f, m_F stays empty (m_fock_pairs)
+    void completeFock();                                                 // m_F from Column::f
+    void shellPairGradient(shellpair::PairWork* work, int nwork, const double* sum_ps, const double* shp, int iat, int jat, bool mp_grad, double* G) const;
+    void addPairBlockGradient(const Vector& se, bool mp_grad, Vector& dEdcn);
     double bandEnergyFromPairBlocks() const;                             // Tr(P H0), xtb_pair_blocks.cpp
     double energyMultipole() const;                                      // xtb_multipole.cpp
     void addMultipoleDirectGradient(Matrix& grad, Vector& dEdcn) const;   // xtb_multipole.cpp
@@ -1778,8 +1801,9 @@ private:
     bool splitEigensolve(const Matrix& F, const std::function<void(const std::function<void()>&)>& placed);
     template <typename T> bool splitEigensolveT(const Matrix& F, const std::function<void(const std::function<void()>&)>& placed);
     bool splitWeightedDensity(Matrix& W) const;
+    bool splitWeightedPairs();   // the same to PairBlocks::Column::w
     void completeOrbitals();
-    template <typename T> bool splitPairDensityT(int m, const Eigen::VectorXd& occ, Matrix& out) const;   // xtb_eigen_split.cpp
+    template <typename T> bool splitPairDensityT(int m, const Eigen::VectorXd& occ, std::vector<double> PairBlocks::Column::*to);   // xtb_eigen_split.cpp
     void completeDensity();   // m_wfn.P of the last split eigensolve outside the pairs of m_pair_blocks as well
     void splitNewOverlap();
     void splitDrop();   // the orbitals of the last split eigensolve are out of date
@@ -2051,18 +2075,7 @@ private:
     // guess. Empty/size-mismatched → LOBPCG cold-starts. Claude Generated.
     Eigen::MatrixXd m_eig_seed;
     Eigen::MatrixXd m_gamma;    // shell-resolved Coulomb matrix (nsh × nsh)
-    struct PairBlocks {
-        struct Column {                 // atom B with all atoms A <= B in reach
-            std::vector<int> atom;
-            std::vector<double> data;   // per pair: S, D (3), Q (6), each n_ao(A) x n_ao(B), row by row
-        };
-        bool valid = false;
-        bool integrals = false;         // Column::data is filled (GFN2); GFN1 needs the list of pairs only
-        Matrix geometry;                // Bohr
-        std::vector<int> first_ao, n_ao;
-        std::vector<Column> columns;
-        mutable const double* fock = nullptr;   // storage of the last Fock matrix of this geometry: zero outside the pairs
-    } m_pair_blocks;
+    PairBlocks m_pair_blocks;   // xtb_pair_blocks.cpp
     std::array<Eigen::MatrixXd, 3> m_dp_int;   // dipole integrals (GFN2), each nao×nao
     std::array<Eigen::MatrixXd, 6> m_qp_int;   // quadrupole integrals (GFN2), each nao×nao
 
@@ -2279,7 +2292,10 @@ private:
     int         m_carry_steps = 0;               // rotation steps of this SCF
     bool        m_carry_active = false;          // inside an SCF that uses them
     std::shared_ptr<EigenSplit> m_split;         // state of splitEigensolve()
-    bool        m_density_pairs = false;         // m_wfn.P is valid on the pairs of m_pair_blocks (row atom <= column atom) only
+    bool        m_density_pairs = false;         // P is in PairBlocks::Column::p only, m_wfn.P is not made
+    bool        m_h0_pairs = false;              // H0 is in PairBlocks::Column::h only, m_H0 is empty
+    Matrix      m_S_space;                       // storage of the former overlap matrix: new pages cost more than writing it
+    bool        m_fock_pairs = false;            // F is in PairBlocks::Column::f only, m_F is empty
     bool        m_density_pairs_ok = false;      // the caller of solveEigen() reads no other elements
     bool        m_split_ok = false;              // the caller of solveEigen() can do without m_wfn.C
     bool        m_carry_pending = false;         // m_wfn.C / eps are not eigenvectors yet (carryEigenvectors)

@@ -93,6 +93,10 @@ public:
     // up to floating-point reassociation. Per-pair reads of the generator (weightedC6Gfn2,
     // dc6dcn) are const and thread-safe.
     void setThreads(int n) { m_threads = (n < 1) ? 1 : n; }
+    /// Runs worker(t, n), t = 0 .. n - 1, on threads of the caller, e.g. the OpenMP threads of its eigensolver: an own pool would share the
+    /// cores with them while they wait actively. Claude Generated (Dec 2026).
+    using Parallel = std::function<void(int, const std::function<void(int, int)>&)>;
+    void setParallel(Parallel p) { m_parallel = std::move(p); }
     /// Native GFN2 -xtb.fast_cpu lever atm (Claude Generated Nov 27, 2026; default since Nov 30, 2026): the molecular ATM damping power
     /// (r0/r)^(alpha/3) as the product of three per-pair powers (one std::pow per neighbour pair, not per triple).
     /// Not bit-identical (rounding level).
@@ -260,6 +264,8 @@ private:
     int m_threads = 1;
     bool m_fast_pow = false;   // setFastPow(): ATM damping power from a per-pair table (native GFN2 default since Nov 30, 2026)
     std::unique_ptr<CxxThreadPool> m_pool;
+    Parallel m_parallel;
+    void onThreads(int n, const std::function<void(int, int)>& worker);
     double m_last_atm_setup_ms = 0.0;
 };
 

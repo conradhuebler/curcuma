@@ -711,6 +711,53 @@ MD step at 1410 atoms, gfn2, six alternating runs each: 1634 -> 1614 ms (scatter
 
 For other backends: leaving out blocks beyond the cutoff also fits the three-body kernels of the GPUs; not tried.
 
+### All matrices of an SCF step by atom pairs, one set of threads (Dec 26, 2026)
+
+AI-generated, machine-tested. s and p shells, molecules, closed shell; everything else runs as before.
+
+- **Threads.** Small parts ran on a thread pool of their own (`parallelStripes`, D4) while the OpenMP threads of the eigensolve still waited
+  actively on the same cores. They now run on the OpenMP threads. The team has the size the eigensolve uses (nao / 64, at most `-threads`):
+  libgomp ends and starts threads when it changes. Switching the active waiting off instead (`OMP_WAIT_POLICY=passive`) costs more in the eigensolve
+  (MD step 1377 -> 1618 ms in the profile).
+- **Matrices.** H0, F, P and W exist as blocks of the atom pairs in reach only (`PairBlocks::Column`); F goes straight into the work matrix of the
+  eigensolve. `getFock()`, `getDensity()` and `getBareHamiltonian()` make the dense matrix on demand. S stays dense for L^-1.
+- **Setup.** Overlap, multipole integrals and H0 in one pass; gfn2 made the overlap twice.
+- **Cutoff.** Integrals below exp(-36) = 2e-16 are left out (before: exp(-46) = 1e-20). The integrals of 1410 atoms (98 MB, read twice per
+  iteration) are limited by the memory bandwidth.
+- **Coulomb.** gamma q from the upper triangle, on all threads (before: one thread, both triangles).
+- **Density.** With occupations 2 only, no weighted copy of the orbitals.
+
+1410 atoms, 8 threads, last MD step of one profiled run, ms:
+
+| part | gfn2 | gfn1 |
+|---|---|---|
+| setup of the geometry | 18.5 -> 10.0 | 27.0 -> 14.5 |
+| potential, per iteration | 2.6 -> 1.7 | 1.2 -> 0.3 |
+| Fock matrix, per iteration | 3.4 -> 1.7 | 3.8 -> 1.2 |
+| density, per iteration | 7.1 -> 5.6 | 13.8 -> 10.5 |
+| populations, per iteration | 3.8 -> 1.9 | 2.5 -> 0.6 |
+| energies, per iteration | 2.4 -> 0.9 | 3.2 -> 1.2 |
+| gradient | 39.9 -> 22.4 | 48.1 -> 32.9 |
+
+MD step, mean of three alternating runs, ms (gfn2 unless noted):
+
+| system | before | after |
+|---|---|---|
+| 1410 atoms, peak memory 1503 -> 1272 MB | 1631 | 1525 |
+| 1410 atoms, gfn1, peak memory 2036 -> 1608 MB | 1946 | 1869 |
+| 648 atoms, water | 162 | 131 |
+| 325 atoms | 75 | 56 |
+| 173 atoms | 38 | 23 |
+| 66 atoms | 13 | 4 to 12 (scatter) |
+
+Checks: with the former cutoff and the split solver forced, 106 (gfn2) and 107 (gfn1) structures have equal energies and gradients within
+6e-16 Eh/A. The new cutoff changes the rounding noise of the FP32 iterations, so at the default SCF threshold gradients differ by up to 4e-6 (the SCF
+residual); at `-scf_threshold 1e-10` by at most 4e-11. Six equal runs are bitwise equal for both methods. `na2cl2-isolated-ions` with the split
+solver forced does not converge reliably, before and after; in normal use it takes the LAPACK path and is unchanged. Not tested: more than 8
+threads, several molecules at once for speed, OpenBLAS.
+
+For other backends: the GPU loops keep H0, F and P dense; whether blocks of pairs pay off there is not tried.
+
 ### Density on neighbour pairs (Dec 26, 2026)
 
 With Broyden mixing the SCF reads P in the populations and the band energy only, on the pairs of `m_pair_blocks`. `splitPairDensityT` computes

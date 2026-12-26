@@ -257,16 +257,7 @@ double D4Evaluator::computeEnergyAndGradient(const std::vector<int>& atoms,
     if (nthr <= 1) {
         worker(0, 1);
     } else {
-        if (!m_pool) {
-            m_pool = std::make_unique<CxxThreadPool>();
-            m_pool->setProgressBar(CxxThreadPool::ProgressBarType::None);
-        }
-        m_pool->setActiveThreadCount(nthr);
-        std::vector<std::future<void>> fut;
-        fut.reserve(nthr - 1);
-        for (int t = 1; t < nthr; ++t) fut.push_back(m_pool->enqueue(worker, t, nthr));
-        worker(0, nthr);
-        for (auto& f : fut) f.get();
+        onThreads(nthr, worker);
     }
 
     // Reduce thread-local partials into the (already zeroed) output accumulators.
@@ -423,19 +414,25 @@ void D4Evaluator::runBlocks(int nblocks, const std::function<void(int)>& f)
         for (int b = 0; b < nblocks; ++b) f(b);
         return;
     }
+    onThreads(nthr, [&](int tid, int T) {
+        for (int b = tid; b < nblocks; b += T) f(b);
+    });
+}
+
+/// worker(t, n) for t = 0 .. n - 1: through setParallel() if given, else on an own pool.
+void D4Evaluator::onThreads(int n, const std::function<void(int, int)>& worker)
+{
+    if (m_parallel) { m_parallel(n, worker); return; }
     if (!m_pool) {
         m_pool = std::make_unique<CxxThreadPool>();
         m_pool->setProgressBar(CxxThreadPool::ProgressBarType::None);
     }
-    m_pool->setActiveThreadCount(nthr);
-    auto worker = [&](int tid, int T) {
-        for (int b = tid; b < nblocks; b += T) f(b);
-    };
+    m_pool->setActiveThreadCount(n);
     std::vector<std::future<void>> fut;
-    fut.reserve(nthr - 1);
-    for (int t = 1; t < nthr; ++t) fut.push_back(m_pool->enqueue(worker, t, nthr));
-    worker(0, nthr);
-    for (auto& ff : fut) ff.get();
+    fut.reserve(n - 1);
+    for (int t = 1; t < n; ++t) fut.push_back(m_pool->enqueue(worker, t, n));
+    worker(0, n);
+    for (auto& f : fut) f.get();
 }
 
 // Claude Generated (Nov 2026, WP-PERIODIC-XTB P1): periodic per-reference pair term, see the header.
@@ -901,16 +898,7 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms_in,
             grad_part[tid] = std::move(g_loc);
             dcn_part[tid] = std::move(d_loc);
         };
-        if (!m_pool) {
-            m_pool = std::make_unique<CxxThreadPool>();
-            m_pool->setProgressBar(CxxThreadPool::ProgressBarType::None);
-        }
-        m_pool->setActiveThreadCount(nthr);
-        std::vector<std::future<void>> fut;
-        fut.reserve(nthr - 1);
-        for (int t = 1; t < nthr; ++t) fut.push_back(m_pool->enqueue(worker, t, nthr));
-        worker(0, nthr);
-        for (auto& f : fut) f.get();
+        onThreads(nthr, worker);
         for (int t = 0; t < nthr; ++t) {
             E_atm += E_part[t];
             if (with_gradient) {

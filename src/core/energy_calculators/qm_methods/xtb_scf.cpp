@@ -664,6 +664,11 @@ bool XTB::solveEigen(const Matrix& F, const Matrix& S)
         m_pseudo_c_valid = false;
         return true;
     };
+    if (m_fock_pairs) {   // F is given as blocks of atom pairs, only the split solve reads them
+        if (m_x_pending && split()) return true;
+        completeFock();
+        return solveEigen(m_F, S);
+    }
     if (m_x_pending) {   // L is not made yet, and not at all if the split solve does the whole SCF
         if (split()) return true;
         buildOrthonormalizer();

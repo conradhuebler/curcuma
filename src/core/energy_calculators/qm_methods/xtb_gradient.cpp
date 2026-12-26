@@ -113,7 +113,11 @@ void XTB::calculateGradient()
         });
     };
     Matrix W;
-    if (m_wfn.W_valid && m_wfn.W.rows() == nao && m_wfn.W.cols() == nao) {
+    // P and W by atom pairs (xtb_pair_blocks.cpp): s and p shells, closed shell
+    const bool pairs = m_pair_blocks.valid && (m_mp_initialized || !m_pair_blocks.integrals) && !spinPolActive();
+    if (!pairs) completeDensity();
+    if (pairs && splitWeightedPairs()) {
+    } else if (m_wfn.W_valid && m_wfn.W.rows() == nao && m_wfn.W.cols() == nao) {
         W = m_wfn.W;
     } else if (splitWeightedDensity(W)) {   // xtb_eigen_split.cpp
     } else if (m_wfn.focc.size() == nao && m_wfn.C.cols() == nao) {
@@ -135,6 +139,9 @@ void XTB::calculateGradient()
         const Eigen::VectorXd w2 = 2.0 * m_wfn.eps.head(nocc_orbs);
         energyWeightedGemm(Cocc, w2, W);
     }
+
+    if (pairs && W.size() > 0) gatherPairBlocks(W, &PairBlocks::Column::w);
+    if (pairs && !m_density_pairs) gatherPairBlocks(m_wfn.P, &PairBlocks::Column::p);
 
     grad_lap("W (energy-weighted density)");
 
@@ -268,7 +275,7 @@ void XTB::calculateGradient()
     // ==========================================================================
     Vector dEdcn = Vector::Zero(nat);
 
-    for (int ish = 0; ish < nsh; ++ish) {
+    if (!pairs) for (int ish = 0; ish < nsh; ++ish) {
         const int iat      = m_basis.sh2at[ish];
         const int ia_start = m_basis.iao_sh[ish];
         const int ia_nao   = m_basis.nao_sh[ish];
@@ -309,14 +316,16 @@ void XTB::calculateGradient()
     // CURCUMA_GRAD_SHELLPAIR=0 selects the scalar loop below, which stays for d shells.
     const bool mp_grad = m_method == MethodType::GFN2 && m_mp_initialized && !m_mp_grad_off;
     shellpair::Kinds kinds;
-    if (shellpair::available()) shellKinds(shells, kinds);
+    if (pairs) {}
+    else if (shellpair::available()) shellKinds(shells, kinds);
     else kinds.of.assign(nsh, -1);
     grad_lap("on-site dEdcn, shell setup");
 
-    const int grad_threads = effectiveIntraThreads(nat);
+    if (pairs) addPairBlockGradient(se, mp_grad, dEdcn);
+    const int grad_threads = pairs ? 0 : effectiveIntraThreads(nat);
     std::vector<Matrix> grad_parts(grad_threads, Matrix::Zero(nat, 3));
     std::vector<Vector> dEdcn_parts(grad_threads, Vector::Zero(nat));
-    parallelStripes(grad_threads, [&](int tid, int nth) {
+    if (!pairs) parallelStripes(grad_threads, [&](int tid, int nth) {
     Matrix& g_loc    = grad_parts[tid];
     Vector& dEdcn_loc = dEdcn_parts[tid];
     for (int iat = tid; iat < nat; iat += nth) {
@@ -596,41 +605,8 @@ void XTB::calculateGradient()
                 }
             }
             if (nwork == 0) continue;
-            // potentials of the atom pair, quadrupole order xx, xy, yy, xz, yz, zz
-            const double dR[3] = { -dx_ij, -dy_ij, -dz_ij };
-            double u[6] = {}, di[3] = {};
-            if (mp_grad) {
-                double qi[6], qj[6], c[3], q[6];
-                for (int k = 0; k < 6; ++k) { qi[k] = m_pot.v_qp(k, iat); qj[k] = m_pot.v_qp(k, jat); }
-                for (int k = 0; k < 3; ++k) di[k] = m_pot.v_dp(k, iat);
-                const double ti = 0.5 * (qi[0] + qi[2] + qi[5]), tj = 0.5 * (qj[0] + qj[2] + qj[5]);
-                for (int k = 0; k < 6; ++k) {
-                    const bool diag = k == 0 || k == 2 || k == 5;
-                    u[k] = 1.5 * qi[k] - (diag ? ti : 0.0);
-                    q[k] = u[k] + 1.5 * qj[k] - (diag ? tj : 0.0);
-                }
-                const double ux = 2.0*u[0]*dR[0] + u[1]*dR[1] + u[3]*dR[2];
-                const double uy = u[1]*dR[0] + 2.0*u[2]*dR[1] + u[4]*dR[2];
-                const double uz = u[3]*dR[0] + u[4]*dR[1] + 2.0*u[5]*dR[2];
-                const double cS = dR[0]*di[0] + dR[1]*di[1] + dR[2]*di[2] + 0.5 * (dR[0]*ux + dR[1]*uy + dR[2]*uz);
-                c[0] = di[0] + m_pot.v_dp(0, jat) + ux; c[1] = di[1] + m_pot.v_dp(1, jat) + uy; c[2] = di[2] + m_pot.v_dp(2, jat) + uz;
-                for (int i = 0; i < nwork; ++i) {
-                    std::copy(c, c + 3, work[i].c);
-                    std::copy(q, q + 6, work[i].q);
-                    for (int k = 0; k < (2 * work[i].k->la + 1) * (2 * work[i].k->lb + 1); ++k) work[i].w[k] += work[i].p[k] * cS;
-                }
-            }
-            shellpair::integrals(work, nwork, mp_grad);
-            double G[3] = {};
-            for (int i = 0; i < nwork; ++i) {
-                for (int k = 0; k < 3; ++k) G[k] += work[i].G[k] + shp[i] * dR[k];
-                if (!mp_grad) continue;
-                const double ps = sum_ps[i], *D = work[i].D;   // the origin B of the moments moves against A
-                const double b0 = ps * dR[0] - D[0], b1 = ps * dR[1] - D[1], b2 = ps * dR[2] - D[2];
-                G[0] += ps * di[0] + 2.0*u[0]*b0 + u[1]*b1 + u[3]*b2;
-                G[1] += ps * di[1] + u[1]*b0 + 2.0*u[2]*b1 + u[4]*b2;
-                G[2] += ps * di[2] + u[3]*b0 + u[4]*b1 + 2.0*u[5]*b2;
-            }
+            double G[3];
+            shellPairGradient(work, nwork, sum_ps, shp, iat, jat, mp_grad, G);
             for (int k = 0; k < 3; ++k) { g_loc(iat, k) += G[k]; g_loc(jat, k) -= G[k]; }
         }
     }
