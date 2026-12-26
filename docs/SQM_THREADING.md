@@ -601,20 +601,33 @@ small a system, and the former one fails there in pure FP64.
 Tests: ctest `xtb_eigen_split_gfn1`, `_gfn2` (all orbitals, two geometries), `avx512_product` (products and tridiagonal matrix), `avx512_divide_conquer`.
 Not tested: more than 8 threads, two CCDs, more than 1410 atoms. Memory: about 5 n^2 numbers more during the SCF.
 
-### FP32 to FP64 switch on the CPU (Dec 25, 2026, measured, default unchanged)
+### Equal runs, equal results (Dec 26, 2026)
 
-`-scf_fp32_threshold`, default 1e-3 on the CPU. One iteration at 1410 atoms: FP32 157 ms, FP64 292 ms (gfn2), 262 and 503 ms (gfn1).
+From `d89a23af` to `ac290731` two equal runs with several threads differed by about 1e-13 Eh/A: the parts of the divide and conquer went to
+the thread that was free, and the MKL eigenvectors of a part depend on the thread. The parts and the Householder blocks now have fixed
+threads. 1410 atoms, 8 threads: 12 runs each with gfn2 and gfn1 and 6 in FP64 bitwise equal; before, 6 FP64 runs gave 6 results. Rule for
+new code: no LAPACK or BLAS call in a dynamically scheduled part.
 
-| threshold | MD step gfn2 / gfn1, ms (mean of two) | FP64 of all iterations gfn2 / gfn1 | gradient error, median, Eh/A | largest |
+### FP32 to FP64 switch on the CPU (Dec 26, 2026)
+
+`-scf_fp32_threshold`: a CPU run has 1e-4 up to 1500 atoms and 1e-3 above (before: 1e-3; operator decision). The host loop and the CPU
+fallback of a GPU run keep 1e-3, a value of the user wins. One iteration at 1410 atoms: FP32 157 ms, FP64 292 ms (gfn2), 262 and 503 ms (gfn1).
+MD step at 1410 atoms, 8 threads, mean of two: gfn2 2386 to 2072 ms, gfn1 2695 to 2319 ms.
+
+Gradient error in Eh/A against FP64 with a tight SCF threshold (1e-10; 1410 atoms 1e-9; 2910 atoms 1e-8):
+
+| system | gfn2, 1e-3 | gfn2, 1e-4 | gfn1, 1e-3 | gfn1, 1e-4 |
 |---|---|---|---|---|
-| 1e-3 | 2433 / 2752 | 358 of 1014 / 240 of 758 | 7.0e-7 / 5.3e-7 | 9.6e-6 / 7.2e-6 |
-| 3e-4 | 2269 / 2811 | 303 of 1024 / 199 of 770 | 5.8e-7 / 4.0e-7 | 9.6e-6 / 2.0e-5 |
-| 1e-4 | 2111 / 2372 | 235 of 1035 / 176 of 797 | 7.4e-7 / 3.6e-7 | 9.6e-6 / 2.0e-5 |
-| 3e-5 | 2067 / 2668 | 206 of 1089 / 165 of 828 | 4.1e-7 / 4.6e-7 | 1.4e-5 / 3.0e-5 |
+| 103 / 104 small structures, largest | 9.6e-6 | 9.6e-6 | 7.2e-6 | 7.0e-6 |
+| 1410 atoms, 4 geometries, largest | 2.2e-6 | 4.4e-6 | 2.7e-6 | 1.0e-5 |
+| 1410 atoms, rms | 3e-7 | 1.1e-6 to 1.6e-6 | 6e-7 | 2.9e-6 to 3.4e-6 |
+| 2910 atoms, largest | 2.2e-6 | 1.8e-5 | 3.8e-6 | 2.0e-5 |
+| 2910 atoms, rms | 2.4e-7 | 5.8e-6 | 7.8e-7 | 6.6e-6 |
 
-(iterations and errors: 103 / 104 small structures, own path forced, against `-scf_threshold 1e-10` in FP64.) 1e-4 saves 13 to 14 % per MD step.
-Against it: `urea-water-cluster197.unrelaxed` (gfn1) is off by 1.7e-5 instead of 5.2e-6 Eh/A, for each of 16 geometries moved by 1e-7 A, so no scatter.
-NVE, 231 and 197 atoms, 1e-3 against 1e-4: the same drift within its uncertainty, but only 0.13 to 0.23 ps at about 1250 K.
+With 2910 atoms one FP64 step is left, too few to remove the FP32 noise, hence the limit; 1e-4 would save about 29 % of the SCF there.
+3e-5 is not faster for gfn1 (more iterations). NVE at about 300 K, 0.5 fs, 1e-3 against 1e-4: the same drift in 12 pairs of 0.2 to 2.7 ps
+(66, 173 and 197 atoms) and 2 pairs of 1.7 and 1.9 ps, at most 0.03 K/ps per atom apart. NVE with 1410 atoms was not run.
+The first version of this section (Dec 25) named larger errors: the script had read the gradient norm in the file header as a gradient.
 
 ## The eigensolve — was the wall, now threads (WP1, fixed)
 

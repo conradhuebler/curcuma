@@ -1318,7 +1318,8 @@ double XTB::Calculation(bool gradient)
     double scf_jac_e_scc = 0.0;
     // Nov 2026: the device switch point applies only on the device-resident loop (set below, after
     // use_gpu_resident is known); a host loop, including the CPU fallback of a GPU run, keeps the host one.
-    double fp32_threshold_eff = m_scf_fp32_threshold;
+    double fp32_threshold_eff = (m_scf_fp32_threshold_cpu > 0.0 && m_atomcount <= kFp32CpuMaxAtoms)
+        ? m_scf_fp32_threshold_cpu : m_scf_fp32_threshold;
     auto fp32_wanted = [&](double dq_last) {
         return !scf_jac_active && m_scf_mixed_precision && !fp32_exhausted
                && (dq_last > fp32_threshold_eff);

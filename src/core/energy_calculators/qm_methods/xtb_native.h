@@ -1462,6 +1462,10 @@ public:
     /// integral build - keeps m_scf_fp32_threshold (1e-3 or the user's value): with the device switch point the
     /// 7320-atom fallback switched to FP64 only at max|dq| 1.7e-5 and its gradient differed from the CPU by 3.2e-4 Eh/A.
     void setFp32ThresholdDevice(double t) { if (t > 0.0) m_scf_fp32_threshold_device = t; }
+    /// Claude Generated (Dec 2026): switch point of a CPU run up to kFp32CpuMaxAtoms atoms. Larger systems keep
+    /// m_scf_fp32_threshold: at 2910 atoms a single FP64 step was left and the rms gradient error rose from 2e-7 to 6e-6 Eh/A.
+    void setFp32ThresholdCpu(double t)  { if (t > 0.0) m_scf_fp32_threshold_cpu = t; }
+    static constexpr int kFp32CpuMaxAtoms = 1500;
     void setGpuPartialDiag(bool b)      { m_gpu_partial_diag = b; }
     void setGpuGfn1Resident(bool b)     { m_gpu_gfn1_resident = b; }
     // CPU pseudo-diagonalisation (opt-in, Claude Generated Oct 2026): replace the eigensolve of the
@@ -2222,6 +2226,7 @@ private:
     // turns this back OFF — it is measured net-negative there (see xtb_vulkan_method.cpp).
     bool        m_scf_mixed_precision = true;
     double      m_scf_fp32_threshold  = 1.0e-3;  // switch FP32→FP64 once max|dq| < this
+    double      m_scf_fp32_threshold_cpu = 0.0;     // CPU run up to kFp32CpuMaxAtoms; 0 = m_scf_fp32_threshold (Dec 2026)
     double      m_scf_fp32_threshold_device = 0.0;  // device-resident loop only; 0 = m_scf_fp32_threshold (Nov 2026)
     bool        m_gpu_gfn1_resident   = true;    // Oct 2026: GFN1 on the fully device-resident loop (scf_gpu_gfn1_resident)
     bool        m_gpu_partial_diag    = false;   // opt-in GPU partial diagonalisation (AP1; net-neutral, see PARAM)
