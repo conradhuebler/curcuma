@@ -113,18 +113,18 @@ struct SetupScope {
 // Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A4b): minimum-image helpers of the HB/XB detection.
 // Only called with an active cell; the non-periodic code keeps its own expressions (bitwise unchanged).
 /// Squared minimum-image distance |x_b - x_a|^2 (Bohr^2).
-static inline double hbMicDistSq(const PBCUtils::OrthoCell& cell, const GeoGradMatrix& g, int a, int b)
+static inline double hbMicDistSq(const PBCUtils::CellGeometry& cell, const GeoGradMatrix& g, int a, int b)
 {
     double d0 = g(b, 0) - g(a, 0), d1 = g(b, 1) - g(a, 1), d2 = g(b, 2) - g(a, 2);
-    PBCUtils::applyMinimumImageOrtho(cell, d0, d1, d2);
+    PBCUtils::minimumImage(cell, d0, d1, d2);
     return d0 * d0 + d1 * d1 + d2 * d2;
 }
 /// Position of the minimum image of atom next to ref: ref + MIC(x_atom - ref).
-static inline void hbImageNear(const PBCUtils::OrthoCell& cell, const GeoGradMatrix& g, int atom,
+static inline void hbImageNear(const PBCUtils::CellGeometry& cell, const GeoGradMatrix& g, int atom,
                                double rx, double ry, double rz, double& x, double& y, double& z)
 {
     double d0 = g(atom, 0) - rx, d1 = g(atom, 1) - ry, d2 = g(atom, 2) - rz;
-    PBCUtils::applyMinimumImageOrtho(cell, d0, d1, d2);
+    PBCUtils::minimumImage(cell, d0, d1, d2);
     x = rx + d0;
     y = ry + d1;
     z = rz + d2;
@@ -480,6 +480,8 @@ GFNFF::GFNFF(const json& parameters)
     m_ewald_alpha = m_parameters.value("ewald_alpha", 0.0);
     curcuma::gfnff::loadDevOptions(m_parameters);              // Dec 2026: -gfnff.dev_* options
     m_pme = m_parameters.value("pme", false);                  // Dec 2026: fallbacks == PARAM defaults
+    m_dev_cell_general = m_parameters.value("dev_cell_general", false);  // Dec 2026 (triclinic stage 1)
+    m_dev_cell_reduce = m_parameters.value("dev_cell_reduce", true);
     m_pme_spacing = m_parameters.value("pme_spacing", 1.0);
     m_pme_order = m_parameters.value("pme_order", 6);
     if (m_pme && (!(m_pme_spacing >= 0.2) || m_pme_order < 4 || m_pme_order > 12))
@@ -807,7 +809,7 @@ bool GFNFF::InitialiseMolecule()
     m_cutoffs.validate(m_atomcount);
 
     // Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A1): periodic cell and cutoff check before
-    // any topology work; throws on a non-orthorhombic or too small cell, no-op without a cell.
+    // any topology work; throws on a degenerate or too small cell (any shape since Dec 2026), no-op without a cell.
     configurePeriodicCell();
 
     // Convert geometry from Angström to Bohr (GFN-FF parameters are in Bohr)
@@ -1151,10 +1153,10 @@ const std::vector<std::pair<int,int>>& GFNFF::getCachedBondList() const {
                     }
                 }
             };
-            if (m_cell_bohr_ortho.active) {
+            if (m_cell_bohr.active) {
                 detect([&](int i, int j) {
                     Eigen::RowVector3d d = m_geometry_bohr.row(i) - m_geometry_bohr.row(j);
-                    PBCUtils::applyMinimumImageOrtho(m_cell_bohr_ortho, d(0), d(1), d(2));
+                    PBCUtils::minimumImage(m_cell_bohr, d(0), d(1), d(2));
                     return d.norm();
                 });
             } else {
@@ -1231,7 +1233,7 @@ void GFNFF::updateDynamicState(TopologyInfo& topo) const {
     double cn_cutoff_bohr = m_cutoffs.cn_cutoff_bohr;  // Dec 2026 (LG0a)
     double cn_accuracy = m_cutoffs.cn_accuracy;
     auto cn_vec = CNCalculator::calculateGFNFFCN(m_atoms, m_geometry_bohr, cn_cutoff_bohr, cn_accuracy, -7.5, 4.4,
-        &m_cell_bohr_ortho);  // Nov 2026 (A2): minimum image with a periodic cell
+        &m_cell_bohr);  // Nov 2026 (A2): minimum image with a periodic cell
     topo.coordination_numbers = Eigen::Map<const Eigen::VectorXd>(cn_vec.data(), cn_vec.size());
 }
 
@@ -1561,7 +1563,7 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
                 // Nov 2026 (A2): periodic neighbour list and minimum image with a cell.
                 auto cn_result = CNCalculator::calculateGFNFFCNWithNeighbors(
                     m_atoms, m_geometry_bohr, cn_cutoff_bohr, -7.5, 4.4, threadPool(), m_threads,
-                    &m_cell_bohr_ortho);
+                    &m_cell_bohr);
                 if (m_gpu_path_preallocated) {
                     std::memcpy(m_last_cn.data(), cn_result.cn_values.data(), m_atomcount * sizeof(double));
                 } else {
@@ -1575,7 +1577,7 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
                 // updateDynamicState; it was a fixed 1600 Bohr^2 here before.
                 std::vector<double> cn_raw_std;
                 auto cn_vec = CNCalculator::calculateGFNFFCN(
-                    m_atoms, m_geometry_bohr, cnThresholdSqBohr(), -7.5, 4.4, &cn_raw_std, &m_cell_bohr_ortho);
+                    m_atoms, m_geometry_bohr, cnThresholdSqBohr(), -7.5, 4.4, &cn_raw_std, &m_cell_bohr);
                 if (m_gpu_path_preallocated) {
                     std::memcpy(m_last_cn.data(), cn_vec.data(), m_atomcount * sizeof(double));
                 } else {
@@ -1720,7 +1722,7 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
             // uses cnThresholdSqBohr() above, or an external CN without a list). With a periodic cell it
             // is therefore the CN range, so the 40-Bohr floor does not block the L/2 check;
             // without a cell it stays exactly as it was.
-            if (m_cell_bohr_ortho.active)
+            if (m_cell_bohr.active)
                 max_nonbonded_cut = cnDerivativeRangeBohr();
             const double cn_deriv_cutoff_sq = max_nonbonded_cut * max_nonbonded_cut;
             // WP-D Stage A (May 2026): pass cn_raw to skip the N²-erf loop in dcn step 1.
@@ -2246,9 +2248,9 @@ GFNFF::HBDetectInputs GFNFF::prepareHBDetectInputs(const Vector& charges) const
             Vector r_i = m_geometry_bohr.row(i);
             Vector v1 = Vector(m_geometry_bohr.row(n1)) - r_i;
             Vector v2 = Vector(m_geometry_bohr.row(n2)) - r_i;
-            if (m_cell_bohr_ortho.active) {  // Nov 2026 (S1): the carbene angle as in detectHydrogenBondsNative (A4b)
-                PBCUtils::applyMinimumImageOrtho(m_cell_bohr_ortho, v1(0), v1(1), v1(2));
-                PBCUtils::applyMinimumImageOrtho(m_cell_bohr_ortho, v2(0), v2(1), v2(2));
+            if (m_cell_bohr.active) {  // Nov 2026 (S1): the carbene angle as in detectHydrogenBondsNative (A4b)
+                PBCUtils::minimumImage(m_cell_bohr, v1(0), v1(1), v1(2));
+                PBCUtils::minimumImage(m_cell_bohr, v2(0), v2(1), v2(2));
             }
             double cos_phi = v1.dot(v2) / (v1.norm() * v2.norm());
             double phi_deg = curcuma_acos(std::clamp(cos_phi, -1.0, 1.0)) * 180.0 / M_PI;
@@ -2399,7 +2401,7 @@ void GFNFF::updateNonbondedRepulsionIfNeeded(FFWorkspace* extra_ws)
     if (skin > 0.0) {
         // Nov 2026 (A4a): minimum-image displacement with a cell (a fragment wrap by SimpleMD is
         // no motion), exact by the argument at activeCutoffsBohr(); identical without a cell.
-        max_disp = maxAtomDisplacement(m_geometry_bohr, m_rep_list_ref_geometry, m_cell_bohr_ortho);
+        max_disp = maxAtomDisplacement(m_geometry_bohr, m_rep_list_ref_geometry, m_cell_bohr);
         do_rebuild = (max_disp > 0.5 * skin);
     } else {
         const int rebuild_every = std::max(1, m_parameters.value("nonbonded_rebuild_every", 1));
@@ -2473,7 +2475,7 @@ double GFNFF::maxAtomDisplacement(const Eigen::MatrixXd& a, const Eigen::MatrixX
 }
 
 double GFNFF::maxAtomDisplacement(const Eigen::MatrixXd& a, const Eigen::MatrixXd& b,
-                                  const PBCUtils::OrthoCell& cell)
+                                  const PBCUtils::CellGeometry& cell)
 {
     // Claude Generated (Nov 2026, A3b): see gfnff.h for why the minimum image is exact here.
     if (!cell.active)
@@ -2483,7 +2485,7 @@ double GFNFF::maxAtomDisplacement(const Eigen::MatrixXd& a, const Eigen::MatrixX
     double max_d2 = 0.0;
     for (Eigen::Index i = 0; i < a.rows(); ++i) {
         double dx = a(i, 0) - b(i, 0), dy = a(i, 1) - b(i, 1), dz = a(i, 2) - b(i, 2);
-        PBCUtils::applyMinimumImageOrtho(cell, dx, dy, dz);
+        PBCUtils::minimumImage(cell, dx, dy, dz);
         max_d2 = std::max(max_d2, dx * dx + dy * dy + dz * dz);
     }
     return std::sqrt(max_d2);
@@ -2498,7 +2500,7 @@ bool GFNFF::unwrapFragmentsForTopology(GeoGradMatrix& unwrapped_bohr, std::strin
 {
     unwrapped_bohr = m_geometry_bohr;
     error.clear();
-    if (!m_cell_bohr_ortho.active)
+    if (!m_cell_bohr.active)
         return true;
 
     const auto& bonds = getCachedBondList();  // minimum-image bond criterion with a cell
@@ -2530,7 +2532,7 @@ bool GFNFF::unwrapFragmentsForTopology(GeoGradMatrix& unwrapped_bohr, std::strin
             const int i = queue[head];
             for (int j : nb[i]) {
                 Eigen::RowVector3d d = m_geometry_bohr.row(j) - m_geometry_bohr.row(i);
-                PBCUtils::applyMinimumImageOrtho(m_cell_bohr_ortho, d(0), d(1), d(2));
+                PBCUtils::minimumImage(m_cell_bohr, d(0), d(1), d(2));
                 const Eigen::RowVector3d candidate = unwrapped_bohr.row(i) + d;
                 if (!placed[j]) {
                     placed[j] = 1;
@@ -2559,7 +2561,7 @@ bool GFNFF::unwrapFragmentsForTopology(GeoGradMatrix& unwrapped_bohr, std::strin
 GFNFF::TopologyGeometryScope::TopologyGeometryScope(GFNFF& ff)
     : m_ff(ff)
 {
-    if (!ff.m_cell_bohr_ortho.active)
+    if (!ff.m_cell_bohr.active)
         return;
     GeoGradMatrix unwrapped;
     std::string error;
@@ -2612,7 +2614,7 @@ void GFNFF::updateDispersionPairsIfNeeded(FFWorkspace* extra_ws)
     if (skin > 0.0) {
         // Nov 2026 (A3b): minimum-image displacement with a cell, so a fragment wrapped by
         // SimpleMD (a lattice shift) does not count as moved; identical without a cell.
-        max_disp = maxAtomDisplacement(m_geometry_bohr, m_disp_list_ref_geometry, m_cell_bohr_ortho);
+        max_disp = maxAtomDisplacement(m_geometry_bohr, m_disp_list_ref_geometry, m_cell_bohr);
         do_rebuild = (max_disp > 0.5 * skin);
     } else {
         const int rebuild_every = std::max(1, m_parameters.value("nonbonded_rebuild_every", 1));
@@ -2649,7 +2651,7 @@ void GFNFF::updateDispersionPairsIfNeeded(FFWorkspace* extra_ws)
         curcuma::ScopedBlasThreads rebuild_omp_threads(rebuild_threads);
         // L1 (Nov 2026, Claude Generated): with a cell, build into the storage of the former list (same list)
         std::vector<GFNFFDispersion> storage;
-        const bool reuse = m_workspace && !m_skip_host_disp_pairs && m_cell_bohr_ortho.active && !want_compact
+        const bool reuse = m_workspace && !m_skip_host_disp_pairs && m_cell_bohr.active && !want_compact
                            && m_parameters.value("list_fast_rebuild", true);
         if (reuse)
             storage = m_workspace->releaseD4DispersionStorage();
@@ -2951,10 +2953,10 @@ bool GFNFF::detectReactiveBondChanges()
             }
         }
     };
-    if (m_cell_bohr_ortho.active) {
+    if (m_cell_bohr.active) {
         scan([&](int i, int j) {
             Eigen::RowVector3d d = m_geometry_bohr.row(i) - m_geometry_bohr.row(j);
-            PBCUtils::applyMinimumImageOrtho(m_cell_bohr_ortho, d(0), d(1), d(2));
+            PBCUtils::minimumImage(m_cell_bohr, d(0), d(1), d(2));
             return d.norm();
         });
     } else {
@@ -3157,7 +3159,7 @@ void GFNFF::updateReactiveTopologyIfNeeded()
     if (!scan && m_react_check_disp > 0.0
         && m_react_ref_geometry.rows() == m_geometry_bohr.rows()) {
         // Nov 2026 (A4c): minimum-image displacement, so a fragment wrap by SimpleMD triggers no scan
-        double max_disp = maxAtomDisplacement(m_geometry_bohr, m_react_ref_geometry, m_cell_bohr_ortho);
+        double max_disp = maxAtomDisplacement(m_geometry_bohr, m_react_ref_geometry, m_cell_bohr);
         scan = (max_disp > m_react_check_disp);
     }
     if (!scan)
@@ -3835,7 +3837,7 @@ bool GFNFF::shouldUpdateHBXB(const Eigen::MatrixXd& current_geometry) const
     // RMSD check (Fortran threshold: 0.3 Bohr per atom)
     // Formula: rmsd = sqrt(sum((xyz - hbrefgeo)^2)) / n
     double sum_sq_diff = 0.0;
-    if (m_cell_bohr_ortho.active) {
+    if (m_cell_bohr.active) {
         // Nov 2026 (A4b): per-atom displacement as minimum image, so a wrap by a lattice vector
         // (SimpleMD fragment wrap) is no motion. Valid while no atom moves more than L/2 between two
         // re-detections (same assumption as maxAtomDisplacement(a, b, cell)).
@@ -3843,7 +3845,7 @@ bool GFNFF::shouldUpdateHBXB(const Eigen::MatrixXd& current_geometry) const
             double d0 = current_geometry(a, 0) - m_hb_reference->reference_positions(a, 0);
             double d1 = current_geometry(a, 1) - m_hb_reference->reference_positions(a, 1);
             double d2 = current_geometry(a, 2) - m_hb_reference->reference_positions(a, 2);
-            PBCUtils::applyMinimumImageOrtho(m_cell_bohr_ortho, d0, d1, d2);
+            PBCUtils::minimumImage(m_cell_bohr, d0, d1, d2);
             sum_sq_diff += d0 * d0 + d1 * d1 + d2 * d2;
         }
     } else {
@@ -4018,8 +4020,14 @@ std::string GFNFF::computeTopologyFingerprint() const
     // fingerprint (and every existing cache file) without a cell is unchanged. A topology built
     // with a cell (bond list from minimum-image distances, Phase-1 charges from the reassembled
     // geometry) is thus never reused without it, nor with another cell, and vice versa.
-    if (m_cell_bohr_ortho.active)
-        data += fmt::format("|cell={:.12e},{:.12e},{:.12e}", m_cell_bohr_ortho.L[0], m_cell_bohr_ortho.L[1], m_cell_bohr_ortho.L[2]);
+    // Dec 2026 (triclinic stage 1): an orthorhombic engine cell keeps the former three-number key (R8 of the plan:
+    // existing cache files stay valid); a skewed one carries the nine elements of the reduced matrix (column-major).
+    if (m_cell_bohr.active && m_cell_bohr.ortho)
+        data += fmt::format("|cell={:.12e},{:.12e},{:.12e}", m_cell_bohr.oc.L[0], m_cell_bohr.oc.L[1], m_cell_bohr.oc.L[2]);
+    else if (m_cell_bohr.active)
+        data += fmt::format("|cell9={:.12e},{:.12e},{:.12e},{:.12e},{:.12e},{:.12e},{:.12e},{:.12e},{:.12e}", m_cell_bohr.A[0],
+            m_cell_bohr.A[1], m_cell_bohr.A[2], m_cell_bohr.A[3], m_cell_bohr.A[4], m_cell_bohr.A[5], m_cell_bohr.A[6],
+            m_cell_bohr.A[7], m_cell_bohr.A[8]);
     // Claude Generated (Nov 2026): the atom-order switches change cached topology content
     // (inversion neighbour order, EEQ dgam); appended only when on. Since Nov 24, 2026 inversion_sort_xtb
     // defaults to true, so a default-run key now carries "|invsort=xtb" and a .topo.json written under the
@@ -4900,7 +4908,7 @@ bool GFNFF::initializeForceField()
     // "coulomb_pair_r_cut 100 Bohr" and "D3 38.73 Bohr" that no code used any more.
     if (CurcumaLogger::get_verbosity() >= 2) {
         CurcumaLogger::info("GFN-FF cutoff set (Bohr):");
-        std::string text = m_cutoffs.summary(m_cell_bohr_ortho.active);
+        std::string text = m_cutoffs.summary(m_cell_bohr.active);
         size_t a = 0;
         while (a < text.size()) {
             size_t b = text.find('\n', a);
@@ -4908,7 +4916,7 @@ bool GFNFF::initializeForceField()
             CurcumaLogger::param("  cutoffs", text.substr(a, b - a));
             a = b + 1;
         }
-        CurcumaLogger::param("  cn_deriv_cutoff", m_cell_bohr_ortho.active
+        CurcumaLogger::param("  cn_deriv_cutoff", m_cell_bohr.active
                 ? fmt::format("{:.2f} Bohr  (periodic cell: CN range)", cnDerivativeRangeBohr())
                 : fmt::format("{:.2f} Bohr  (max(40, eeq_distance_cutoff, dispersion_cutoff_bohr, CN range); read only by the N^2 CN, cn_cutoff_bohr 0)",
                       std::max({ GFNFFCutoffs::kCNDerivFloorBohr, m_cutoffs.eeq_distance_cutoff, dispersionCutoffBohr(), cnDerivativeRangeBohr() })));
@@ -5019,7 +5027,7 @@ bool GFNFF::initializeForceField()
         m_workspace->setAtomTypes(m_atoms);
         m_workspace->setFarfieldShortcut(m_parameters.value("farfield_shortcut", true));  // Oct 2026; fallback = PARAM default
         m_workspace->setCnZeroGuard(cnZeroGuardEffective());                               // Oct 2026; PARAM (fallback false = reference) or a fragment-charge override (Oct 31, 2026)
-        m_workspace->setPeriodicCell(m_cell_bohr_ortho);                                   // Nov 2026: read by the D4 (A3b), repulsion and bonded-term (A4a) kernels; inactive without a cell
+        m_workspace->setPeriodicCell(m_cell_bohr);                                   // Nov 2026: read by the D4 (A3b), repulsion and bonded-term (A4a) kernels; inactive without a cell
         m_workspace->setWantVirial(m_want_virial);                                         // Nov 2026 (N1): requested before the set-up
         {
             // hb_scale (Claude Generated, Nov 2026): diagnostic factor on the HB term (FFWorkspace::setHBScale);
@@ -5037,7 +5045,7 @@ bool GFNFF::initializeForceField()
             // read only by the VIRIAL kernels). Same thresholds as detectHydrogenBondsNative / detectHalogenBondsNative.
             double thr1 = 0.0, thr2 = 0.0;
             hbSearchThresholds(thr1, thr2);
-            m_workspace->setHBCrossing(m_pressure_hb_crossing && m_cell_bohr_ortho.active, m_pressure_crossing_shell,
+            m_workspace->setHBCrossing(m_pressure_hb_crossing && m_cell_bohr.active, m_pressure_crossing_shell,
                 thr1, thr2, thr2);
         }
         {
@@ -5074,7 +5082,7 @@ bool GFNFF::initializeForceField()
                 // larger real-space radius: re-derive the parameters (ewaldParameters() now reads alpeeq), hand them
                 // to the EEQ solver as well and forget the set-up charges, so the first Calculation() re-solves them
                 // with the final matrix. Still refused when r_g does not fit below L_min/2.
-                const double half = 0.5 * m_cell_bohr_ortho.minLength();
+                const double half = 0.5 * m_cell_bohr.minWidth();
                 const curcuma::ewald::EwaldParameters np = ewaldParameters();
                 if (!(np.r_cut < half))
                     throw std::runtime_error(fmt::format("GFN-FF: Gaussian correction radius r_g = {:.4f} Bohr (from the charge-corrected alpeeq) "
@@ -5084,7 +5092,7 @@ bool GFNFF::initializeForceField()
                         m_ewald_params.r_cut, np.r_cut));
                 m_ewald_params = np;
                 if (m_eeq_solver) {
-                    m_eeq_solver->setPeriodicEwald(m_cell_bohr_ortho, np, m_eeq_ewald_dense_max);
+                    m_eeq_solver->setPeriodicEwald(m_cell_bohr, np, m_eeq_ewald_dense_max);
                     m_eeq_solver->setPmeHostOps(m_pme_host.get());
                 }
                 m_last_eeq_geometry.resize(0, 0);
@@ -7670,7 +7678,7 @@ CNDerivStore GFNFF::calculateCoordinationNumberDerivatives(const Vector& cn, con
     // vector r_ij = x_j - x_i is the minimum image, the same vector the CN value was built from,
     // so dCN_i/dx_j and dCN_j/dx_i (stored as the two pair entries and the diagonal) refer to the
     // nearest image. Without a cell the branch is never taken and the numbers are unchanged.
-    const PBCUtils::OrthoCell& cell = m_cell_bohr_ortho;
+    const PBCUtils::CellGeometry& cell = m_cell_bohr;
     const bool pbc = cell.active;
 
     const double kn = -7.5;
@@ -7699,7 +7707,7 @@ CNDerivStore GFNFF::calculateCoordinationNumberDerivatives(const Vector& cn, con
                 for (int j = 0; j < m_atomcount; ++j) {
                     if (i == j) continue;
                     Eigen::Vector3d d_ij = pos_i - m_geometry_bohr.row(j).transpose();
-                    if (pbc) PBCUtils::applyMinimumImageOrtho(cell, d_ij[0], d_ij[1], d_ij[2]);  // A2: minimum image
+                    if (pbc) PBCUtils::minimumImage(cell, d_ij[0], d_ij[1], d_ij[2]);  // A2: minimum image
                     double distance_sq = d_ij.squaredNorm();
                     if (distance_sq > threshold) continue;
                     double distance = std::sqrt(distance_sq);
@@ -7733,7 +7741,7 @@ CNDerivStore GFNFF::calculateCoordinationNumberDerivatives(const Vector& cn, con
             for (int j = 0; j < m_atomcount; ++j) {
                 if (i == j) continue;
                 Eigen::Vector3d d_ij = pos_i - m_geometry_bohr.row(j).transpose();
-                if (pbc) PBCUtils::applyMinimumImageOrtho(cell, d_ij[0], d_ij[1], d_ij[2]);  // A2: minimum image
+                if (pbc) PBCUtils::minimumImage(cell, d_ij[0], d_ij[1], d_ij[2]);  // A2: minimum image
                 double distance_sq = d_ij.squaredNorm();
                 if (distance_sq > threshold) continue;
                 double distance = std::sqrt(distance_sq);
@@ -7812,7 +7820,7 @@ CNDerivStore GFNFF::calculateCoordinationNumberDerivatives(const Vector& cn, con
                     for (int j : (*neighbors)[i]) {
                         if (j >= i) continue;  // upper triangle only
                         Eigen::Vector3d r_ij_vec = m_geometry_bohr.row(j).transpose() - ri;
-                        if (pbc) PBCUtils::applyMinimumImageOrtho(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
+                        if (pbc) PBCUtils::minimumImage(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
                         double r_ij_sq = r_ij_vec.squaredNorm();
                         double r_ij = std::sqrt(r_ij_sq);
                         double rcov_sum = rcov_bohr[i] + rcov_bohr[j];
@@ -7829,7 +7837,7 @@ CNDerivStore GFNFF::calculateCoordinationNumberDerivatives(const Vector& cn, con
                 } else {
                     for (int j = 0; j < i; ++j) {
                         Eigen::Vector3d r_ij_vec = m_geometry_bohr.row(j).transpose() - ri;
-                        if (pbc) PBCUtils::applyMinimumImageOrtho(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
+                        if (pbc) PBCUtils::minimumImage(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
                         double r_ij_sq = r_ij_vec.squaredNorm();
                         if (r_ij_sq > threshold) continue;
 
@@ -7880,7 +7888,7 @@ CNDerivStore GFNFF::calculateCoordinationNumberDerivatives(const Vector& cn, con
                     for (int j : (*neighbors)[i]) {
                         if (j >= i) continue;
                         Eigen::Vector3d r_ij_vec = m_geometry_bohr.row(j).transpose() - ri;
-                        if (pbc) PBCUtils::applyMinimumImageOrtho(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
+                        if (pbc) PBCUtils::minimumImage(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
                         double r_ij = std::sqrt(r_ij_vec.squaredNorm());
                         double rcov_sum = rcov_bohr[i] + rcov_bohr[j];
                         double dr = (r_ij - rcov_sum) / rcov_sum;
@@ -7902,7 +7910,7 @@ CNDerivStore GFNFF::calculateCoordinationNumberDerivatives(const Vector& cn, con
                 } else {
                     for (int j = 0; j < i; ++j) {
                         Eigen::Vector3d r_ij_vec = m_geometry_bohr.row(j).transpose() - ri;
-                        if (pbc) PBCUtils::applyMinimumImageOrtho(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
+                        if (pbc) PBCUtils::minimumImage(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
                         double r_ij_sq = r_ij_vec.squaredNorm();
                         if (r_ij_sq > threshold) continue;
                         double r_ij = std::sqrt(r_ij_sq);
@@ -7979,7 +7987,7 @@ CNDerivStore GFNFF::calculateCoordinationNumberDerivatives(const Vector& cn, con
             for (int j : (*neighbors)[i]) {
                 if (j >= i) continue;
                 Eigen::Vector3d r_ij_vec = m_geometry_bohr.row(j).transpose() - ri;
-                if (pbc) PBCUtils::applyMinimumImageOrtho(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
+                if (pbc) PBCUtils::minimumImage(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
                 double r_ij_sq = r_ij_vec.squaredNorm();
                 double r_ij = std::sqrt(r_ij_sq);
                 double rcov_sum = rcov_bohr[i] + rcov_bohr[j];
@@ -7996,7 +8004,7 @@ CNDerivStore GFNFF::calculateCoordinationNumberDerivatives(const Vector& cn, con
         } else {
             for (int j = 0; j < i; ++j) {
                 Eigen::Vector3d r_ij_vec = m_geometry_bohr.row(j).transpose() - ri;
-                if (pbc) PBCUtils::applyMinimumImageOrtho(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
+                if (pbc) PBCUtils::minimumImage(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
                 double r_ij_sq = r_ij_vec.squaredNorm();
                 if (r_ij_sq > threshold) continue;
                 double r_ij = std::sqrt(r_ij_sq);
@@ -8041,7 +8049,7 @@ CNDerivStore GFNFF::calculateCoordinationNumberDerivatives(const Vector& cn, con
             for (int j : (*neighbors)[i]) {
                 if (j >= i) continue;
                 Eigen::Vector3d r_ij_vec = m_geometry_bohr.row(j).transpose() - ri;
-                if (pbc) PBCUtils::applyMinimumImageOrtho(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
+                if (pbc) PBCUtils::minimumImage(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
                 double r_ij = std::sqrt(r_ij_vec.squaredNorm());
                 double rcov_sum = rcov_bohr[i] + rcov_bohr[j];
                 double dr = (r_ij - rcov_sum) / rcov_sum;
@@ -8063,7 +8071,7 @@ CNDerivStore GFNFF::calculateCoordinationNumberDerivatives(const Vector& cn, con
         } else {
             for (int j = 0; j < i; ++j) {
                 Eigen::Vector3d r_ij_vec = m_geometry_bohr.row(j).transpose() - ri;
-                if (pbc) PBCUtils::applyMinimumImageOrtho(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
+                if (pbc) PBCUtils::minimumImage(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
                 double r_ij_sq = r_ij_vec.squaredNorm();
                 if (r_ij_sq > threshold) continue;
                 double r_ij = std::sqrt(r_ij_sq);
@@ -8110,7 +8118,7 @@ GFNFF::CNAndDerivResult GFNFF::computeCNAndDerivativesFused(
     const double sqrtpi  = 1.77245385091;
     const double cutoff_sq = cn_cutoff_bohr * cn_cutoff_bohr;
     // Nov 2026 (A2): minimum image with a periodic cell (O(N^2) scan; cutoff < L/2 is checked).
-    const PBCUtils::OrthoCell& cell = m_cell_bohr_ortho;
+    const PBCUtils::CellGeometry& cell = m_cell_bohr;
     const bool pbc = cell.active;
 
     // Pre-compute covalent radii in Bohr with GFN-FF 4/3 scaling
@@ -8168,7 +8176,7 @@ GFNFF::CNAndDerivResult GFNFF::computeCNAndDerivativesFused(
                     const int j = use_grid ? cand[jj] : jj;
                     if (rcov_bohr[j] == 0.0) continue;
                     Eigen::Vector3d r_ij_vec = m_geometry_bohr.row(j).transpose() - ri;
-                    if (pbc) PBCUtils::applyMinimumImageOrtho(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
+                    if (pbc) PBCUtils::minimumImage(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
                     double r_ij_sq = r_ij_vec.squaredNorm();
                     if (r_ij_sq >= cutoff_sq) continue;
 
@@ -8242,7 +8250,7 @@ GFNFF::CNAndDerivResult GFNFF::computeCNAndDerivativesFused(
                 const int j = use_grid ? cand[jj] : jj;
                 if (rcov_bohr[j] == 0.0) continue;
                 Eigen::Vector3d r_ij_vec = m_geometry_bohr.row(j).transpose() - ri;
-                if (pbc) PBCUtils::applyMinimumImageOrtho(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
+                if (pbc) PBCUtils::minimumImage(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
                 double r_ij_sq = r_ij_vec.squaredNorm();
                 if (r_ij_sq >= cutoff_sq) continue;
 
@@ -9528,7 +9536,7 @@ std::vector<double> GFNFF::computeMetallicCharacter() const
     // Using 6 here leaves mchar ~1e-4 low; 10 reproduces Fortran mchar exactly.
     constexpr double mchar_cutoff_bohr = GFNFFCutoffs::kMcharCNCutoffBohr;  // Dec 2026 (LG0a), = 10
     auto cn_res = CNCalculator::calculateGFNFFCNWithNeighbors(
-        m_atoms, m_geometry_bohr, mchar_cutoff_bohr, kn, cnmax, nullptr, 1, &m_cell_bohr_ortho);
+        m_atoms, m_geometry_bohr, mchar_cutoff_bohr, kn, cnmax, nullptr, 1, &m_cell_bohr);
 
     // Scaled covalent radii in Bohr (must match CNCalculator exactly)
     std::vector<double> rcov_bohr(m_atomcount, 0.0);
@@ -9551,7 +9559,7 @@ std::vector<double> GFNFF::computeMetallicCharacter() const
         for (int m : cn_res.neighbors[i]) {
             if (m == i || rcov_bohr[m] == 0.0) continue;
             Eigen::Vector3d d = m_geometry_bohr.row(i) - m_geometry_bohr.row(m);
-            PBCUtils::applyMinimumImageOrtho(m_cell_bohr_ortho, d[0], d[1], d[2]);  // A2; no-op without a cell
+            PBCUtils::minimumImage(m_cell_bohr, d[0], d[1], d[2]);  // A2; no-op without a cell
             const double r = d.norm();
             if (r < 1e-12) continue;
 
@@ -10048,10 +10056,10 @@ std::vector<Angle> GFNFF::generateAnglesNative(const TopologyInfo& topo_info) co
     constexpr double cn_value_cutoff_sq = GFNFFCutoffs::kTopologyCNThresholdSqBohr;  // Dec 2026 (LG0a), = 40 * 40
     // Dec 2026 (lgfnff LG1c): same 40-Bohr CN as the topology; cell-list pass without a cell (bitwise, see there)
     std::vector<double> cn_vec;
-    if (m_cell_bohr_ortho.active || m_atomcount < lgfnffGridMinAtoms(kLgfnffGridMinAtomsTopoCN)
+    if (m_cell_bohr.active || m_atomcount < lgfnffGridMinAtoms(kLgfnffGridMinAtomsTopoCN)
         || !CNCalculator::calculateGFNFFCNLocal(m_atoms, m_geometry_bohr, cn_value_cutoff_sq, -7.5, 4.4, cn_vec))
         cn_vec = CNCalculator::calculateGFNFFCN(m_atoms, m_geometry_bohr, cn_value_cutoff_sq, -7.5, 4.4,
-            nullptr, &m_cell_bohr_ortho);  // Nov 2026 (A2): minimum image with a periodic cell
+            nullptr, &m_cell_bohr);  // Nov 2026 (A2): minimum image with a periodic cell
     Vector coord_numbers = Eigen::Map<Vector>(cn_vec.data(), cn_vec.size());
 
     std::vector<Angle> angles_vec;
@@ -10153,9 +10161,9 @@ double GFNFF::estimateHBStrengthCase1(int A, int H, int B,
     Vector pos_A = m_geometry_bohr.row(A);
     const Vector pos_H = m_geometry_bohr.row(H);
     Vector pos_B = m_geometry_bohr.row(B);
-    if (m_cell_bohr_ortho.active) {  // Nov 2026 (A4b): the kernel frame, A and B next to H
-        hbImageNear(m_cell_bohr_ortho, m_geometry_bohr, A, pos_H(0), pos_H(1), pos_H(2), pos_A(0), pos_A(1), pos_A(2));
-        hbImageNear(m_cell_bohr_ortho, m_geometry_bohr, B, pos_H(0), pos_H(1), pos_H(2), pos_B(0), pos_B(1), pos_B(2));
+    if (m_cell_bohr.active) {  // Nov 2026 (A4b): the kernel frame, A and B next to H
+        hbImageNear(m_cell_bohr, m_geometry_bohr, A, pos_H(0), pos_H(1), pos_H(2), pos_A(0), pos_A(1), pos_A(2));
+        hbImageNear(m_cell_bohr, m_geometry_bohr, B, pos_H(0), pos_H(1), pos_H(2), pos_B(0), pos_B(1), pos_B(2));
     }
     const double r_AH = (pos_H - pos_A).norm();
     const double r_HB = (pos_B - pos_H).norm();
@@ -10191,9 +10199,9 @@ double GFNFF::estimateXBStrength(int A, int X, int B,
     Vector pos_A = m_geometry_bohr.row(A);
     const Vector pos_X = m_geometry_bohr.row(X);
     Vector pos_B = m_geometry_bohr.row(B);
-    if (m_cell_bohr_ortho.active) {  // Nov 2026 (A4b): the kernel frame, A and B next to X
-        hbImageNear(m_cell_bohr_ortho, m_geometry_bohr, A, pos_X(0), pos_X(1), pos_X(2), pos_A(0), pos_A(1), pos_A(2));
-        hbImageNear(m_cell_bohr_ortho, m_geometry_bohr, B, pos_X(0), pos_X(1), pos_X(2), pos_B(0), pos_B(1), pos_B(2));
+    if (m_cell_bohr.active) {  // Nov 2026 (A4b): the kernel frame, A and B next to X
+        hbImageNear(m_cell_bohr, m_geometry_bohr, A, pos_X(0), pos_X(1), pos_X(2), pos_A(0), pos_A(1), pos_A(2));
+        hbImageNear(m_cell_bohr, m_geometry_bohr, B, pos_X(0), pos_X(1), pos_X(2), pos_B(0), pos_B(1), pos_B(2));
     }
     const double r_AX = (pos_X - pos_A).norm();
     const double r_XB = (pos_B - pos_X).norm();
@@ -10277,9 +10285,9 @@ std::vector<GFNFFHydrogenBond> GFNFF::detectHydrogenBondsNative(const Vector& ch
 
             Vector v1 = r_n1 - r_i;
             Vector v2 = r_n2 - r_i;
-            if (m_cell_bohr_ortho.active) {  // Nov 2026 (A4b): bond vectors as minimum images
-                PBCUtils::applyMinimumImageOrtho(m_cell_bohr_ortho, v1(0), v1(1), v1(2));
-                PBCUtils::applyMinimumImageOrtho(m_cell_bohr_ortho, v2(0), v2(1), v2(2));
+            if (m_cell_bohr.active) {  // Nov 2026 (A4b): bond vectors as minimum images
+                PBCUtils::minimumImage(m_cell_bohr, v1(0), v1(1), v1(2));
+                PBCUtils::minimumImage(m_cell_bohr, v2(0), v2(1), v2(2));
             }
 
             double cos_phi = v1.dot(v2) / (v1.norm() * v2.norm());
@@ -10368,7 +10376,7 @@ std::vector<GFNFFHydrogenBond> GFNFF::detectHydrogenBondsNative(const Vector& ch
     // minimum-image vectors therefore close a triangle (their sum differs from 0 by a lattice vector of
     // length < L_min, i.e. by none) and the kernel's H-anchored image frame reproduces them. Case 2-4
     // (A-H bonded): r_HB <= r_AB + r_AH, same argument. Atom pairs, not images, are stored.
-    const bool hb_pbc = m_cell_bohr_ortho.active;
+    const bool hb_pbc = m_cell_bohr.active;
 
     // Sep 2026 (lever #1): drop a candidate before allocating its GFNFFHydrogenBond when the
     // EXACT |E_HB| the energy kernel would compute is below this. 0 disables (old behaviour).
@@ -10408,7 +10416,7 @@ std::vector<GFNFFHydrogenBond> GFNFF::detectHydrogenBondsNative(const Vector& ch
     bool have_cell_list = false;
     if (hb_cell_threshold == 0 || m_atomcount >= hb_cell_threshold) {
         // Nov 2026 (A4b): periodic cell list with a cell (minimum-image r2, sqrt(hbthr2) < L_min/2 checked)
-        cell_list.build(m_geometry_bohr, std::sqrt(hbthr2), m_cell_bohr_ortho);
+        cell_list.build(m_geometry_bohr, std::sqrt(hbthr2), m_cell_bohr);
         have_cell_list = true;
         // Claude Generated (Oct 2026): the per-atom part of the filter below (pi carbon, charge)
         // decides first: atoms failing it are left out of a copy of the cell list with the
@@ -10624,8 +10632,8 @@ std::vector<GFNFFHydrogenBond> GFNFF::detectHydrogenBondsNative(const Vector& ch
             const double hx = m_geometry_bohr(H, 0), hy = m_geometry_bohr(H, 1), hz = m_geometry_bohr(H, 2);
             double bx = m_geometry_bohr(B, 0), by = m_geometry_bohr(B, 1), bz = m_geometry_bohr(B, 2);
             if (hb_pbc) {  // A4b: the frame of the kernel, A and B next to H
-                hbImageNear(m_cell_bohr_ortho, m_geometry_bohr, A, hx, hy, hz, ax, ay, az);
-                hbImageNear(m_cell_bohr_ortho, m_geometry_bohr, B, hx, hy, hz, bx, by, bz);
+                hbImageNear(m_cell_bohr, m_geometry_bohr, A, hx, hy, hz, ax, ay, az);
+                hbImageNear(m_cell_bohr, m_geometry_bohr, B, hx, hy, hz, bx, by, bz);
             }
             const double r_AH = std::sqrt((hx - ax) * (hx - ax) + (hy - ay) * (hy - ay) + (hz - az) * (hz - az));
             const double r_HB = std::sqrt((bx - hx) * (bx - hx) + (by - hy) * (by - hy) + (bz - hz) * (bz - hz));
@@ -10681,7 +10689,7 @@ std::vector<GFNFFHydrogenBond> GFNFF::detectHydrogenBondsNative(const Vector& ch
         auto process_pair = [&](int i, int j, std::vector<GFNFFHydrogenBond>& out, HCandidateCache& hcache) {
             const Vector r_i = m_geometry_bohr.row(i);
             const Vector r_j = m_geometry_bohr.row(j);
-            const double r_AB_sq = hb_pbc ? hbMicDistSq(m_cell_bohr_ortho, m_geometry_bohr, i, j)
+            const double r_AB_sq = hb_pbc ? hbMicDistSq(m_cell_bohr, m_geometry_bohr, i, j)
                                           : (r_i - r_j).squaredNorm();
             if (r_AB_sq > hbthr1) return;
             const bool ij_nonbond = !is_bonded(i, j);
@@ -10700,7 +10708,7 @@ std::vector<GFNFFHydrogenBond> GFNFF::detectHydrogenBondsNative(const Vector& ch
             // urea400-water1000 end here.
             double xj = m_geometry_bohr(j, 0), yj = m_geometry_bohr(j, 1), zj = m_geometry_bohr(j, 2);
             if (hb_pbc)  // A4b: j and the cached hydrogens as images next to i
-                hbImageNear(m_cell_bohr_ortho, m_geometry_bohr, j, r_i(0), r_i(1), r_i(2), xj, yj, zj);
+                hbImageNear(m_cell_bohr, m_geometry_bohr, j, r_i(0), r_i(1), r_i(2), xj, yj, zj);
             const double case1_reject = hbthr2 * (1.0 + 1e-9);
             const double case1_accept = hbthr2 * (1.0 - 1e-9);
             if (hcache.i != i) {
@@ -10710,7 +10718,7 @@ std::vector<GFNFFHydrogenBond> GFNFF::detectHydrogenBondsNative(const Vector& ch
                     hcache.r2.push_back(r_iH_sq);
                     double hx = m_geometry_bohr(H, 0), hy = m_geometry_bohr(H, 1), hz = m_geometry_bohr(H, 2);
                     if (hb_pbc)
-                        hbImageNear(m_cell_bohr_ortho, m_geometry_bohr, H, r_i(0), r_i(1), r_i(2), hx, hy, hz);
+                        hbImageNear(m_cell_bohr, m_geometry_bohr, H, r_i(0), r_i(1), r_i(2), hx, hy, hz);
                     hcache.x.push_back(hx);
                     hcache.y.push_back(hy);
                     hcache.z.push_back(hz);
@@ -10755,7 +10763,7 @@ std::vector<GFNFFHydrogenBond> GFNFF::detectHydrogenBondsNative(const Vector& ch
                 // decides the same as the exact Eigen expression; inside it the exact one decides.
                 if (!(crit < case1_accept)) {
                     const Vector r_H = m_geometry_bohr.row(H);
-                    const double r_jH_sq = hb_pbc ? hbMicDistSq(m_cell_bohr_ortho, m_geometry_bohr, j, H)
+                    const double r_jH_sq = hb_pbc ? hbMicDistSq(m_cell_bohr, m_geometry_bohr, j, H)
                                                   : (r_j - r_H).squaredNorm();
                     if (!(r_AB_sq + r_iH_sq + r_jH_sq < hbthr2)) continue;
                 }
@@ -10920,7 +10928,7 @@ std::vector<GFNFFHydrogenBond> GFNFF::detectHydrogenBondsNative(const Vector& ch
                     int j = ab.j;
                     Vector r_i = m_geometry_bohr.row(i);
                     Vector r_j = m_geometry_bohr.row(j);
-                    double r_AB_sq = hb_pbc ? hbMicDistSq(m_cell_bohr_ortho, m_geometry_bohr, i, j)
+                    double r_AB_sq = hb_pbc ? hbMicDistSq(m_cell_bohr, m_geometry_bohr, i, j)
                                             : (r_i - r_j).squaredNorm();
                     if (r_AB_sq > hbthr1) continue;
                     bool ij_nonbond = !is_bonded(i, j);
@@ -10935,9 +10943,9 @@ std::vector<GFNFFHydrogenBond> GFNFF::detectHydrogenBondsNative(const Vector& ch
                                               charges, topo_info, local_hbonds, is_bonded);
                         } else if (!h_bonded_to_i && !h_bonded_to_j) {
                             Vector r_H = m_geometry_bohr.row(H);
-                            double r_iH_sq = hb_pbc ? hbMicDistSq(m_cell_bohr_ortho, m_geometry_bohr, i, H)
+                            double r_iH_sq = hb_pbc ? hbMicDistSq(m_cell_bohr, m_geometry_bohr, i, H)
                                                     : (r_i - r_H).squaredNorm();
-                            double r_jH_sq = hb_pbc ? hbMicDistSq(m_cell_bohr_ortho, m_geometry_bohr, j, H)
+                            double r_jH_sq = hb_pbc ? hbMicDistSq(m_cell_bohr, m_geometry_bohr, j, H)
                                                     : (r_j - r_H).squaredNorm();
                             if (r_AB_sq + r_iH_sq + r_jH_sq < hbthr2) {
                                 if (hb_min_pair_energy > 0.0) {
@@ -10984,7 +10992,7 @@ std::vector<GFNFFHydrogenBond> GFNFF::detectHydrogenBondsNative(const Vector& ch
 
             Vector r_i = m_geometry_bohr.row(i);
             Vector r_j = m_geometry_bohr.row(j);
-            double r_AB_sq = hb_pbc ? hbMicDistSq(m_cell_bohr_ortho, m_geometry_bohr, i, j)
+            double r_AB_sq = hb_pbc ? hbMicDistSq(m_cell_bohr, m_geometry_bohr, i, j)
                                     : (r_i - r_j).squaredNorm();
 
             if (r_AB_sq > hbthr1) continue;  // nhb2 distance check
@@ -11006,9 +11014,9 @@ std::vector<GFNFFHydrogenBond> GFNFF::detectHydrogenBondsNative(const Vector& ch
                     // Reference: gfnff_ini2.f90:742 — rab + sqrab(inh) + sqrab(jnh) < hbthr2
                     // All distances are squared in Fortran's sqrab array
                     Vector r_H = m_geometry_bohr.row(H);
-                    double r_iH_sq = hb_pbc ? hbMicDistSq(m_cell_bohr_ortho, m_geometry_bohr, i, H)
+                    double r_iH_sq = hb_pbc ? hbMicDistSq(m_cell_bohr, m_geometry_bohr, i, H)
                                             : (r_i - r_H).squaredNorm();
-                    double r_jH_sq = hb_pbc ? hbMicDistSq(m_cell_bohr_ortho, m_geometry_bohr, j, H)
+                    double r_jH_sq = hb_pbc ? hbMicDistSq(m_cell_bohr, m_geometry_bohr, j, H)
                                             : (r_j - r_H).squaredNorm();
                     if (r_AB_sq + r_iH_sq + r_jH_sq < hbthr2) {
                         // Case 1: A...H...B (both A and B are acceptors, H is unshared)
@@ -11112,9 +11120,9 @@ std::vector<GFNFFHalogenBond> GFNFF::detectHalogenBondsNative(const Vector& char
 
             Vector v1 = r_n1 - r_i;
             Vector v2 = r_n2 - r_i;
-            if (m_cell_bohr_ortho.active) {  // Nov 2026 (A4b): bond vectors as minimum images
-                PBCUtils::applyMinimumImageOrtho(m_cell_bohr_ortho, v1(0), v1(1), v1(2));
-                PBCUtils::applyMinimumImageOrtho(m_cell_bohr_ortho, v2(0), v2(1), v2(2));
+            if (m_cell_bohr.active) {  // Nov 2026 (A4b): bond vectors as minimum images
+                PBCUtils::minimumImage(m_cell_bohr, v1(0), v1(1), v1(2));
+                PBCUtils::minimumImage(m_cell_bohr, v2(0), v2(1), v2(2));
             }
 
             double cos_phi = v1.dot(v2) / (v1.norm() * v2.norm());
@@ -11183,7 +11191,7 @@ std::vector<GFNFFHalogenBond> GFNFF::detectHalogenBondsNative(const Vector& char
     SpatialCellList cell_list;
     if (use_cell_list) {
         // Nov 2026 (A4b): periodic with a cell (minimum-image A-B distance, xb_cutoff < L_min/2 checked)
-        cell_list.build(m_geometry_bohr, xb_cutoff, m_cell_bohr_ortho);
+        cell_list.build(m_geometry_bohr, xb_cutoff, m_cell_bohr);
     }
 
     for (const auto& ax_pair : ax_pairs) {
@@ -11258,7 +11266,7 @@ std::vector<GFNFFHalogenBond> GFNFF::detectHalogenBondsNative(const Vector& char
             for (int B = 0; B < m_atomcount; ++B) {
                 Vector r_A = m_geometry_bohr.row(A);
                 Vector r_B = m_geometry_bohr.row(B);
-                double r_AB_sq = m_cell_bohr_ortho.active ? hbMicDistSq(m_cell_bohr_ortho, m_geometry_bohr, A, B)
+                double r_AB_sq = m_cell_bohr.active ? hbMicDistSq(m_cell_bohr, m_geometry_bohr, A, B)
                                                           : (r_B - r_A).squaredNorm();
                 if (r_AB_sq > xb_thr2) continue;
                 process_B(B, r_AB_sq);
@@ -11769,10 +11777,10 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
         // the 40-Bohr CN comes from the cell-list pass of d4_cn_cell_list (calculateGFNFFCNLocal): pairs
         // beyond twice the largest rcov sum add exactly +0.0 (erf saturated), the others are summed in
         // ascending j as in the full scan, so the values are bitwise those of the full scan.
-        if (m_cell_bohr_ortho.active || m_atomcount < lgfnffGridMinAtoms(kLgfnffGridMinAtomsTopoCN)
+        if (m_cell_bohr.active || m_atomcount < lgfnffGridMinAtoms(kLgfnffGridMinAtomsTopoCN)
             || !CNCalculator::calculateGFNFFCNLocal(m_atoms, m_geometry_bohr, GFNFFCutoffs::kTopologyCNThresholdSqBohr, -7.5, 4.4, cn_vec))
             cn_vec = CNCalculator::calculateGFNFFCN(m_atoms, m_geometry_bohr, GFNFFCutoffs::kTopologyCNThresholdSqBohr, -7.5, 4.4, nullptr,
-                &m_cell_bohr_ortho);  // Nov 2026 (A2): minimum image with a periodic cell
+                &m_cell_bohr);  // Nov 2026 (A2): minimum image with a periodic cell
     }
     topo_info.coordination_numbers = Eigen::Map<Vector>(cn_vec.data(), cn_vec.size());
 
@@ -13074,7 +13082,7 @@ std::pair<std::vector<GFNFFRepulsion>, std::vector<GFNFFRepulsion>> GFNFF::gener
         // inactive cell = the former non-periodic build). The build radius 20 + skin may reach
         // L_min/2: the periodic grid then has fewer cells, still every pair once at its
         // minimum-image distance; only the kernel radius 20 must stay below L_min/2.
-        rep_cells.build(m_geometry_bohr, NB_REP_RCUT + nonbondedSkinBohr(), m_cell_bohr_ortho);
+        rep_cells.build(m_geometry_bohr, NB_REP_RCUT + nonbondedSkinBohr(), m_cell_bohr);
         // Claude Generated (Oct 2026): the serial candidate collection (forEachPair) is split
         // as well. Atom ranges are walked in parallel with
         // forEachPairOfAtom(), which visits the pairs of one atom in forEachPair() order, and
@@ -13275,7 +13283,7 @@ std::tuple<std::vector<GFNFFDispersion>, std::vector<ATMTriple>, std::string> GF
         // (the device reuses them) and skip the host O(N^2) pair loop + host dc6dcn.
         m_d4_generator->setSkipPairLoop(m_skip_host_disp_pairs);
         // Nov 2026 (A3b): periodic CN and minimum-image pair list with a cell (inactive: unchanged)
-        m_d4_generator->setPeriodicCell(m_cell_bohr_ortho, dispersionRadiiBohr().build);
+        m_d4_generator->setPeriodicCell(m_cell_bohr, dispersionRadiiBohr().build);
 
         // Dec 2026 (H18): compact build for the CPU workspace. The fused per-pair C6 is requested here already
         // (prepareCNAndEEQ requests it under the same conditions on the first call), so the generator does not
@@ -13369,8 +13377,8 @@ GFNFF::D4RadiiBohr GFNFF::dispersionRadiiBohr() const
         r.eval = std::min(r.eval, user);
     }
     r.eval_uncapped = r.eval;
-    if (m_cell_bohr_ortho.active && !r.user_cutoff) {
-        const double half = 0.5 * m_cell_bohr_ortho.minLength();
+    if (m_cell_bohr.active && !r.user_cutoff) {
+        const double half = 0.5 * m_cell_bohr.minWidth();
         if (!(r.eval < half)) {
             // Just below L_min/2: the minimum image is unique for every distance the kernel
             // evaluates (a pair at exactly L/2 has two equidistant images; it is excluded).
@@ -13400,7 +13408,7 @@ void GFNFF::applyDispersionCutoff(std::vector<GFNFFDispersion>& dispersions, boo
         return;
     const double build_sq = rad.build * rad.build;
     const size_t n_full = dispersions.size();
-    const PBCUtils::OrthoCell& cell = m_cell_bohr_ortho;
+    const PBCUtils::CellGeometry& cell = m_cell_bohr;
     dispersions.erase(
         std::remove_if(dispersions.begin(), dispersions.end(),
             [&](const GFNFFDispersion& d) {
@@ -13408,7 +13416,7 @@ void GFNFF::applyDispersionCutoff(std::vector<GFNFFDispersion>& dispersions, boo
                     double dx = m_geometry_bohr(d.i, 0) - m_geometry_bohr(d.j, 0);
                     double dy = m_geometry_bohr(d.i, 1) - m_geometry_bohr(d.j, 1);
                     double dz = m_geometry_bohr(d.i, 2) - m_geometry_bohr(d.j, 2);
-                    PBCUtils::applyMinimumImageOrtho(cell, dx, dy, dz);
+                    PBCUtils::minimumImage(cell, dx, dy, dz);
                     return dx * dx + dy * dy + dz * dz > build_sq;
                 }
                 Eigen::Vector3d ri = m_geometry_bohr.row(d.i);
@@ -13582,7 +13590,7 @@ double GFNFF::cnDerivativeRangeBohr() const
 
 bool GFNFF::dispersionTailActive() const
 {
-    return m_cell_bohr_ortho.active && m_dispersion_tail && m_d4_generator
+    return m_cell_bohr.active && m_dispersion_tail && m_d4_generator
         && m_parameters.value("dispersion", true);
 }
 
@@ -13604,7 +13612,7 @@ void GFNFF::updateDispersionTail(bool gradient)
         return;
     }
     const double rc = dispersionRadiiBohr().eval;
-    const double V = m_cell_bohr_ortho.L[0] * m_cell_bohr_ortho.L[1] * m_cell_bohr_ortho.L[2];
+    const double V = m_cell_bohr.volume;
     Vector dEdcn;
     if (gradient)
         dEdcn = Vector::Zero(m_atomcount);
@@ -13623,24 +13631,32 @@ void GFNFF::configurePeriodicCell()
     // Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A1): cell and cutoff check. Minimum image since
     // A2 in the CN, A3b/c D4 pair term and tail, A4a repulsion and bonded terms, A4b HB/XB, A4c topology
     // build and reactive scan, B2/B3 Coulomb and Phase-2 EEQ by Ewald summation (coulomb_ewald); ATM/BATM still use plain distances.
-    m_cell_bohr_ortho = PBCUtils::OrthoCell();
+    // Dec 2026 (triclinic stage 1, docs/GFNFF_TRICLINIC_PLAN_2026-12.md): any cell shape. A rectangular cell takes the
+    // orthorhombic statements of Nov 2026 (CellGeometry::ortho, oc = makeOrthoCell); a skewed one is reduced
+    // (PBCUtils::makeCellGeometry) and every cutoff must stay below half the smallest perpendicular width w_min.
+    m_cell_bohr = PBCUtils::CellGeometry();
     m_ewald_params = curcuma::ewald::EwaldParameters();  // N2: activeCutoffsBohr() must not read a stale r_cut of a reused instance
     m_cutoffs_frozen = false;                            // N2: a re-initialised instance starts with the automatic radii
     m_lists_rebuild_pending = false;
     if (!m_has_pbc)
         return;
     std::string error;
-    const PBCUtils::OrthoCell cell = PBCUtils::makeOrthoCell(getUnitCellBohr(), error);
+    PBCUtils::CellGeometryOptions opt;
+    opt.force_general = m_dev_cell_general;
+    opt.reduce = m_dev_cell_reduce;
+    const PBCUtils::CellGeometry cell = PBCUtils::makeCellGeometry(getUnitCellBohr(), error, opt);
     if (!cell.active) {
         CurcumaLogger::error("GFN-FF: " + error);
         throw std::runtime_error("GFN-FF: " + error);
     }
+    // Dec 2026 (triclinic stages 2 and 3): Ewald Coulomb, the periodic EEQ and the CPU PME work in any cell shape
+    // (EwaldSum and PmeHostOps on CellGeometry); the GPU refuses skewed cells (MethodFactory::periodicCellNeedsCpu)
     // Nov 2026 (A3b): set before the check, because dispersionRadiiBohr() reduces the default D4
     // evaluation radius to the cell; reset when the check fails.
-    m_cell_bohr_ortho = cell;
+    m_cell_bohr = cell;
     error = PBCUtils::checkCutoffsAgainstCell(cell, activeCutoffsBohr(), "Bohr");
     if (!error.empty()) {
-        m_cell_bohr_ortho = PBCUtils::OrthoCell();
+        m_cell_bohr = PBCUtils::CellGeometry();
         CurcumaLogger::error("GFN-FF: " + error);
         throw std::runtime_error("GFN-FF: " + error);
     }
@@ -13648,18 +13664,29 @@ void GFNFF::configurePeriodicCell()
         const D4RadiiBohr rad = dispersionRadiiBohr();
         // Nov 2026 (A3c): the warning only when the homogeneous tail is switched off
         if (rad.capped && !m_dispersion_tail)
-            CurcumaLogger::warn(fmt::format("GFN-FF: D4 evaluation cutoff reduced from {:.4f} to {:.4f} Bohr (L/2); "
+            CurcumaLogger::warn(fmt::format("GFN-FF: D4 evaluation cutoff reduced from {:.4f} to {:.4f} Bohr ({}/2); "
                                             "long-range tail correction off (dispersion_tail false)",
-                rad.eval_uncapped, rad.eval));
+                rad.eval_uncapped, rad.eval, cell.ortho ? "L" : "w_min"));
         else if (m_dispersion_tail && CurcumaLogger::get_verbosity() >= 1)
             CurcumaLogger::info(fmt::format("GFN-FF: D4 pair term up to {:.4f} Bohr, homogeneous long-range tail beyond it",
                 rad.eval));
     }
-    if (CurcumaLogger::get_verbosity() >= 2)
-        CurcumaLogger::param("periodic cell (Bohr)",
-            fmt::format("{:.4f} x {:.4f} x {:.4f}, all cutoffs below L_min/2 = {:.4f}; minimum image in CN, D4 (+ tail), repulsion, bonded "
-                        "terms, HB/XB, topology and reactive scan; Coulomb and EEQ by Ewald summation when coulomb_ewald is set ({}); ATM is not periodic",
-                cell.L[0], cell.L[1], cell.L[2], 0.5 * cell.minLength(), m_coulomb_ewald ? "on" : "OFF, plain distances"));
+    // Q4 of the plan: the engine cell of a skewed or reduced cell once at verbosity 1 (atoms and the user cell stay)
+    if ((!cell.ortho || cell.reduced) && CurcumaLogger::get_verbosity() >= 1)
+        CurcumaLogger::result("GFN-FF: engine cell (Bohr): " + PBCUtils::describeCellGeometry(cell, "Bohr")
+            + "; atoms, trajectory and restart keep the input cell");
+    if (CurcumaLogger::get_verbosity() >= 2) {
+        if (cell.ortho)
+            CurcumaLogger::param("periodic cell (Bohr)",
+                fmt::format("{:.4f} x {:.4f} x {:.4f}, all cutoffs below L_min/2 = {:.4f}; minimum image in CN, D4 (+ tail), repulsion, bonded "
+                            "terms, HB/XB, topology and reactive scan; Coulomb and EEQ by Ewald summation when coulomb_ewald is set ({}); ATM is not periodic",
+                    cell.oc.L[0], cell.oc.L[1], cell.oc.L[2], 0.5 * cell.minWidth(), m_coulomb_ewald ? "on" : "OFF, plain distances"));
+        else
+            CurcumaLogger::param("periodic cell (Bohr)",
+                fmt::format("skewed, perpendicular widths {:.4f} x {:.4f} x {:.4f}, all cutoffs below w_min/2 = {:.4f}; minimum image by "
+                            "fractional rounding in the reduced cell; Coulomb {}; ATM is not periodic",
+                    cell.width[0], cell.width[1], cell.width[2], 0.5 * cell.minWidth(), m_coulomb_ewald ? "Ewald" : "OFF, plain distances"));
+    }
 }
 
 // Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED B3)
@@ -13680,7 +13707,7 @@ bool GFNFF::periodicEEQActive() const
 // Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED N1): atomic virial of the periodic energy, see FFWorkspace
 std::string GFNFF::virialUnavailableReason() const
 {
-    if (!m_cell_bohr_ortho.active)
+    if (!m_cell_bohr.active)
         return "no periodic cell";
     // B1 (Nov 2026): set by a GPU wrapper without a device virial (setBackendVirialUnavailable)
     if (m_parameters.contains("_backend_virial_unavailable") && m_parameters["_backend_virial_unavailable"].is_string()
@@ -13726,7 +13753,7 @@ void GFNFF::setWantVirial(bool v)
 
 bool GFNFF::virialValid() const
 {
-    return m_want_virial && m_workspace && m_workspace->virialValid() && m_cell_bohr_ortho.active;
+    return m_want_virial && m_workspace && m_workspace->virialValid() && m_cell_bohr.active;
 }
 
 Eigen::Matrix3d GFNFF::virial() const
@@ -13741,7 +13768,7 @@ const FFVirialComponents* GFNFF::virialComponents() const
 
 double GFNFF::cellVolumeBohr3() const
 {
-    return m_cell_bohr_ortho.active ? m_cell_bohr_ortho.L[0] * m_cell_bohr_ortho.L[1] * m_cell_bohr_ortho.L[2] : 0.0;
+    return m_cell_bohr.active ? m_cell_bohr.volume : 0.0;
 }
 
 // Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED N2): see gfnff.h
@@ -13758,7 +13785,7 @@ void GFNFF::freezeCutoffsForCellChanges(double density_gain)
 {
     if (!m_initialized || !m_workspace)
         throw std::runtime_error("GFN-FF: freezeCutoffsForCellChanges() before the set-up");
-    if (!m_has_pbc || !m_cell_bohr_ortho.active)
+    if (!m_has_pbc || !m_cell_bohr.active)
         throw std::runtime_error("GFN-FF: freezeCutoffsForCellChanges() needs a periodic cell");
     D4RadiiBohr r = dispersionRadiiBohr();  // the automatic (or user) radii of the start cell
     if (!r.user_cutoff) {
@@ -13768,7 +13795,7 @@ void GFNFF::freezeCutoffsForCellChanges(double density_gain)
         // search radius stays the limiter at L_min > 42.43 Bohr (density +12.9 %). The pair term then ends at
         // 21.2 instead of 22.2 Bohr; the homogeneous tail (A3c) covers the difference (its r_c dependence at
         // these radii is far below the pair term's, A3c table).
-        const double half = 0.5 * m_cell_bohr_ortho.minLength();
+        const double half = 0.5 * m_cell_bohr.minWidth();
         const double allowed = std::nextafter(half * std::cbrt(1.0 / (1.0 + std::max(0.0, density_gain))), 0.0);
         if (r.eval > allowed) {
             r.eval = allowed;
@@ -13779,7 +13806,7 @@ void GFNFF::freezeCutoffsForCellChanges(double density_gain)
     m_frozen_d4 = r;
     m_cutoffs_frozen = true;
     if (m_d4_generator)
-        m_d4_generator->setPeriodicCell(m_cell_bohr_ortho, r.build);
+        m_d4_generator->setPeriodicCell(m_cell_bohr, r.build);
     m_lists_rebuild_pending = true;  // the per-pair r_cut stamp of the D4 list follows the frozen radius
     m_last_eeq_geometry.resize(0, 0);
     if (m_hb_reference)
@@ -13796,21 +13823,27 @@ void GFNFF::updateCell(const Eigen::Matrix3d& cell_angstrom)
 {
     if (!m_initialized || !m_workspace)
         throw std::runtime_error("GFN-FF: updateCell() before the set-up");
-    if (!m_has_pbc || !m_cell_bohr_ortho.active)
+    if (!m_has_pbc || !m_cell_bohr.active)
         throw std::runtime_error("GFN-FF: updateCell() needs an instance set up with a periodic cell");
     std::string error;
-    const PBCUtils::OrthoCell cell = PBCUtils::makeOrthoCell(cell_angstrom * CurcumaUnit::Length::ANGSTROM_TO_BOHR, error);
+    // Dec 2026 (triclinic stage 1): the stored reduction M is applied to the new cell (no re-reduction; isotropic
+    // scaling keeps a reduced basis reduced); an orthorhombic cell goes through makeOrthoCell as before.
+    PBCUtils::CellGeometryOptions opt;
+    opt.force_general = m_dev_cell_general;
+    opt.reduce = m_dev_cell_reduce;
+    const PBCUtils::CellGeometry cell
+        = PBCUtils::rescaleCellGeometry(m_cell_bohr, cell_angstrom * CurcumaUnit::Length::ANGSTROM_TO_BOHR, error, opt);
     if (!cell.active)
         throw std::runtime_error("GFN-FF: updateCell: " + error);
-    const PBCUtils::OrthoCell old_cell = m_cell_bohr_ortho;
+    const PBCUtils::CellGeometry old_cell = m_cell_bohr;
     const Eigen::Matrix3d old_cell_ang = m_unit_cell;
-    m_cell_bohr_ortho = cell;
+    m_cell_bohr = cell;
     m_unit_cell = cell_angstrom;
     // Every active cutoff (frozen D4 radius, repulsion 20, HB/XB search radii, XB 20, the fixed Ewald r_cut, CN
-    // range, reactive scan) against the new L_min/2; nothing is changed when one fails.
+    // range, reactive scan) against the new L_min/2 (w_min/2 of a skewed cell); nothing is changed when one fails.
     error = PBCUtils::checkCutoffsAgainstCell(cell, activeCutoffsBohr(), "Bohr");
     if (!error.empty()) {
-        m_cell_bohr_ortho = old_cell;
+        m_cell_bohr = old_cell;
         m_unit_cell = old_cell_ang;
         throw std::runtime_error("GFN-FF: updateCell: " + error);
     }
@@ -13832,8 +13865,8 @@ void GFNFF::updateCell(const Eigen::Matrix3d& cell_angstrom)
         m_hb_reference->needs_update = true;
     ++m_cell_update_count;
     if (CurcumaLogger::get_verbosity() >= 3)
-        CurcumaLogger::info(fmt::format("GFN-FF: cell updated to {:.6f} x {:.6f} x {:.6f} Bohr (update {})",
-            cell.L[0], cell.L[1], cell.L[2], m_cell_update_count));
+        CurcumaLogger::info(fmt::format("GFN-FF: cell updated, V = {:.6f} Bohr^3, widths {:.6f} x {:.6f} x {:.6f} Bohr (update {})",
+            cell.volume, cell.width[0], cell.width[1], cell.width[2], m_cell_update_count));
 }
 
 // Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED B3): one set of Ewald parameters for the EEQ matrix and the
@@ -13853,7 +13886,7 @@ void GFNFF::configurePeriodicEwald()
     if (m_solvation)
         throw std::runtime_error("GFN-FF: coulomb_ewald (periodic EEQ) cannot be combined with an implicit solvent");
     const curcuma::ewald::EwaldParameters ep = ewaldParameters();
-    const double half = 0.5 * m_cell_bohr_ortho.minLength();
+    const double half = 0.5 * m_cell_bohr.minWidth();
     if (!(ep.r_cut < half))
         throw std::runtime_error(fmt::format("GFN-FF: Ewald real-space radius {:.4f} Bohr (max(ewald_r_cut, r_g = {:.4f})) "
                                              "is not below L_min/2 = {:.4f} Bohr", ep.r_cut, ewaldGaussianRadiusBohr(), half));
@@ -13861,7 +13894,7 @@ void GFNFF::configurePeriodicEwald()
     // P1 (Nov 2026): one geometry-data object (pair list, kernel values, phase table) for the solver and the workspace
     m_ewald_cache = std::make_shared<curcuma::ewald::EwaldGeometryCache>();
     if (m_eeq_solver) {
-        m_eeq_solver->setPeriodicEwald(m_cell_bohr_ortho, ep, m_eeq_ewald_dense_max);
+        m_eeq_solver->setPeriodicEwald(m_cell_bohr, ep, m_eeq_ewald_dense_max);
         m_eeq_solver->setEwaldGeometryCache(m_ewald_cache, ewaldKernelCapBytes());
         m_eeq_solver->setPmeHostOps(m_pme_host.get());
     }
@@ -13905,7 +13938,7 @@ double GFNFF::ewaldGaussianRadiusBohr() const
 // Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED B2)
 curcuma::ewald::EwaldParameters GFNFF::ewaldParameters() const
 {
-    const double half = 0.5 * m_cell_bohr_ortho.minLength();
+    const double half = 0.5 * m_cell_bohr.minWidth();
     const double r_g = ewaldGaussianRadiusBohr();
     // Automatic cutoff: 17.5 sqrt(L_min / 40) Bohr, never below r_g, never above L_min/2 (the EwaldSum
     // constructor and the setup check refuse that). B0 found the optimum ~ sqrt(L) (15.1 / 17.1 / 20.4 Bohr at
@@ -13915,8 +13948,8 @@ curcuma::ewald::EwaldParameters GFNFF::ewaldParameters() const
     // Dec 2026: with pme the reciprocal part is cheap at any alpha, so the automatic radius stays fixed (18 Bohr)
     double r_cut = m_ewald_r_cut > 0.0 ? m_ewald_r_cut
         : m_pme ? std::min(half, std::max(18.0, r_g))
-                : std::min(half, std::max(17.5 * std::sqrt(m_cell_bohr_ortho.minLength() / 40.0), r_g));
-    curcuma::ewald::EwaldParameters p = curcuma::ewald::chooseEwaldParameters(m_cell_bohr_ortho, m_ewald_tolerance, r_cut);
+                : std::min(half, std::max(17.5 * std::sqrt(m_cell_bohr.minWidth() / 40.0), r_g));
+    curcuma::ewald::EwaldParameters p = curcuma::ewald::chooseEwaldParameters(m_cell_bohr, m_ewald_tolerance, r_cut);
     if (m_ewald_alpha > 0.0) {
         p.alpha = m_ewald_alpha;
         p.k_max = 2.0 * m_ewald_alpha * std::sqrt(-std::log(m_ewald_tolerance));
@@ -14405,7 +14438,7 @@ Matrix GFNFF::NumGradFixedCharges(double dx)
 
     auto energy_at = [&]() {
         auto cn_vec = CNCalculator::calculateGFNFFCN(m_atoms, m_geometry_bohr, GFNFFCutoffs::kTopologyCNThresholdSqBohr, -7.5, 4.4, nullptr,
-            &m_cell_bohr_ortho);  // Nov 2026 (A2)
+            &m_cell_bohr);  // Nov 2026 (A2)
         m_workspace->setGeometry(m_geometry_bohr);
         const Vector cn = Vector::Map(cn_vec.data(), cn_vec.size()).eval();
         m_workspace->setD3CN(cn);

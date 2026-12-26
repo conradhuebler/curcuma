@@ -43,6 +43,18 @@
 #include <cmath>
 #include <unordered_map>
 
+// Claude Generated (Dec 2026, triclinic stage 1): minimum image of the kernels below. The orthorhombic branch is
+// the Nov 2026 call verbatim; the skewed one is out of line. No inactive check: every call site sits inside a
+// cell branch already. The HB and XB kernels do not use it: there the run-time branch moved the last bits of the
+// orthorhombic gradient (gate B), so they take the cell shape as a template parameter (SKEW).
+static inline void wsMinimumImage(const PBCUtils::CellGeometry& cell, double& dx, double& dy, double& dz)
+{
+    if (cell.ortho)
+        PBCUtils::applyMinimumImageOrtho(cell.oc, dx, dy, dz);
+    else
+        PBCUtils::minimumImageGeneral(cell, dx, dy, dz);
+}
+
 // ============================================================================
 // HB Coordination Numbers (must run before bonds, only on partition 0)
 // Reference: Fortran gfnff_engrad.F90:361, gfnff_data_types.f90:88
@@ -75,7 +87,7 @@ void FFWorkspace::computeHBCoordinationNumbers(int p)
             double dy = m_geometry(B, 1) - m_geometry(H, 1);
             double dz = m_geometry(B, 2) - m_geometry(H, 2);
             if (m_cell_bohr.active)  // Nov 2026 (A4b): B as the image next to H, as in calcHydrogenBonds
-                PBCUtils::applyMinimumImageOrtho(m_cell_bohr, dx, dy, dz);
+                wsMinimumImage(m_cell_bohr, dx, dy, dz);
             double r2 = dx * dx + dy * dy + dz * dz;
             if (r2 > thr) continue;
             double r = std::sqrt(r2);
@@ -129,13 +141,13 @@ void FFWorkspace::computeHBCoordinationNumbers(int p)
 // ============================================================================
 
 /// loc.row(slot) = loc.row(ref_slot) + minimum image of (geo.row(atom) - loc.row(ref_slot)).
-static inline void placeMinimumImage(const PBCUtils::OrthoCell& cell, const GeoGradMatrix& geo,
+static inline void placeMinimumImage(const PBCUtils::CellGeometry& cell, const GeoGradMatrix& geo,
                                      GeoGradMatrix& loc, int slot, int atom, int ref_slot)
 {
     double d0 = geo(atom, 0) - loc(ref_slot, 0);
     double d1 = geo(atom, 1) - loc(ref_slot, 1);
     double d2 = geo(atom, 2) - loc(ref_slot, 2);
-    PBCUtils::applyMinimumImageOrtho(cell, d0, d1, d2);
+    PBCUtils::minimumImage(cell, d0, d1, d2);
     loc(slot, 0) = loc(ref_slot, 0) + d0;
     loc(slot, 1) = loc(ref_slot, 1) + d1;
     loc(slot, 2) = loc(ref_slot, 2) + d2;
@@ -143,7 +155,7 @@ static inline void placeMinimumImage(const PBCUtils::OrthoCell& cell, const GeoG
 
 /// Local frame of a four-atom chain a-b-c-d (torsions, sTors): b at its position, a and c
 /// next to b, d next to c; slots 0..3 = a, b, c, d.
-static inline void placeChainOfFour(const PBCUtils::OrthoCell& cell, const GeoGradMatrix& geo,
+static inline void placeChainOfFour(const PBCUtils::CellGeometry& cell, const GeoGradMatrix& geo,
                                     GeoGradMatrix& loc, int a, int b, int c, int d)
 {
     loc.row(1) = geo.row(b);
@@ -253,7 +265,7 @@ void FFWorkspace::calcBondsImpl(int p)
         Eigen::VectorXd vj = m_geometry.row(bond.j);
         if (pbc) {  // j as the image next to i; dr/dx_j is the same for every image of j
             double d0 = vj(0) - vi(0), d1 = vj(1) - vi(1), d2 = vj(2) - vi(2);
-            PBCUtils::applyMinimumImageOrtho(m_cell_bohr, d0, d1, d2);
+            wsMinimumImage(m_cell_bohr, d0, d1, d2);
             vj(0) = vi(0) + d0;
             vj(1) = vi(1) + d1;
             vj(2) = vi(2) + d2;
@@ -315,7 +327,7 @@ void FFWorkspace::calcBondsImpl(int p)
                             double d1 = m_geometry(hbg.B_atom, 1) - m_geometry(H, 1);
                             double d2 = m_geometry(hbg.B_atom, 2) - m_geometry(H, 2);
                             if (pbc)
-                                PBCUtils::applyMinimumImageOrtho(m_cell_bohr, d0, d1, d2);
+                                wsMinimumImage(m_cell_bohr, d0, d1, d2);
                             virialPair(acc.virial.bond, Eigen::Vector3d(d0, d1, d2), Eigen::Vector3d(zz * hbg.dCN_dB));
                         }
                     }
@@ -1027,7 +1039,7 @@ void FFWorkspace::calcD4DispersionImpl(int p)
         // configurePeriodicCell()), so at most one image of j lies within r_cut of i, and it is
         // this one; energy, force and the dE/dCN terms below all use it.
         if (m_cell_bohr.active)
-            PBCUtils::applyMinimumImageOrtho(m_cell_bohr, rij_vec[0], rij_vec[1], rij_vec[2]);
+            wsMinimumImage(m_cell_bohr, rij_vec[0], rij_vec[1], rij_vec[2]);
         double rij = rij_vec.norm();
 
         if (rij > disp.r_cut || rij < 1e-10) continue;
@@ -1112,13 +1124,10 @@ void FFWorkspace::calcD4DispersionCompactImpl(int p)
     // list, which the generator then no longer rewrites every step. Pairs beyond r_cut are
     // skipped before any C6 work.
     const D4FusedC6View* fv = m_d4_fused_c6;
+    static const bool fast_recip = [] { const char* e = curcuma::gfnff::devopt("dev_cpu_recip"); return e && e[0] == '1'; }();
     constexpr int NREF = 7;  // D4ParameterGenerator::MAX_REF, row length of the view arrays
     for (int idx = begin; idx < end; ++idx) {
         const D4PairCompact& disp = m_d4_compact[idx];
-        // H11: the values the full list held for this pair (checked bit for bit in compactD4Pairs())
-        const size_t e_pair = static_cast<size_t>(m_d4c_slot[disp.i]) * m_d4c_K + m_d4c_slot[disp.j];
-        const double disp_r0_squared = m_d4c_r0sq[e_pair];
-        const double disp_r4r2ij = m_d4c_r4r2[e_pair];
 
         Eigen::Vector3d ri = m_geometry.row(disp.i);
         Eigen::Vector3d rj = m_geometry.row(disp.j);
@@ -1128,10 +1137,16 @@ void FFWorkspace::calcD4DispersionCompactImpl(int p)
         // configurePeriodicCell()), so at most one image of j lies within r_cut of i, and it is
         // this one; energy, force and the dE/dCN terms below all use it.
         if (m_cell_bohr.active)
-            PBCUtils::applyMinimumImageOrtho(m_cell_bohr, rij_vec[0], rij_vec[1], rij_vec[2]);
+            wsMinimumImage(m_cell_bohr, rij_vec[0], rij_vec[1], rij_vec[2]);
         double rij = rij_vec.norm();
 
         if (rij > m_d4c_rcut || rij < 1e-10) continue;
+        // Claude Generated (Dec 2026): the table loads follow the range test (the list reaches 10 Bohr beyond the
+        // evaluation radius, so up to about 40 % of the pairs (uniform density) end at the test above); values and operations unchanged.
+        // H11: the values the full list held for this pair (checked bit for bit in compactD4Pairs())
+        const size_t e_pair = static_cast<size_t>(m_d4c_slot[disp.i]) * m_d4c_K + m_d4c_slot[disp.j];
+        const double disp_r0_squared = m_d4c_r0sq[e_pair];
+        const double disp_r4r2ij = m_d4c_r4r2[e_pair];
         const double disp_zetac6 = m_d4c_zeta[disp.i] * m_d4c_zeta[disp.j];
 
         double r2 = rij * rij;
@@ -1159,7 +1174,9 @@ void FFWorkspace::calcD4DispersionCompactImpl(int p)
             double ddisp_dr2 = d6 + 2.0 * disp_r4r2ij * d8;
             double dEdr = -C6 * disp_zetac6 * ddisp_dr2 * rij;
 
-            Eigen::Vector3d grad = dEdr * rij_vec / rij;
+            // Claude Generated (Dec 2026): -gfnff.dev_cpu_recip 1: one division for the three components (the
+            // quotient dEdr / rij times the vector; another rounding in the last bit)
+            Eigen::Vector3d grad = fast_recip ? Eigen::Vector3d((dEdr / rij) * rij_vec) : Eigen::Vector3d(dEdr * rij_vec / rij);
             acc.gradient.row(disp.i) += grad.transpose();
             acc.gradient.row(disp.j) -= grad.transpose();
             if constexpr (VIRIAL)
@@ -1217,7 +1234,7 @@ void FFWorkspace::calcBondedRepulsionImpl(int p)
         Eigen::Vector3d rj = m_geometry.row(rep.j);
         Eigen::Vector3d rij_vec = ri - rj;
         if (pbc)
-            PBCUtils::applyMinimumImageOrtho(m_cell_bohr, rij_vec[0], rij_vec[1], rij_vec[2]);
+            wsMinimumImage(m_cell_bohr, rij_vec[0], rij_vec[1], rij_vec[2]);
         double rij = rij_vec.norm();
         if (rij > rep.r_cut || rij < 1e-8) continue;
 
@@ -1264,7 +1281,7 @@ void FFWorkspace::calcNonbondedRepulsionImpl(int p)
         Eigen::Vector3d rj = m_geometry.row(rep.j);
         Eigen::Vector3d rij_vec = ri - rj;
         if (pbc)
-            PBCUtils::applyMinimumImageOrtho(m_cell_bohr, rij_vec[0], rij_vec[1], rij_vec[2]);
+            wsMinimumImage(m_cell_bohr, rij_vec[0], rij_vec[1], rij_vec[2]);
         double rij = rij_vec.norm();
         if (rij > rep.r_cut || rij < 1e-8) continue;
 
@@ -1543,7 +1560,7 @@ void FFWorkspace::calcCoulombEwaldImpl(int p)
 // Reference: gfnff_engrad.F90 - abhgfnff_eg1, abhgfnff_eg2new, abhgfnff_eg3
 // ============================================================================
 
-template <bool VIRIAL>
+template <bool VIRIAL, bool SKEW>
 void FFWorkspace::calcHydrogenBondsImpl(int p)
 {
     auto& acc = m_accumulators[p];
@@ -1569,7 +1586,12 @@ void FFWorkspace::calcHydrogenBondsImpl(int p)
         if (!pbc)
             return x;
         double d0 = x(0) - ref(0), d1 = x(1) - ref(1), d2 = x(2) - ref(2);
-        PBCUtils::applyMinimumImageOrtho(m_cell_bohr, d0, d1, d2);
+        // Dec 2026 (triclinic stage 1): a run-time branch here moved the last bits of the orthorhombic kernel (gate B),
+        // so the cell shape is a template parameter; SKEW false is the Nov 2026 statement
+        if constexpr (SKEW)
+            PBCUtils::minimumImageGeneral(m_cell_bohr, d0, d1, d2);
+        else
+            PBCUtils::applyMinimumImageOrtho(m_cell_bohr.oc, d0, d1, d2);
         return Eigen::Vector3d(ref(0) + d0, ref(1) + d1, ref(2) + d2);
     };
     typename VirialRowsOf<VIRIAL>::type rows;  // N1
@@ -2065,7 +2087,7 @@ void FFWorkspace::calcHydrogenBondsImpl(int p)
 // Reference: gfnff_engrad.F90 - rbxgfnff_eg
 // ============================================================================
 
-template <bool VIRIAL>
+template <bool VIRIAL, bool SKEW>
 void FFWorkspace::calcHalogenBondsImpl(int p)
 {
     auto& acc = m_accumulators[p];
@@ -2090,7 +2112,10 @@ void FFWorkspace::calcHalogenBondsImpl(int p)
         if (pbc) {
             for (Eigen::Vector3d* p : { &pos_A, &pos_B }) {
                 double d0 = (*p)(0) - pos_X(0), d1 = (*p)(1) - pos_X(1), d2 = (*p)(2) - pos_X(2);
-                PBCUtils::applyMinimumImageOrtho(m_cell_bohr, d0, d1, d2);
+                if constexpr (SKEW)  // Dec 2026: template parameter, see calcHydrogenBondsImpl
+                    PBCUtils::minimumImageGeneral(m_cell_bohr, d0, d1, d2);
+                else
+                    PBCUtils::applyMinimumImageOrtho(m_cell_bohr.oc, d0, d1, d2);
                 *p = Eigen::Vector3d(pos_X(0) + d0, pos_X(1) + d1, pos_X(2) + d2);
             }
         }
@@ -2588,6 +2613,13 @@ void FFWorkspace::calcHydrogenBonds(int p)
         calcHydrogenBondsScaled(p);
         return;
     }
+    if (m_cell_bohr.active && !m_cell_bohr.ortho) {  // Dec 2026 (triclinic stage 1)
+        if (m_want_virial)
+            calcHydrogenBondsImpl<true, true>(p);
+        else
+            calcHydrogenBondsImpl<false, true>(p);
+        return;
+    }
     if (m_want_virial)
         calcHydrogenBondsImpl<true>(p);
     else
@@ -2615,7 +2647,12 @@ void FFWorkspace::calcHydrogenBondsScaled(int p)
     }
     const Eigen::Matrix3d xi0 = acc.virial.hbond;
 
-    if (m_want_virial)
+    if (m_cell_bohr.active && !m_cell_bohr.ortho) {  // Dec 2026 (triclinic stage 1)
+        if (m_want_virial)
+            calcHydrogenBondsImpl<true, true>(p);
+        else
+            calcHydrogenBondsImpl<false, true>(p);
+    } else if (m_want_virial)
         calcHydrogenBondsImpl<true>(p);
     else
         calcHydrogenBondsImpl<false>(p);
@@ -2656,7 +2693,7 @@ void FFWorkspace::calcHBCrossing(int p)
         if (!pbc)
             return x;
         double d0 = x(0) - ref(0), d1 = x(1) - ref(1), d2 = x(2) - ref(2);
-        PBCUtils::applyMinimumImageOrtho(m_cell_bohr, d0, d1, d2);
+        wsMinimumImage(m_cell_bohr, d0, d1, d2);
         return Eigen::Vector3d(ref(0) + d0, ref(1) + d1, ref(2) + d2);
     };
     for (int idx = begin; idx < end; ++idx) {
@@ -2697,7 +2734,7 @@ void FFWorkspace::calcXBCrossing(int p)
         if (pbc) {
             for (Eigen::Vector3d* q : { &pos_A, &pos_B }) {
                 double d0 = (*q)(0) - pos_X(0), d1 = (*q)(1) - pos_X(1), d2 = (*q)(2) - pos_X(2);
-                PBCUtils::applyMinimumImageOrtho(m_cell_bohr, d0, d1, d2);
+                wsMinimumImage(m_cell_bohr, d0, d1, d2);
                 *q = Eigen::Vector3d(pos_X(0) + d0, pos_X(1) + d1, pos_X(2) + d2);
             }
         }
@@ -2804,6 +2841,13 @@ void FFWorkspace::calcTermScaled(int p, ScaledTerm term, double s, const std::fu
 
 void FFWorkspace::calcHalogenBonds(int p)
 {
+    if (m_cell_bohr.active && !m_cell_bohr.ortho) {  // Dec 2026 (triclinic stage 1)
+        if (m_want_virial)
+            calcHalogenBondsImpl<true, true>(p);
+        else
+            calcHalogenBondsImpl<false, true>(p);
+        return;
+    }
     if (m_want_virial)
         calcHalogenBondsImpl<true>(p);
     else

@@ -405,7 +405,8 @@ __global__ __attribute__((amdgpu_flat_work_group_size(1, 512), amdgpu_waves_per_
     const double* __restrict__ Qs_B,      ///< [n] same for -q_B
     double*                    grad,
     double*                    energy,
-    double*       __restrict__ e_triple   ///< [n] per-triple energy in device order, nullptr = off (Oct 2026)
+    double*       __restrict__ e_triple,  ///< [n] per-triple energy in device order, nullptr = off (Oct 2026)
+    int skip_fast                         ///< Dec 2026: 1 = entries of k_hbonds_c12 (cases 1, 2) are done there
 );
 
 /// Claude Generated (Oct 2026): non-bonded repulsion as a per-atom gather over a directed-edge CSR

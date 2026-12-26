@@ -276,7 +276,8 @@ const std::vector<MethodCatalogEntry> kCatalog = {
       {} },
     { { "gfnff", "gfnff-fast" }, "native force field", "native (GFN-FF port, FFWorkspace)", kAI, "analytic", "cuda, rocm, sycl",
       "GFN-FF generic force field (Spicher, Grimme 2020), port of the reference; default method of every capability.",
-      "energy depends on atom numbering like the reference (Known Issue #34); force field accuracy",
+      "energy depends on atom numbering like the reference (Known Issue #34); force field accuracy; skewed cells: CPU, CUDA and ROCm "
+      "(-gfnff.gpu_periodic true), MD and isotropic NPT",
       // route_scope "gfnff" (Nov 2026, from devel/methods): a flat name several modules register (solvent, solvent_model,
       // solvent_state) reaches the gfnff scope with -method gfnff, as it reaches "xtb" with -method gfn2.
       "docs/GFNFF_STATUS.md", "gfnff", { "gfnff_all" },

@@ -1285,6 +1285,37 @@ __global__ void k_hb_ab_pairs_cells(int N, const double* cx, const double* cy, c
     int cap, int* d_counter, int* ab_i, int* ab_j);
 __global__ void k_hb_hnb_cells(int N, const double* cx, const double* cy, const double* cz, const char* ab_ok, double thr2,
     double Lx, double Ly, double Lz, int3 nc, const int* cell_start, const int* atoms, int* count, const int* off, int* out);
+/// Dec 23, 2026 (triclinic stage 6): FP32 pre-screen of the H-bond searches in a skewed cell. fx/fy/fz hold the wrapped
+/// fractional coordinates (k_hb_to_frac_skew); d = A (ds - rint(ds)) in float; thr2_hi / thr1_hi carry the float error bound
+/// (host: delta = sqrt(3) max_c sum_a |A_ca| 3e-7, thr_hi = thr + 8 delta sqrt(thr) + 1e-4 thr). Only rejects.
+struct HbSkewF {
+    float A[9];
+    float thr2_hi;
+};
+__global__ void k_hb_to_frac_skew(int N, const double* cx, const double* cy, const double* cz, float* fx, float* fy, float* fz);
+/// k_hb_detect_pbc for a skewed cell: the float pre-screen of HbSkewF before the double tests (same emitted set).
+__global__ GFNFF_KERNEL_BOUNDS void k_hb_detect_skew(
+    int n_ab, const int* __restrict__ ab_i, const int* __restrict__ ab_j,
+    const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const float* __restrict__ fx, const float* __restrict__ fy, const float* __restrict__ fz, int N,
+    const int* __restrict__ Z, const double* __restrict__ bas, const double* __restrict__ aci,
+    const double* __restrict__ q,
+    const int* __restrict__ hyd_list, int n_hyd,
+    const int* __restrict__ bond_off, const int* __restrict__ bond_idx,
+    const int* __restrict__ hyd_off, const int* __restrict__ hyd_idx,
+    const int* __restrict__ nbr_off, const int* __restrict__ nbr_idx,
+    double thr1, double thr2, double min_pair_energy,
+    int cap, int* d_counter, long long* out_key, int* out_ct, int* out_par,
+    const int* __restrict__ hnb_off, const int* __restrict__ hnb_idx, HbSkewF skf);
+/// Dec 23, 2026 (triclinic stage 6): the same searches for a skewed cell, bins in fractional coordinates of the reduced
+/// cell (d_lattice_inv), nc = floor(width / edge) >= 3 per axis; hnb filter by the HbSkewF pre-screen (fx/fy/fz fractional).
+__global__ void k_hb_cell_id_skew(int n, const int* list, const double* cx, const double* cy, const double* cz,
+    int3 nc, int* cid, int* atom);
+__global__ void k_hb_ab_pairs_cells_skew(int N, const double* cx, const double* cy, const double* cz, const double* bas,
+    const double* aci, const char* ab_ok, double thr1, int3 nc, const int* cell_start, const int* atoms,
+    int cap, int* d_counter, int* ab_i, int* ab_j);
+__global__ void k_hb_hnb_cells_skew(int N, const double* cx, const double* cy, const double* cz, const float* fx, const float* fy,
+    const float* fz, const char* ab_ok, HbSkewF skf, int3 nc, const int* cell_start, const int* atoms, int* count, const int* off, int* out);
 /// L1 (Nov 2026): hydrogens near each AB atom (count pass with count != nullptr, then write pass at off).
 __global__ void k_hb_hnb(int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
     const char* __restrict__ ab_ok, const int* __restrict__ hyd_list, int n_hyd, double thr2,

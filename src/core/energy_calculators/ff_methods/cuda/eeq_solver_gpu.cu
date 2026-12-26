@@ -1023,6 +1023,28 @@ void k_eeq_matvec_free_f64(int N, const double* __restrict__ cx, const double* _
     if (threadIdx.x == 0) y[c] = sh[0];
 }
 
+#ifndef USE_SYCL
+#include "eeq_kernels_tuned.cuh"   // Dec 2026: CUDA versions of SYCL techniques (not seen by scripts/cuda2sycl.py)
+/// Dec 24, 2026 (Claude Generated): -gfnff.dev_cuda_eeq_loads 0 restores k_eeq_free_reduce and k_li_csr_spmv (same bits).
+static bool cudaEeqLoads()
+{
+    static const bool off = [] { const char* e = curcuma::gfnff::devopt("dev_cuda_eeq_loads"); return e && std::string(e) == "0"; }();
+    return !off;
+}
+/// -gfnff.dev_cuda_eeq_free_rel 0 restores k_eeq_matvec_free_tiles_f32 (FP64 differences per element) for the FP32 product
+/// without a stored matrix (dev_eeq_gpu_free 1); default: k_eeq_matvec_free_tiles_f32_cu.
+static bool cudaEeqFreeRel()
+{
+    static const bool off = [] { const char* e = curcuma::gfnff::devopt("dev_cuda_eeq_free_rel"); return e && std::string(e) == "0"; }();
+    return !off;
+}
+static void cudaFreeReduce(cudaStream_t s, int N, int nT, const double* P, double* y)
+{
+    if (cudaEeqLoads()) k_eeq_free_reduce_cu<<<(N + 255) / 256, 256, 0, s>>>(N, nT, P, y);
+    else k_eeq_free_reduce<<<(N + 255) / 256, 256, 0, s>>>(N, nT, P, y);
+}
+#endif
+
 // ============================================================================
 // WP-B (Jun 2026): mixed-precision cast/axpy helpers (FP32 factor + FP64 refine)
 // ============================================================================
@@ -2942,6 +2964,12 @@ static inline void ppcgPrecondition(EEQSolverGPUImpl& impl, int N, int nfrag,
     if (impl.m_li_valid && impl.m_li_N == N && impl.m_li_nfrag == nfrag && impl.m_li_device) {
         // Device build (Oct 2026): z = P G r, P = I - C^T (C C^T)^-1 C (subtract the fragment mean).
         // Symmetric and positive definite on null(C) whenever G is; C z = 0 afterwards.
+#ifndef USE_SYCL
+        if (cudaEeqLoads())   // Dec 24, 2026: eight entries in flight, same bits
+            k_li_csr_spmv_cu<<<grd, blk, 0, impl.stream>>>(N, impl.d_li_G_rowptr.ptr, impl.d_li_G_col.ptr,
+                                                           impl.d_li_G_val.ptr, d_r, d_z, 0);
+        else
+#endif
         k_li_csr_spmv<<<grd, blk, 0, impl.stream>>>(N, impl.d_li_G_rowptr.ptr, impl.d_li_G_col.ptr,
                                                     impl.d_li_G_val.ptr, d_r, d_z, 0);
         ppcgProjectResidual(impl, N, nfrag, d_z);
@@ -3379,7 +3407,11 @@ static void eeqMatvec(EEQSolverGPUImpl& impl, int N, const double* x, double* y,
                 k_eeq_matvec_free_tiles<<<static_cast<unsigned>(ntiles), 256, 0, impl.stream>>>(
                     N, nT, impl.free_cx, impl.free_cy, impl.free_cz, impl.free_alpha, impl.free_gam,
                     impl.free_cutoff_sq, x, impl.d_free_P.ptr, 0LL);
+#ifndef USE_SYCL
+                cudaFreeReduce(impl.stream, N, nT, impl.d_free_P.ptr, y);
+#else
                 k_eeq_free_reduce<<<(N + 255) / 256, 256, 0, impl.stream>>>(N, nT, impl.d_free_P.ptr, y);
+#endif
             }
             impl.fp32_exact_matvecs += 1;
             impl.fp32_last_exact += 1;
@@ -3390,6 +3422,15 @@ static void eeqMatvec(EEQSolverGPUImpl& impl, int N, const double* x, double* y,
             const int nT = (N + 127) / 128;
             impl.d_free_P.ensure(static_cast<size_t>(nT) * N);
             const long long ntiles = static_cast<long long>(nT) * (nT + 1) / 2;
+#ifndef USE_SYCL
+            if (cudaEeqFreeRel()) {   // Dec 24, 2026: no FP64 operation per element (eeq_kernels_tuned.cuh)
+                (eeqShortF32Sums() ? k_eeq_matvec_free_tiles_f32_cu<true> : k_eeq_matvec_free_tiles_f32_cu<false>)<<<static_cast<unsigned>(ntiles), 256, 0, impl.stream>>>(
+                    N, impl.free_cx, impl.free_cy, impl.free_cz, impl.free_alpha, impl.free_gam, impl.free_cutoff_sq, x,
+                    impl.d_free_P.ptr, 0LL);
+                cudaFreeReduce(impl.stream, N, nT, impl.d_free_P.ptr, y);
+                return;
+            }
+#endif
             (eeqShortF32Sums() ? k_eeq_matvec_free_tiles_f32<true> : k_eeq_matvec_free_tiles_f32<false>)<<<static_cast<unsigned>(ntiles), 256, 0, impl.stream>>>(
                 N, impl.free_cx, impl.free_cy, impl.free_cz, impl.free_alpha, impl.free_gam, impl.free_cutoff_sq, x,
                 impl.d_free_P.ptr, 0LL);

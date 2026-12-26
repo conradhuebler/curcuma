@@ -32,6 +32,7 @@
 #include "src/core/molecule.h"
 #include "src/core/units.h"
 #include "src/tools/pbc_utils.h"
+#include "src/tools/cell_geometry.h"
 #include "src/tools/spatial_cell_list.h"
 #include "test_molecule_registry.h"
 #include "json.hpp"
@@ -210,6 +211,7 @@ static void testShiftAndDerivative()
     const double L_ang = 130.0 / A2B;  // 130 Bohr: above 2x every default cutoff (D4 build 60)
     const Eigen::Matrix3d cell_ang = Eigen::Matrix3d::Identity() * L_ang;
     const PBCUtils::OrthoCell cell_bohr = orthoCell(130.0, 130.0, 130.0);
+    const PBCUtils::CellGeometry cell_bohr_g = cell_bohr;  // Dec 2026: the CN takes a CellGeometry
 
     // reference: intact dimer, no cell, placed in the middle of the cell
     Mol centred = base;
@@ -272,7 +274,7 @@ static void testShiftAndDerivative()
     const std::vector<int> atoms(torn.m_atoms.begin(), torn.m_atoms.end());
     auto cnAt = [&](const Eigen::MatrixXd& geom_ang) {
         const Eigen::MatrixXd gb = geom_ang * A2B;
-        const auto res = CNCalculator::calculateGFNFFCNWithNeighbors(atoms, gb, 10.0, -7.5, 4.4, nullptr, 1, &cell_bohr);
+        const auto res = CNCalculator::calculateGFNFFCNWithNeighbors(atoms, gb, 10.0, -7.5, 4.4, nullptr, 1, &cell_bohr_g);
         return Vector(Vector::Map(res.cn_values.data(), n));
     };
     const Eigen::MatrixXd g0 = torn.m_geometry;
@@ -335,7 +337,8 @@ static void testSupercell()
     const double L[3] = { 8.0, 8.0, 9.0 };
     const double cut = 3.9;  // < L_min/2 = 4
     const PBCUtils::OrthoCell cell = orthoCell(L[0], L[1], L[2]);
-    const auto one = CNCalculator::calculateGFNFFCNWithNeighbors(atoms, gb, cut, -7.5, 4.4, nullptr, 1, &cell);
+    const PBCUtils::CellGeometry cell_g = cell;  // Dec 2026: the CN takes a CellGeometry
+    const auto one = CNCalculator::calculateGFNFFCNWithNeighbors(atoms, gb, cut, -7.5, 4.4, nullptr, 1, &cell_g);
 
     // brute force over the 27 neighbouring images (cut < L/2: at most one image within the cutoff)
     std::vector<double> brute(n, 0.0);
@@ -372,8 +375,8 @@ static void testSupercell()
 
     // the threshold (N^2) and mode functions agree with the neighbour-list pass
     {
-        const auto thr = CNCalculator::calculateGFNFFCN(atoms, gb, cut * cut, -7.5, 4.4, nullptr, &cell);
-        const auto mode = CNCalculator::calculateGFNFFCN(atoms, gb, cut, 1.0, -7.5, 4.4, &cell);
+        const auto thr = CNCalculator::calculateGFNFFCN(atoms, gb, cut * cut, -7.5, 4.4, nullptr, &cell_g);
+        const auto mode = CNCalculator::calculateGFNFFCN(atoms, gb, cut, 1.0, -7.5, 4.4, &cell_g);
         double d1 = 0.0, d2 = 0.0;
         for (int i = 0; i < n; ++i) {
             d1 = std::max(d1, std::abs(thr[i] - one.cn_values[i]));
@@ -387,10 +390,11 @@ static void testSupercell()
     for (const auto& rp : reps) {
         const Eigen::MatrixXd gs = replicate(gb, L, rp[0], rp[1], rp[2]);
         const PBCUtils::OrthoCell sc = orthoCell(L[0] * rp[0], L[1] * rp[1], L[2] * rp[2]);
+        const PBCUtils::CellGeometry sc_g = sc;
         std::vector<int> as;
         for (int r = 0; r < rp[0] * rp[1] * rp[2]; ++r)
             as.insert(as.end(), atoms.begin(), atoms.end());
-        const auto big = CNCalculator::calculateGFNFFCNWithNeighbors(as, gs, cut, -7.5, 4.4, nullptr, 1, &sc);
+        const auto big = CNCalculator::calculateGFNFFCNWithNeighbors(as, gs, cut, -7.5, 4.4, nullptr, 1, &sc_g);
         double d = 0.0;
         for (int i = 0; i < static_cast<int>(as.size()); ++i)
             d = std::max(d, std::abs(big.cn_values[i] - one.cn_values[i % n]));
@@ -402,7 +406,8 @@ static void testSupercell()
     {
         const double L32[3] = { 32.0, 32.0, 32.0 };
         const PBCUtils::OrthoCell c32 = orthoCell(32.0, 32.0, 32.0);
-        const auto cn32 = CNCalculator::calculateGFNFFCNWithNeighbors(atoms, gb, 10.0, -7.5, 4.4, nullptr, 1, &c32);
+        const PBCUtils::CellGeometry c32_g = c32;
+        const auto cn32 = CNCalculator::calculateGFNFFCNWithNeighbors(atoms, gb, 10.0, -7.5, 4.4, nullptr, 1, &c32_g);
         Mol big = base;
         big.m_geometry = replicate(gb, L32, 4, 4, 4) / A2B;
         big.m_number_atoms = static_cast<int>(big.m_geometry.rows());

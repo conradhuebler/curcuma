@@ -2280,7 +2280,13 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
             double dx = geometry_bohr(i, 0) - geometry_bohr(j, 0);
             double dy = geometry_bohr(i, 1) - geometry_bohr(j, 1);
             double dz = geometry_bohr(i, 2) - geometry_bohr(j, 2);
-            PBCUtils::applyMinimumImageOrtho(m_cell, dx, dy, dz);
+            // Dec 2026 (triclinic stage 1): the build radius may exceed w_min/2, where the fractional rounding of a skewed
+            // cell is not always the shortest image; the skin argument above needs the true minimum distance (per-axis
+            // rounding of an orthorhombic cell is exact at every distance, inline statements unchanged).
+            if (m_cell.ortho)
+                PBCUtils::minimumImage(m_cell, dx, dy, dz);
+            else
+                PBCUtils::minimumImageExact(m_cell, dx, dy, dz);
             if (dx * dx + dy * dy + dz * dz > build_sq_pbc) return false;
         } else {
             const double r2 = (geometry_bohr.row(i) - geometry_bohr.row(j)).squaredNorm();

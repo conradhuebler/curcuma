@@ -283,6 +283,8 @@ public:
     /// Claude Generated (Nov 2026, A6): the energy of the current molecule is periodic in its cell
     /// (ComputationalMethod::hasPeriodicEnergy(); only native CPU GFN-FF with cell and coulomb_ewald).
     bool hasPeriodicEnergy() const;
+    /// Claude Generated (Dec 2026, triclinic stage 1): GFN-FF runs a skewed cell (or dev_cell_general); MD refuses it until stage 5.
+    bool hasSkewedGfnffCell() const;
 
     /// Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED N2): change the unit cell (Angstrom, lattice vectors as
     /// rows/columns as in Mol::m_unit_cell) of the current molecule between two energy calls; the caller scales the

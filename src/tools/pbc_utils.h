@@ -43,7 +43,7 @@ namespace PBCUtils {
  * Reference: International Tables for Crystallography, Vol. B, Section 1.1
  * https://en.wikipedia.org/wiki/Fractional_coordinates
  *
- * Standard crystallographic convention:
+ * Standard crystallographic convention (lattice vectors are the COLUMNS, r = A s):
  *   - Vector a is aligned along the x-axis
  *   - Vector b lies in the xy-plane
  *   - Vector c completes a right-handed coordinate system
@@ -56,39 +56,39 @@ namespace PBCUtils {
 inline Eigen::Matrix3d buildLatticeVectors(double a, double b, double c,
     double alpha_deg, double beta_deg, double gamma_deg)
 {
-    // Convert angles from degrees to radians
+    // Claude Generated (Dec 2026, GFNFF_TRICLINIC stage 0a): the lattice vectors are the COLUMNS of the
+    // returned matrix (r = A s for fractional s), the convention of cif.cpp, applyMinimumImage(),
+    // getLatticeParameters() and the GPU upload. Before Dec 2026 this function stored them as rows.
+    // A right angle gives an exact 0 for its cosine and an exact 1 for its sine, so 90/90/90 is an exactly
+    // diagonal matrix (cos(M_PI/2) is 6.1e-17, not 0, and used to leave b*6e-17 off the diagonal).
     const double deg2rad = M_PI / 180.0;
-    const double alpha = alpha_deg * deg2rad;
-    const double beta = beta_deg * deg2rad;
-    const double gamma = gamma_deg * deg2rad;
+    const auto cosDeg = [deg2rad](double deg) { return deg == 90.0 ? 0.0 : std::cos(deg * deg2rad); };
+    const auto sinDeg = [deg2rad](double deg) { return deg == 90.0 ? 1.0 : std::sin(deg * deg2rad); };
+    const double cos_alpha = cosDeg(alpha_deg);
+    const double cos_beta = cosDeg(beta_deg);
+    const double cos_gamma = cosDeg(gamma_deg);
+    const double sin_gamma = sinDeg(gamma_deg);
 
-    Eigen::Matrix3d cell;
+    Eigen::Matrix3d cell = Eigen::Matrix3d::Zero();
 
-    // Vector a: aligned along x-axis
-    // a = (a, 0, 0)
+    // Vector a (column 0): aligned along x, a = (a, 0, 0)
     cell(0, 0) = a;
-    cell(0, 1) = 0.0;
-    cell(0, 2) = 0.0;
 
-    // Vector b: in xy-plane
-    // b = (b*cos(γ), b*sin(γ), 0)
-    cell(1, 0) = b * std::cos(gamma);
-    cell(1, 1) = b * std::sin(gamma);
-    cell(1, 2) = 0.0;
+    // Vector b (column 1): in the xy-plane, b = (b cos(gamma), b sin(gamma), 0)
+    cell(0, 1) = b * cos_gamma;
+    cell(1, 1) = b * sin_gamma;
 
-    // Vector c: general triclinic case
-    // c_x = c * cos(β)
-    // c_y = c * (cos(α) - cos(β)*cos(γ)) / sin(γ)
-    // c_z = sqrt(c² - c_x² - c_y²)
-    double cx = c * std::cos(beta);
-    double cy = c * (std::cos(alpha) - std::cos(beta) * std::cos(gamma)) / std::sin(gamma);
-    double cz_squared = c * c - cx * cx - cy * cy;
+    // Vector c (column 2): c_x = c cos(beta), c_y = c (cos(alpha) - cos(beta) cos(gamma)) / sin(gamma),
+    // c_z = sqrt(c^2 - c_x^2 - c_y^2)
+    const double cx = c * cos_beta;
+    const double cy = c * (cos_alpha - cos_beta * cos_gamma) / sin_gamma;
+    const double cz_squared = c * c - cx * cx - cy * cy;
 
     // Guard against numerical errors for nearly degenerate cells
-    double cz = (cz_squared > 0.0) ? std::sqrt(cz_squared) : 0.0;
+    const double cz = (cz_squared > 0.0) ? std::sqrt(cz_squared) : 0.0;
 
-    cell(2, 0) = cx;
-    cell(2, 1) = cy;
+    cell(0, 2) = cx;
+    cell(1, 2) = cy;
     cell(2, 2) = cz;
 
     return cell;
@@ -293,10 +293,8 @@ inline bool isValidUnitCell(const Eigen::Matrix3d& cell)
 //
 // Foundation of periodic GFN-FF: one minimum-image function shared by the CPU force-field
 // engine (FFWorkspace, Bohr), the cell-size check and SimpleMD. Only diagonal cells are
-// accepted. The general matrix functions above mix two conventions (buildLatticeVectors()
-// stores the lattice vectors as ROWS, applyMinimumImage() multiplies cell_inv * r as if they
-// were COLUMNS); the two agree only for a diagonal cell, so a triclinic cell is refused here
-// instead of being silently mis-imaged. That inconsistency is known and not repaired here.
+// accepted here. Since Dec 2026 every cell matrix has the lattice vectors as COLUMNS (stage 0a of
+// docs/GFNFF_TRICLINIC_PLAN_2026-12.md); before, buildLatticeVectors() stored rows.
 // ============================================================================
 
 /*! \brief Diagonal of an orthorhombic cell with its reciprocal - Claude Generated (Nov 2026)
@@ -319,8 +317,8 @@ struct OrthoCell {
  * \param cell 3x3 lattice matrix (any unit)
  * \param rel_tol off-diagonal elements must be <= rel_tol * largest diagonal element
  *
- * buildLatticeVectors(a, b, c, 90, 90, 90) leaves b*cos(90 deg) ~ 6e-16*b off the diagonal,
- * hence a relative tolerance instead of an exact zero test.
+ * buildLatticeVectors(a, b, c, 90, 90, 90) is exactly diagonal since Dec 2026 (before, b*cos(90 deg) ~ 6e-17*b
+ * stayed off the diagonal); the relative tolerance accepts cells written with near-right angles (Q6 of the triclinic plan).
  */
 inline bool isOrthorhombic(const Eigen::Matrix3d& cell, double rel_tol = 1e-10)
 {

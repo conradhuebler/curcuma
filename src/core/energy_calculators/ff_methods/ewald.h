@@ -90,6 +90,7 @@
 
 #include "src/tools/pbc_gather.h"
 #include "src/tools/pbc_utils.h"
+#include "src/tools/cell_geometry.h"
 
 #include <Eigen/Dense>
 
@@ -173,6 +174,9 @@ struct EwaldParameters {
  *  tests measure the actual error against tighter settings instead.
  */
 EwaldParameters chooseEwaldParameters(const PBCUtils::OrthoCell& cell, double tolerance, double r_cut = -1.0);
+/// Claude Generated (Dec 2026, triclinic stage 2): any cell shape; an orthorhombic cell takes the OrthoCell
+/// overload above, a skewed one the same formulas with r_cut <= 0 -> w_min/2 (smallest perpendicular width).
+EwaldParameters chooseEwaldParameters(const PBCUtils::CellGeometry& cell, double tolerance, double r_cut = -1.0);
 
 /*! \brief Energy split into the four Ewald terms (Eh) - Claude Generated (Nov 2026) */
 struct EwaldEnergyTerms {
@@ -216,6 +220,23 @@ public:
         : EwaldSum(cell, p.alpha, p.r_cut, p.k_max)
     {
     }
+    /*! \brief Any cell shape - Claude Generated (Dec 2026, triclinic stage 2)
+     *
+     * An orthorhombic CellGeometry builds exactly the OrthoCell sum above (same k list, same code paths, same bits).
+     * A skewed (reduced) cell: k = 2 pi Ainv^T n (rows of Ainv are the reciprocal vectors without 2 pi), all integer n
+     * with |n_a| <= k_max |a_a| / (2 pi) (n_a = k.a_a / (2 pi)) and |k| <= k_max; phases from the fractional
+     * coordinates s = Ainv r; real space with the general minimum image, r_cut <= w_min/2; V = |det A|.
+     * The real-space, reciprocal and background virial formulas hold unchanged (they only use the Cartesian pair
+     * vector d, the Cartesian k and V; under r -> (1 + eps) r, k -> (1 - eps) k for symmetric eps in any lattice).
+     */
+    EwaldSum(const PBCUtils::CellGeometry& cell, double alpha, double r_cut, double k_max);
+    EwaldSum(const PBCUtils::CellGeometry& cell, const EwaldParameters& p)
+        : EwaldSum(cell, p.alpha, p.r_cut, p.k_max)
+    {
+    }
+    /// True for a skewed cell (general code path); cell() is then an inactive OrthoCell (the GPU refuses such cells).
+    bool isSkewed() const { return m_skew; }
+    const PBCUtils::CellGeometry& cellGeometry() const { return m_geom; }
 
     /// Total energy E (Eh). gaussian_alp (B2): per-atom alp_i (Bohr^2) of Gaussian charges, nullptr = points.
     double energy(const Eigen::MatrixXd& positions, const Eigen::VectorXd& charges,
@@ -331,6 +352,21 @@ public:
     int nmax(int axis) const { return m_nmax[axis]; }
 
 private:
+    // Dec 2026 (triclinic stage 2): the loops with a minimum image are templates on the cell shape; the SKEW = false
+    // instantiation keeps the Nov 2026 statements (a run-time branch inside such loops moved last bits in stage 1).
+    template <bool SKEW> void realSpaceRangeT(const Eigen::MatrixXd& positions, const Eigen::VectorXd& charges,
+        const std::vector<std::pair<int, int>>& pairs, int begin, int end, const Eigen::VectorXd* gaussian_alp,
+        bool want_gradient, bool want_potentials, EwaldResult& acc) const;
+    template <bool SKEW> void realSpaceRangeCachedGradT(const EwaldGeometryCache& cache, const Eigen::VectorXd& charges,
+        int begin, int end, bool want_potentials, EwaldResult& acc) const;
+    template <bool SKEW> void realSpaceVirialRangeT(const EwaldGeometryCache& cache, const Eigen::VectorXd& charges,
+        int begin, int end, Eigen::Matrix3d& virial) const;
+    template <bool SKEW> void fillPairKernelsT(EwaldGeometryCache& cache, const Eigen::VectorXd* gaussian_alp, size_t npairs,
+        int T, const std::function<void(const std::function<void(int)>&)>& parallel) const;
+    template <bool SKEW> void matrixRealSpaceT(const Eigen::MatrixXd& positions, const Eigen::VectorXd* gaussian_alp,
+        const std::vector<std::pair<int, int>>& pairs, Eigen::MatrixXd& A, const PBCGather::StripeRunner* run) const;
+    EwaldPhaseTable phaseTableSkew(const Eigen::MatrixXd& positions) const;
+
     /// One reciprocal vector of the half space (n and -n give the same term; only one is stored).
     struct KVector {
         int n[3];      ///< integer indices
@@ -339,6 +375,8 @@ private:
     };
 
     PBCUtils::OrthoCell m_cell;
+    bool m_skew = false;                ///< Dec 2026: skewed cell, general minimum image and fractional phases
+    PBCUtils::CellGeometry m_geom;      ///< the cell (also filled for an orthorhombic CellGeometry)
     EwaldParameters m_par;
     double m_volume = 0.0;
     int m_nmax[3] = { 0, 0, 0 };

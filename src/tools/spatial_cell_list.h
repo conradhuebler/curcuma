@@ -28,6 +28,7 @@
 #include <functional>
 
 #include "src/tools/pbc_utils.h"
+#include "src/tools/cell_geometry.h"
 
 /*!
  * @brief Minimal spatial cell-list for O(N) neighbor queries.
@@ -56,6 +57,7 @@ public:
     void build(const Eigen::MatrixXd& coords, double cutoff)
     {
         m_periodic = false;  // Nov 2026: a rebuild without a cell is non-periodic again
+        m_skew = false;
         m_coords = coords;
         m_natoms = static_cast<int>(coords.rows());
         m_cutoff = cutoff;
@@ -148,6 +150,7 @@ public:
             return;
         }
         m_periodic = true;
+        m_skew = false;
         m_pbc = cell;
         m_coords = coords;
         m_natoms = static_cast<int>(coords.rows());
@@ -177,6 +180,46 @@ public:
         }
     }
 
+    /*! @brief Periodic cell list for a cell of any shape - Claude Generated (Dec 2026, triclinic stage 1).
+     *  @param cell  CellGeometry; inactive -> build(coords, cutoff); orthorhombic -> build(coords, cutoff, cell.oc)
+     *               (the Nov 2026 list, statement for statement); skewed -> bins over the wrapped fractional
+     *               coordinates s_a = (A^-1 x)_a of the reduced cell with n_a = floor(w_a / cutoff) cells per axis
+     *               (w_a = perpendicular width): |s_a(x_i) - s_a(x_j)| <= |r_ij| / w_a <= 1/n_a, so a pair within the
+     *               cutoff lies in the same or an adjacent wrapped bin. Requires cutoff < w_min/2 (not checked here).
+     */
+    void build(const Eigen::MatrixXd& coords, double cutoff, const PBCUtils::CellGeometry& cell)
+    {
+        if (!cell.active || cell.ortho) {
+            build(coords, cutoff, cell.oc);  // inactive oc -> non-periodic build
+            return;
+        }
+        m_periodic = true;
+        m_skew = true;
+        m_geom = cell;
+        m_coords = coords;
+        m_natoms = static_cast<int>(coords.rows());
+        m_cutoff = cutoff;
+        m_cells.clear();
+        if (m_natoms == 0 || cutoff <= 0.0)
+            return;
+        constexpr double kMaxCells = 2.0e6;
+        double n[3];
+        for (int k = 0; k < 3; ++k)
+            n[k] = std::max(1.0, std::floor(cell.width[k] / cutoff));
+        while (n[0] * n[1] * n[2] > kMaxCells)
+            for (int k = 0; k < 3; ++k)
+                n[k] = std::max(1.0, std::floor(n[k] / 2.0));
+        m_ncells_x = static_cast<int>(n[0]);
+        m_ncells_y = static_cast<int>(n[1]);
+        m_ncells_z = static_cast<int>(n[2]);
+        m_cells.resize(static_cast<size_t>(m_ncells_x) * m_ncells_y * m_ncells_z);
+        for (int i = 0; i < m_natoms; ++i) {
+            int cx, cy, cz;
+            atomCellCoords(i, cx, cy, cz);
+            m_cells[cellIndex(cx, cy, cz)].push_back(i);
+        }
+    }
+
     /*! @brief True when the list was built with an active periodic cell. */
     bool periodic() const { return m_periodic; }
 
@@ -187,8 +230,12 @@ public:
         dx = m_coords(i, 0) - m_coords(j, 0);
         dy = m_coords(i, 1) - m_coords(j, 1);
         dz = m_coords(i, 2) - m_coords(j, 2);
-        if (m_periodic)
-            PBCUtils::applyMinimumImageOrtho(m_pbc, dx, dy, dz);
+        if (m_periodic) {
+            if (m_skew)
+                PBCUtils::minimumImageGeneral(m_geom, dx, dy, dz);  // Dec 2026: skewed cell
+            else
+                PBCUtils::applyMinimumImageOrtho(m_pbc, dx, dy, dz);
+        }
     }
 
     /*! @brief True if no atoms were inserted. */
@@ -355,6 +402,8 @@ public:
 private:
     bool m_periodic = false;      ///< built with an active cell (Nov 2026, A2)
     PBCUtils::OrthoCell m_pbc;    ///< that cell
+    bool m_skew = false;          ///< built with a skewed CellGeometry (Dec 2026)
+    PBCUtils::CellGeometry m_geom;  ///< that cell (reduced)
     int m_natoms = 0;
     double m_cutoff = 0.0;
     double m_inv_cell_size = 0.0;
@@ -407,6 +456,18 @@ private:
         return static_cast<int>(f);
     }
 
+    /*! @brief Claude Generated (Dec 2026): cell of a wrapped fraction s in [0,1) on an axis with n cells. */
+    static inline int fracCell(double s, int n)
+    {
+        const double t = s * static_cast<double>(n);
+        if (!(t >= 0.0))
+            return 0;
+        const double f = std::floor(t);
+        if (f >= static_cast<double>(n - 1))
+            return n - 1;
+        return static_cast<int>(f);
+    }
+
     /*! @brief Claude Generated (Nov 2026, A2): the distinct cells c-1, c, c+1 (mod n) of one
      *  axis; fewer than three when n < 3, so no cell is visited twice. Returns their count. */
     static inline int periodicAxisNeighbours(int c, int n, int out[3])
@@ -441,6 +502,13 @@ private:
 
     inline void atomCellCoords(int atom, int& cx, int& cy, int& cz) const
     {
+        if (m_periodic && m_skew) {
+            const double x = m_coords(atom, 0), y = m_coords(atom, 1), z = m_coords(atom, 2);
+            cx = fracCell(PBCUtils::wrappedFraction(m_geom, 0, x, y, z), m_ncells_x);
+            cy = fracCell(PBCUtils::wrappedFraction(m_geom, 1, x, y, z), m_ncells_y);
+            cz = fracCell(PBCUtils::wrappedFraction(m_geom, 2, x, y, z), m_ncells_z);
+            return;
+        }
         if (m_periodic) {
             cx = axisCellPeriodic(m_coords(atom, 0), m_pbc.inv_L[0], m_ncells_x);
             cy = axisCellPeriodic(m_coords(atom, 1), m_pbc.inv_L[1], m_ncells_y);

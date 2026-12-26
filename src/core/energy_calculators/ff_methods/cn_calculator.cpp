@@ -119,7 +119,7 @@ std::vector<double> CNCalculator::calculateGFNFFCN(
     double kn,
     double cnmax,
     std::vector<double>* out_cn_raw,
-    const PBCUtils::OrthoCell* cell)
+    const PBCUtils::CellGeometry* cell)
 {
     // Calculate GFN-FF coordination numbers using error function with log transformation
     // Formula: erfCN = 0.5 * (1 + erf(kn * (r - rcov) / rcov))
@@ -158,7 +158,7 @@ std::vector<double> CNCalculator::calculateGFNFFCN(
                 double dx = pos_i(0) - geometry_bohr(j, 0);
                 double dy = pos_i(1) - geometry_bohr(j, 1);
                 double dz = pos_i(2) - geometry_bohr(j, 2);
-                PBCUtils::applyMinimumImageOrtho(*cell, dx, dy, dz);
+                PBCUtils::minimumImage(*cell, dx, dy, dz);
                 distance_sq = dx * dx + dy * dy + dz * dz;
             } else {
                 distance_sq = (pos_i - geometry_bohr.row(j).transpose()).squaredNorm();
@@ -187,7 +187,7 @@ bool CNCalculator::calculateGFNFFCNPeriodicLocal(
     double threshold,
     double kn,
     double cnmax,
-    const PBCUtils::OrthoCell& cell,
+    const PBCUtils::CellGeometry& cell,
     std::vector<double>& cn_values)
 {
     if (!cell.active)
@@ -204,7 +204,7 @@ bool CNCalculator::calculateGFNFFCNPeriodicLocal(
         rcov_max = std::max(rcov_max, rcov_bohr[i]);
     }
     const double visit = 2.0 * (2.0 * rcov_max);   // 2 x largest rcov_i + rcov_j
-    if (natoms == 0 || !(visit > 0.0) || visit * visit >= threshold || 2.0 * visit >= cell.minLength())
+    if (natoms == 0 || !(visit > 0.0) || visit * visit >= threshold || 2.0 * visit >= cell.minWidth())
         return false;
 
     SpatialCellList cells;
@@ -228,7 +228,7 @@ bool CNCalculator::calculateGFNFFCNPeriodicLocal(
             double dx = pos_i(0) - geometry_bohr(j, 0);
             double dy = pos_i(1) - geometry_bohr(j, 1);
             double dz = pos_i(2) - geometry_bohr(j, 2);
-            PBCUtils::applyMinimumImageOrtho(cell, dx, dy, dz);
+            PBCUtils::minimumImage(cell, dx, dy, dz);
             double distance_sq = dx * dx + dy * dy + dz * dz;
             if (distance_sq > threshold) continue;
 
@@ -392,7 +392,7 @@ std::vector<double> CNCalculator::calculateGFNFFCN(
     double cn_accuracy,
     double kn,
     double cnmax,
-    const PBCUtils::OrthoCell* cell)
+    const PBCUtils::CellGeometry* cell)
 {
     /**
      * P2b (Apr 2026): Configurable CN calculation with three modes:
@@ -460,7 +460,7 @@ CNCalculator::CNResult CNCalculator::calculateGFNFFCNWithNeighbors(
     double cnmax,
     CxxThreadPool* pool,
     int threads,
-    const PBCUtils::OrthoCell* cell)
+    const PBCUtils::CellGeometry* cell)
 {
     const int natoms = static_cast<int>(atoms.size());
     if (cell != nullptr && cell->active)
@@ -621,7 +621,7 @@ CNCalculator::CNResult CNCalculator::calculateGFNFFCNWithNeighborsPeriodic(
     double cnmax,
     CxxThreadPool* pool,
     int threads,
-    const PBCUtils::OrthoCell& cell)
+    const PBCUtils::CellGeometry& cell)
 {
     const int natoms = static_cast<int>(atoms.size());
 
@@ -653,7 +653,7 @@ CNCalculator::CNResult CNCalculator::calculateGFNFFCNWithNeighborsPeriodic(
                 double dx = geometry_bohr(i, 0) - geometry_bohr(j, 0);
                 double dy = geometry_bohr(i, 1) - geometry_bohr(j, 1);
                 double dz = geometry_bohr(i, 2) - geometry_bohr(j, 2);
-                PBCUtils::applyMinimumImageOrtho(cell, dx, dy, dz);
+                PBCUtils::minimumImage(cell, dx, dy, dz);
                 if (dx * dx + dy * dy + dz * dz < cutoff_sq)
                     nb.push_back(j);
             });
@@ -664,7 +664,7 @@ CNCalculator::CNResult CNCalculator::calculateGFNFFCNWithNeighborsPeriodic(
                 double dx = geometry_bohr(i, 0) - geometry_bohr(j, 0);
                 double dy = geometry_bohr(i, 1) - geometry_bohr(j, 1);
                 double dz = geometry_bohr(i, 2) - geometry_bohr(j, 2);
-                PBCUtils::applyMinimumImageOrtho(cell, dx, dy, dz);
+                PBCUtils::minimumImage(cell, dx, dy, dz);
                 double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
                 double rcov_ij = rcov_bohr[i] + rcov_bohr[j];
                 double dr = (dist - rcov_ij) / rcov_ij;
