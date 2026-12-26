@@ -222,6 +222,7 @@ void XTB::completeDensity()
 {
     if (!m_density_pairs) return;
     m_density_pairs = false;
+    MklThreadScope threads(effectiveIntraThreads(m_atomcount));
     const bool ok = m_split->pending_f ? weightedSquare(m_split->f, m_split->ncol, m_wfn.focc, m_wfn.P)
                                        : weightedSquare(m_split->d, m_split->ncol, m_wfn.focc, m_wfn.P);
     if (!ok) throw std::runtime_error("density of the last SCF iteration: no memory");
@@ -351,7 +352,7 @@ void XTB::completeOrbitals()
     m_mo = m_wfn.C;
 }
 
-void XTB::splitNewOverlap() { m_split.reset(); m_pair_blocks.valid = false; }
+void XTB::splitNewOverlap() { m_split.reset(); m_pair_blocks.valid = m_density_pairs = false; }
 void XTB::splitDrop() { if (m_split) m_split->pending = m_split->valid = false; }
 #else
 bool XTB::splitEigensolveAllowed() const { return false; }

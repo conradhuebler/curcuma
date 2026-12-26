@@ -32,6 +32,7 @@
 #include "src/core/curcuma_logger.h"
 
 #include <chrono>
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <string>
@@ -183,26 +184,44 @@ void XTB::calculateGradient()
     // ==========================================================================
     // Every atom collects its own gradient over all partners, in the order of a loop over pairs: the same bits as that loop for any number
     // of threads. Pairs with exp(-100) and less are left out. Claude Generated (Dec 2026).
+    static_assert(gfn1_params::rep_rexp == 1.0 && gfn2_params::rep_rexp == 1.0 && gfn1_params::rep_kexp == 1.5 && gfn2_params::rep_kexp == 1.5
+        && gfn2_params::rep_kexp_light == 1.0, "the powers below are written as roots for these exponents");
+    double longest = 0.0;   // squared, of all pairs of elements
+    {
+        std::vector<int> elements(m_atoms.begin(), m_atoms.end());
+        std::sort(elements.begin(), elements.end());
+        elements.erase(std::unique(elements.begin(), elements.end()), elements.end());
+        const bool g1 = m_method == MethodType::GFN1;
+        for (const int a : elements)
+            for (const int b : elements) {
+                const double alpha = std::sqrt(g1 ? gfn1_params::rep_alpha[a - 1] * gfn1_params::rep_alpha[b - 1] : gfn2_params::rep_alpha[a - 1] * gfn2_params::rep_alpha[b - 1]);
+                const double kexp = g1 ? gfn1_params::rep_kexp : a <= 2 && b <= 2 ? gfn2_params::rep_kexp_light : gfn2_params::rep_kexp;
+                longest = std::max(longest, std::pow(100.0 / alpha, 2.0 / kexp));
+            }
+    }
     if (!m_repulsion_grad_off) parallelStripes(effectiveIntraThreads(nat), [&](int tid, int nth) {
     std::vector<double> reach(120);   // squared, by the element of j
     for (int i = tid; i < nat; i += nth) {
         const int zi = m_atoms[i];
         std::fill(reach.begin(), reach.end(), 0.0);
         double own[3] = { m_gradient(i, 0), m_gradient(i, 1), m_gradient(i, 2) };
-        double alfi, zeffi, kexp, rexp;
+        double alfi, zeffi, kexp;
         if (m_method == MethodType::GFN1) {
             alfi  = gfn1_params::rep_alpha[zi - 1];
             zeffi = gfn1_params::rep_zeff [zi - 1];
             kexp  = gfn1_params::rep_kexp;
-            rexp  = gfn1_params::rep_rexp;
         } else {
             alfi  = gfn2_params::rep_alpha[zi - 1];
             zeffi = gfn2_params::rep_zeff [zi - 1];
             kexp  = gfn2_params::rep_kexp;
-            rexp  = gfn2_params::rep_rexp;
         }
         for (int j = 0; j < nat; ++j) {
             if (j == i) continue;
+            const double dx = xyz[3*i+0] - xyz[3*j+0];
+            const double dy = xyz[3*i+1] - xyz[3*j+1];
+            const double dz = xyz[3*i+2] - xyz[3*j+2];
+            const double r2 = dx*dx + dy*dy + dz*dz;
+            if (r2 < 1.0e-12 || r2 > longest) continue;
             const int zj = m_atoms[j];
             double alfj, zeffj;
             if (m_method == MethodType::GFN1) {
@@ -212,11 +231,6 @@ void XTB::calculateGradient()
                 alfj  = gfn2_params::rep_alpha[zj - 1];
                 zeffj = gfn2_params::rep_zeff [zj - 1];
             }
-            const double dx = xyz[3*i+0] - xyz[3*j+0];
-            const double dy = xyz[3*i+1] - xyz[3*j+1];
-            const double dz = xyz[3*i+2] - xyz[3*j+2];
-            const double r2 = dx*dx + dy*dy + dz*dz;
-            if (r2 < 1.0e-12) continue;
             const double alpha_pair = std::sqrt(alfi * alfj);
             double kexp_pair = kexp;
             if (m_method == MethodType::GFN2) {
@@ -227,11 +241,9 @@ void XTB::calculateGradient()
             if (limit == 0.0) limit = std::pow(100.0 / alpha_pair, 2.0 / kexp_pair);
             if (r2 > limit) continue;
             const double r  = std::sqrt(r2);
-            const double r_kexp = std::pow(r, kexp_pair);
-            const double E_pair = zeffi * zeffj / std::pow(r, rexp)
-                                * std::exp(-alpha_pair * r_kexp);
-            const double dEdr   = -(rexp / r + alpha_pair * kexp_pair
-                                    * std::pow(r, kexp_pair - 1.0)) * E_pair;
+            const double r_kexp1 = kexp_pair == 1.0 ? 1.0 : std::sqrt(r);   // r^(kexp - 1)
+            const double E_pair = zeffi * zeffj / r * std::exp(-alpha_pair * r * r_kexp1);
+            const double dEdr   = -(1.0 / r + alpha_pair * kexp_pair * r_kexp1) * E_pair;
 
             const double fx = dEdr * dx / r;
             const double fy = dEdr * dy / r;
@@ -762,143 +774,7 @@ void XTB::calculateGradient()
     //
     //  Must run BEFORE section 4 so that dEdcn is complete when CN loop executes.
     // ==========================================================================
-    if (m_method == MethodType::GFN2 && m_mp_initialized && !m_mp_grad_off) {
-        using namespace gfn2_params;
-
-        Vector dEdr_mp = Vector::Zero(nat);
-
-        std::vector<Vector> dEdr_parts(grad_threads, Vector::Zero(nat));
-        for (auto& g : grad_parts) g.setZero();
-        parallelStripes(grad_threads, [&](int tid, int nth) {
-        Vector& dEdr_loc = dEdr_parts[tid];
-        Matrix& g_loc = grad_parts[tid];
-        for (int iat = tid; iat < nat; iat += nth) {
-            for (int jat = 0; jat < iat; ++jat) {
-                // vec = R_jat - R_iat  (TBLite convention)
-                const double vx = xyz[3*jat+0] - xyz[3*iat+0];
-                const double vy = xyz[3*jat+1] - xyz[3*iat+1];
-                const double vz = xyz[3*jat+2] - xyz[3*iat+2];
-                const double r2 = vx*vx + vy*vy + vz*vz;
-                if (r2 < 1.0e-12) continue;
-                const double r1 = std::sqrt(r2);
-                const double g1 = 1.0 / r1;
-                const double g3 = g1 * g1 * g1;
-                const double g5 = g3 * g1 * g1;
-                const double g7 = g5 * g1 * g1;
-
-                const double rr_dmp = 0.5 * (m_mp_mrad[iat] + m_mp_mrad[jat]);
-
-                const double fdmp3 = 1.0 / (1.0 + 6.0 * std::pow(rr_dmp * g1, mp_dmp3));
-                const double fdmp5 = 1.0 / (1.0 + 6.0 * std::pow(rr_dmp * g1, mp_dmp5));
-
-                // ddmp3: d(g3*fdmp3)/dr divided by (vec/r), includes g5 factor
-                const double ddmp3 = g5 * fdmp3 * (-3.0 + mp_dmp3 * (1.0 - fdmp3));
-                // ddmp5: same for g5*fdmp5, WITHOUT g7 (g7 applied separately)
-                const double ddmp5 = fdmp5 * (-5.0 - mp_dmp5 * (fdmp5 - 1.0));
-
-                // ── SD (charge-dipole) ────────────────────────────────────────────
-                const double dpiqj = (vx*m_wfn.dp_at(0,iat) + vy*m_wfn.dp_at(1,iat)
-                                    + vz*m_wfn.dp_at(2,iat)) * m_wfn.q_at(jat);
-                const double qidpj = (vx*m_wfn.dp_at(0,jat) + vy*m_wfn.dp_at(1,jat)
-                                    + vz*m_wfn.dp_at(2,jat)) * m_wfn.q_at(iat);
-                const double diff_sd = dpiqj - qidpj;
-
-                double gx = -ddmp3 * vx * diff_sd
-                          + fdmp3 * g3 * (m_wfn.q_at(iat)*m_wfn.dp_at(0,jat) - m_wfn.q_at(jat)*m_wfn.dp_at(0,iat));
-                double gy = -ddmp3 * vy * diff_sd
-                          + fdmp3 * g3 * (m_wfn.q_at(iat)*m_wfn.dp_at(1,jat) - m_wfn.q_at(jat)*m_wfn.dp_at(1,iat));
-                double gz = -ddmp3 * vz * diff_sd
-                          + fdmp3 * g3 * (m_wfn.q_at(iat)*m_wfn.dp_at(2,jat) - m_wfn.q_at(jat)*m_wfn.dp_at(2,iat));
-
-                // fddr_SD: ∂E_SD/∂mrad (same value added to both iat and jat)
-                const double fddr_sd = 3.0 * diff_sd * mp_dmp3 * fdmp3 * g3
-                                     * (fdmp3 / rr_dmp) * std::pow(rr_dmp * g1, mp_dmp3);
-                dEdr_loc(iat) += fddr_sd;
-                dEdr_loc(jat) += fddr_sd;
-
-                // ── DD (dipole-dipole) ────────────────────────────────────────────
-                const double dpidpj = m_wfn.dp_at(0,iat)*m_wfn.dp_at(0,jat)
-                                    + m_wfn.dp_at(1,iat)*m_wfn.dp_at(1,jat)
-                                    + m_wfn.dp_at(2,iat)*m_wfn.dp_at(2,jat);
-                const double dpiv   = vx*m_wfn.dp_at(0,iat) + vy*m_wfn.dp_at(1,iat) + vz*m_wfn.dp_at(2,iat);
-                const double dpjv   = vx*m_wfn.dp_at(0,jat) + vy*m_wfn.dp_at(1,jat) + vz*m_wfn.dp_at(2,jat);
-                const double edd    = dpidpj * r2 - 3.0 * dpjv * dpiv;
-
-                gx += -2.0*fdmp5*g5*dpidpj*vx
-                    + 3.0*fdmp5*g5*(dpiv*m_wfn.dp_at(0,jat) + dpjv*m_wfn.dp_at(0,iat))
-                    - edd * ddmp5 * g7 * vx;
-                gy += -2.0*fdmp5*g5*dpidpj*vy
-                    + 3.0*fdmp5*g5*(dpiv*m_wfn.dp_at(1,jat) + dpjv*m_wfn.dp_at(1,iat))
-                    - edd * ddmp5 * g7 * vy;
-                gz += -2.0*fdmp5*g5*dpidpj*vz
-                    + 3.0*fdmp5*g5*(dpiv*m_wfn.dp_at(2,jat) + dpjv*m_wfn.dp_at(2,iat))
-                    - edd * ddmp5 * g7 * vz;
-
-                const double fddr_dd = 3.0 * edd * mp_dmp5 * fdmp5 * g5
-                                     * (fdmp5 / rr_dmp) * std::pow(rr_dmp * g1, mp_dmp5);
-                dEdr_loc(iat) += fddr_dd;
-                dEdr_loc(jat) += fddr_dd;
-
-                // ── SQ (charge-quadrupole) ────────────────────────────────────────
-                // qp_at packing: (xx=0, xy=1, yy=2, xz=3, yz=4, zz=5)
-                // eq = Σ_{ab} (q_j*θ_i + θ_j*q_i)_{ab} * vec_a * vec_b  [packed sym]
-                const double qi = m_wfn.q_at(iat);
-                const double qj = m_wfn.q_at(jat);
-                const double eq =
-                      (qj*m_wfn.qp_at(0,iat) + m_wfn.qp_at(0,jat)*qi) * vx*vx
-                    + 2.0*(qj*m_wfn.qp_at(1,iat) + m_wfn.qp_at(1,jat)*qi) * vx*vy
-                    + (qj*m_wfn.qp_at(2,iat) + m_wfn.qp_at(2,jat)*qi) * vy*vy
-                    + 2.0*(qj*m_wfn.qp_at(3,iat) + m_wfn.qp_at(3,jat)*qi) * vx*vz
-                    + 2.0*(qj*m_wfn.qp_at(4,iat) + m_wfn.qp_at(4,jat)*qi) * vy*vz
-                    + (qj*m_wfn.qp_at(5,iat) + m_wfn.qp_at(5,jat)*qi) * vz*vz;
-
-                // θ_iat · vec  and  θ_jat · vec  (symmetric matrix-vector, packed)
-                const double tivx = m_wfn.qp_at(0,iat)*vx + m_wfn.qp_at(1,iat)*vy + m_wfn.qp_at(3,iat)*vz;
-                const double tivy = m_wfn.qp_at(1,iat)*vx + m_wfn.qp_at(2,iat)*vy + m_wfn.qp_at(4,iat)*vz;
-                const double tivz = m_wfn.qp_at(3,iat)*vx + m_wfn.qp_at(4,iat)*vy + m_wfn.qp_at(5,iat)*vz;
-                const double tjvx = m_wfn.qp_at(0,jat)*vx + m_wfn.qp_at(1,jat)*vy + m_wfn.qp_at(3,jat)*vz;
-                const double tjvy = m_wfn.qp_at(1,jat)*vx + m_wfn.qp_at(2,jat)*vy + m_wfn.qp_at(4,jat)*vz;
-                const double tjvz = m_wfn.qp_at(3,jat)*vx + m_wfn.qp_at(4,jat)*vy + m_wfn.qp_at(5,jat)*vz;
-
-                gx += -eq * ddmp5 * g7 * vx
-                    - 2.0*fdmp5*g5 * (qi*tjvx + qj*tivx);
-                gy += -eq * ddmp5 * g7 * vy
-                    - 2.0*fdmp5*g5 * (qi*tjvy + qj*tivy);
-                gz += -eq * ddmp5 * g7 * vz
-                    - 2.0*fdmp5*g5 * (qi*tjvz + qj*tivz);
-
-                const double fddr_sq = eq * 3.0 * mp_dmp5 * fdmp5 * g5
-                                     * (fdmp5 / rr_dmp) * std::pow(rr_dmp * g1, mp_dmp5);
-                dEdr_loc(iat) += fddr_sq;
-                dEdr_loc(jat) += fddr_sq;
-
-                // ── Apply forces (Newton's 3rd law) ───────────────────────────────
-                g_loc(iat, 0) += gx;  g_loc(jat, 0) -= gx;
-                g_loc(iat, 1) += gy;  g_loc(jat, 1) -= gy;
-                g_loc(iat, 2) += gz;  g_loc(jat, 2) -= gz;
-            }
-        }
-        });
-        for (int t = 0; t < grad_threads; ++t) {
-            m_gradient += grad_parts[t];
-            dEdr_mp    += dEdr_parts[t];
-        }
-
-        // mrad/CN chain rule:
-        //   mrad[i] = p_rad[z-1] + (mp_rmax - p_rad[z-1]) / (1 + t1)
-        //   dmrdcn[i] = -t2 * mp_kexp * t1 / (1 + t1)   (tblite get_mrad convention)
-        //   dEdcn[i] += dEdr_mp[i] * dmrdcn[i]
-        for (int i = 0; i < nat; ++i) {
-            const int zi     = m_atoms[i];
-            const double rad = p_rad[zi - 1];
-            const double vcn = p_vcn[zi - 1];
-            const double arg = m_coordination_numbers(i) - vcn - mp_shift;
-            const double t1  = std::exp(-mp_kexp * arg);
-            const double t2  = (mp_rmax - rad) / (1.0 + t1);
-            const double dmrdcn = -t2 * mp_kexp * t1 / (1.0 + t1);
-            dEdcn(i) += dEdr_mp(i) * dmrdcn;
-        }
-    }
+    if (m_method == MethodType::GFN2 && m_mp_initialized && !m_mp_grad_off) addMultipoleDirectGradient(m_gradient, dEdcn);   // xtb_multipole.cpp
 
     grad_lap("multipole direct pairs + mrad");
     // ==========================================================================
@@ -939,61 +815,7 @@ void XTB::calculateGradient()
     //  Note: dEdcn now includes H0/Pulay + GFN2 multipole mrad contributions.
     // ==========================================================================
     grad_lap("D4 add");
-    if (!m_cnchain_off) {
-        std::vector<double> rcov(nat);
-        for (int i = 0; i < nat; ++i)
-            rcov[i] = covalent_rad_d3_au(m_atoms[i]);
-
-        parallelStripes(effectiveIntraThreads(nat), [&](int tid, int nth) {   // as the repulsion: own gradient only, same bits
-        for (int i = tid; i < nat; i += nth) {
-            double own[3] = { m_gradient(i, 0), m_gradient(i, 1), m_gradient(i, 2) };
-            for (int j = 0; j < nat; ++j) {
-                if (j == i) continue;
-                const double dx = xyz[3*i+0] - xyz[3*j+0];
-                const double dy = xyz[3*i+1] - xyz[3*j+1];
-                const double dz = xyz[3*i+2] - xyz[3*j+2];
-                const double r2 = dx*dx + dy*dy + dz*dz;
-                if (r2 < 1.0e-12) continue;
-                const double r  = std::sqrt(r2);
-                const double rc = rcov[i] + rcov[j];
-
-                double dcndr;   // d(count_ij)/dr  (both CN_i and CN_j contain this pair)
-                if (m_method == MethodType::GFN1) {
-                    // count = 1/(1 + exp(−k·(rc/r−1))),  k=16
-                    // dc/d(arg) = −c·(1−c);  d(arg)/dr = k·rc/r²
-                    constexpr double k = 16.0;
-                    const double arg = -k * (rc / r - 1.0);
-                    const double ef  = std::exp(arg);
-                    const double c   = 1.0 / (1.0 + ef);
-                    dcndr = -c * (1.0 - c) * k * rc / r2;
-                } else {
-                    // count = c1(ka,rc)·c2(kb,rc+rs),  ka=10, kb=20, rs=2 Bohr
-                    constexpr double ka = 10.0, kb = 20.0, rs = 2.0;
-                    const double arg1 = -ka * (rc       / r - 1.0);
-                    const double arg2 = -kb * ((rc + rs) / r - 1.0);
-                    const double ef1  = std::exp(arg1);
-                    const double ef2  = std::exp(arg2);
-                    const double c1   = 1.0 / (1.0 + ef1);
-                    const double c2   = 1.0 / (1.0 + ef2);
-                    // dc1/dr = −c1·(1−c1)·ka·rc/r²
-                    // dc2/dr = −c2·(1−c2)·kb·(rc+rs)/r²
-                    const double dc1dr = -c1 * (1.0 - c1) * ka * rc       / r2;
-                    const double dc2dr = -c2 * (1.0 - c2) * kb * (rc + rs) / r2;
-                    dcndr = dc1dr * c2 + c1 * dc2dr;
-                }
-
-                // Both CN_i and CN_j receive a contribution from pair (i,j).
-                // dCN_i/dR_i = dCN_j/dR_i = dcndr · rij/r  (r decreases as i→j)
-                // dE/dR_i[k] = (dEdcn[i]+dEdcn[j]) · dcndr · rij[k]/r
-                const double factor = (dEdcn(i) + dEdcn(j)) * dcndr / r;
-                own[0] += factor * dx;
-                own[1] += factor * dy;
-                own[2] += factor * dz;
-            }
-            for (int c = 0; c < 3; ++c) m_gradient(i, c) = own[c];
-        }
-        });
-    }
+    if (!m_cnchain_off) addCnChainRuleGradient(dEdcn);
     grad_lap("CN chain rule");
     if (CurcumaLogger::get_verbosity() >= 3) {
         for (const auto& [name, t] : grad_t)
@@ -1144,143 +966,72 @@ bool XTB::calculateGradientGpu()
         }
     }
 
-    // 5. GFN2 direct multipole interaction gradient (host; O(nat²) over the
-    // atomic moments dp_at/qp_at — identical to section 5 in calculateGradient).
-    // Must precede section 4 so dEdcn carries the mrad/CN chain contribution.
-    if (m_method == MethodType::GFN2 && m_mp_initialized && !m_mp_grad_off) {
-        using namespace gfn2_params;
-        Vector dEdr_mp = Vector::Zero(nat);
-        // Point 3 (Claude Generated, Sep 2026): thread the O(nat^2) pair loop, same
-        // idiom as host section 2b (xtb_gradient.cpp:225-234) - parallelStripes over
-        // the outer index iat, one private (grad, dEdr) accumulator per stripe (a
-        // thread's jat range crosses other threads' iat stripes, so the accumulator
-        // must be private, not a shared array), reduced below. Reorders the ~2.7e7
-        // pair additions -> not bit-identical, ~1e-14 relative (measured).
-        const int mp_threads = effectiveIntraThreads(nat);
-        std::vector<Matrix> mp_grad_parts(mp_threads, Matrix::Zero(nat, 3));
-        std::vector<Vector> mp_dEdr_parts(mp_threads, Vector::Zero(nat));
-        parallelStripes(mp_threads, [&](int tid, int nth) {
-        Matrix& g_loc    = mp_grad_parts[tid];
-        Vector& dEdr_loc = mp_dEdr_parts[tid];
-        for (int iat = tid; iat < nat; iat += nth) {
-            for (int jat = 0; jat < iat; ++jat) {
-                const double vx = xyz[3*jat+0] - xyz[3*iat+0];
-                const double vy = xyz[3*jat+1] - xyz[3*iat+1];
-                const double vz = xyz[3*jat+2] - xyz[3*iat+2];
-                const double r2 = vx*vx + vy*vy + vz*vz;
-                if (r2 < 1.0e-12) continue;
-                const double r1 = std::sqrt(r2);
-                const double g1 = 1.0 / r1;
-                const double g3 = g1*g1*g1, g5 = g3*g1*g1, g7 = g5*g1*g1;
-                const double rr_dmp = 0.5 * (m_mp_mrad[iat] + m_mp_mrad[jat]);
-                const double fdmp3 = 1.0 / (1.0 + 6.0 * std::pow(rr_dmp * g1, mp_dmp3));
-                const double fdmp5 = 1.0 / (1.0 + 6.0 * std::pow(rr_dmp * g1, mp_dmp5));
-                const double ddmp3 = g5 * fdmp3 * (-3.0 + mp_dmp3 * (1.0 - fdmp3));
-                const double ddmp5 = fdmp5 * (-5.0 - mp_dmp5 * (fdmp5 - 1.0));
+    // Host versions of the same two parts. The first must precede the second: it adds to dEdcn.
+    if (m_method == MethodType::GFN2 && m_mp_initialized && !m_mp_grad_off) addMultipoleDirectGradient(m_gradient, dEdcn);
+    addCnChainRuleGradient(dEdcn);
+    return true;
+}
 
-                const double dpiqj = (vx*m_wfn.dp_at(0,iat)+vy*m_wfn.dp_at(1,iat)+vz*m_wfn.dp_at(2,iat))*m_wfn.q_at(jat);
-                const double qidpj = (vx*m_wfn.dp_at(0,jat)+vy*m_wfn.dp_at(1,jat)+vz*m_wfn.dp_at(2,jat))*m_wfn.q_at(iat);
-                const double diff_sd = dpiqj - qidpj;
-                double gx = -ddmp3*vx*diff_sd + fdmp3*g3*(m_wfn.q_at(iat)*m_wfn.dp_at(0,jat) - m_wfn.q_at(jat)*m_wfn.dp_at(0,iat));
-                double gy = -ddmp3*vy*diff_sd + fdmp3*g3*(m_wfn.q_at(iat)*m_wfn.dp_at(1,jat) - m_wfn.q_at(jat)*m_wfn.dp_at(1,iat));
-                double gz = -ddmp3*vz*diff_sd + fdmp3*g3*(m_wfn.q_at(iat)*m_wfn.dp_at(2,jat) - m_wfn.q_at(jat)*m_wfn.dp_at(2,iat));
-                const double fddr_sd = 3.0*diff_sd*mp_dmp3*fdmp3*g3*(fdmp3/rr_dmp)*std::pow(rr_dmp*g1, mp_dmp3);
-                dEdr_loc(iat) += fddr_sd; dEdr_loc(jat) += fddr_sd;
-
-                const double dpidpj = m_wfn.dp_at(0,iat)*m_wfn.dp_at(0,jat)+m_wfn.dp_at(1,iat)*m_wfn.dp_at(1,jat)+m_wfn.dp_at(2,iat)*m_wfn.dp_at(2,jat);
-                const double dpiv = vx*m_wfn.dp_at(0,iat)+vy*m_wfn.dp_at(1,iat)+vz*m_wfn.dp_at(2,iat);
-                const double dpjv = vx*m_wfn.dp_at(0,jat)+vy*m_wfn.dp_at(1,jat)+vz*m_wfn.dp_at(2,jat);
-                const double edd = dpidpj*r2 - 3.0*dpjv*dpiv;
-                gx += -2.0*fdmp5*g5*dpidpj*vx + 3.0*fdmp5*g5*(dpiv*m_wfn.dp_at(0,jat)+dpjv*m_wfn.dp_at(0,iat)) - edd*ddmp5*g7*vx;
-                gy += -2.0*fdmp5*g5*dpidpj*vy + 3.0*fdmp5*g5*(dpiv*m_wfn.dp_at(1,jat)+dpjv*m_wfn.dp_at(1,iat)) - edd*ddmp5*g7*vy;
-                gz += -2.0*fdmp5*g5*dpidpj*vz + 3.0*fdmp5*g5*(dpiv*m_wfn.dp_at(2,jat)+dpjv*m_wfn.dp_at(2,iat)) - edd*ddmp5*g7*vz;
-                const double fddr_dd = 3.0*edd*mp_dmp5*fdmp5*g5*(fdmp5/rr_dmp)*std::pow(rr_dmp*g1, mp_dmp5);
-                dEdr_loc(iat) += fddr_dd; dEdr_loc(jat) += fddr_dd;
-
-                const double qi = m_wfn.q_at(iat), qj = m_wfn.q_at(jat);
-                const double eq =
-                      (qj*m_wfn.qp_at(0,iat)+m_wfn.qp_at(0,jat)*qi)*vx*vx
-                    + 2.0*(qj*m_wfn.qp_at(1,iat)+m_wfn.qp_at(1,jat)*qi)*vx*vy
-                    + (qj*m_wfn.qp_at(2,iat)+m_wfn.qp_at(2,jat)*qi)*vy*vy
-                    + 2.0*(qj*m_wfn.qp_at(3,iat)+m_wfn.qp_at(3,jat)*qi)*vx*vz
-                    + 2.0*(qj*m_wfn.qp_at(4,iat)+m_wfn.qp_at(4,jat)*qi)*vy*vz
-                    + (qj*m_wfn.qp_at(5,iat)+m_wfn.qp_at(5,jat)*qi)*vz*vz;
-                const double tivx = m_wfn.qp_at(0,iat)*vx+m_wfn.qp_at(1,iat)*vy+m_wfn.qp_at(3,iat)*vz;
-                const double tivy = m_wfn.qp_at(1,iat)*vx+m_wfn.qp_at(2,iat)*vy+m_wfn.qp_at(4,iat)*vz;
-                const double tivz = m_wfn.qp_at(3,iat)*vx+m_wfn.qp_at(4,iat)*vy+m_wfn.qp_at(5,iat)*vz;
-                const double tjvx = m_wfn.qp_at(0,jat)*vx+m_wfn.qp_at(1,jat)*vy+m_wfn.qp_at(3,jat)*vz;
-                const double tjvy = m_wfn.qp_at(1,jat)*vx+m_wfn.qp_at(2,jat)*vy+m_wfn.qp_at(4,jat)*vz;
-                const double tjvz = m_wfn.qp_at(3,jat)*vx+m_wfn.qp_at(4,jat)*vy+m_wfn.qp_at(5,jat)*vz;
-                gx += -eq*ddmp5*g7*vx - 2.0*fdmp5*g5*(qi*tjvx+qj*tivx);
-                gy += -eq*ddmp5*g7*vy - 2.0*fdmp5*g5*(qi*tjvy+qj*tivy);
-                gz += -eq*ddmp5*g7*vz - 2.0*fdmp5*g5*(qi*tjvz+qj*tivz);
-                const double fddr_sq = eq*3.0*mp_dmp5*fdmp5*g5*(fdmp5/rr_dmp)*std::pow(rr_dmp*g1, mp_dmp5);
-                dEdr_loc(iat) += fddr_sq; dEdr_loc(jat) += fddr_sq;
-
-                g_loc(iat,0) += gx; g_loc(jat,0) -= gx;
-                g_loc(iat,1) += gy; g_loc(jat,1) -= gy;
-                g_loc(iat,2) += gz; g_loc(jat,2) -= gz;
-            }
-        }
-        });  // parallelStripes over iat
-        // Reduce the per-thread partials (Point 3). dEdr_mp must be complete before
-        // the mrad/CN chain-rule conversion below.
-        for (int t = 0; t < mp_threads; ++t) {
-            m_gradient += mp_grad_parts[t];
-            dEdr_mp    += mp_dEdr_parts[t];
-        }
-        for (int i = 0; i < nat; ++i) {
-            const int zi = m_atoms[i];
-            const double rad = p_rad[zi-1], vcn = p_vcn[zi-1];
-            const double arg = m_coordination_numbers(i) - vcn - mp_shift;
-            const double t1 = std::exp(-mp_kexp * arg);
-            const double t2 = (mp_rmax - rad) / (1.0 + t1);
-            dEdcn(i) += dEdr_mp(i) * (-t2 * mp_kexp * t1 / (1.0 + t1));
-        }
-    }
-
-    // 4. CN chain-rule gradient (host; identical to section 4 in calculateGradient).
-    // Point 3 (Claude Generated, Sep 2026): threaded like section 5 above. dEdcn is
-    // fully reduced by this point (read-only here), so only m_gradient needs private
-    // per-thread accumulators.
+/// sum_j (dE/dCN_i + dE/dCN_j) dcount_ij/dR_i added to the gradient, see section 4 of calculateGradient(). Claude Generated.
+void XTB::addCnChainRuleGradient(const Vector& dEdcn)
+{
+    const int nat = m_atomcount;
+    std::vector<double> xyz(3 * nat);
+    for (int i = 0; i < nat; ++i)
+        for (int k = 0; k < 3; ++k) xyz[3 * i + k] = m_geometry(i, k) * AA_TO_AU;
     std::vector<double> rcov(nat);
-    for (int i = 0; i < nat; ++i) rcov[i] = covalent_rad_d3_au(m_atoms[i]);
-    const int cn_threads = effectiveIntraThreads(nat);
-    std::vector<Matrix> cn_grad_parts(cn_threads, Matrix::Zero(nat, 3));
-    parallelStripes(cn_threads, [&](int tid, int nth) {
-    Matrix& g_loc = cn_grad_parts[tid];
+    for (int i = 0; i < nat; ++i)
+        rcov[i] = covalent_rad_d3_au(m_atoms[i]);
+
+    parallelStripes(effectiveIntraThreads(nat), [&](int tid, int nth) {   // as the repulsion: own gradient only, same bits
     for (int i = tid; i < nat; i += nth) {
-        for (int j = 0; j < i; ++j) {
+        double own[3] = { m_gradient(i, 0), m_gradient(i, 1), m_gradient(i, 2) };
+        for (int j = 0; j < nat; ++j) {
+            if (j == i) continue;
             const double dx = xyz[3*i+0] - xyz[3*j+0];
             const double dy = xyz[3*i+1] - xyz[3*j+1];
             const double dz = xyz[3*i+2] - xyz[3*j+2];
             const double r2 = dx*dx + dy*dy + dz*dz;
-            if (r2 < 1.0e-12) continue;
+            if (r2 < 1.0e-12 || r2 > 25.0 * 25.0) continue;   // the cutoff of cn_exp() and cn_gfn()
             const double r  = std::sqrt(r2);
             const double rc = rcov[i] + rcov[j];
-            double dcndr;
+
+            double dcndr;   // d(count_ij)/dr  (both CN_i and CN_j contain this pair)
             if (m_method == MethodType::GFN1) {
+                // count = 1/(1 + exp(−k·(rc/r−1))),  k=16
+                // dc/d(arg) = −c·(1−c);  d(arg)/dr = k·rc/r²
                 constexpr double k = 16.0;
-                const double c = 1.0 / (1.0 + std::exp(-k * (rc / r - 1.0)));
+                const double arg = -k * (rc / r - 1.0);
+                const double ef  = std::exp(arg);
+                const double c   = 1.0 / (1.0 + ef);
                 dcndr = -c * (1.0 - c) * k * rc / r2;
             } else {
+                // count = c1(ka,rc)·c2(kb,rc+rs),  ka=10, kb=20, rs=2 Bohr
                 constexpr double ka = 10.0, kb = 20.0, rs = 2.0;
-                const double c1 = 1.0 / (1.0 + std::exp(-ka * (rc / r - 1.0)));
-                const double c2 = 1.0 / (1.0 + std::exp(-kb * ((rc + rs) / r - 1.0)));
-                const double dc1dr = -c1 * (1.0 - c1) * ka * rc / r2;
+                const double arg1 = -ka * (rc       / r - 1.0);
+                const double arg2 = -kb * ((rc + rs) / r - 1.0);
+                const double ef1  = std::exp(arg1);
+                const double ef2  = std::exp(arg2);
+                const double c1   = 1.0 / (1.0 + ef1);
+                const double c2   = 1.0 / (1.0 + ef2);
+                // dc1/dr = −c1·(1−c1)·ka·rc/r²
+                // dc2/dr = −c2·(1−c2)·kb·(rc+rs)/r²
+                const double dc1dr = -c1 * (1.0 - c1) * ka * rc       / r2;
                 const double dc2dr = -c2 * (1.0 - c2) * kb * (rc + rs) / r2;
                 dcndr = dc1dr * c2 + c1 * dc2dr;
             }
+
+            // Both CN_i and CN_j receive a contribution from pair (i,j).
+            // dCN_i/dR_i = dCN_j/dR_i = dcndr · rij/r  (r decreases as i→j)
+            // dE/dR_i[k] = (dEdcn[i]+dEdcn[j]) · dcndr · rij[k]/r
             const double factor = (dEdcn(i) + dEdcn(j)) * dcndr / r;
-            g_loc(i, 0) += factor * dx;  g_loc(j, 0) -= factor * dx;
-            g_loc(i, 1) += factor * dy;  g_loc(j, 1) -= factor * dy;
-            g_loc(i, 2) += factor * dz;  g_loc(j, 2) -= factor * dz;
+            own[0] += factor * dx;
+            own[1] += factor * dy;
+            own[2] += factor * dz;
         }
+        for (int c = 0; c < 3; ++c) m_gradient(i, c) = own[c];
     }
-    });  // parallelStripes over i
-    for (int t = 0; t < cn_threads; ++t)
-        m_gradient += cn_grad_parts[t];
-    return true;
+    });
 }
 
 } // namespace curcuma::xtb

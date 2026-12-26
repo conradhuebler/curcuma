@@ -1144,7 +1144,7 @@ public:
     Matrix  MolecularOrbitals() const { const_cast<XTB*>(this)->ensureHostWavefunction(); const_cast<XTB*>(this)->carryEigenvectors(); return m_mo; }
     Vector  Energies() const { if (m_carry_pending) const_cast<XTB*>(this)->carryEigenvectors(); return m_energies; }
     int     NumElectrons() const { return m_num_electrons; }
-    Matrix  getDensity() const { const_cast<XTB*>(this)->ensureHostWavefunction(); return m_wfn.P; }
+    Matrix  getDensity() const { const_cast<XTB*>(this)->ensureHostWavefunction(); const_cast<XTB*>(this)->completeDensity(); return m_wfn.P; }
     // Converged per-iteration SCC energy components (Eh), cached from the last
     // SCF iteration. Reference for the device SCC-energy reductions (Stage 6,
     // S6.3). Claude Generated.
@@ -1733,6 +1733,8 @@ private:
                                const Eigen::MatrixXd& qp_at) const;
     double bandEnergyFromPairBlocks() const;                             // Tr(P H0), xtb_pair_blocks.cpp
     double energyMultipole() const;                                      // xtb_multipole.cpp
+    void addMultipoleDirectGradient(Matrix& grad, Vector& dEdcn) const;   // xtb_multipole.cpp
+    void addCnChainRuleGradient(const Vector& dEdcn);                    // xtb_gradient.cpp
     void multipoleSweep(const Vector& q_at, const Eigen::MatrixXd& dp_at, const Eigen::MatrixXd& qp_at, Eigen::MatrixXd& V) const;   // xtb_multipole.cpp
     // Electronic free-energy (Mermin/Fermi entropy) term g = -T*S from the
     // fractional occupations m_wfn.focc (xtb fermismear, scc_core.f90). Claude Generated.

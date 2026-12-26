@@ -63,6 +63,43 @@ CURCUMA_MULTIPOLE_CLONES void multipolePairs(int i, std::ptrdiff_t n, const doub
     const double sum[10] = { a, b0, b1, b2, c0, c1, c2, c3, c4, c5 };
     for (int k = 0; k < 10; ++k) Y[i + k * n] += sum[k];
 }
+
+/// Gradient of the pair energies of atom i with all atoms j < i: G (stride n) = gradient (3) and -dE/d rad. Arrays, r0, t3 and t5 as in
+/// multipolePairs(), here with v = R_j - R_i. With f5 = r^5 t5:
+///   d(t3)/dr / r = -3 r t3^2,      d(t3)/d r0 = -18 r0^2 t3^2
+///   d(t5)/dr / r = -t5 (1 + 4 f5) / r^2,   d(t5)/d r0 = -24 r r0^3 t5^2
+/// Claude Generated (Dec 2026).
+CURCUMA_MULTIPOLE_CLONES void multipoleGradientPairs(int i, std::ptrdiff_t n, const double* __restrict__ R, const double* __restrict__ rad, const double* __restrict__ X, double* __restrict__ G)
+{
+    const double xi = R[i], yi = R[i + n], zi = R[i + 2 * n], ri = rad[i], q = X[i], d0 = X[i + n], d1 = X[i + 2 * n], d2 = X[i + 3 * n];
+    const double Q0 = X[i + 4 * n], Q1 = X[i + 5 * n], Q2 = X[i + 6 * n], Q3 = X[i + 7 * n], Q4 = X[i + 8 * n], Q5 = X[i + 9 * n];
+    double a0 = 0, a1 = 0, a2 = 0, a3 = 0;
+#ifdef _OPENMP
+#pragma omp simd reduction(+ : a0, a1, a2, a3)
+#endif
+    for (int j = 0; j < i; ++j) {
+        const double x = R[j] - xi, y = R[j + n] - yi, z = R[j + 2 * n] - zi, r2 = x * x + y * y + z * z, r = __builtin_sqrt(r2);
+        const double r0 = 0.5 * (rad[j] + ri), r02 = r0 * r0;
+        const double t3 = 1.0 / (r2 * r + 6.0 * r02 * r0), t5 = 1.0 / (r * (r2 * r2 + 6.0 * r02 * r02));
+        const double qj = X[j], e0 = X[j + n], e1 = X[j + 2 * n], e2 = X[j + 3 * n];
+        const double P0 = X[j + 4 * n], P1 = X[j + 5 * n], P2 = X[j + 6 * n], P3 = X[j + 7 * n], P4 = X[j + 8 * n], P5 = X[j + 9 * n];
+        const double vi = x * d0 + y * d1 + z * d2, vj = x * e0 + y * e1 + z * e2, dd = d0 * e0 + d1 * e1 + d2 * e2;   // v . dipole
+        // (q_j Q_i + q_i Q_j) v
+        const double m0 = qj * Q0 + q * P0, m1 = qj * Q1 + q * P1, m2 = qj * Q2 + q * P2, m3 = qj * Q3 + q * P3, m4 = qj * Q4 + q * P4, m5 = qj * Q5 + q * P5;
+        const double w0 = m0 * x + m1 * y + m3 * z, w1 = m1 * x + m2 * y + m4 * z, w2 = m3 * x + m4 * y + m5 * z;
+        const double sd = vi * qj - vj * q;                                        // charge-dipole energy sd t3
+        const double e5 = dd * r2 - 3.0 * vi * vj + w0 * x + w1 * y + w2 * z;      // dipole-dipole and charge-quadrupole energy e5 t5
+        const double along = 3.0 * r * t3 * t3 * sd + e5 * t5 * (1.0 + 4.0 * r2 * r2 * r * t5) / r2 - 2.0 * t5 * dd;
+        const double ti = 3.0 * t5 * vj - t3 * qj, tj = 3.0 * t5 * vi + t3 * q;    // of the dipoles of i and j
+        const double gx = along * x + ti * d0 + tj * e0 - 2.0 * t5 * w0;
+        const double gy = along * y + ti * d1 + tj * e1 - 2.0 * t5 * w1;
+        const double gz = along * z + ti * d2 + tj * e2 - 2.0 * t5 * w2;
+        const double dr = 9.0 * sd * t3 * t3 * r02 + 12.0 * e5 * t5 * t5 * r02 * r0 * r;
+        a0 += gx; a1 += gy; a2 += gz; a3 += dr;
+        G[j] -= gx; G[j + n] -= gy; G[j + 2 * n] -= gz; G[j + 3 * n] += dr;
+    }
+    G[i] += a0; G[i + n] += a1; G[i + 2 * n] += a2; G[i + 3 * n] += a3;
+}
 }
 
 namespace curcuma::xtb {
@@ -550,6 +587,34 @@ void XTB::multipoleSweep(const Vector& q_at, const Eigen::MatrixXd& dp_at, const
         }
     });
     add();
+}
+
+/// Gradient of the pair energies (Eh/Bohr) added to grad; their dependence on the damping radii, and so on CN, added to dEdcn.
+/// Claude Generated (Dec 2026).
+void XTB::addMultipoleDirectGradient(Matrix& grad, Vector& dEdcn) const
+{
+    const int nat = m_atomcount, threads = effectiveIntraThreads(nat);
+    const Eigen::MatrixXd R = m_geometry.leftCols(3) * AA_TO_AU;
+    Eigen::MatrixXd X(nat, 10);
+    X.col(0) = m_wfn.q_at;
+    X.middleCols(1, 3) = m_wfn.dp_at.transpose();
+    X.rightCols(6) = m_wfn.qp_at.transpose();
+    std::vector<Eigen::MatrixXd> parts(threads);
+    parallelStripes(threads, [&](int tid, int nth) {
+        parts[tid] = Eigen::MatrixXd::Zero(nat, 4);
+        for (int i = tid; i < nat; i += nth) multipoleGradientPairs(i, nat, R.data(), m_mp_mrad.data(), X.data(), parts[tid].data());
+    });
+    Vector dEdr = Vector::Zero(nat);
+    for (const Eigen::MatrixXd& p : parts)
+        if (p.size() > 0) { grad += p.leftCols(3); dEdr += p.col(3); }
+    // rad = p_rad + (rmax - p_rad) / (1 + t1), t1 = exp(-kexp (CN - vcn - shift)): d rad/dCN = t2 kexp t1 / (1 + t1), minus sign as in
+    // tblite get_mrad because dEdr above is -dE/d rad
+    using namespace gfn2_params;
+    for (int i = 0; i < nat; ++i) {
+        const double base = p_rad[m_atoms[i] - 1];
+        const double t1 = std::exp(-mp_kexp * (m_coordination_numbers(i) - p_vcn[m_atoms[i] - 1] - mp_shift)), t2 = (mp_rmax - base) / (1.0 + t1);
+        dEdcn(i) -= dEdr(i) * t2 * mp_kexp * t1 / (1.0 + t1);
+    }
 }
 
 void XTB::addMultipolePotential(Potential& pot) const

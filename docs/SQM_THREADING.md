@@ -662,10 +662,34 @@ AI-generated, machine-tested. peo201 (1410 atoms, 3222 basis functions), 8 threa
 - For other backends: the damped multipole kernels need no powers either (exponents 3 and 4); the CUDA kernels already do this for the
   pairs made on the fly (`mpShort`).
 
+### Parts after the SCF (Dec 26, 2026)
+
+1410 atoms, 8 threads:
+
+- The whole P is made only when something asks for it (`getDensity()`, `auditGfn2GradientTerms()`); band energy and gradient read neighbour pairs.
+- Pair gradient of the multipoles (`multipoleGradientPairs`, eight pairs at a time, no powers): 7.3 -> 0.3 ms. The GPU path's host fallback
+  uses the same function; its own copy of the loops is gone.
+- CN chain rule: pairs beyond 25 Bohr left out, 3.6 -> 1.6 ms.
+- EEQ start charges: CN and matrix on all threads, 59-70 -> 27 ms. Only a single point or the first MD step makes them.
+
+- Repulsion: roots instead of powers, 6.7 -> 6.1 ms.
+
+MD step, mean of three alternating runs: gfn2 1679 -> 1625 ms, gfn1 2018 -> 1983 ms (one of the three gfn1 pairs was slower). Energies equal
+on 106 (gfn2) and 107 (gfn1) structures with the split solver forced, gfn2 gradients to 4e-12 Eh/A; 6 equal runs bitwise equal.
+
+**Defect found on the way:** the CN chain rule summed all pairs, but the CN has a cutoff of 25 Bohr. For GFN1 a far pair still counts
+(1 / (1 + e^16) = 1e-7), so the gradient did not belong to the energy: up to 2e-8 Eh/A on the test structures. Check: two copies of
+macrocycle-bgal with every pair beyond 25 Bohr, force on one copy along the axis, five-point difference of energies: 5.925e-6 Eh/A, new
+gradient 5.923e-6, old 6.614e-6. GFN2 is not affected (tail e^-30). The CUDA and ROCm kernels `k_grad_tail_cn` have the same cutoff now
+(compiled for SYCL only, not with nvcc or hipcc).
+
+For GFN2 the same check gives 7.933e-6 against 6.478e-6, before and after: the D4 pair cutoff of 50 Bohr (as in tblite) lies in the range of
+these pairs. Without the cutoffs (`-xtb.d4_atm_cutoff 200 -xtb.d4_pair_cutoff 400`): 7.375e-6 against 7.377e-6.
+
 ### Density on neighbour pairs (Dec 26, 2026)
 
 With Broyden mixing the SCF reads P in the populations and the band energy only, on the pairs of `m_pair_blocks`. `splitPairDensityT` computes
-the tiles (24 or 48 x 8) with such a pair; `completeDensity()` makes the whole P once after the SCF. Used when at most 80 % of the tiles are
+the tiles (24 or 48 x 8) with such a pair; `completeDensity()` makes the whole P on demand. Used when at most 80 % of the tiles are
 needed (`CURCUMA_DENSITY_TILES` = other limit, 0 = off), so not for compact molecules. Bitwise the same results. 1410 atoms, 8 threads, per
 iteration: 15.1 to 7.6 ms (gfn2), 22.6 to 12.7 ms (gfn1); MD step gfn2 2067 to 2036 ms, gfn1 2295 to 2282 ms (two runs each).
 

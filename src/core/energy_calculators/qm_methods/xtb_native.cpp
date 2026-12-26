@@ -374,7 +374,9 @@ bool XTB::seedEEQGuess(Vector& q_sh_out)
     }
     if (!got_device) {
         curcuma::dispersion::D4ChargeModel eeq;
-        q_at = eeq.computeCharges(m_atoms, geom_bohr, static_cast<double>(m_charge));
+        const int threads = effectiveIntraThreads(nat);
+        MklThreadScope blas(threads);   // factorisation
+        q_at = eeq.computeCharges(m_atoms, geom_bohr, static_cast<double>(m_charge), threads);
     }
     if (q_at.size() != nat || !q_at.allFinite())
         return false;
@@ -2830,10 +2832,7 @@ double XTB::Calculation(bool gradient)
     // iterations during the extra pass counts as converged.
     if (m_scf_criterion_xtb && xtb_converged_once && !m_scf_converged) m_scf_converged = true;
     m_scf_iterations = iter + 1;
-    if (m_density_pairs) {   // everything below may read the whole density
-        MklThreadScope eig_scope(eig_threads);
-        completeDensity();
-    }
+    // With m_density_pairs P is known on near atom pairs only: enough for the band energy and the gradient, getDensity() makes the rest.
     const auto t_scf_end = clock::now();
     // Converged state (with orbitals), or the state at the iteration limit so that it can be continued.
     // On a GPU path the converged P/C are not on the host yet: that file is written at the end of Calculation.
@@ -3164,7 +3163,8 @@ double XTB::Calculation(bool gradient)
     // computed from the same converged P that finalize() downloaded.
     const bool pbc_band_dev = m_pbc_sx_deferred && use_gpu_resident;
     m_E_electronic   += (m_wfn_on_device || use_resident_loop) ? resident_band
-                      : (pbc_band_dev ? pbc_last_gpu_band : (m_wfn.P.cwiseProduct(m_H0)).sum());
+                      : pbc_band_dev ? pbc_last_gpu_band
+                      : m_density_pairs ? bandEnergyFromPairBlocks() : (m_wfn.P.cwiseProduct(m_H0)).sum();
     post_mark("band energy Tr(P H0)");
     // Electronic free-energy (Mermin/Fermi entropy) term g = -T*S. Zero for
     // gapped systems (occ ∈ {0,2}); only bites on small-gap systems with
@@ -3481,6 +3481,7 @@ bool XTB::evaluateComponentsAtFixedDensity(
     // consistent (n = n0 - q) so any helper that reads either form sees the
     // same physical state.
     m_wfn.P    = P;
+    m_density_pairs = false;
     m_wfn.q_at = q_at;
     m_wfn.q_sh = q_sh;
     m_wfn.n_at = m_wfn.n0_at - q_at;
@@ -3542,6 +3543,7 @@ bool XTB::evaluateComponentsAtFixedDensity(
 void XTB::auditGfn2GradientTerms()
 {
     ensureHostWavefunction();   // P and C may still be on the device
+    completeDensity();
     carryEigenvectors();
     ensureHostIntegrals(__func__);   // Claude Generated (Oct 2026): host copies of S/H0/L/gamma are lazy
     if (m_method != MethodType::GFN2 || !m_mp_initialized) {

@@ -55,9 +55,10 @@ void D4ChargeModel::resolveParams(const std::vector<int>& atoms,
 
 Vector D4ChargeModel::computeCharges(const std::vector<int>& atoms,
                                      const Matrix& geom_bohr,
-                                     double total_charge)
+                                     double total_charge, int threads)
 {
     if (m_model == Model::Eeq2019) return computeChargesEeq2019(atoms, geom_bohr, total_charge);
+    (void)threads;
     const int N = static_cast<int>(atoms.size());
     m_n = N;
     m_atoms = atoms;
@@ -75,6 +76,9 @@ Vector D4ChargeModel::computeCharges(const std::vector<int>& atoms,
     m_cn.assign(N, 0.0);
     m_cn_raw.assign(N, 0.0);
     const double log1p_ecnmax = curcuma_log(1.0 + curcuma_exp(CNMAX));
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads) if (threads > 1)
+#endif
     for (int i = 0; i < N; ++i) {
         if (m_rcov_bohr[i] == 0.0) continue;
         double cn_raw = 0.0;
@@ -93,6 +97,9 @@ Vector D4ChargeModel::computeCharges(const std::vector<int>& atoms,
     const int m = N + 1;
     Matrix M = Matrix::Zero(m, m);
     Vector c = Vector::Zero(m);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static, 1) num_threads(threads) if (threads > 1)
+#endif
     for (int i = 0; i < N; ++i) {
         M(i, i) = gam[i] + TSQRT2PI / std::sqrt(m_alp[i]);
         for (int j = 0; j < i; ++j) {
