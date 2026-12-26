@@ -107,7 +107,7 @@ public:
      * @param helper_devices other devices (not this one); empty = off
      * @param min_atoms      use it only from this many atoms on
      */
-    void setCoulombSplitDevices(const std::vector<int>& helper_devices, int min_atoms);
+    void setCoulombSplitDevices(const std::vector<int>& helper_devices, int min_atoms, bool split_dispersion = true);
     std::string coulombSplitStatus() const;
     bool prepareCoulombSplit();
     void launchCoulombSplit();
@@ -123,6 +123,11 @@ public:
     bool prepareDispSplit();
     void launchDispSplitHelpers(bool gradient);
     void appendDispSplitParts(void* stream);
+#ifdef USE_SYCL
+    /// Dec 2026 (Claude Generated): start the helper devices on their part of the compact D4 list. Call after computeCN() and
+    /// before prepareAndLaunchChargeIndependent(): their input copies would wait for the kernels launched there.
+    void launchDispersionHelpersEarly(bool gradient);
+#endif
     std::string dispSplitStatus() const;
 
     /// WP5-A: D2D path — charges already on GPU after GPU Schur complement.
@@ -271,6 +276,14 @@ public:
      * @param hb_case,hb_parent  optional host copies of case type and acceptor parent (verification)
      * @return number of triples
      */
+    /// SYCL (Dec 2026, Claude Generated): the (H, B) list of the hydrogen-bond coordination number built on the device from the
+    /// triples, short (only pairs that can contribute until the CN pair list is rebuilt). hbAlphaDeviceReady() false: host path.
+    bool hbAlphaDeviceReady(const std::vector<Bond>& bonds, const std::vector<int>& atom_types);
+    void updateHBAlphaOnDevice(double max_disp_bohr);
+    bool hbAlphaOnDevice() const;
+    bool hbAlphaOutdated() const;   ///< the CN pair list was rebuilt since
+    void setHBTriplesOnHost(bool on);   ///< false: detectHBondsOnDevice() leaves hb_i, hb_j, hb_k empty
+
     int detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vector<int>& hb_i, std::vector<int>& hb_j,
                              std::vector<int>& hb_k, std::vector<int>* hb_case = nullptr,
                              std::vector<int>* hb_parent = nullptr);

@@ -374,11 +374,13 @@ static void expand_potential(const BasisMap& basis,
  * ------------------------------------------------------------------ */
 Matrix XTB::buildFock(const Matrix& H0,
                        const Matrix& S,
-                       const Potential& pot) const
+                       const Potential& pot,
+                       Matrix space) const   // space: a matrix no longer needed, its storage is used (pair blocks only)
 {
     const int nao = m_basis.nao;
     Eigen::VectorXd v_ao;
     expand_potential(m_basis, pot, v_ao);
+    if (m_pair_blocks.valid && (m_mp_initialized || !m_pair_blocks.integrals)) return fockFromPairBlocks(H0, v_ao, pot, std::move(space));
 
     Matrix F = H0;
     const bool gfn2_mp = (m_method == MethodType::GFN2 && m_mp_initialized);
@@ -487,6 +489,7 @@ void XTB::reduceToStandardForm(Eigen::MatrixXd& A, int n, int threads, bool& ok)
  * ------------------------------------------------------------------ */
 void XTB::buildOrthonormalizer()
 {
+    m_split.reset();   // L^-1 of the former S
     ensureHostIntegrals(__func__);   // Claude Generated (Oct 2026): host copies of S/H0/L/gamma are lazy
     const int nao = m_basis.nao;
     if (nao == 0 || m_S.rows() != nao) { m_X.resize(0, 0); return; }
@@ -609,7 +612,17 @@ bool XTB::solveEigen(const Matrix& F, const Matrix& S)
     ensureHostIntegrals(__func__);   // Claude Generated (Oct 2026): host copies of S/H0/L/gamma are lazy
     const int nao = m_basis.nao;
     m_wfn.W_valid = false;            // only the purification path supplies W directly
-
+    m_carry_pending = false;
+    m_density_pairs = false;          // every solver but the split one writes the whole P
+    splitDrop();
+    if (m_carry_active) {             // orbitals of the previous geometry (xtb_orbital_carry.cpp, Claude Generated, Dec 2026)
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool done = carryStep(F, S);
+        m_t_diag += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        if (done) return true;
+        m_carry_active = false;       // full solves for the rest of this SCF
+        m_carry_state = 0;
+    }
     // Claude Generated (Sep 29, 2026): CURCUMA_DUMP_FS=<file> writes this call's F and S
     // (int nao, double nel, then F and S column-major) and overwrites it on every call, so
     // after the run it holds the last SCF iteration. Input for offline eigensolver-precision
@@ -623,6 +636,43 @@ bool XTB::solveEigen(const Matrix& F, const Matrix& S)
             std::fwrite(S.data(), sizeof(double), static_cast<size_t>(nao) * nao, f);
             std::fclose(f);
         }
+    }
+
+    // Processors with the AVX-512 products (xtb_eigen_split.cpp, Claude Generated, Dec 2026)
+    const auto split = [&] {
+        if (!m_split_ok || !splitEigensolveAllowed()) return false;
+#ifdef CURCUMA_XTB_FAST_EIG
+        std::optional<L3PinScope> pin_all;
+        if (m_x_pending && m_fast_eig) pinEigensolveIfFits(pin_all);     // else the caller has done it
+        if (m_x_pending && m_fast_place && !pin_all) pinEigensolveAllCpus(pin_all);
+#endif
+        if (m_x_pending) {
+            const auto t0 = std::chrono::steady_clock::now();
+            if (!splitFactorOverlap()) return false;
+            m_t_xfx += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        }
+        const auto placed = [&](const std::function<void()>& f) {
+#ifdef CURCUMA_XTB_FAST_EIG
+            const std::vector<int>& dom = largestL3DomainCores();
+            const int nthr = omp_get_max_threads(), ndom = static_cast<int>(dom.size());
+            if (m_fast_eig && ndom >= 2 && nthr > ndom) { L3PinScope pin(ndom, dom, nthr); f(); return; }
+#endif
+            f();
+        };
+        if (!splitEigensolve(F, placed)) return false;
+        ++(m_eig_fp32 ? m_eig_calls_fp32 : m_eig_calls_lapack);
+        m_pseudo_c_valid = false;
+        return true;
+    };
+    if (m_fock_pairs) {   // F is given as blocks of atom pairs, only the split solve reads them
+        if (m_x_pending && split()) return true;
+        completeFock();
+        return solveEigen(m_F, S);
+    }
+    if (m_x_pending) {   // L is not made yet, and not at all if the split solve does the whole SCF
+        if (split()) return true;
+        buildOrthonormalizer();
+        m_x_pending = false;
     }
 
 #ifdef CURCUMA_XTB_HAVE_LAPACK_SYEVD
@@ -718,6 +768,7 @@ bool XTB::solveEigen(const Matrix& F, const Matrix& S)
         // first; with eig the dsytrd split of fastEigensolve() re-pins its first threads inside this scope.
         if (m_fast_place && !eig_pin) pinEigensolveAllCpus(eig_pin);
 #endif
+        if (split()) return true;
 #ifdef CURCUMA_XTB_HAVE_LAPACK_SYEVD
         // m_X holds the lower Cholesky factor L of S (S = L·Lᵀ). Reduce F to the
         // standard problem  Ftil = L⁻¹·F·L⁻ᵀ  (dsygst, itype=1, lower), solve it
@@ -1238,7 +1289,8 @@ Matrix XTB::applyLevelShift(const Matrix& F, const Matrix& S,
  * ------------------------------------------------------------------ */
 void XTB::updatePopulations(const Matrix& S)
 {
-    ensureHostMultipoleIntegrals();
+    const bool blocks = m_pair_blocks.valid && (m_mp_initialized || !m_pair_blocks.integrals);   // xtb_pair_blocks.cpp
+    if (!blocks) ensureHostMultipoleIntegrals();
     const int nao = m_basis.nao;
     const int nsh = m_basis.nsh;
     const auto t_pop0 = std::chrono::steady_clock::now();   // verbosity-3 timers (Nov 2026)
@@ -1249,7 +1301,8 @@ void XTB::updatePopulations(const Matrix& S)
     // in the serial order (mu, then nu), so the result is bit-identical for every thread count. Serial this
     // was 1.3 ms/it on complex/231 but 20-25 ms/it on peo201 (nao 3222, strided S reads).
     Vector n_sh = Vector::Zero(nsh);
-    parallelStripes(effectiveIntraThreads(nsh), [&](int tid, int nth) {
+    if (blocks) populationsFromPairBlocks(n_sh);
+    else parallelStripes(effectiveIntraThreads(nsh), [&](int tid, int nth) {
     for (int s = tid; s < nsh; s += nth) {
         const int ao_start = m_basis.iao_sh[s];
         const int ao_nao   = m_basis.nao_sh[s];
@@ -1297,7 +1350,7 @@ void XTB::updatePopulations(const Matrix& S)
     const auto t_pop1 = std::chrono::steady_clock::now();
     m_t_pop_nsh += std::chrono::duration<double, std::milli>(t_pop1 - t_pop0).count();
     // GFN2 atomic multipoles via Mulliken on tblite-convention integrals
-    if (m_method == MethodType::GFN2 && m_mp_initialized) {
+    if (m_method == MethodType::GFN2 && m_mp_initialized && !blocks) {
         // Claude Generated (Sep 2026): parallel over the AO mu. Each mu contributes to the atom
         // that owns it, so threads accumulate into private per-atom blocks that are summed in a
         // fixed thread order afterwards. The per-mu inner sums keep their original order, but an
@@ -1581,6 +1634,7 @@ Matrix XTB::buildFockFromPotential(const Potential& dpot) const
 
     if (m_method == MethodType::GFN2 && m_mp_initialized
         && dpot.v_dp.cols() == nat && dpot.v_qp.cols() == nat) {
+        const_cast<XTB*>(this)->ensureHostMultipoleIntegrals();
         for (int mu = 0; mu < nao; ++mu) {
             const int iat = m_basis.ao2at[mu];
             for (int nu = 0; nu < nao; ++nu) {
@@ -1638,6 +1692,7 @@ void XTB::mullikenFromDensity(const Matrix& dP,
     ddp_at = Eigen::MatrixXd::Zero(3, nat);
     dqp_at = Eigen::MatrixXd::Zero(6, nat);
     if (m_method == MethodType::GFN2 && m_mp_initialized) {
+        const_cast<XTB*>(this)->ensureHostMultipoleIntegrals();
         for (int mu = 0; mu < nao; ++mu) {
             const int iat = m_basis.ao2at[mu];
             for (int nu = 0; nu < nao; ++nu) {

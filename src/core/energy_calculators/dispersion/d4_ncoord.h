@@ -41,11 +41,12 @@ namespace curcuma::dispersion {
  * @param atoms      Atomic numbers (1-based Z), size N
  * @param geom_bohr  Coordinates in Bohr, N×3 (row per atom)
  * @param cutoff_bohr Radial cutoff for the pair sum (dftd4 default ≈ 30 Bohr)
+ * @param threads     Threads of the pair sum (same bits for any number)
  * @return Per-atom coordination number (size N), uncapped.
  */
 std::vector<double> computeD4CovalentCN(const std::vector<int>& atoms,
                                         const Matrix& geom_bohr,
-                                        double cutoff_bohr = 30.0);
+                                        double cutoff_bohr = 30.0, int threads = 1);
 
 /**
  * @brief Fold dE/dCN into a Cartesian gradient using this CN's own derivative.
@@ -65,7 +66,7 @@ void addD4CovalentCNGradient(const std::vector<int>& atoms,
                              const Matrix& geom_bohr,
                              const Vector& dEdcn,
                              Matrix& grad_out,
-                             double cutoff_bohr = 30.0);
+                             double cutoff_bohr = 30.0, int threads = 1);
 
 /**
  * @brief Periodic EN-weighted covalent CN: image sum over (j, T) != (i, 0) within the list's cutoff

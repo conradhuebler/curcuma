@@ -175,7 +175,7 @@ void D4ParameterGenerator::initializeReferenceData()
     m_integrated_alpha.resize(MAX_ELEM, std::vector<double>(MAX_REF, 0.0));
 }
 
-void D4ParameterGenerator::GenerateParameters(const std::vector<int>& atoms, const Matrix& geometry_bohr)
+void D4ParameterGenerator::GenerateParameters(const std::vector<int>& atoms, const Matrix& geometry_bohr, int threads)
 {
     auto t_start_total = std::chrono::high_resolution_clock::now();
 
@@ -195,7 +195,7 @@ void D4ParameterGenerator::GenerateParameters(const std::vector<int>& atoms, con
             m_cn_values = std::move(m_precomputed_cn);     // computed on the device by the caller (Oct 2026)
             m_precomputed_cn.clear();
         } else {
-            m_cn_values = curcuma::dispersion::computeD4CovalentCN(m_atoms, geometry_bohr);
+            m_cn_values = curcuma::dispersion::computeD4CovalentCN(m_atoms, geometry_bohr, 30.0, threads);
         }
     } else {
         m_cn_values = CNCalculator::calculateGFNFFCN(m_atoms, geometry_bohr);
@@ -580,7 +580,7 @@ void D4ParameterGenerator::GenerateParameters(const std::vector<int>& atoms, con
     // Same formula as D3, but uses charge-weighted C6 coefficients
     json atm_triples = json::array();
 
-    if (m_config.get<double>("d4_s9", 1.0) > 1e-10) {  // Claude Generated: Use PARAM default (1.0) not 0.0
+    if (m_build_pair_lists && m_config.get<double>("d4_s9", 1.0) > 1e-10) {  // Claude Generated: Use PARAM default (1.0) not 0.0
         double s9 = m_config.get<double>("d4_s9", 1.0);
         double a1 = m_config.get<double>("d4_a1", 0.44);
         double a2 = m_config.get<double>("d4_a2", 4.60);

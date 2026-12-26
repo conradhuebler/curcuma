@@ -52,7 +52,7 @@ The gate lives in tracked curcuma code, not the vendored `CxxThreadPool` header.
 | Gradient (dominant: overlap & multipole integral derivatives) | `xtb_gradient.cpp` | stripe over atoms, thread-local grad/dEdcn + reduce |
 | Fock build | `xtb_scf.cpp` `buildFock` | stripe over AO rows (disjoint) |
 | Eigensolve (dsygst/dsyevd/dtrsm) | `xtb_scf.cpp` `solveEigen` | MKL threads (`MklThreadScope`), not the pool; `-threads N`, at most the physical cores (see below) |
-| Overlap Cholesky (orthonormalizer) | `xtb_scf.cpp` `buildOrthonormalizer` | MKL threads (`MklThreadScope`), with and without a cell (Nov 2026) |
+| Overlap Cholesky (orthonormalizer) | `xtb_scf.cpp` `buildOrthonormalizer` | MKL threads (`MklThreadScope`), with and without a cell (Nov 2026); not used where the eigensolve in parts runs |
 | Energy-weighted density W (gradient) | `xtb_gradient.cpp`, `xtb_periodic.cpp` | fixed row blocks (count from nao only), one serial GEMM per block on the pool: same bits for every `-threads` (Nov 2026) |
 
 `buildFock`–`solveEigen` are the *only* regions threaded inside the SCF loop (others
@@ -435,6 +435,369 @@ is byte-identical to c671b7e5 (peo201 N = 1/8/16/32 `cmp`, bit3 36/36). Plugin A
   atom falls as in xtb (both ~1.2e-5 after 10 diagonalisations); the default needs max|dq| < 2e-5, which iteration 9
   misses (3.2e-5). FP32 off: still 11; `-scf_guess h0`: 12. Under `-scf_criterion xtb` the |dE| < 1e-6 test costs the
   extra iterations: curcuma's iteration energy changes linearly with the residual, xtb's quadratically. Not changed.
+
+## Carried orbitals, `-scf_carry_orbitals true` (Dec 25, 2026, opt-in, AI-generated, machine-tested)
+
+MD and optimisation on the CPU: the SCF starts from the orbitals of the previous geometry and rotates them in every iteration;
+no eigensolve, no Cholesky factor of S. Same idea as on Intel GPUs ([SQM_SYCL.md](SQM_SYCL.md)), code `xtb_orbital_carry.cpp`:
+
+- occupied orbitals, residual `F C_o - S C_o G_oo` and density in FP64, virtual orbitals and rotation angles in FP32; while the
+  SCF is in its FP32 phase (`scf_fp32_threshold`) everything in FP32
+- angles from `G_vv theta - theta G_oo = -C_v^T R` by conjugate gradients (2 to 3 products)
+- `S C_o` is updated once the SCF is in FP64; `G_vv` of the first step serves the whole SCF (same number of iterations)
+- after small rotations only the norms of the occupied orbitals are restored
+- eigensolve every 200 geometries, when the gap is below 30 kT (0.78 eV at 300 K) and after a rejected step. The gap is
+  tested once per geometry with eigenvalues (block Krylov space, 13 to 15 ms at 1410 atoms); the diagonal elements overestimate it
+- matrix products with own kernels, next section
+- orbital energies and orbitals (HOMO, LUMO, wavefunction file) are made on demand by two half-size diagonalisations
+- closed shell, molecules, `-scf_mode broyden`, `-eigensolver mkl`, at least `-scf_carry_min_nao` (400) basis functions
+
+First version, before the own products and the new gradient (below). Ryzen 9 9950X3D, 8 threads on one CCD, MD with 1 fs, wall time per step in ms (n = 1, repeats differ by up to 10 %; the machine
+was shared, 1410 atoms without output, the others from the SCF profile):
+
+| atoms | method | eigensolves | carried | carried + `-scf_extrapolation local` |
+|---|---|---:|---:|---:|
+| 1410 (peo201) | gfn2 | 7414 | 5078 | 4725 |
+| 1410 | gfn1 | 8351 | 5358 | - |
+| 648 (water) | gfn2 / gfn1 | 739 / 994 | 594 / 775 | - |
+| 325 (polystyrene) | gfn2 / gfn1 | 285 / 274 | 211 / 172 | - |
+| 231 (macrocycle) | gfn2 / gfn1 | 169 / 146 | 132 / 89 | - |
+| 108 (pdmaema, below the limit) | gfn2 / gfn1 | 78 / 88 | 85 / 78 | - |
+
+Checked: number of SCF iterations unchanged (one more per step for gfn1 water: 5.4 to 5.9); at `-scf_threshold 1e-9` energy
+within 5e-9 Eh, gradient 5e-10 Eh/A, occupied orbital energies and LUMO 3e-7 Eh of the eigensolver (ctest
+`xtb_carry_orbitals_*`, 24 and 173 atoms, five geometries); 1410 atoms, two MD steps: 1e-8 Eh. NVE, 66 atoms, 3 ps, 0.5 fs, one
+seed, drift eigensolver / carried: gfn1 0.002 / 0.003, gfn2 -0.043 / -0.048 mEh/ps. Optimisation of 66 atoms: gfn1 2e-7, gfn2
+1.5e-5 Eh apart, both converged. A 231-atom complex whose gap crosses the limit: 64 of 201 iterations carried, energy equal.
+Not checked: more than 1410 atoms, NVE of large systems, metals, other machines and BLAS libraries, builds without BLAS.
+Not implemented: cells, open shell, spin polarisation, finite temperature with a small gap. A swap of HOMO and LUMO between two
+eigensolves is only noticed through the gap of the diagonal elements.
+
+What was not taken from the GPU code: products summed exactly on a grid in FP32. The split replaces one FP64 product by three FP32
+products and pays only where FP32 is more than three times as fast. With vector units (SSE, AVX2, AVX-512, NEON, SVE) the factor is
+two (measured here 1.9). Matrix units with outer products (Apple M, SME) reach four in theory, at most 1.3 times faster; not measured.
+
+Also without the switch: the Fock matrix of the last SCF iteration is kept instead of built again after the SCF (34 ms at 1410
+atoms, same bits).
+
+## Own matrix products with AVX-512 (Dec 25, 2026, AI-generated, machine-tested)
+
+MKL 2026.2 uses AVX2 on this AMD processor. `avx512_product.h` (packed panels as in BLIS) computes FP64, FP32 and, for quantities
+that need two digits, products with factors rounded to bf16 (`vdpbf16ps`). GFLOP/s, 2200 x 2200 times 2200 x 1100, Ryzen 9 9950X3D:
+
+| | MKL, 1 core | own, 1 core | MKL, 4 cores | own, 4 cores |
+|---|---:|---:|---:|---:|
+| FP64 | 80 | 150 | 302 | 565 |
+| FP32 | 142 | 305 | 420 | 1190 |
+| bf16 | 143 (falls back) | 589 | 422 | 2090 |
+
+If only the upper triangle is needed, half of that time is saved as well. Used by `-scf_carry_orbitals` and by the eigensolve in parts below; bf16 only
+for the rotation angles. FP64 and FP32 only on AMD processors with AVX-512, bf16 on every processor that has it; else MKL.
+`CURCUMA_AVX512_PRODUCT=0`: always MKL. Test: ctest `avx512_product` (1152 cases). Not measured: Zen 4 (AVX-512 in two halves,
+probably no gain in FP64 and FP32), Intel processors, more than one CCD.
+
+## H0/Pulay, Coulomb and multipole gradient (Dec 25, 2026, AI-generated, machine-tested)
+
+For every gfn1/gfn2 gradient on the CPU without a cell, with or without carried orbitals:
+
+- H0/Pulay by shell pairs (`xtb_gradient_shellpair.h`, formulas of the Intel GPU kernel): weights contracted first, tables per pair of
+  shell kinds, primitive pairs below 1e-20 skipped, eight at a time, AVX-512, AVX2 or baseline chosen at run time. d shells keep the former loop.
+- Coulomb: `(r^2 + gam^-2)^(-3/2)` instead of four `pow`, vectorised and threaded; before one thread
+- multipole pairs of gfn2: threaded; before one thread
+
+| ms, 1410 atoms, 8 threads, former / new | gfn2 | gfn1 |
+|---|---|---|
+| H0/Pulay | 897 / 7 | 348 / 10 |
+| Coulomb | 90 / 1 | 173 / 1 |
+| multipole pairs | 54 / 7 | - |
+| MD step, eigensolves | 7025 / 6051 | 8063 / 7548 |
+| MD step, `-scf_carry_orbitals true`, with the own products | 4326 / 2664 | 5298 / 3266 |
+
+(mean of 5 steps of 1 fs, one run each, no output. 7 ms include the pairs skipped: the molecule is a long chain, dense systems gain less.)
+
+Against the former loops (`CURCUMA_GRAD_SHELLPAIR=0`), 112 structures: largest difference 3.3e-13 Eh/A, energies equal.
+
+## Integrals, Fock matrix and populations by pairs (Dec 25, 2026, AI-generated, machine-tested)
+
+On the CPU, molecules with s and p shells only, no cell, no spin polarisation, no open shell (S and H0: also open shell and gfn1).
+Everything else keeps the dense matrices.
+
+- S and H0 with the shell-pair tables of the gradient, every atom pair once (`xtb_pair_blocks.cpp`, formulas in its head).
+- gfn2: S, dipole and quadrupole integrals of an atom pair next to each other in one block instead of ten dense matrices; Fock matrix and
+  populations read each block once. Pairs with every primitive pair below 1e-20 have no block. The dense matrices are made on demand.
+- gfn1: the list of pairs with the dense S and H0. Both methods: H0 is exactly zero outside the pairs, so Fock matrix and band energy touch
+  the pairs only; the storage of the Fock matrix is kept, its zeros are written once per geometry.
+- gfn2: potential and energy of the multipoles from one routine (`multipoleSweep`) that visits each atom pair once; since Dec 26, 2026 without stored matrices, with a cell from half of them.
+
+| ms, 1410 atoms, 8 threads, former / new | gfn2 | gfn1 |
+|---|---|---|
+| Fock matrix, per iteration | 34 / 6 | - |
+| populations, per iteration | 18 / 5 | - |
+| MD step, eigensolves | 6039 / 5485 | 7874 / 7464 |
+| MD step, `-scf_carry_orbitals true` | 2651 / 2175 | 2652 / 2469 |
+
+(mean of 5 steps of 1 fs, one run each; a long chain, dense systems have more blocks.) Later the same day, against `444c03df`:
+
+| ms, 1410 atoms, 8 threads, before / after | gfn2 | gfn1 |
+|---|---|---|
+| Fock matrix, per iteration | 6.3 / 2.9 | 26.9 / 3.6 |
+| band energy, per iteration | 2.7 / 0.8 | 4.6 / 1.3 |
+| multipole energy, per iteration | 4.9 / 3.5 | - |
+| MD step (two runs each) | 2456 / 2411 | 2809 / 2703 |
+
+These parts wait for the memory, more threads do not help, less data does. Compact or small molecules hardly change: 216 water molecules 3 to 4 %
+less per iteration, 72, 231 and 309 atoms within the scatter of 5 %. Same 107 structures: gradient within 1e-11 Eh/A of `444c03df`, energies equal;
+40 MD steps (231 atoms) with identical trajectories.
+
+Against the former code (`CURCUMA_GRAD_SHELLPAIR=0` switches both off), 112 structures, `-scf_threshold 1e-10`: gradient within
+2.3e-11 Eh/A, energies equal to the 8 printed digits. At the default threshold the gradients differ by up to 1.2e-6 Eh/A with the same number of
+iterations: the FP32 eigensolves of the first iterations amplify the last digits of S and H0 (5e-10 without them, seven structures).
+
+### D4 potential in the SCF (Dec 25, 2026)
+
+`D4Evaluator::chargePotential`: between SCF iterations only the charges change. The damping sum of every atom pair is kept per geometry, the
+potential is a product of this matrix with the reference weights, element by element. Before, every iteration went through the pair list with 49
+terms per pair and made a gradient nobody read. Up to 8000 atoms, no cell; above, or with `CURCUMA_D4_PAIR_LOOP=1`, the kernel of the energy
+([below](#d4-without-a-pair-list-dec-26-2026)) makes the damping sums again in every iteration.
+
+D4 part per iteration incl. the set-up of the geometry, 1410 atoms: 35.7 to 6.1 ms with one thread, 9.1 to 4.8 ms with eight; MD step gfn2 1 %
+(2414 / 2386 ms, three runs each, close to the scatter), 216 water molecules 6 % less per iteration (best of three). 107 structures: gradient within 1e-12 Eh/A of the loop.
+
+## Eigensolve in parts (Dec 25, 2026, AI-generated, machine-tested)
+
+`xtb_eigen_split.cpp`, default on AMD processors with AVX-512 from 200 basis functions, closed shell, no cell, `-eigensolver` not changed.
+`CURCUMA_AVX512_PRODUCT=0` restores the LAPACK path; other processors always use it.
+
+- L^-1 once per geometry, without L ([setup](#setup-of-a-geometry-dec-26-2026)); reduction and back transformation are triangular products with it. F is split into a lower triangle and its
+  mirror image, both factors of each product are triangular: n^3 operations instead of 4/3 n^3
+- triangular products: small groups of columns, the next one to the thread that is free; the factors of the Householder blocks one block per thread
+- tridiagonal matrix (`avx512_tridiagonal.h`): the method of LAPACK, but only the upper triangle is read, once per product for A and A^T
+- its eigenvectors (`avx512_divide_conquer.h`): divide and conquer with LAPACK's deflation and root finder, merges with the own products;
+  the last merge makes only the vectors of orbitals with electrons
+- the other orbitals (wavefunction file, CPSCF, `-scf_carry_orbitals`) on demand, from a second divide and conquer
+- density and W: one triangle; iterations in FP32 are FP32 throughout, before only their eigensolve
+
+| ms, 1410 atoms (3222 basis functions), 8 threads | LAPACK (MKL) | own |
+|---|---|---|
+| tridiagonal matrix, FP64 / FP32 | 237 / 126 | 112 / 64 |
+| its eigenvectors, FP64 / FP32 | 101 / 56 | 43 / 18 |
+| standard form, FP64 / FP32 | - | 40 / 21 |
+| back transformation without L^-T, FP64 / FP32 | - | 45 / 22 |
+| eigensolve and density, gfn2, per iteration | 620 | 212 |
+| MD step gfn2 | 5485 | 2590 |
+| MD step gfn1 | 7464 | 2810 |
+
+(MD: mean of 5 steps of 1 fs; own: three runs gfn2, two gfn1, spread below 4 %; former path one run. With `-scf_carry_orbitals true`
+2175 and 2469 before; 2023 and 2272 before the last change of the products, one run each.)
+
+Scaling from 1 to 8 threads, one gfn2 gradient of the same molecule: total 5.3 (17.8 to 3.4 s), eigensolve and density 5.9; the
+three-body D4 term, which hardly touches the memory, reaches 7.3. Poor: energies and populations about 2 to 3, about 100 ms together, bound by
+memory bandwidth (other settings for the allocation of memory: 1 to 3 % of the total). Small matrices use one thread per 64 basis functions at most.
+
+Against the former path, 112 structures, own path forced for every size: gradient within 2.1e-10 Eh/A at `-scf_threshold 1e-10`. At the
+default threshold both are equally far from that result (median 6.5e-7 against 8.0e-7 Eh/A gfn2, 5.3e-7 against 5.4e-7 gfn1), iterations
+equal within two except for `pdmaema-ab2-h2.polymerbuild` (gfn1, 36 to 60 on either path when the atoms are moved by 1e-7 A, same scatter of the error). Exception: `na2cl2-isolated-ions` (gfn2) converges in 112 iterations on the former path only; the own path is not used for so
+small a system, and the former one fails there in pure FP64.
+
+Tests: ctest `xtb_eigen_split_gfn1`, `_gfn2` (all orbitals, two geometries), `avx512_product` (products and tridiagonal matrix), `avx512_divide_conquer`.
+Not tested: more than 8 threads, two CCDs, more than 1410 atoms. Memory: about 5 n^2 numbers more during the SCF.
+
+### Three-body dispersion of D4 (Dec 26, 2026)
+
+`d4_atm_kernel.h` computes eight triples at a time, with compiled variants for AVX-512, AVX2 and plain x86-64 (chosen at run time). C6, damping
+power, distance and dC6/dCN of a pair come from tables, zero outside the cutoff; one division per triple is left. Neighbour lists and tables
+are built on all threads, one triangle only. Used with the fast_cpu lever `atm` (default of gfn2); without it, in D4 of the native DFT and
+with a cell the former loops run. Not ported to ARM or Windows variants: there the plain code is compiled.
+
+Triples, 1410 atoms, 8 threads: 114 to 24 ms, set-up 13.7 to 3.8 ms; 216 water molecules, one thread: 248 to 43 ms. MD step gfn2 at 1410
+atoms 2129 to 1975 ms (two runs each). 107 structures: gradient within 1.4e-17 Eh/A.
+
+### Pair sums outside the SCF (Dec 26, 2026)
+
+AI-generated, machine-tested. peo201 (1410 atoms), 8 threads, one single point with gradient, before and after:
+
+| part | before | after | change |
+|---|---|---|---|
+| D3(BJ) energy, gradient, dE/dCN (gfn1) | 63.5 ms | 0.5 ms | `ff_methods/d3_pair_kernel.h`: atoms by element, eight pairs at a time, threads |
+| D3 CN and weights, CN chain rule (gfn1) | 7.7 + 6.4 ms | 1.5 + 1.5 ms | threads |
+| repulsion energy (gfn1 / gfn2, with halogen bond and entropy) | 19 / 16 ms | 0.7 / 1.3 ms | pairs with exp(-100) and less left out, threads |
+| D4 energy and gradient with CN (gfn2) | 54 ms | 34 ms | D4 CN and its derivative only where the counting function is not 0 (2 and 2.5 covalent radii) |
+
+- MD step (n = 3 each): gfn2 1953 -> 1870 ms, gfn1 2285 -> 2173 ms.
+- Every atom collects its own gradient in the order of the former pair loop: the bits do not depend on the number of threads.
+- 107 structures: energies equal; gradients bitwise equal for gfn2, at most 2.8e-17 Eh/A apart for gfn1. The D3 kernel in its three
+  variants (SSE2, AVX2, AVX-512) agrees with the plain formula and with finite differences. hf-3c uses it on one thread (acetic acid dimer, equal energy).
+- Times of phases taken with `-verbosity 3` are wrong where a loop writes messages: D3 showed 722 ms there, 993000 lines of `getR6`.
+  Use `CURCUMA_GPU_PROFILE=1 -verbosity 1`.
+- `ctest` (916 of 1836 without SYCL: gfn, dispersion, hf-3c, double hybrids, CLI, everything that is not native QM; GPU tests skip without
+  CUDA). Failures known before: `cli_confsearch_05_seed_cold_bias`, two `qm_dh_grad_threads` (TODO.md). Five scripts need numpy, which this
+  machine lacks. Two `qm_dh_opt` ran into the time limit on 6 shared cores: formaldehyde passes with fewer threads; for water
+  (dsd-pbeb95-d3bj) the optimised structure is byte for byte that of the former code, which passes. SYCL 16 of 16.
+- Not changed: periodic cells. Not tested: more than 8 threads, the other native QM tests.
+
+### Setup of a geometry (Dec 26, 2026)
+
+AI-generated, machine-tested. peo201 (1410 atoms, 3222 basis functions), 8 threads, one of three equal runs each:
+
+| part | before, gfn2 / gfn1 | after, gfn2 / gfn1 | change |
+|---|---|---|---|
+| Cholesky factor of S | 50 / 81 ms | - | not made; L^-1 directly at the first eigensolve, next line |
+| L^-1 from S, test matrix of the same size | 80 ms with the factor | 27 ms | `avx512_inverse_factor.h`: elimination on S and the unit matrix at once, blocks of 96 |
+| multipole interaction matrices (gfn2) | 38 ms | - | made on the fly by `multipolePairs` in every potential and energy: one root and two divisions per atom pair instead of 18 stored n^2 matrices (286 MB) |
+| overlap and H0 | 33 / 47 ms | 11 / 18 ms | far atom pairs left out before their shells; check for finite numbers on all threads |
+| Coulomb gamma | 16 / 33 ms | 1.2 / 1.6 ms | no `pow` (both exponents are 2), columns, eight at a time |
+| coordination numbers | 3.8 + 3.9 / 2.5 ms | 1.6 / 1.1 ms | threads; gfn2 no longer makes them twice |
+
+- MD step (n = 3 each, alternating): gfn2 1901 -> 1707 ms, gfn1 2265 -> 2054 ms. Peak memory 1975 -> 1600 MB (gfn2), 2167 -> 2030 MB (gfn1).
+- 107 (gfn1) and 106 (gfn2) structures with the own eigensolver forced: energies and iterations equal, gradients within 7e-12 Eh/A at
+  `-scf_threshold 1e-10`. At the default threshold silane and germane (gfn2) differ by 1.1e-7 and 4.4e-7: degenerate levels, SCF residual.
+- Six equal runs of the 1410-atom chain are bitwise equal, gfn1 and gfn2.
+- The matrices are still built for a GPU path that uploads them and for periodic cells. The factor L is made on demand (LAPACK path, sparse mode).
+- `ctest`: 492 distinct tests of the three gfn groups and the new one, only `cli_confsearch_05_seed_cold_bias` fails (known). SYCL 17 tests; `xtb_sycl_series_gfn2`
+  failed once after 360 s when started without the lock on cards shared with another program, and passed alone (58 s).
+- HOMO and LUMO energies (printed from `-verbosity 2` on) no longer make all orbitals: 280 ms (gfn2) and 535 ms (gfn1) of a single point,
+  one run each, same values.
+- `-scf_carry_orbitals true` against this state, ms per MD step, two runs each: gfn2 1815 and 1685 against 1709 and 1680, gfn1 1955 and 1971
+  against 2077 and 2083. No gain left for gfn2, 6 % for gfn1; it stays opt-in.
+- Test: ctest `avx512_inverse_factor`. Not tested: more than 8 threads, OpenBLAS (its threads are not limited in the small LAPACK blocks).
+- For other backends: the damped multipole kernels need no powers either (exponents 3 and 4); the CUDA kernels already do this for the
+  pairs made on the fly (`mpShort`).
+
+### Parts after the SCF (Dec 26, 2026)
+
+1410 atoms, 8 threads:
+
+- The whole P is made only when something asks for it (`getDensity()`, `auditGfn2GradientTerms()`); band energy and gradient read neighbour pairs.
+- Pair gradient of the multipoles (`multipoleGradientPairs`, eight pairs at a time, no powers): 7.3 -> 0.3 ms. The GPU path's host fallback
+  uses the same function; its own copy of the loops is gone.
+- CN chain rule: pairs beyond 25 Bohr left out, 3.6 -> 1.6 ms.
+- EEQ start charges: CN and matrix on all threads, 59-70 -> 27 ms. Only a single point or the first MD step makes them.
+- Repulsion: roots instead of powers, 6.7 -> 6.1 ms.
+
+MD step, mean of three alternating runs: gfn2 1679 -> 1625 ms, gfn1 2018 -> 1983 ms (one of the three gfn1 pairs was slower). Energies equal
+on 106 (gfn2) and 107 (gfn1) structures with the split solver forced, gfn2 gradients to 4e-12 Eh/A; 6 equal runs bitwise equal.
+
+**Defect found on the way:** the CN chain rule summed all pairs, but the CN has a cutoff of 25 Bohr. For GFN1 a far pair still counts
+(1 / (1 + e^16) = 1e-7), so the gradient did not belong to the energy: up to 2e-8 Eh/A on the test structures. Check: two copies of
+macrocycle-bgal with every pair beyond 25 Bohr, force on one copy along the axis, five-point difference of energies: 5.925e-6 Eh/A, new
+gradient 5.923e-6, old 6.614e-6. GFN2 is not affected (tail e^-30). The CUDA and ROCm kernels `k_grad_tail_cn` have the same cutoff now
+(compiled for SYCL only, not with nvcc or hipcc).
+
+For GFN2 the same check gives 7.933e-6 against 6.478e-6, before and after: the D4 pair cutoff of 50 Bohr (as in tblite) lies in the range of
+these pairs. Without the cutoffs (`-xtb.d4_atm_cutoff 200 -xtb.d4_pair_cutoff 400`): 7.375e-6 against 7.377e-6.
+
+### D4 without a pair list (Dec 26, 2026)
+
+- `d4_pair_kernel.h`: two-body energy, gradient, dE/dCN and dE/dq, and the damping matrix of the SCF potential, eight pairs at a time from the
+  coordinates, atoms sorted by element. The list of all pairs (one million at 1410 atoms) is no longer made. Every atom sums over all
+  partners: the same bits for any number of threads. Also used by DFT-D4 of the native DFT methods. GFN-FF keeps its own list.
+- Three-body term: atoms along a space filling curve; a block of eight triples whose third distance is beyond the cutoff is left out
+  (about half of all triples are).
+- Covalent CN of D4 and its derivative on all threads, bitwise the same.
+
+gfn2, 8 threads, verbosity 3, one run each:
+
+| ms | 1410 atoms (chain) | 2910 atoms (chain in water) |
+|---|---|---|
+| two-body energy and gradient | 4.6 -> 0.5 | 13.8 -> 1.9 |
+| three-body triples | 25.6 -> 15.2 | 39.7 -> 24.5 |
+| CN derivative | 1.4 -> 0.5 | 4.7 -> 1.7 |
+| D4 potential, whole SCF with set-up | 35.7 -> 18.4 | 141.6 -> 45.1 |
+
+`GenerateParameters` in every MD step (verbosity 1): 6.9 -> 0.7 ms. It made a JSON list of bonded triples that only the force field generator
+reads; `setBuildPairLists(false)` (GFN2, DFT-D4) now covers this list too. At verbosity 3 the log lines add about 6 ms to the set-up above.
+
+MD step at 1410 atoms, gfn2, six alternating runs each: 1634 -> 1614 ms (scatter 1624-1641 and 1596-1636). 107 structures: energies and iterations equal, gradients within 9e-12 Eh/A; 6 equal runs bitwise equal.
+
+For other backends: leaving out blocks beyond the cutoff also fits the three-body kernels of the GPUs; not tried.
+
+### All matrices of an SCF step by atom pairs, one set of threads (Dec 26, 2026)
+
+AI-generated, machine-tested. s and p shells, molecules, closed shell; everything else runs as before.
+
+- **Threads.** Small parts ran on a thread pool of their own (`parallelStripes`, D4) while the OpenMP threads of the eigensolve still waited
+  actively on the same cores. They now run on the OpenMP threads. The team has the size the eigensolve uses (nao / 64, at most `-threads`):
+  libgomp ends and starts threads when it changes. Switching the active waiting off instead (`OMP_WAIT_POLICY=passive`) costs more in the eigensolve
+  (MD step 1377 -> 1618 ms in the profile).
+- **Matrices.** H0, F, P and W exist as blocks of the atom pairs in reach only (`PairBlocks::Column`); F goes straight into the work matrix of the
+  eigensolve. `getFock()`, `getDensity()` and `getBareHamiltonian()` make the dense matrix on demand. S stays dense for L^-1.
+- **Setup.** Overlap, multipole integrals and H0 in one pass; gfn2 made the overlap twice.
+- **Cutoff.** Integrals below exp(-36) = 2e-16 are left out (before: exp(-46) = 1e-20). The integrals of 1410 atoms (98 MB, read twice per
+  iteration) are limited by the memory bandwidth.
+- **Coulomb.** gamma q from the upper triangle, on all threads (before: one thread, both triangles).
+- **Density.** With occupations 2 only, no weighted copy of the orbitals.
+
+1410 atoms, 8 threads, last MD step of one profiled run, ms:
+
+| part | gfn2 | gfn1 |
+|---|---|---|
+| setup of the geometry | 18.5 -> 10.0 | 27.0 -> 14.5 |
+| potential, per iteration | 2.6 -> 1.7 | 1.2 -> 0.3 |
+| Fock matrix, per iteration | 3.4 -> 1.7 | 3.8 -> 1.2 |
+| density, per iteration | 7.1 -> 5.6 | 13.8 -> 10.5 |
+| populations, per iteration | 3.8 -> 1.9 | 2.5 -> 0.6 |
+| energies, per iteration | 2.4 -> 0.9 | 3.2 -> 1.2 |
+| gradient | 39.9 -> 22.4 | 48.1 -> 32.9 |
+
+MD step, mean of three alternating runs, ms (gfn2 unless noted):
+
+| system | before | after |
+|---|---|---|
+| 1410 atoms, peak memory 1503 -> 1272 MB | 1631 | 1525 |
+| 1410 atoms, gfn1, peak memory 2036 -> 1608 MB | 1946 | 1869 |
+| 648 atoms, water | 162 | 131 |
+| 325 atoms | 75 | 56 |
+| 173 atoms | 38 | 23 |
+| 66 atoms | 13 | 4 to 12 (scatter) |
+
+Checks: with the former cutoff and the split solver forced, 106 (gfn2) and 107 (gfn1) structures have equal energies and gradients within
+6e-16 Eh/A. The new cutoff changes the rounding noise of the FP32 iterations, so at the default SCF threshold gradients differ by up to 4e-6 (the SCF
+residual); at `-scf_threshold 1e-10` by at most 4e-11. Six equal runs are bitwise equal for both methods. `na2cl2-isolated-ions` with the split
+solver forced does not converge reliably, before and after; in normal use it takes the LAPACK path and is unchanged. Not tested: more than 8
+threads, several molecules at once for speed, OpenBLAS.
+
+For other backends: the GPU loops keep H0, F and P dense; whether blocks of pairs pay off there is not tried.
+
+### Density on neighbour pairs (Dec 26, 2026)
+
+With Broyden mixing the SCF reads P in the populations and the band energy only, on the pairs of `m_pair_blocks`. `splitPairDensityT` computes
+the tiles (24 or 48 x 8) with such a pair; `completeDensity()` makes the whole P on demand. Used when at most 80 % of the tiles are
+needed (`CURCUMA_DENSITY_TILES` = other limit, 0 = off), so not for compact molecules. Bitwise the same results. 1410 atoms, 8 threads, per
+iteration: 15.1 to 7.6 ms (gfn2), 22.6 to 12.7 ms (gfn1); MD step gfn2 2067 to 2036 ms, gfn1 2295 to 2282 ms (two runs each).
+
+The energy-weighted density W of the gradient uses the same tiles (its shell pairs have the same cutoff): 27 -> 17 ms (gfn2), 44 -> 28 ms
+(gfn1) at 1410 atoms, bitwise equal on 107 (gfn1) and 106 (gfn2) structures with the tiles forced; below the scatter of the time per MD step.
+
+Tried and left out: keeping freed matrices in the process (glibc `mmap_threshold`) removes 180000 to 250000 page faults per MD step, but
+only 2 % of the time for gfn2 and none for gfn1 (n = 3), for 90 to 180 MB more memory.
+
+### Equal runs, equal results (Dec 26, 2026)
+
+From `d89a23af` to `ac290731` two equal runs with several threads differed by about 1e-13 Eh/A: the parts of the divide and conquer went to
+the thread that was free, and the MKL eigenvectors of a part depend on the thread. The parts and the Householder blocks now have fixed
+threads. 1410 atoms, 8 threads: 12 runs each with gfn2 and gfn1 and 6 in FP64 bitwise equal; before, 6 FP64 runs gave 6 results. Rule for
+new code: no LAPACK or BLAS call in a dynamically scheduled part.
+
+### FP32 to FP64 switch on the CPU (Dec 26, 2026)
+
+`-scf_fp32_threshold`: a CPU run has 1e-4 up to 1500 atoms and 1e-3 above (before: 1e-3; operator decision). The host loop and the CPU
+fallback of a GPU run keep 1e-3, a value of the user wins. One iteration at 1410 atoms: FP32 157 ms, FP64 292 ms (gfn2), 262 and 503 ms (gfn1).
+MD step at 1410 atoms, 8 threads, mean of two: gfn2 2386 to 2072 ms, gfn1 2695 to 2319 ms.
+
+Gradient error in Eh/A against FP64 with a tight SCF threshold (1e-10; 1410 atoms 1e-9; 2910 atoms 1e-8):
+
+| system | gfn2, 1e-3 | gfn2, 1e-4 | gfn1, 1e-3 | gfn1, 1e-4 |
+|---|---|---|---|---|
+| 103 / 104 small structures, largest | 9.6e-6 | 9.6e-6 | 7.2e-6 | 7.0e-6 |
+| 1410 atoms, 4 geometries, largest | 2.2e-6 | 4.4e-6 | 2.7e-6 | 1.0e-5 |
+| 1410 atoms, rms | 3e-7 | 1.1e-6 to 1.6e-6 | 6e-7 | 2.9e-6 to 3.4e-6 |
+| 2910 atoms, largest | 2.2e-6 | 1.8e-5 | 3.8e-6 | 2.0e-5 |
+| 2910 atoms, rms | 2.4e-7 | 5.8e-6 | 7.8e-7 | 6.6e-6 |
+
+With 2910 atoms one FP64 step is left, too few to remove the FP32 noise, hence the limit; 1e-4 would save about 29 % of the SCF there.
+3e-5 is not faster for gfn1 (more iterations). NVE at about 300 K, 0.5 fs, 1e-3 against 1e-4: the same drift in 12 pairs of 0.2 to 2.7 ps
+(66, 173 and 197 atoms) and 2 pairs of 1.7 and 1.9 ps, at most 0.03 K/ps per atom apart. NVE with 1410 atoms was not run.
+The first version of this section (Dec 25) named larger errors: the script had read the gradient norm in the file header as a gradient.
 
 ## The eigensolve — was the wall, now threads (WP1, fixed)
 

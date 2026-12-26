@@ -103,29 +103,38 @@ inline double derf_count(double k, double rr)
 
 std::vector<double> computeD4CovalentCN(const std::vector<int>& atoms,
                                         const Matrix& geom_bohr,
-                                        double cutoff_bohr)
+                                        double cutoff_bohr, int threads)
 {
+    (void)threads;
     const int N = static_cast<int>(atoms.size());
     std::vector<double> cn(N, 0.0);
 
+    // every atom sums over all partners in ascending order: the bits of the loop over pairs for any number of threads
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads) if (threads > 1)
+#endif
     for (int i = 0; i < N; ++i) {
         const int zi = atoms[i];
         if (zi < 1 || zi > MAX_Z) continue;
-        for (int j = 0; j < i; ++j) {
+        double sum = 0.0;
+        for (int j = 0; j < N; ++j) {
+            if (j == i) continue;
             const int zj = atoms[j];
             if (zj < 1 || zj > MAX_Z) continue;
 
-            const double r = (geom_bohr.row(i) - geom_bohr.row(j)).norm();
+            // from r = 2 rcovij on erf(-kn (rr - 1)) is -1 to the last bit and the count exactly 0
+            const double rcovij = rad[zi] + rad[zj];
+            const double dx = geom_bohr(i, 0) - geom_bohr(j, 0), dy = geom_bohr(i, 1) - geom_bohr(j, 1), dz = geom_bohr(i, 2) - geom_bohr(j, 2);
+            const double r2 = dx * dx + dy * dy + dz * dz;
+            if (r2 > 4.0 * rcovij * rcovij) continue;
+            const double r = std::sqrt(r2);
             if (r > cutoff_bohr) continue;
 
-            const double rcovij = rad[zi] + rad[zj];
             const double rr = r / rcovij;
             const double den = k4 * std::exp(-std::pow(std::fabs(en[zi] - en[zj]) + k5, 2) / k6);
-            const double countf = den * erf_count(kn, rr);
-
-            cn[i] += countf;
-            cn[j] += countf;
+            sum += den * erf_count(kn, rr);
         }
+        cn[i] = sum;
     }
     return cn;
 }
@@ -232,32 +241,41 @@ void addD4CovalentCNGradient(const std::vector<int>& atoms,
                              const Matrix& geom_bohr,
                              const Vector& dEdcn,
                              Matrix& grad_out,
-                             double cutoff_bohr)
+                             double cutoff_bohr, int threads)
 {
+    (void)threads;
     const int N = static_cast<int>(atoms.size());
     if (dEdcn.size() != N) return;
 
-    for (int i = 0; i < N; ++i) {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads) if (threads > 1)
+#endif
+    for (int i = 0; i < N; ++i) {   // own gradient only, as computeD4CovalentCN()
         const int zi = atoms[i];
         if (zi < 1 || zi > MAX_Z) continue;
-        for (int j = 0; j < i; ++j) {
+        Eigen::RowVector3d own = grad_out.row(i);
+        for (int j = 0; j < N; ++j) {
+            if (j == i) continue;
             const int zj = atoms[j];
             if (zj < 1 || zj > MAX_Z) continue;
 
-            const Eigen::Vector3d rij = geom_bohr.row(i) - geom_bohr.row(j);
-            const double r = rij.norm();
+            // beyond r = 2.5 rcovij the derivative is below 1e-54
+            const double rcovij = rad[zi] + rad[zj];
+            const Eigen::Vector3d rij(geom_bohr(i, 0) - geom_bohr(j, 0), geom_bohr(i, 1) - geom_bohr(j, 1), geom_bohr(i, 2) - geom_bohr(j, 2));
+            const double r2 = rij(0) * rij(0) + rij(1) * rij(1) + rij(2) * rij(2);
+            if (r2 > 6.25 * rcovij * rcovij) continue;
+            const double r = std::sqrt(r2);
             if (r > cutoff_bohr || r < 1e-12) continue;
 
-            const double rcovij = rad[zi] + rad[zj];
             const double rr = r / rcovij;
             const double den = k4 * std::exp(-std::pow(std::fabs(en[zi] - en[zj]) + k5, 2) / k6);
             // d(countf_ij)/dr  (rr = r/rcovij ⇒ d(rr)/dr = 1/rcovij)
             const double dcountf = den * derf_count(kn, rr) / rcovij;
 
             const double factor = (dEdcn(i) + dEdcn(j)) * dcountf / r;
-            grad_out.row(i) += factor * rij.transpose();
-            grad_out.row(j) -= factor * rij.transpose();
+            own += factor * rij.transpose();
         }
+        grad_out.row(i) = own;
     }
 }
 

@@ -21,6 +21,7 @@
 #include "src/core/units.h"
 #include "src/core/element_tables.h"
 #include "d3param_generator.h"
+#include "d3_pair_kernel.h"
 #include "cn_calculator.h"
 #include "../../curcuma_logger.h"
 
@@ -203,14 +204,14 @@ void D3ParameterGenerator::copyReferenceData()
 }
 
 void D3ParameterGenerator::prepareForEnergyGradient(const std::vector<int>& atoms,
-                                                    const Eigen::MatrixXd& geometry)
+                                                    const Eigen::MatrixXd& geometry, int threads)
 {
     // Only the prerequisites getEnergyAndGradient actually reads: geometry, the
     // CN-dependent Gaussian weights (m_weights_cached), and a fresh dC6/dCN. No
     // JSON pair list. Mirrors GenerateParameters' first two steps.
     m_atoms = atoms;
     m_geometry = geometry;
-    const std::vector<double> coordination_numbers = calculateCoordinationNumbers(atoms, geometry);
+    const std::vector<double> coordination_numbers = calculateCoordinationNumbers(atoms, geometry, threads);
     precomputeGaussianWeights(atoms, coordination_numbers);  // sets m_weights_cached
     // dC6/dCN is geometry-dependent; force a recompute (computeDC6DCN otherwise
     // returns early on its m_dc6dcn_computed guard, which is never reset → stale
@@ -686,11 +687,11 @@ double D3ParameterGenerator::getReferenceCN(int atom, int ref_index) const
     return m_reference_cn[atom][ref_index];
 }
 
-std::vector<double> D3ParameterGenerator::calculateCoordinationNumbers(const std::vector<int>& atoms, const Eigen::MatrixXd& geometry) const
+std::vector<double> D3ParameterGenerator::calculateCoordinationNumbers(const std::vector<int>& atoms, const Eigen::MatrixXd& geometry, int threads) const
 {
     // Delegate to shared CNCalculator utility
     // Claude Generated (December 20, 2025): Consolidated CN calculation
-    return CNCalculator::calculateD3CN(atoms, geometry);
+    return CNCalculator::calculateD3CN(atoms, geometry, 16.0, 4.0 / 3.0, 25.0, threads);
 }
 
 void D3ParameterGenerator::precomputeGaussianWeights(
@@ -1096,20 +1097,10 @@ double D3ParameterGenerator::getTotalEnergy() const
 // Claude Generated (May 2026): Analytical gradient for D3 dispersion
 // -------------------------------------------------------------------------
 
-void D3ParameterGenerator::computeDC6DCN() const
+/// d(normalised Gaussian weight)/dCN per atom and reference
+std::vector<std::vector<double>> D3ParameterGenerator::weightDerivatives() const
 {
-    // Reference: s-dftd3/src/dftd3/model.f90:248-324 (get_atomic_c6 derivatives)
-    // Build the matrix m_dc6dcn where:
-    //   m_dc6dcn(i,j) = dC6(i,j) / dCN(i)
-    //   m_dc6dcn(j,i) = dC6(i,j) / dCN(j)
-    // This is needed for the CN chain rule in the analytical gradient.
-
-    if (m_dc6dcn_computed || !m_weights_cached)
-        return;
-
     const size_t n = m_atoms.size();
-    m_dc6dcn = Eigen::MatrixXd::Zero(n, n);
-
     const double wf = 4.0;  // Gaussian width parameter (same as precomputeGaussianWeights)
 
     // Pre-compute dgw/dcn for each atom's Gaussian weights
@@ -1155,6 +1146,24 @@ void D3ParameterGenerator::computeDC6DCN() const
             dgw[idx][ref] = dgwk;
         }
     }
+    return dgw;
+}
+
+void D3ParameterGenerator::computeDC6DCN() const
+{
+    // Reference: s-dftd3/src/dftd3/model.f90:248-324 (get_atomic_c6 derivatives)
+    // Build the matrix m_dc6dcn where:
+    //   m_dc6dcn(i,j) = dC6(i,j) / dCN(i)
+    //   m_dc6dcn(j,i) = dC6(i,j) / dCN(j)
+    // This is needed for the CN chain rule in the analytical gradient.
+
+    if (m_dc6dcn_computed || !m_weights_cached)
+        return;
+
+    const size_t n = m_atoms.size();
+    m_dc6dcn = Eigen::MatrixXd::Zero(n, n);
+
+    const std::vector<std::vector<double>> dgw = weightDerivatives();
 
     // Now build dc6dcn using the weight derivatives. The diagonal (j == i, dC6_ii/dCN_i with
     // respect to the first argument) is only read by the periodic self-image sum
@@ -1257,105 +1266,76 @@ const Eigen::MatrixXd& D3ParameterGenerator::getDC6DCN() const
 
 double D3ParameterGenerator::getEnergyAndGradient(bool need_gradient,
                                                   Matrix& gradient_out,
-                                                  Vector& dEdcn_out) const
+                                                  Vector& dEdcn_out, int threads) const
 {
-    // Reference: s-dftd3/src/dftd3/damping/rational.f90 (get_dispersion_derivs)
-    // Computes D3(BJ) two-body dispersion energy and analytical gradient.
-    //
-    // The direct geometry gradient is folded into gradient_out immediately.
-    // The CN-chain-rule term dE/dCN is returned in dEdcn_out; the caller must
-    // multiply by dCN/dR (exponential counting function) and add to gradient.
-
-    if (!m_data_initialized || !m_weights_cached || m_atoms.empty()) {
-        return 0.0;
-    }
+    // Reference: s-dftd3/src/dftd3/damping/rational.f90 (get_dispersion_derivs), D3(BJ) two-body energy and gradient.
+    // The gradient at fixed CN is added to gradient_out (Eh/Bohr), dE/dCN to dEdcn_out; the caller multiplies the latter by
+    // dCN/dR (exponential counting function). The pair sum is in d3_pair_kernel.h. Claude Generated (May 2026, kernel Dec 2026).
+    if (!m_data_initialized || !m_weights_cached || m_atoms.empty()) return 0.0;
 
     const double au = CurcumaUnit::Length::angstrom_to_bohr_or_legacy(1.88972612546);  // Angstrom -> Bohr
-    const size_t n = m_atoms.size();
-
-    double a1 = m_config.get<double>("d3_a1", 0.58);
-    double a2 = m_config.get<double>("d3_a2", 4.80);
-    double s6 = m_config.get<double>("d3_s6", 1.0);
-    double s8 = m_config.get<double>("d3_s8", 2.0);
-
-    double energy = 0.0;
-
+    const int n = static_cast<int>(m_atoms.size());
     if (need_gradient) {
-        computeDC6DCN();
-        // Ensure outputs are sized (caller may or may not have pre-allocated)
-        if (gradient_out.rows() != static_cast<int>(n) || gradient_out.cols() != 3)
-            gradient_out = Eigen::MatrixXd::Zero(n, 3);
-        if (dEdcn_out.size() != static_cast<int>(n))
-            dEdcn_out = Eigen::VectorXd::Zero(n);
+        if (gradient_out.rows() != n || gradient_out.cols() != 3) gradient_out = Matrix::Zero(n, 3);
+        if (dEdcn_out.size() != n) dEdcn_out = Vector::Zero(n);
+    }
+    const DeviceTables tab = buildDeviceTables(m_atoms);
+    const std::vector<std::vector<double>> dgw = need_gradient ? weightDerivatives() : std::vector<std::vector<double>>(n);
+
+    // the atoms element by element
+    struct Group { int count = 0; std::vector<double> x, y, z, w; };
+    std::vector<Group> group(tab.nt);
+    for (int i = 0; i < n; ++i) if (tab.atom_type[i] >= 0) ++group[tab.atom_type[i]].count;
+    for (Group& g : group) {
+        const size_t len = (g.count + 7) / 8 * 8;
+        g.x.assign(len, 0.0); g.y = g.x; g.z = g.x;
+        g.w.assign(len * MAX_REF, 0.0);
+        g.count = 0;
+    }
+    for (int i = 0; i < n; ++i) {
+        if (tab.atom_type[i] < 0) continue;
+        Group& g = group[tab.atom_type[i]];
+        const int k = g.count++;
+        g.x[k] = m_geometry(i, 0) * au; g.y[k] = m_geometry(i, 1) * au; g.z[k] = m_geometry(i, 2) * au;
+        for (size_t b = 0; b < m_gaussian_weights[i].size() && b < static_cast<size_t>(MAX_REF); ++b) g.w[b * g.x.size() + k] = m_gaussian_weights[i][b];
     }
 
-    for (size_t i = 0; i < n; ++i) {
-        for (size_t j = i + 1; j < n; ++j) {
-            int elem_i = m_atoms[i];
-            int elem_j = m_atoms[j];
-
-            if (elem_i < 1 || elem_i > MAX_ELEM || elem_j < 1 || elem_j > MAX_ELEM)
-                continue;
-
-            double c6 = interpolateC6(elem_i, elem_j, i, j);
-            if (c6 <= 0.0) continue;
-
-            double r6_ratio = getR6(elem_i, elem_j);
-            double c8 = c6 * r6_ratio;
-
-            Eigen::Vector3d pos_i = m_geometry.row(i);
-            Eigen::Vector3d pos_j = m_geometry.row(j);
-            Eigen::Vector3d rij_vec = pos_i - pos_j;          // Angstrom
-            double r_angstrom = rij_vec.norm();
-            if (r_angstrom < 1e-6) continue;
-
-            double r = r_angstrom * au;                       // Bohr
-            double r2 = r * r;
-
-            // Becke-Johnson damping
-            double r0 = a1 * std::sqrt(r6_ratio) + a2;        // Bohr
-
-            double r6_0 = std::pow(r0, 6);
-            double r8_0 = std::pow(r0, 8);
-            double t6 = 1.0 / (std::pow(r, 6) + r6_0);
-            double t8 = 1.0 / (std::pow(r, 8) + r8_0);
-
-            // Two-body energy
-            double e6 = -s6 * c6 * t6;
-            double e8 = -s8 * c8 * t8;
-            energy += (e6 + e8);
-
-            if (!need_gradient) continue;
-
-            // --- Direct geometry gradient (dE/dR) ---
-            // d/dr [t6] = -6*r^5 * t6^2  ->  d6_contrib = -c6 * s6 * (-6*r^5*t6^2)
-            // In s-dftd3 code: d6 = -6*r2^2*t6^2  (r2 = r^2)
-            //   -> gdisp = s6*d6 + s8*rrij*d8
-            //   -> dG = -c6ij * gdisp * vec   (vec = R_i - R_j in Bohr)
-            //
-            // But careful: vec in s-dftd3 is in Bohr, and dG is Eh/Bohr.
-            // Our rij_vec is in Angstrom. We must convert to Bohr for consistency.
-
-            double d6 = -6.0 * r2 * r2 * t6 * t6;   // = -6*r^4*t6^2
-            double d8 = -8.0 * r2 * r2 * r2 * t8 * t8; // = -8*r^6*t8^2
-            double gdisp = s6 * d6 + s8 * r6_ratio * d8;
-
-            // rij in Bohr for gradient accumulation
-            Eigen::Vector3d vec_bohr = rij_vec * au;
-            Eigen::Vector3d dG = -c6 * gdisp * vec_bohr;   // Eh/Bohr
-
-            gradient_out.row(i) += dG.transpose();
-            gradient_out.row(j) -= dG.transpose();
-
-            // --- CN chain-rule term (dE/dCN) ---
-            // edisp = s6*t6 + s8*rrij*t8   (factor common to both dE/dCN terms)
-            double edisp = s6 * t6 + s8 * r6_ratio * t8;
-            dEdcn_out(i) -= m_dc6dcn(i, j) * edisp;
-            dEdcn_out(j) -= m_dc6dcn(j, i) * edisp;
+    std::vector<double> energy(n, 0.0);
+    const auto atom = [&](int i) {
+        const int ti = tab.atom_type[i];
+        if (ti < 0 || m_gaussian_weights[i].empty()) return;
+        const double xi[3] = { m_geometry(i, 0) * au, m_geometry(i, 1) * au, m_geometry(i, 2) * au };
+        double out[5] = {};
+        for (int tj = 0; tj < tab.nt; ++tj) {
+            const Group& g = group[tj];
+            const double* ref = tab.c6tab.data() + (static_cast<size_t>(ti) * tab.nt + tj) * MAX_REF * MAX_REF;
+            double A[MAX_REF] = {}, dA[MAX_REF] = {};
+            for (size_t a = 0; a < m_gaussian_weights[i].size() && a < static_cast<size_t>(MAX_REF); ++a)
+                for (int b = 0; b < MAX_REF; ++b) {
+                    A[b] += m_gaussian_weights[i][a] * ref[a * MAX_REF + b];
+                    if (need_gradient) dA[b] += dgw[i][a] * ref[a * MAX_REF + b];
+                }
+            const double q = tab.r6tab[static_cast<size_t>(ti) * tab.nt + tj], r0 = tab.a1 * std::sqrt(q) + tab.a2, r02 = r0 * r0;
+            const curcuma::d3::Damping damping { tab.s6, tab.s8 * q, r02 * r02 * r02, r02 * r02 * r02 * r02 };
+            const int len = static_cast<int>(g.x.size());
+            curcuma::d3::pairs({ len, len, tab.nref[tab.type_z[tj] - 1], g.x.data(), g.y.data(), g.z.data(), g.w.data() }, A, dA, damping, xi, out);
         }
-    }
-
-    return energy;
+        energy[i] = out[0];
+        if (!need_gradient) return;
+        for (int c = 0; c < 3; ++c) gradient_out(i, c) += out[1 + c];
+        dEdcn_out(i) += out[4];
+    };
+#ifdef _OPENMP
+    if (threads > 1 && n > 16) {
+#pragma omp parallel for num_threads(threads) schedule(static)
+        for (int i = 0; i < n; ++i) atom(i);
+    } else
+#endif
+        for (int i = 0; i < n; ++i) atom(i);
+    (void)threads;
+    double sum = 0.0;
+    for (const double e : energy) sum += e;
+    return sum;
 }
 
 // Claude Generated (2025): ATM three-body symmetry factor calculation

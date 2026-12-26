@@ -144,7 +144,7 @@ public:
      * gradient directly from the references, so the JSON is pure overhead for the native
      * GFN1 dispersion (≈0.5 s on complex/231). Claude Generated (2026-06).
      */
-    void prepareForEnergyGradient(const std::vector<int>& atoms, const Eigen::MatrixXd& geometry);
+    void prepareForEnergyGradient(const std::vector<int>& atoms, const Eigen::MatrixXd& geometry, int threads = 1);
 
     /**
      * Same as prepareForEnergyGradient but with a caller-supplied coordination number (one per
@@ -182,9 +182,7 @@ public:
      * @param dEdcn_out     [N] dE/dCN for CN chain-rule (accumulated, NOT zeroed).
      * @return D3 dispersion energy in Hartree.
      */
-    double getEnergyAndGradient(bool need_gradient,
-                                Matrix& gradient_out,
-                                Vector& dEdcn_out) const;
+    double getEnergyAndGradient(bool need_gradient, Matrix& gradient_out, Vector& dEdcn_out, int threads = 1) const;
 
     /**
      * Element-pair tables for a device port of getEnergyAndGradient (Claude Generated, Oct 2026).
@@ -234,7 +232,7 @@ private:
     // - GFN-FF likely has CN calculation for dispersion terms
     // - EEQSolver may have geometry-dependent CN calculation
     // - Investigate creating shared CNCalculator utility class
-    std::vector<double> calculateCoordinationNumbers(const std::vector<int>& atoms, const Eigen::MatrixXd& geometry) const;
+    std::vector<double> calculateCoordinationNumbers(const std::vector<int>& atoms, const Eigen::MatrixXd& geometry, int threads = 1) const;
 
     // Claude Generated (Dec 2025): Weight caching optimization
     void precomputeGaussianWeights(const std::vector<int>& atoms, const std::vector<double>& coordination_numbers);
@@ -273,5 +271,6 @@ private:
     mutable Eigen::MatrixXd m_dc6dcn;       // dC6(i,j)/dCN(i)  [N x N]
     mutable bool m_dc6dcn_computed = false;
 
+    std::vector<std::vector<double>> weightDerivatives() const;
     void computeDC6DCN() const;             // Build m_dc6dcn from cached weights
 };

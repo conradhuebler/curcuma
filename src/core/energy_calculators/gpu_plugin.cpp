@@ -19,6 +19,7 @@
 #include "gpu_plugin_abi.h"
 
 #include "src/core/curcuma_logger.h"
+#include "src/core/energy_calculators/qm_methods/host_lapack.h"
 
 // Claude Generated (Aug 2026): USE_CUDA/ROCM/VULKAN are never enabled on the Windows CI
 // runner (no GPU toolkit there), so no plugin is ever actually built or loaded on Windows —
@@ -189,6 +190,9 @@ void* pluginHandle(const std::string& backend, bool quiet = false)
         dirs.emplace_back(std::string(x) + "/curcuma/plugins/");
     else if (const char* h = std::getenv("HOME"); h && *h)
         dirs.emplace_back(std::string(h) + "/.local/share/curcuma/plugins/");
+    // libcurcuma_sycl.so takes these functions from the executable; only a use here makes the linker keep them (Dec 2026)
+    static volatile bool hostLapack = curcuma::hostlapack::available();
+    (void)hostLapack;
     for (const auto& dir : dirs) {
         handle = ::dlopen((dir + soname).c_str(), RTLD_NOW | RTLD_GLOBAL);
         if (handle) {
@@ -798,7 +802,7 @@ bool available(const std::string& backend)
 
 const std::vector<std::string>& knownBackends()
 {
-    static const std::vector<std::string> backends = { "cuda", "rocm", "vulkan" };
+    static const std::vector<std::string> backends = { "cuda", "rocm", "vulkan", "sycl" };
     return backends;
 }
 

@@ -297,6 +297,15 @@ public:
     /// and whenever the HOMO-LUMO gap estimate is small against kT or a rotation is large.
     /// fp64: also in FP64 steps (the whole SCF where mixed precision is off, the final steps otherwise).
     void setPseudoDiagonalisation(bool on, double max_dq, int max_steps, bool fp64 = false);
+    /// Claude Generated (Dec 2026): FP64 pseudo steps only from n basis functions on (0 = always). SYCL default: smaller matrices
+    /// are solved faster on the host.
+    void setPseudoFp64MinNao(int n);
+    /// Claude Generated (Dec 2026): allow the FP64 pseudo step for the occupied orbitals only (Intel GPUs; no effect elsewhere).
+    /// Off for tight SCF thresholds, see pseudoDiagStepOcc64.
+    void setPseudoOccupiedOnly(bool on);
+    /// Claude Generated (Dec 2026): FP32 pseudo steps also for max|dq| between the limit of setPseudoDiagonalisation and dq, but only
+    /// from 1000 basis functions on, with a gap above 0.05 Eh and rotation angles below 0.05 (0 = off). Replaces full solves of the first iterations.
+    void setPseudoEarlyMaxDq(double dq);
     /// Pseudo-diagonalisation steps taken / tried and rejected since the last beginResidentLoop.
     /// Claude Generated (Nov 2026, WP-PERIODIC-XTB G1c): see GpuScfBackend::setHostLoopPseudo.
     void setHostLoopPseudo(bool on, int n, double n_elec, int nocc_pairs, double Tele, double last_dq);
@@ -755,6 +764,9 @@ private:
     bool densityPatternDistributed(int n, int ncol, bool for_weighted_density = false);
     // Storage-independent building blocks (dense or screened). Claude Generated (Sep 2026).
     bool buildFockIntoC(int n, bool multipole);
+#ifdef USE_SYCL
+    const double* fockTimesC(int n, int no, bool multipole);
+#endif
     bool populationsAndBand(int n, double* band_out);
     bool multipoleMomentsResident(int n, int nat);
     bool ensureDenseDensity(int n);

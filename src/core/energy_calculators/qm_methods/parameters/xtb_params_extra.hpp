@@ -23,6 +23,7 @@
 #include "src/core/element_tables.h"
 #include "src/core/units.h"
 #include <cmath>
+#include <functional>
 #include <vector>
 
 namespace curcuma::xtb {
@@ -109,34 +110,48 @@ namespace gfn2 {
     inline constexpr double kpair(int /*izp*/, int /*jzp*/) { return 1.0; }
 } // namespace gfn2
 
+/// CN_i = sum over the atoms within the cutoff of count(r, rc), rc = rcov_i + rcov_j. run_stripes(f) calls f(tid, nth) on every thread
+/// (none: serial). Every atom adds up its neighbours in the order of the atoms: the same bits for any number of threads.
+/// Claude Generated (Dec 2026).
+template <class Count>
+inline std::vector<double>
+cn_sum(const std::vector<int>& z_atoms, const std::vector<double>& xyz_bohr, double cutoff_au,
+       const std::function<void(const std::function<void(int, int)>&)>& run_stripes, Count count)
+{
+    const int nat = static_cast<int>(z_atoms.size());
+    std::vector<double> cn(nat, 0.0), rcov(nat);
+    for (int i = 0; i < nat; ++i) rcov[i] = covalent_rad_d3_au(z_atoms[i]);
+    const double cutoff2 = cutoff_au * cutoff_au;
+    const auto rows = [&](int tid, int nth) {
+        for (int i = tid; i < nat; i += nth) {
+            double sum = 0.0;
+            for (int j = 0; j < nat; ++j) {
+                const double dx = xyz_bohr[3*i + 0] - xyz_bohr[3*j + 0];
+                const double dy = xyz_bohr[3*i + 1] - xyz_bohr[3*j + 1];
+                const double dz = xyz_bohr[3*i + 2] - xyz_bohr[3*j + 2];
+                const double r2 = dx*dx + dy*dy + dz*dz;
+                if (r2 > cutoff2 || r2 < 1.0e-12) continue;   // the second: also the atom itself
+                sum += count(std::sqrt(r2), rcov[i] + rcov[j]);
+            }
+            cn[i] = sum;
+        }
+    };
+    if (run_stripes) run_stripes(rows);
+    else rows(0, 1);
+    return cn;
+}
+
 // ---- Coordination number (exp counting for GFN1) --------------------------
 // exp.f90 line 103: count = 1/(1 + exp(-kcn*(rc/r - 1))), default kcn=16,
 // rc = rcov_d3(i) + rcov_d3(j).
 inline std::vector<double>
 cn_exp(const std::vector<int>& z_atoms,
        const std::vector<double>& xyz_bohr,
-       double kcn = 16.0, double cutoff_au = 25.0)
+       double kcn = 16.0, double cutoff_au = 25.0,
+       const std::function<void(const std::function<void(int, int)>&)>& run_stripes = nullptr)
 {
-    const int nat = static_cast<int>(z_atoms.size());
-    std::vector<double> cn(nat, 0.0);
-    std::vector<double> rcov(nat);
-    for (int i = 0; i < nat; ++i) rcov[i] = covalent_rad_d3_au(z_atoms[i]);
-    const double cutoff2 = cutoff_au * cutoff_au;
-    for (int i = 0; i < nat; ++i) {
-        for (int j = 0; j < i; ++j) {
-            const double dx = xyz_bohr[3*i + 0] - xyz_bohr[3*j + 0];
-            const double dy = xyz_bohr[3*i + 1] - xyz_bohr[3*j + 1];
-            const double dz = xyz_bohr[3*i + 2] - xyz_bohr[3*j + 2];
-            const double r2 = dx*dx + dy*dy + dz*dz;
-            if (r2 > cutoff2 || r2 < 1.0e-12) continue;
-            const double r  = std::sqrt(r2);
-            const double rc = rcov[i] + rcov[j];
-            const double c  = 1.0 / (1.0 + std::exp(-kcn * (rc / r - 1.0)));
-            cn[i] += c;
-            cn[j] += c;   // directed_factor = 1.0
-        }
-    }
-    return cn;
+    return cn_sum(z_atoms, xyz_bohr, cutoff_au, run_stripes,
+                  [kcn](double r, double rc) { return 1.0 / (1.0 + std::exp(-kcn * (rc / r - 1.0))); });
 }
 
 // ---- Coordination number (double-exp "gfn" counting for GFN2) -------------
@@ -144,32 +159,15 @@ cn_exp(const std::vector<int>& z_atoms,
 inline std::vector<double>
 cn_gfn(const std::vector<int>& z_atoms,
        const std::vector<double>& xyz_bohr,
-       double cutoff_au = 25.0)
+       double cutoff_au = 25.0,
+       const std::function<void(const std::function<void(int, int)>&)>& run_stripes = nullptr)
 {
     constexpr double ka = 10.0, kb = 20.0, r_shift = 2.0;
     auto gcount = [](double k, double r, double r0) {
         return 1.0 / (1.0 + std::exp(-k * (r0 / r - 1.0)));
     };
-    const int nat = static_cast<int>(z_atoms.size());
-    std::vector<double> cn(nat, 0.0);
-    std::vector<double> rcov(nat);
-    for (int i = 0; i < nat; ++i) rcov[i] = covalent_rad_d3_au(z_atoms[i]);
-    const double cutoff2 = cutoff_au * cutoff_au;
-    for (int i = 0; i < nat; ++i) {
-        for (int j = 0; j < i; ++j) {
-            const double dx = xyz_bohr[3*i + 0] - xyz_bohr[3*j + 0];
-            const double dy = xyz_bohr[3*i + 1] - xyz_bohr[3*j + 1];
-            const double dz = xyz_bohr[3*i + 2] - xyz_bohr[3*j + 2];
-            const double r2 = dx*dx + dy*dy + dz*dz;
-            if (r2 > cutoff2 || r2 < 1.0e-12) continue;
-            const double r  = std::sqrt(r2);
-            const double rc = rcov[i] + rcov[j];
-            const double c  = gcount(ka, r, rc) * gcount(kb, r, rc + r_shift);
-            cn[i] += c;
-            cn[j] += c;
-        }
-    }
-    return cn;
+    return cn_sum(z_atoms, xyz_bohr, cutoff_au, run_stripes,
+                  [&](double r, double rc) { return gcount(ka, r, rc) * gcount(kb, r, rc + r_shift); });
 }
 
 } // namespace curcuma::xtb

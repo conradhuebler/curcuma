@@ -250,7 +250,7 @@ bool EnergyCalculator::createMethod(const std::string& method_name, const json& 
         {
             std::string gpu_req = config.value("gpu", "none");
             std::transform(gpu_req.begin(), gpu_req.end(), gpu_req.begin(), ::tolower);
-            const bool explicit_gpu = (gpu_req == "cuda" || gpu_req == "rocm" || gpu_req == "vulkan");
+            const bool explicit_gpu = (gpu_req == "cuda" || gpu_req == "rocm" || gpu_req == "vulkan" || gpu_req == "sycl");
             // Sep 2026: every GPU backend is a dlopen plugin (libcurcuma_<backend>.so next to
             // the executable), so availability is a runtime probe, not a compile-time macro.
             const bool have_backend = explicit_gpu && gpu_plugin::available(gpu_req);
@@ -313,7 +313,7 @@ void EnergyCalculator::setMolecule(const Mol& mol) {
             // WP-PERIODIC-XTB G1: CUDA keeps its backend (host-built periodic matrices, device-resident SCF,
             // XtbGpuComputationalMethod sets XTB::setPeriodicDeviceScf); ROCm too since Nov 24, 2026 (ROCm parity A3,
             // XtbHipComputationalMethod); Vulkan is not ported and swaps.
-            if (gpu != "none" && gpu != "cuda" && gpu != "rocm" && !gpu.empty() && (name == "gfn1" || name == "gfn2")) {
+            if (gpu != "none" && gpu != "cuda" && gpu != "rocm" && gpu != "sycl" && !gpu.empty() && (name == "gfn1" || name == "gfn2")) {
                 CurcumaLogger::warn("periodic cell set: the native " + name + " " + gpu + " path has no lattice images, using the CPU");
                 curcuma::reportGpuFallback("native xTB: periodic cell set, " + gpu + " path has no lattice images, calculation on the CPU",
                                            fmt::format("{} atoms", mol.m_number_atoms));

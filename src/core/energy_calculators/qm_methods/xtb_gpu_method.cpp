@@ -217,6 +217,15 @@ public:
         bd.rep_zeff    = m_bf.rep_zeff.empty() ? nullptr : m_bf.rep_zeff.data();
         m_n = m_bf.nao;
         m_nat = m_bf.nat;
+#ifdef USE_SYCL
+        int nel = 0;   // valence electrons of the neutral atoms, only to choose the kernels created in advance
+        for (const int z : m_bf.z) {
+            int core = 0;
+            for (const int c : { 2, 10, 18, 36, 54, 86 }) if (z > c) core = c;
+            nel += z - core - ((z > 30 && z <= 36) || (z > 48 && z <= 54) ? 10 : z > 80 && z <= 86 ? 24 : z > 71 && z <= 80 ? 14 : 0);
+        }
+        if (m_ctx->ok()) syclrtWarmUp(m_n, nel / 2, syclrtHostLimit());
+#endif
         const bool ok = m_ctx->beginBasis(bd);
         if (!ok) warnDeviceFallback("basis setup");
         return ok;
@@ -325,6 +334,9 @@ public:
 
     // ---- Device nuclear gradient (Stage 4) --------------------------------
     bool supportsGradient() const override { return true; }
+#ifdef USE_SYCL
+    bool lazyHostWavefunction() const override { return true; }
+#endif
     // X-I1: the CUDA integral/SCF/gradient kernels handle d shells (cartesian->
     // spherical dtrafo in xtb_gpu_integrals_device.cuh). Claude Generated.
     bool supportsDshell() const override { return true; }
@@ -1086,6 +1098,11 @@ XtbGpuComputationalMethod::XtbGpuComputationalMethod(MethodType method, const js
                        : x->is_number()  ? x->get<double>() != 0.0
                        : (x->is_string() && (x->get<std::string>() == "true" || x->get<std::string>() == "1"));
             bool pseudo64 = false;
+#ifdef USE_SYCL
+            pseudo64 = true;   // default on Intel GPUs from 2000 basis functions on, docs/SQM_SYCL.md
+            ctx->setPseudoFp64MinNao(scfval("scf_pseudo_diag_fp64") ? 0 : 2000);
+            if (!scfval("scf_pseudo_diag_max_dq")) ctx->setPseudoEarlyMaxDq(1.5);   // an explicit limit is taken as it is
+#endif
             if (const json* x = scfval("scf_pseudo_diag_fp64"))
                 pseudo64 = x->is_boolean() ? x->get<bool>()
                          : x->is_number()  ? x->get<double>() != 0.0
@@ -1238,6 +1255,7 @@ XtbGpuComputationalMethod::XtbGpuComputationalMethod(MethodType method, const js
         // the SCF converge at the switch point and wastes the looser threshold.
         if (!cfg_has("scf_fp32_threshold") && !cfg_has("fp32_threshold"))
             xtb->setFp32ThresholdDevice(std::max(1.0e-5, xtb->scfConvergenceLimit()));   // Nov 2026: device loop only
+        ctx->setPseudoOccupiedOnly(xtb->scfConvergenceLimit() >= 1.0e-6);   // Intel GPUs, see pseudoDiagStepOcc64
 
         if (CurcumaLogger::get_verbosity() >= 2)
             CurcumaLogger::info(fmt::format(
@@ -1295,6 +1313,9 @@ void XtbGpuComputationalMethod::setThreadCount(int threads)
         threads = (hc > 0) ? static_cast<int>(std::min(hc, 8u)) : 4;
     }
     m_cpu->setThreadCount(threads);
+#ifdef USE_SYCL
+    syclrtSetHostThreads(threads);   // tridiagonal part of the eigensolver, sycl/syclrt_eig.h
+#endif
 }
 
 #endif // USE_CUDA

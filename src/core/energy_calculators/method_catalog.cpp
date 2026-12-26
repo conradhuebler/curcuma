@@ -194,12 +194,12 @@ std::vector<std::string> plus(std::vector<std::string> a, const std::vector<std:
 }
 
 const std::vector<MethodCatalogEntry> kCatalog = {
-    { { "gfn2" }, "native xTB", "native (curcuma::xtb::XTB, NativeXtbMethod)", kAI, "analytic", "cuda, rocm, vulkan",
+    { { "gfn2" }, "native xTB", "native (curcuma::xtb::XTB, NativeXtbMethod)", kAI, "analytic", "cuda, rocm, vulkan, sycl",
       "GFN2-xTB tight binding with D4 dispersion and multipoles (Bannwarth, Ehlert, Grimme 2019).",
       "elements H-Rn; open shell via -spin; reference implementation is tblite",
       "docs/SQM_VALIDATION.md", "xtb", { "scf_all", "xtb_native" },
       { { "xtb-gfn2", "external provider (TBLite, else xtb binary)" }, { "tblite-gfn2", "TBLite explicitly" }, { "ugfn2", "Ulysses" } } },
-    { { "gfn1" }, "native xTB", "native (curcuma::xtb::XTB, NativeXtbMethod)", kAI, "analytic", "cuda, rocm, vulkan",
+    { { "gfn1" }, "native xTB", "native (curcuma::xtb::XTB, NativeXtbMethod)", kAI, "analytic", "cuda, rocm, vulkan, sycl",
       "GFN1-xTB tight binding with D3(BJ) dispersion and halogen-bond term (Grimme, Bannwarth, Shushkov 2017).",
       "elements H-Rn; open shell via -spin; reference implementation is tblite",
       "docs/SQM_WP2_gfn1_accuracy.md", "xtb", { "scf_all", "xtb_native" },
@@ -274,7 +274,7 @@ const std::vector<MethodCatalogEntry> kCatalog = {
       kQmRestr + "; tested on H, C, O only", "docs/DFT_ROADMAP/WP10_korrelation_ri_mpn_ccsd.md", "qm",
       { "qm_basis", "qm_scf_correlated", "qm_cpu", "qm_gpu", "qm_ri", "qm_lmp2", "scf_correlated" },
       {} },
-    { { "gfnff", "gfnff-fast" }, "native force field", "native (GFN-FF port, FFWorkspace)", kAI, "analytic", "cuda, rocm",
+    { { "gfnff", "gfnff-fast" }, "native force field", "native (GFN-FF port, FFWorkspace)", kAI, "analytic", "cuda, rocm, sycl",
       "GFN-FF generic force field (Spicher, Grimme 2020), port of the reference; default method of every capability.",
       "energy depends on atom numbering like the reference (Known Issue #34); force field accuracy",
       // route_scope "gfnff" (Nov 2026, from devel/methods): a flat name several modules register (solvent, solvent_model,

@@ -1391,7 +1391,11 @@ EEQSolveMethod EEQSolver::parseSolveMethod(const std::string& method_str) {
     if (method_str == "sytrf") return EEQSolveMethod::Sytrf;   // Claude Generated (Nov 2026)
     if (method_str == "pcg") return EEQSolveMethod::PCG;
     if (method_str == "ppcg" || method_str == "projected_pcg") return EEQSolveMethod::ProjectedPCG;
-    if (method_str == "batched") return EEQSolveMethod::Batched;
+    // INACTIVE (2026-12-23): operator decision, batched drops the Coulomb coupling between fragments and gives wrong
+    // energies (0.024 Eh for 197 atoms). Switch: none; the code behind EEQSolveMethod::Batched is unreachable (TODO.md, 7).
+    if (method_str == "batched")
+        throw std::invalid_argument("EEQ solver 'batched' is disabled: it drops the Coulomb coupling between fragments and gives "
+                                    "wrong energies; use auto, cholesky or ppcg");
     // "cholesky" (canonical) and "schur_cholesky" (legacy) both map to SchurCholesky
     if (method_str == "cholesky" || method_str == "schur_cholesky")
         return EEQSolveMethod::SchurCholesky;
@@ -1475,6 +1479,9 @@ bool EEQSolver::gpuSupports(EEQSolveMethod m, const std::string& backend) {
     // Claude Generated (Nov 2026): sytrf (augmented reference solve) exists in both plugins: CUDA
     // cusolverDnDsytrf + Xsytrs on the device (compiled with nvcc, never run by its author), ROCm rocsolver_dsytrf
     // on the device + LAPACK dsytrs on the host (hostSytrsUpper).
+    // SYCL (Dec 2026): the CUDA device code without Bunch-Kaufman (oneMKL has no sytrs on the device).
+    if (backend == "sycl")
+        return m != EEQSolveMethod::Sytrf && m != EEQSolveMethod::LDLT && m != EEQSolveMethod::Batched;
     if (m == EEQSolveMethod::Sytrf)
         return backend == "cuda" || backend == "rocm";
     // ROCm: no device pcg/batched/lu/ldlt path (has_device_schur=false); the dense Cholesky route and,
@@ -1485,14 +1492,13 @@ bool EEQSolver::gpuSupports(EEQSolveMethod m, const std::string& backend) {
     if (m == EEQSolveMethod::LU || m == EEQSolveMethod::LDLT)
         return backend == "cuda";   // Oct 2026: augmented LU (getrf) and LDL^T (sytrf) exist only in the CUDA plugin
     return m == EEQSolveMethod::Auto || m == EEQSolveMethod::SchurCholesky || m == EEQSolveMethod::ProjectedPCG
-        || m == EEQSolveMethod::PCG || m == EEQSolveMethod::Batched;
+        || m == EEQSolveMethod::PCG;
 }
 
 std::string EEQSolver::gpuMethodNames(const std::string& backend) {
     std::string out;
     for (EEQSolveMethod m : { EEQSolveMethod::Auto, EEQSolveMethod::SchurCholesky, EEQSolveMethod::ProjectedPCG,
-                              EEQSolveMethod::PCG, EEQSolveMethod::LU, EEQSolveMethod::LDLT, EEQSolveMethod::Sytrf,
-                              EEQSolveMethod::Batched }) {
+                              EEQSolveMethod::PCG, EEQSolveMethod::LU, EEQSolveMethod::LDLT, EEQSolveMethod::Sytrf }) {
         if (!gpuSupports(m, backend)) continue;
         if (!out.empty()) out += ", ";
         out += methodName(m);

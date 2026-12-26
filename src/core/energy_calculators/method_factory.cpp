@@ -194,7 +194,7 @@ static std::string resolveGpuMode(const json& config, const char* label) {
     if (gpu_mode.empty() || gpu_mode == "none" || gpu_mode == "cpu")
         return "none";
     if (gpu_mode == "auto") {   // removed Oct 26, 2026 (operator decision): the backend is always named
-        CurcumaLogger::warn(std::string(label) + ": -gpu auto was removed; name the backend (-gpu cuda|rocm|vulkan) or omit -gpu "
+        CurcumaLogger::warn(std::string(label) + ": -gpu auto was removed; name the backend (-gpu cuda|rocm|vulkan|sycl) or omit -gpu "
             "for the CPU. Using CPU.");
         curcuma::reportGpuFallback(std::string(label) + ": -gpu auto was removed, calculation on the CPU", gpu_mode);
         return "none";
@@ -202,7 +202,7 @@ static std::string resolveGpuMode(const json& config, const char* label) {
     const auto& known = gpu_plugin::knownBackends();
     if (std::find(known.begin(), known.end(), gpu_mode) == known.end()) {
         CurcumaLogger::warn(std::string(label) + ": unknown -gpu value '" + gpu_mode
-            + "' (use cuda|rocm|vulkan|cpu). Using CPU.");
+            + "' (use cuda|rocm|vulkan|sycl|cpu). Using CPU.");
         curcuma::reportGpuFallback(std::string(label) + ": unknown -gpu value, calculation on the CPU", gpu_mode);
         return "none";
     }

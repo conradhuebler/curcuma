@@ -2768,7 +2768,7 @@ __global__ void k_grad_tail_cn(int nat, int is_gfn1, const double* __restrict__ 
         if (b == a) continue;
         const double dx = xyz[3*a] - xyz[3*b], dy = xyz[3*a+1] - xyz[3*b+1], dz = xyz[3*a+2] - xyz[3*b+2];
         const double r2 = dx*dx + dy*dy + dz*dz;
-        if (r2 < 1.0e-12) continue;
+        if (r2 < 1.0e-12 || r2 > 25.0 * 25.0) continue;   // cutoff of the CN itself, as addCnChainRuleGradient()
         const double r = sqrt(r2);
         const double rc = rcov[a] + rcov[b];
         double dcndr;

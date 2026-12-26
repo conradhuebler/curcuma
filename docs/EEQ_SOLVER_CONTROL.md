@@ -14,7 +14,7 @@ overridden by a size threshold.
 | `cholesky` | dense Cholesky of A_nn + Schur complement, at any size | yes | WP5-A (one fragment) / WP7-A |
 | `ppcg` | projected PCG, one iterative solve for any nfrag | yes | WP7-E |
 | `pcg` | per-fragment PCG with block-Jacobi, nfrag+1 solves; stops at a relative residual of 1e-6 (about 4e-7 Eh on a 1410-atom chain); cost grows with nfrag, see below | yes | WP7-C |
-| `batched` | per-fragment solves, **drops cross-fragment Coulomb**: inexact; warns when the estimated error exceeds `eeq_batched_max_error_eh` (below) | yes | WP7-B (one fragment: same as `cholesky`) |
+| `batched` | **disabled since Dec 23, 2026** (error on every backend): per-fragment solves that drop the cross-fragment Coulomb and give wrong energies |
 | `lu` | dense LU of the augmented (N+nfrag) system | yes | augmented LU, cuSOLVER getrf/getrs (Oct 2026; ROCm: error; Vulkan: CPU solver) |
 | `ldlt` | dense Bunch-Kaufman LDL^T of A_nn + Schur (`dsytrf` + `dsytrs2`) | yes | cuSOLVER `sytrf` + `Xsytrs` (in blocks of 1024 right-hand sides) + Schur (Oct 2026; ROCm: error; Vulkan: CPU solver) |
 | `sytrf` | the solve of the Fortran reference: Bunch-Kaufman `dsytrf` + `dsytrs`, uplo `'U'`, one right-hand side, on the augmented (N+nfrag) system; `auto` never takes it (Nov 2026, section below) | yes | cuSOLVER `Dsytrf` + `Xsytrs` (upper), **never run**; ROCm: device `rocsolver_dsytrf` + host `dsytrs` (reference path, not a performance path); Vulkan: CPU solver |
@@ -170,6 +170,8 @@ device solve. A single point with `-gpu cuda` still solves its charges on the CP
 - GPU stalls of `ppcg`/`pcg`/`batched` (fall-through to the dense solve) are counted GPU fallbacks: `-gpu_strict true` ends the run with exit code 3.
 
 ## batched: energy criterion (`eeq_batched_max_error_eh`, default 1e-6 Eh)
+
+> `batched` is disabled since Dec 23, 2026; this section documents the former behaviour.
 
 The batched charges q_b leave the residual r = A q_b - x of the full EEQ system. Its energy excess is
 1/2 r^T (P A P)^+ r; with A replaced by its fragment blocks this becomes
