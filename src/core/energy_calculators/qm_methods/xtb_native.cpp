@@ -4260,7 +4260,7 @@ double XTB::calcDispersionEnergy(bool need_gradient) const
             }
         }
         const auto t_d3a = std::chrono::steady_clock::now();
-        d3.prepareForEnergyGradient(m_atoms, m_geometry);
+        d3.prepareForEnergyGradient(m_atoms, m_geometry, effectiveIntraThreads(m_atomcount));
         const auto t_d3b = std::chrono::steady_clock::now();
 
         if (!need_gradient) {
@@ -4268,14 +4268,14 @@ double XTB::calcDispersionEnergy(bool need_gradient) const
             m_disp_dEdcn = Vector();
             m_disp_gradient_valid = false;
             Matrix g_unused; Vector cn_unused;
-            return d3.getEnergyAndGradient(/*need_gradient=*/false, g_unused, cn_unused);
+            return d3.getEnergyAndGradient(/*need_gradient=*/false, g_unused, cn_unused, effectiveIntraThreads(m_atomcount));
         }
 
         // Analytical energy + gradient + dEdcn
         m_disp_gradient = Matrix::Zero(m_atomcount, 3);
         m_disp_dEdcn = Vector::Zero(m_atomcount);
         const double e_disp = d3.getEnergyAndGradient(
-            /*need_gradient=*/true, m_disp_gradient, m_disp_dEdcn);
+            /*need_gradient=*/true, m_disp_gradient, m_disp_dEdcn, effectiveIntraThreads(m_atomcount));
         const auto t_d3c = std::chrono::steady_clock::now();
 
         // CN chain rule: fold Σ_A dE_D3/dCN_A · ∂CN_A/∂R into the cached
@@ -4288,7 +4288,7 @@ double XTB::calcDispersionEnergy(bool need_gradient) const
             // to convert to Eh/Bohr so m_disp_gradient matches the direct term.
             CNCalculator::addD3CNGradient(
                 m_atoms, m_geometry, m_disp_dEdcn, m_disp_gradient,
-                /*k1=*/16.0, /*k2=*/4.0/3.0, /*distance_unit_to_bohr=*/au);
+                /*k1=*/16.0, /*k2=*/4.0/3.0, /*distance_unit_to_bohr=*/au, /*cn_cutoff_bohr=*/25.0, effectiveIntraThreads(m_atomcount));
             m_disp_dEdcn = Vector();
         }
         if (CurcumaLogger::get_verbosity() >= 3 || std::getenv("CURCUMA_GPU_PROFILE")) {

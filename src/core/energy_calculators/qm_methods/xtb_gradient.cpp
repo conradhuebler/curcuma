@@ -181,9 +181,14 @@ void XTB::calculateGradient()
     //      E_rep_ij = Z_i·Z_j / R^rexp * exp(-sqrt(α_i·α_j) * R^kexp_ij)
     //      dE/dr    = -(rexp/R + alpha_pair*kexp_ij*R^(kexp_ij-1)) * E_pair
     // ==========================================================================
-    if (!m_repulsion_grad_off)
-    for (int i = 0; i < nat; ++i) {
+    // Every atom collects its own gradient over all partners, in the order of a loop over pairs: the same bits as that loop for any number
+    // of threads. Pairs with exp(-100) and less are left out. Claude Generated (Dec 2026).
+    if (!m_repulsion_grad_off) parallelStripes(effectiveIntraThreads(nat), [&](int tid, int nth) {
+    std::vector<double> reach(120);   // squared, by the element of j
+    for (int i = tid; i < nat; i += nth) {
         const int zi = m_atoms[i];
+        std::fill(reach.begin(), reach.end(), 0.0);
+        double own[3] = { m_gradient(i, 0), m_gradient(i, 1), m_gradient(i, 2) };
         double alfi, zeffi, kexp, rexp;
         if (m_method == MethodType::GFN1) {
             alfi  = gfn1_params::rep_alpha[zi - 1];
@@ -196,7 +201,8 @@ void XTB::calculateGradient()
             kexp  = gfn2_params::rep_kexp;
             rexp  = gfn2_params::rep_rexp;
         }
-        for (int j = 0; j < i; ++j) {
+        for (int j = 0; j < nat; ++j) {
+            if (j == i) continue;
             const int zj = m_atoms[j];
             double alfj, zeffj;
             if (m_method == MethodType::GFN1) {
@@ -211,14 +217,16 @@ void XTB::calculateGradient()
             const double dz = xyz[3*i+2] - xyz[3*j+2];
             const double r2 = dx*dx + dy*dy + dz*dz;
             if (r2 < 1.0e-12) continue;
-            const double r  = std::sqrt(r2);
-
             const double alpha_pair = std::sqrt(alfi * alfj);
             double kexp_pair = kexp;
             if (m_method == MethodType::GFN2) {
                 if (zi <= 2 && zj <= 2)
                     kexp_pair = gfn2_params::rep_kexp_light;
             }
+            double& limit = reach[zj];
+            if (limit == 0.0) limit = std::pow(100.0 / alpha_pair, 2.0 / kexp_pair);
+            if (r2 > limit) continue;
+            const double r  = std::sqrt(r2);
             const double r_kexp = std::pow(r, kexp_pair);
             const double E_pair = zeffi * zeffj / std::pow(r, rexp)
                                 * std::exp(-alpha_pair * r_kexp);
@@ -228,11 +236,13 @@ void XTB::calculateGradient()
             const double fx = dEdr * dx / r;
             const double fy = dEdr * dy / r;
             const double fz = dEdr * dz / r;
-            m_gradient(i, 0) += fx;  m_gradient(j, 0) -= fx;
-            m_gradient(i, 1) += fy;  m_gradient(j, 1) -= fy;
-            m_gradient(i, 2) += fz;  m_gradient(j, 2) -= fz;
+            own[0] += fx;
+            own[1] += fy;
+            own[2] += fz;
         }
+        for (int c = 0; c < 3; ++c) m_gradient(i, c) = own[c];
     }
+    });
 
     // ==========================================================================
     //  1b.  GFN1 halogen-bond gradient (classical B–X···A term, no density)
@@ -934,8 +944,11 @@ void XTB::calculateGradient()
         for (int i = 0; i < nat; ++i)
             rcov[i] = covalent_rad_d3_au(m_atoms[i]);
 
-        for (int i = 0; i < nat; ++i) {
-            for (int j = 0; j < i; ++j) {
+        parallelStripes(effectiveIntraThreads(nat), [&](int tid, int nth) {   // as the repulsion: own gradient only, same bits
+        for (int i = tid; i < nat; i += nth) {
+            double own[3] = { m_gradient(i, 0), m_gradient(i, 1), m_gradient(i, 2) };
+            for (int j = 0; j < nat; ++j) {
+                if (j == i) continue;
                 const double dx = xyz[3*i+0] - xyz[3*j+0];
                 const double dy = xyz[3*i+1] - xyz[3*j+1];
                 const double dz = xyz[3*i+2] - xyz[3*j+2];
@@ -973,11 +986,13 @@ void XTB::calculateGradient()
                 // dCN_i/dR_i = dCN_j/dR_i = dcndr · rij/r  (r decreases as i→j)
                 // dE/dR_i[k] = (dEdcn[i]+dEdcn[j]) · dcndr · rij[k]/r
                 const double factor = (dEdcn(i) + dEdcn(j)) * dcndr / r;
-                m_gradient(i, 0) += factor * dx;  m_gradient(j, 0) -= factor * dx;
-                m_gradient(i, 1) += factor * dy;  m_gradient(j, 1) -= factor * dy;
-                m_gradient(i, 2) += factor * dz;  m_gradient(j, 2) -= factor * dz;
+                own[0] += factor * dx;
+                own[1] += factor * dy;
+                own[2] += factor * dz;
             }
+            for (int c = 0; c < 3; ++c) m_gradient(i, c) = own[c];
         }
+        });
     }
     grad_lap("CN chain rule");
     if (CurcumaLogger::get_verbosity() >= 3) {

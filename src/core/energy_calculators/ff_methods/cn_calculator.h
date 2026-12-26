@@ -59,7 +59,7 @@ public:
         double k1 = 16.0,
         double k2 = 4.0 / 3.0,
         double cn_cutoff_bohr = 25.0
-    );
+    , int threads = 1);
 
     /**
      * Calculate GFN-FF coordination numbers (original threshold-based API)
@@ -223,7 +223,7 @@ public:
         double k2 = 4.0 / 3.0,
         double distance_unit_to_bohr = 1.0,  // multiply output by this (e.g. au=1.8897)
         double cn_cutoff_bohr = 25.0
-    );
+    , int threads = 1);
 
     /// Claude Generated (Oct 2026): the D3 covalent radii (Angstrom, index Z-1) for the device CN kernels.
     static const std::vector<double>& covalentRadiiD3() { return COVALENT_RADII; }

@@ -611,6 +611,29 @@ with a cell the former loops run. Not ported to ARM or Windows variants: there t
 Triples, 1410 atoms, 8 threads: 114 to 24 ms, set-up 13.7 to 3.8 ms; 216 water molecules, one thread: 248 to 43 ms. MD step gfn2 at 1410
 atoms 2129 to 1975 ms (two runs each). 107 structures: gradient within 1.4e-17 Eh/A.
 
+### Pair sums outside the SCF (Dec 26, 2026)
+
+AI-generated, machine-tested. peo201 (1410 atoms), 8 threads, one single point with gradient, before and after:
+
+| part | before | after | change |
+|---|---|---|---|
+| D3(BJ) energy, gradient, dE/dCN (gfn1) | 63.5 ms | 0.5 ms | `ff_methods/d3_pair_kernel.h`: atoms by element, eight pairs at a time, threads |
+| D3 CN and weights, CN chain rule (gfn1) | 7.7 + 6.4 ms | 1.5 + 1.5 ms | threads |
+| repulsion energy (gfn1 / gfn2, with halogen bond and entropy) | 19 / 16 ms | 0.7 / 1.3 ms | pairs with exp(-100) and less left out, threads |
+| D4 energy and gradient with CN (gfn2) | 54 ms | 34 ms | D4 CN and its derivative only where the counting function is not 0 (2 and 2.5 covalent radii) |
+
+- MD step (n = 3 each): gfn2 1953 -> 1870 ms, gfn1 2285 -> 2173 ms.
+- Every atom collects its own gradient in the order of the former pair loop: the bits do not depend on the number of threads.
+- 107 structures: energies equal; gradients bitwise equal for gfn2, at most 2.8e-17 Eh/A apart for gfn1. The D3 kernel in its three
+  variants (SSE2, AVX2, AVX-512) agrees with the plain formula and with finite differences. hf-3c uses it on one thread (acetic acid dimer, equal energy).
+- Times of phases taken with `-verbosity 3` are wrong where a loop writes messages: D3 showed 722 ms there, 993000 lines of `getR6`.
+  Use `CURCUMA_GPU_PROFILE=1 -verbosity 1`.
+- `ctest` (916 of 1836 without SYCL: gfn, dispersion, hf-3c, double hybrids, CLI, everything that is not native QM; GPU tests skip without
+  CUDA). Failures known before: `cli_confsearch_05_seed_cold_bias`, two `qm_dh_grad_threads` (TODO.md). Five scripts need numpy, which this
+  machine lacks. Two `qm_dh_opt` ran into the time limit on 6 shared cores: formaldehyde passes with fewer threads; for water
+  (dsd-pbeb95-d3bj) the optimised structure is byte for byte that of the former code, which passes. SYCL 16 of 16.
+- Not changed: periodic cells. Not tested: more than 8 threads, the other native QM tests.
+
 ### Density on neighbour pairs (Dec 26, 2026)
 
 With Broyden mixing the SCF reads P in the populations and the band energy only, on the pairs of `m_pair_blocks`. `splitPairDensityT` computes

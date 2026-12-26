@@ -475,14 +475,23 @@ double XTB::calcRepulsionEnergy() const
         }
     }
 
-    for (int i = 0; i < nat; ++i) {
+    // one sum per atom, added in the order of the atoms: the same bits for any number of threads. Pairs with exp(-100) and less are left
+    // out. Claude Generated (Dec 2026).
+    std::vector<double> row(nat, 0.0);
+    parallelStripes(effectiveIntraThreads(nat), [&](int tid, int nth) {
+    std::vector<double> reach(120);   // squared, by the element of j
+    for (int i = tid; i < nat; i += nth) {
         const int zi = m_atoms[i];
+        std::fill(reach.begin(), reach.end(), 0.0);
+        double erep = 0.0;
         for (int j = 0; j < i; ++j) {
             const int zj = m_atoms[j];
             const double dx = xyz_bohr[3 * i + 0] - xyz_bohr[3 * j + 0];
             const double dy = xyz_bohr[3 * i + 1] - xyz_bohr[3 * j + 1];
             const double dz = xyz_bohr[3 * i + 2] - xyz_bohr[3 * j + 2];
-            const double r = std::sqrt(dx * dx + dy * dy + dz * dz);
+            const double r2 = dx * dx + dy * dy + dz * dz;
+            if (reach[zj] != 0.0 && r2 > reach[zj]) continue;
+            const double r = std::sqrt(r2);
             if (r < 1.0e-12) continue;
 
             // repulsion parameters from generated tables
@@ -518,11 +527,15 @@ double XTB::calcRepulsionEnergy() const
                 if (zi <= 2 && zj <= 2)
                     kexp_pair = gfn2_params::rep_kexp_light;
             }
+            if (reach[zj] == 0.0) reach[zj] = std::pow(100.0 / alpha_pair, 2.0 / kexp_pair);
             const double r_kexp = std::pow(r, kexp_pair);
             erep += (zeff * zeffj / std::pow(r, rexp))
                   * std::exp(-alpha_pair * r_kexp);
         }
+        row[i] = erep;
     }
+    });
+    for (const double e : row) erep += e;
     return erep;
 }
 
