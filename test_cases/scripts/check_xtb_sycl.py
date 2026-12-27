@@ -89,6 +89,7 @@ def main():
         elif mode == "periodic":
             cell, tmp = c.water_box(4)
             sp("64 waters with a cell", cell, [])
+            sp("64 waters with a cell, FP64 rotation steps asked for", cell, ["-scf_pseudo_diag_fp64", "true"])
             shutil.rmtree(tmp, ignore_errors=True)
         elif mode == "md":
             res.append(c.md(f"{m} caffeine", binary, path("medium/caffeine.xyz"), [], 10, TIGHT))

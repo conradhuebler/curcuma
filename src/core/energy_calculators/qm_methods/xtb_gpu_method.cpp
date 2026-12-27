@@ -308,6 +308,7 @@ public:
         if (m_ctx) m_ctx->setHostLoopPseudo(on, n, n_elec, nocc_pairs, Tele, last_dq);
     }
     // Claude Generated (Nov 2026, WP-PERIODIC-XTB E1): complement density in the host-driven loop.
+    void setCellScf(bool on) override { if (m_ctx) m_ctx->setCellScf(on); }
     void setHostLoopDensityComplement(bool on) override
     {
         if (m_ctx) m_ctx->setHostLoopDensityComplement(on);
@@ -868,6 +869,9 @@ public:
     }
 
     bool supportsOnTheFlyMultipole() const override { return true; }
+#ifdef USE_SYCL
+    bool preferOnTheFlyMultipole() const override { return true; }
+#endif
     bool supportsStoredMultipoleOnDevice() const override { return true; }
     bool beginPotentialStored(int nat, int nsh, const double* xyz_bohr, const double* mrad, double dmp3,
                               double dmp5, const double* dkernel, const double* qkernel,
@@ -1099,8 +1103,8 @@ XtbGpuComputationalMethod::XtbGpuComputationalMethod(MethodType method, const js
                        : (x->is_string() && (x->get<std::string>() == "true" || x->get<std::string>() == "1"));
             bool pseudo64 = false;
 #ifdef USE_SYCL
-            pseudo64 = true;   // default on Intel GPUs from 2000 basis functions on, docs/SQM_SYCL.md
-            ctx->setPseudoFp64MinNao(scfval("scf_pseudo_diag_fp64") ? 0 : 2000);
+            pseudo64 = true;   // default on Intel GPUs from 250 basis functions on, docs/SQM_SYCL.md
+            ctx->setPseudoFp64MinNao(scfval("scf_pseudo_diag_fp64") ? 0 : 250);
             if (!scfval("scf_pseudo_diag_max_dq")) ctx->setPseudoEarlyMaxDq(1.5);   // an explicit limit is taken as it is
 #endif
             if (const json* x = scfval("scf_pseudo_diag_fp64"))

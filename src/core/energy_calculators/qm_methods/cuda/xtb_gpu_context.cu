@@ -274,6 +274,7 @@ struct XtbGpuContext::Impl {
     int                d4_nslot = 0;           ///< elements present (0: more than D4_SLOTS or without references)
     CudaBuffer<int>    dD4Slot, dD4SlotZ;
     CudaBuffer<double> dD4SlotR;
+    CudaBuffer<float>  dD4Tab;                 ///< tables of k_d4_dedq_tables
 #endif
     CudaBuffer<double> dMpXyz;      // geometry (Bohr), 3·nat
     CudaBuffer<double> dMpRad;      // CN-dependent damping radii, nat
@@ -639,7 +640,8 @@ struct XtbGpuContext::Impl {
     // FP64 pseudo steps (-scf_pseudo_diag_fp64): the same step in FP64 (stage 3 of the cost plan,
     // and the whole SCF on GPUs whose FP64 is not throttled).
     bool   pseudo_fp64 = false;
-    static constexpr int PSEUDO_EARLY_MIN_NAO = 1000;   // below: no time gained, about 1 % more iterations
+    bool   cell_scf = false;          // the SCF has a unit cell (setCellScf): no FP64 pseudo steps
+    static int pseudoEarlyMinNao() { static const int v = [] { const char* e = std::getenv("CURCUMA_GPU_EARLY_MIN"); return e && *e ? std::atoi(e) : 250; }(); return v; }   // measured from about 300 basis functions on (docs/SQM_SYCL.md)
     double pseudo_early_max_dq = 0.0;  // FP32 pseudo steps up to this max|dq| under stricter gates (setPseudoEarlyMaxDq), 0 = off
     int    pseudo_fp64_min_nao = 0;   // FP64 pseudo steps from this many basis functions on (setPseudoFp64MinNao)
     bool   cprev64_valid = false;
@@ -650,7 +652,7 @@ struct XtbGpuContext::Impl {
     void releasePseudoDiag()
     {
 #ifdef USE_SYCL
-        if (cprev_valid && dCprev32.ptr && carry_max > 0 && !loop_open && loop_nao >= PSEUDO_EARLY_MIN_NAO) {
+        if (cprev_valid && dCprev32.ptr && carry_max > 0 && !loop_open && loop_nao >= pseudoEarlyMinNao()) {
             dCarry = std::move(dCprev32);
             carry_n = loop_nao;
             carry_no = loop_nocc_pairs;
@@ -1271,10 +1273,15 @@ struct XtbGpuContext::Impl {
     /// number of primitives, so that neighbouring work items do the same work.
     CudaBuffer<int>  dShPair;
     int              shpair_off[10] = {0};             ///< first pair of class 3 l_a + l_b
+    /// Claude Generated (Dec 2026): geometry and settings of the pair list (buildScreenedPairs), which is kept for several geometries.
+    std::vector<double> pat_xyz;
+    int              pat_mode = 0;
+    double           pat_eps = 0.0;
+    bool             pat_sparse = false, pat_ready = false;
     int              shpair_kind = -1;                 ///< indices of the pairs: 1 pattern, 0 dense matrix, -1 no list
     std::vector<int> h_sh_ang, h_sh_iao, h_sh_nprim, h_at_sh0;
     void buildShellPairs(const std::vector<std::vector<int>>& nb, const std::vector<std::vector<int>>& nb_off,
-                         const std::vector<int>& colptr);   ///< empty nb_off: dense matrix
+                         const std::vector<int>& colptr, const double* xyz_bohr);   ///< empty nb_off: dense matrix
 #endif
     std::vector<double> h_at_amin, h_at_cmax;
     bool                h_ao_contiguous = false;
@@ -1284,6 +1291,9 @@ struct XtbGpuContext::Impl {
     /// rest of the process (the CPU fallback then runs with a clean device).
     void releaseLarge()
     {
+#ifdef USE_SYCL
+        pat_ready = false;
+#endif
         for (CudaBuffer<double>* b : { &dH0, &dS, &dL, &dC, &dP, &dCw, &dCs, &dCa, &dPm, &dWork, &dDpInt, &dQpInt,
                                        &dSdR, &dPotrfWork, &dW, &dGamma, &dMpAmatSD, &dMpAmatDD,
                                        &dMpAmatSQ, &dSolvB, &dEeqM, &dEeqWork })
@@ -1363,6 +1373,27 @@ void ensureStage3Constants()
 
 // ---- Stage 3 device kernels ----------------------------------------------
 
+__device__ __forceinline__ double d_warp_sum(double v)
+{
+    for (int o = 16; o > 0; o >>= 1) v += __shfl_down_sync(0xffffffffu, v, o);
+    return v;
+}
+
+/* Sums of an atom over all partners. CUDA: one thread per atom. Intel GPUs: one sub-group per atom, every lane takes each 32nd partner
+ * (a card has thousands of lanes, with one per atom most of them stay idle); launch with GATHER_LANES * nat threads (Claude Generated, Dec 2026).
+ * GATHER_SUM(v): v becomes the sum over the lanes, valid in the lane that passes GATHER_LAST. */
+#ifdef USE_SYCL
+#define GATHER_LANES 32
+#define GATHER_SUM(v) v = d_warp_sum(v)
+#define GATHER_LAST if (threadIdx.x & 31) return
+#else
+#define GATHER_LANES 1
+#define GATHER_SUM(v)
+#define GATHER_LAST
+#endif
+#define GATHER_ATOM static_cast<int>((static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x) / GATHER_LANES)
+#define GATHER_FIRST static_cast<int>(threadIdx.x % GATHER_LANES)
+
 // Coordination numbers: one thread per atom i sums c_ij over all j≠i. Mirrors
 // cn_exp (GFN1) / cn_gfn (GFN2) (xtb_params_extra.hpp:153/183). The CPU loops
 // unique pairs j<i and adds to both; summing all j per atom is identical.
@@ -1370,13 +1401,13 @@ void ensureStage3Constants()
 __global__ void k_cn(int nat, const double* __restrict__ xyz, const int* __restrict__ z,
                      int is_gfn2, double* __restrict__ cn)
 {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    const int i = GATHER_ATOM;
     if (i >= nat) return;
     const double xi = xyz[3 * i + 0], yi = xyz[3 * i + 1], zi = xyz[3 * i + 2];
     const double rci = c_covrad_d3[z[i] - 1];
     const double cutoff2 = 25.0 * 25.0;
     double sum = 0.0;
-    for (int j = 0; j < nat; ++j) {
+    for (int j = GATHER_FIRST; j < nat; j += GATHER_LANES) {
         if (j == i) continue;
         const double dx = xi - xyz[3 * j + 0];
         const double dy = yi - xyz[3 * j + 1];
@@ -1387,6 +1418,8 @@ __global__ void k_cn(int nat, const double* __restrict__ xyz, const int* __restr
         const double rc = rci + c_covrad_d3[z[j] - 1];
         sum += d_cn_pair(r, rc, is_gfn2 != 0);
     }
+    GATHER_SUM(sum);
+    GATHER_LAST;
     cn[i] = sum;
 }
 
@@ -1526,10 +1559,15 @@ __global__ void k_gamma(int nsh, int is_gfn2, const int* __restrict__ sh2at,
         const double dx = xyz[3 * iat + 0] - xyz[3 * jat + 0];
         const double dy = xyz[3 * iat + 1] - xyz[3 * jat + 1];
         const double dz = xyz[3 * iat + 2] - xyz[3 * jat + 2];
+#ifdef USE_SYCL
+        const double gam = d_coulomb_average(g[is], g[js], is_gfn2 != 0);
+        val = 1.0 / sqrt(dx * dx + dy * dy + dz * dz + 1.0 / (gam * gam));
+#else
         const double r1 = sqrt(dx * dx + dy * dy + dz * dz);
         const double r1g = pow(r1, 2.0);              // gexp=2
         const double gam = d_coulomb_average(g[is], g[js], is_gfn2 != 0);
         val = pow(r1g + pow(gam, -2.0), -0.5);        // (R² + γ̄⁻²)^(−1/2)
+#endif
     }
     gamma[static_cast<size_t>(is) + static_cast<size_t>(js) * nsh] = val;
 }
@@ -1546,7 +1584,11 @@ __global__ void k_multipole_ints(
     const int* __restrict__ sh_nprim, const int* __restrict__ sh_prim_off,
     const double* __restrict__ prim_alpha, const double* __restrict__ prim_coeff,
     const double* __restrict__ xyz, const double* __restrict__ S,
-    double* __restrict__ dp_int, double* __restrict__ qp_int)
+    double* __restrict__ dp_int, double* __restrict__ qp_int
+#ifdef USE_SYCL
+    , int onsite_only   // zero between different atoms (k_multipole_ints_shellpair follows)
+#endif
+    )
 {
     const int mu = blockIdx.x * blockDim.x + threadIdx.x;
     const int nu = blockIdx.y * blockDim.y + threadIdx.y;
@@ -1556,6 +1598,13 @@ __global__ void k_multipole_ints(
 
     const int isha = ao2sh[mu], iat = ao2at[mu];
     const int ishb = ao2sh[nu], jat = ao2at[nu];
+#ifdef USE_SYCL
+    if (onsite_only && iat != jat) {
+        for (int c = 0; c < 3; ++c) dp_int[c * nn + mn] = 0.0;
+        for (int c = 0; c < 6; ++c) qp_int[c * nn + mn] = 0.0;
+        return;
+    }
+#endif
     const int la = ang_sh[isha], lb = ang_sh[ishb];
     const int sa = mu - iao_sh[isha], sb = nu - iao_sh[ishb];
     const bool dpair = (la >= 2 || lb >= 2);   // X-I1
@@ -2139,6 +2188,10 @@ __global__ void k_grad_h0_pulay_spP(
 }
 
 #ifdef USE_SYCL
+/// Primitive pairs with a larger exponent are left out: exp(-52) = 3e-23, the pattern drops integrals below 1e-20. The pair list is
+/// sorted by distance, so that neighbouring work items leave out the same ones.
+constexpr double PRIM_EXP_MAX = 52.0;
+
 /// Scale factor of H0 for two shells of different atoms without the distance polynomials, as in k_overlap_h0.
 __device__ __forceinline__ double d_h0_shell_scale(int is_gfn2, int zi, int zj, int la, int lb, int va, int vb, double za, double zb)
 {
@@ -2180,9 +2233,10 @@ __global__ void k_overlap_h0_shellpair(
     const int npa = sh_nprim[isha], npb = sh_nprim[ishb];
     for (int ip = 0; ip < npa; ++ip)
         for (int jp = 0; jp < npb; ++jp) {
-            const double ai = aa[ip], aj = ab[jp], ig = 1.0 / (ai + aj), hg = 0.5 * ig;
+            const double ai = aa[ip], aj = ab[jp], ig = 1.0 / (ai + aj), hg = 0.5 * ig, ex = ai * aj * ig * r2;
+            if (ex > PRIM_EXP_MAX) continue;
             const double pg = 3.14159265358979323846 * ig;
-            const double fac = ca_[ip] * cb_[jp] * pg * sqrt(pg) * exp(-ai * aj * ig * r2);
+            const double fac = ca_[ip] * cb_[jp] * pg * sqrt(pg) * exp(-ex);
             double o[3][LA + 1][LB + 1];
             for (int x = 0; x < 3; ++x) {
                 const double PA = aj * ig * dR[x], PB = -ai * ig * dR[x];
@@ -2214,6 +2268,99 @@ __global__ void k_overlap_h0_shellpair(
             const size_t mu = mu0 + i, nu = nu0 + j;
             S[mu + nu * n] = S[nu + mu * n] = v;
             H0[mu + nu * n] = H0[nu + mu * n] = h * v;
+        }
+}
+
+/**
+ * Dipole and quadrupole integrals of the shell pairs between different atoms (Claude Generated, Dec 2026), the quantities of
+ * k_multipole_ints / k_multipole_ints_sp. The moments are taken about atom B directly, where a power of r only raises the angular
+ * momentum of b; the transposed element (origin A) follows with r_A = r_B + dR:
+ *     D_A = D_B + dR S,  Q_A(ij) = Q_B(ij) + dR_i D_B(j) + dR_j D_B(i) + dR_i dR_j S.
+ * stride: distance of two components in dp and qp (1 with the components of a pair side by side, d_mp_at; n^2 for dense matrices). One work item per pair and function of B: with
+ * all functions in one the ten sums of each function pair do not fit into the registers.
+ */
+__device__ __forceinline__ void d_mp_store(double* __restrict__ dp, double* __restrict__ qp, size_t stride, size_t e, const double* d,
+                                           const double* q)
+{
+    const size_t e3 = stride == 1 ? 3 * e : e, e6 = stride == 1 ? 6 * e : e;
+    for (int k = 0; k < 3; ++k) dp[k * stride + e3] = d[k];
+    const double tr = 0.5 * (q[0] + q[2] + q[5]);
+    for (int k = 0; k < 6; ++k) qp[k * stride + e6] = 1.5 * q[k] - (k == 0 || k == 2 || k == 5 ? tr : 0.0);
+}
+
+template <int LA, int LB>
+__global__ void k_multipole_ints_shellpair(
+    int npair, int n, int sparse, size_t stride, const int* __restrict__ pair, const int* __restrict__ row, const int* __restrict__ col,
+    const int* __restrict__ colptr, const int* __restrict__ perm, const int* __restrict__ ao2sh, const int* __restrict__ ao2at,
+    const int* __restrict__ sh_nprim, const int* __restrict__ sh_prim_off, const double* __restrict__ prim_alpha,
+    const double* __restrict__ prim_coeff, const double* __restrict__ xyz, double* __restrict__ dp, double* __restrict__ qp)
+{
+    const int item = blockIdx.x * blockDim.x + threadIdx.x, t = item / (2*LB + 1), j = item % (2*LB + 1);   // the functions of a pair side by side: near memory
+    if (t >= npair) return;
+    const int e0 = pair[t], mu0 = sparse ? row[e0] : e0 % n, nu0 = sparse ? col[e0] : e0 / n;
+    const int len = sparse ? colptr[nu0 + 1] - colptr[nu0] : n;
+    const int iat = ao2at[mu0], jat = ao2at[nu0], isha = ao2sh[mu0], ishb = ao2sh[nu0];
+    const double dR[3] = { xyz[3*jat] - xyz[3*iat], xyz[3*jat+1] - xyz[3*iat+1], xyz[3*jat+2] - xyz[3*iat+2] };
+    const double r2 = dR[0]*dR[0] + dR[1]*dR[1] + dR[2]*dR[2];
+
+    constexpr int CA = (LA + 1)*(LA + 2)/2, CB = (LB + 1)*(LB + 2)/2;
+    double m[CA][10];   // 1, x, y, z, xx, xy, yy, xz, yz, zz about B, for function j of B
+    for (int k = 0; k < CA; ++k)
+        for (int c = 0; c < 10; ++c) m[k][c] = 0.0;
+    const double *aa = prim_alpha + sh_prim_off[isha], *ca_ = prim_coeff + sh_prim_off[isha];
+    const double *ab = prim_alpha + sh_prim_off[ishb], *cb_ = prim_coeff + sh_prim_off[ishb];
+    const int npa = sh_nprim[isha], npb = sh_nprim[ishb];
+    for (int ip = 0; ip < npa; ++ip)
+        for (int jp = 0; jp < npb; ++jp) {
+            const double ai = aa[ip], aj = ab[jp], ig = 1.0 / (ai + aj), h = 0.5 * ig, ex = ai * aj * ig * r2;
+            if (ex > PRIM_EXP_MAX) continue;
+            const double pg = 3.14159265358979323846 * ig;
+            const double fac = ca_[ip] * cb_[jp] * pg * sqrt(pg) * exp(-ex);
+            double o[3][LA + 1][LB + 3];
+            for (int x = 0; x < 3; ++x) {
+                const double PA = aj * ig * dR[x], PB = -ai * ig * dR[x];
+                o[x][0][0] = 1.0;
+                for (int i = 0; i < LA; ++i) o[x][i+1][0] = PA * o[x][i][0] + (i > 0 ? i * h * o[x][i > 0 ? i-1 : 0][0] : 0.0);
+                for (int j = 0; j < LB + 2; ++j)
+                    for (int i = 0; i <= LA; ++i)
+                        o[x][i][j+1] = PB * o[x][i][j] + (i > 0 ? i * h * o[x][i > 0 ? i-1 : 0][j] : 0.0)
+                                     + (j > 0 ? j * h * o[x][i][j > 0 ? j-1 : 0] : 0.0);
+            }
+            for (int cb = 0; cb < CB; ++cb) {
+                const double tb = LB < 2 ? (cb == (LB == 1 ? (j + 1) % 3 : 0) ? 1.0 : 0.0) : d_sph_cart_coeff(LB, j, cb);   // p order y, z, x
+                if (tb == 0.0) continue;
+                const double ft = fac * tb;
+                int bx, by, bz;
+                d_cart_pow(LB, cb, bx, by, bz);
+                for (int ca = 0; ca < CA; ++ca) {
+                    int ax, ay, az;
+                    d_cart_pow(LA, ca, ax, ay, az);
+                    const double *X = &o[0][ax][bx], *Y = &o[1][ay][by], *Z = &o[2][az][bz];
+                    double* v = m[ca];
+                    const double fz = ft * Z[0], x0 = X[0] * fz, y0 = Y[0] * fz, xy = ft * X[0] * Y[0];
+                    v[0] += x0 * Y[0]; v[1] += X[1] * y0; v[2] += x0 * Y[1]; v[3] += xy * Z[1];
+                    v[4] += X[2] * y0; v[5] += X[1] * Y[1] * fz; v[6] += x0 * Y[2];
+                    v[7] += ft * X[1] * Y[0] * Z[1]; v[8] += ft * X[0] * Y[1] * Z[1]; v[9] += xy * Z[2];
+                }
+            }
+        }
+    for (int i = 0; i < 2*LA + 1; ++i) {
+            double v[10];
+            for (int c = 0; c < 10; ++c) {
+                if (LA < 2) v[c] = m[LA == 1 ? (i + 1) % 3 : 0][c];
+                else {
+                    v[c] = 0.0;
+                    for (int ca = 0; ca < CA; ++ca) v[c] += d_sph_cart_coeff(LA, i, ca) * m[ca][c];
+                }
+            }
+            const size_t e = static_cast<size_t>(e0) + i + static_cast<size_t>(j) * len;
+            const size_t et = sparse ? static_cast<size_t>(perm[e]) : static_cast<size_t>(nu0 + j) + static_cast<size_t>(mu0 + i) * n;
+            d_mp_store(dp, qp, stride, e, v + 1, v + 4);
+            const double x = dR[0], y = dR[1], z = dR[2], S = v[0];
+            const double d[3] = { v[1] + x*S, v[2] + y*S, v[3] + z*S };
+            const double q[6] = { v[4] + x*(2.0*v[1] + x*S), v[5] + x*v[2] + y*v[1] + x*y*S, v[6] + y*(2.0*v[2] + y*S),
+                                  v[7] + x*v[3] + z*v[1] + x*z*S, v[8] + y*v[3] + z*v[2] + y*z*S, v[9] + z*(2.0*v[3] + z*S) };
+            d_mp_store(dp, qp, stride, et, d, q);
         }
 }
 
@@ -2315,9 +2462,10 @@ __global__ void k_grad_h0_shellpair(
     constexpr int TB = LB + 1 + (MP ? 2 : 0);   // powers at B
     for (int ip = 0; ip < npa; ++ip)
         for (int jp = 0; jp < npb; ++jp) {
-            const double ai = aa[ip], aj = ab[jp], ig = 1.0 / (ai + aj), h = 0.5 * ig;
+            const double ai = aa[ip], aj = ab[jp], ig = 1.0 / (ai + aj), h = 0.5 * ig, ex = ai * aj * ig * r2;
+            if (ex > PRIM_EXP_MAX) continue;
             const double pg = 3.14159265358979323846 * ig;
-            const double fac = ca_[ip] * cb_[jp] * pg * sqrt(pg) * exp(-ai * aj * ig * r2);
+            const double fac = ca_[ip] * cb_[jp] * pg * sqrt(pg) * exp(-ex);
             double o[3][LA + 2][TB], d[3][LA + 1][TB];   // overlaps and their derivatives with respect to A
             for (int x = 0; x < 3; ++x) {
                 const double PA = aj * ig * dR[x], PB = -ai * ig * dR[x];
@@ -2638,6 +2786,17 @@ __global__ void k_sp_scatter(const double* __restrict__ values, const int* __res
 
 // Sparse twin of k_multipole_ints: one thread per stored pair, S taken from the screened
 // overlap values of the same entry. dp/qp are 3*nnz / 6*nnz, component k at k*nnz + e.
+// Component k of w (3 or 6) of the stored pair e in the screened dipole and quadrupole integrals. Intel GPUs: the components of a pair
+// lie side by side (the shell pair kernel writes them scattered; one cache line instead of nine), else one array per component.
+__host__ __device__ __forceinline__ size_t d_mp_at(int k, size_t ne, size_t e, int w)
+{
+#ifdef USE_SYCL
+    return e * w + k;
+#else
+    return k * ne + e;
+#endif
+}
+
 __global__ void k_multipole_ints_sp(
     int nnz, const int* __restrict__ row, const int* __restrict__ col,
     const int* __restrict__ ao2sh, const int* __restrict__ ao2at,
@@ -2645,10 +2804,17 @@ __global__ void k_multipole_ints_sp(
     const int* __restrict__ sh_nprim, const int* __restrict__ sh_prim_off,
     const double* __restrict__ prim_alpha, const double* __restrict__ prim_coeff,
     const double* __restrict__ xyz, const double* __restrict__ Ssp,
-    double* __restrict__ dp_sp, double* __restrict__ qp_sp)
+    double* __restrict__ dp_sp, double* __restrict__ qp_sp
+#ifdef USE_SYCL
+    , int onsite_only   // leave out pairs of different atoms (k_multipole_ints_shellpair)
+#endif
+    )
 {
     const int e = blockIdx.x * blockDim.x + threadIdx.x;
     if (e >= nnz) return;
+#ifdef USE_SYCL
+    if (onsite_only && ao2at[row[e]] != ao2at[col[e]]) return;
+#endif
     const size_t ne = static_cast<size_t>(nnz);
     const size_t ee = static_cast<size_t>(e);
     const int mu = row[e], nu = col[e];
@@ -2659,8 +2825,8 @@ __global__ void k_multipole_ints_sp(
     const int sa = mu - iao_sh[isha], sb = nu - iao_sh[ishb];
     const bool dpair = (la >= 2 || lb >= 2);
 
-    for (int k = 0; k < 3; ++k) dp_sp[static_cast<size_t>(k) * ne + ee] = 0.0;
-    for (int k = 0; k < 6; ++k) qp_sp[static_cast<size_t>(k) * ne + ee] = 0.0;
+    for (int k = 0; k < 3; ++k) dp_sp[d_mp_at(k, ne, ee, 3)] = 0.0;
+    for (int k = 0; k < 6; ++k) qp_sp[d_mp_at(k, ne, ee, 6)] = 0.0;
 
     const double* aA = prim_alpha + sh_prim_off[isha];
     const double* cA = prim_coeff + sh_prim_off[isha];
@@ -2686,9 +2852,9 @@ __global__ void k_multipole_ints_sp(
     const double Rx = xyz[3*jat+0], Ry = xyz[3*jat+1], Rz = xyz[3*jat+2];
     const double Smn = (mu == nu) ? Sx : Ssp[e];   // Nov 2026 (#47): diagonal from the same CGTO evaluation
     const double dx = D[0], dy = D[1], dz = D[2];
-    dp_sp[0*ne + ee] = dx - Rx * Smn;
-    dp_sp[1*ne + ee] = dy - Ry * Smn;
-    dp_sp[2*ne + ee] = dz - Rz * Smn;
+    dp_sp[d_mp_at(0, ne, ee, 3)] = dx - Rx * Smn;
+    dp_sp[d_mp_at(1, ne, ee, 3)] = dy - Ry * Smn;
+    dp_sp[d_mp_at(2, ne, ee, 3)] = dz - Rz * Smn;
 
     const double qxx = Q[0] - 2*Rx*dx + Rx*Rx*Smn;
     const double qxy = Q[1] - Rx*dy - Ry*dx + Rx*Ry*Smn;
@@ -2697,12 +2863,12 @@ __global__ void k_multipole_ints_sp(
     const double qyz = Q[4] - Ry*dz - Rz*dy + Ry*Rz*Smn;
     const double qzz = Q[5] - 2*Rz*dz + Rz*Rz*Smn;
     const double tr = 0.5 * (qxx + qyy + qzz);
-    qp_sp[0*ne + ee] = 1.5 * qxx - tr;
-    qp_sp[1*ne + ee] = 1.5 * qxy;
-    qp_sp[2*ne + ee] = 1.5 * qyy - tr;
-    qp_sp[3*ne + ee] = 1.5 * qxz;
-    qp_sp[4*ne + ee] = 1.5 * qyz;
-    qp_sp[5*ne + ee] = 1.5 * qzz - tr;
+    qp_sp[d_mp_at(0, ne, ee, 6)] = 1.5 * qxx - tr;
+    qp_sp[d_mp_at(1, ne, ee, 6)] = 1.5 * qxy;
+    qp_sp[d_mp_at(2, ne, ee, 6)] = 1.5 * qyy - tr;
+    qp_sp[d_mp_at(3, ne, ee, 6)] = 1.5 * qxz;
+    qp_sp[d_mp_at(4, ne, ee, 6)] = 1.5 * qyz;
+    qp_sp[d_mp_at(5, ne, ee, 6)] = 1.5 * qzz - tr;
 }
 
 // Sparse twin of k_build_fock_iso (+ optional k_add_fock_multipole): F must be zeroed first.
@@ -2727,13 +2893,11 @@ __global__ void k_build_fock_sp(double* __restrict__ F, int n, int nnz,
         const int iat = ao2at[mu], jat = ao2at[nu];
         double dd = 0.0;
         for (int k = 0; k < 3; ++k) {
-            const size_t off = static_cast<size_t>(k) * ne;
-            dd += dp_sp[off + em] * v_dp[k + jat * 3] + dp_sp[off + et] * v_dp[k + iat * 3];
+            dd += dp_sp[d_mp_at(k, ne, em, 3)] * v_dp[k + jat * 3] + dp_sp[d_mp_at(k, ne, et, 3)] * v_dp[k + iat * 3];
         }
         double qq = 0.0;
         for (int k = 0; k < 6; ++k) {
-            const size_t off = static_cast<size_t>(k) * ne;
-            qq += qp_sp[off + em] * v_qp[k + jat * 6] + qp_sp[off + et] * v_qp[k + iat * 6];
+            qq += qp_sp[d_mp_at(k, ne, em, 6)] * v_qp[k + jat * 6] + qp_sp[d_mp_at(k, ne, et, 6)] * v_qp[k + iat * 6];
         }
         f -= 0.5 * (dd + qq);
     }
@@ -2768,15 +2932,13 @@ __global__ void k_multipole_moments_sp(double* dp_at, double* qp_at, const doubl
     const size_t col = static_cast<size_t>(mu) * n;
     const int iat = ao2at[mu];
     for (int k = 0; k < 3; ++k) {
-        const double* dk = dp_sp + static_cast<size_t>(k) * ne;
         double acc = 0.0;
-        for (int e = colptr[mu]; e < colptr[mu + 1]; ++e) acc += P[col + row[e]] * dk[e];
+        for (int e = colptr[mu]; e < colptr[mu + 1]; ++e) acc += P[col + row[e]] * dp_sp[d_mp_at(k, ne, e, 3)];
         if (part) part[static_cast<size_t>(mu) * 9 + k] = acc; else atomicAdd(&dp_at[k + iat * 3], -acc);
     }
     for (int k = 0; k < 6; ++k) {
-        const double* qk = qp_sp + static_cast<size_t>(k) * ne;
         double acc = 0.0;
-        for (int e = colptr[mu]; e < colptr[mu + 1]; ++e) acc += P[col + row[e]] * qk[e];
+        for (int e = colptr[mu]; e < colptr[mu + 1]; ++e) acc += P[col + row[e]] * qp_sp[d_mp_at(k, ne, e, 6)];
         if (part) part[static_cast<size_t>(mu) * 9 + 3 + k] = acc; else atomicAdd(&qp_at[k + iat * 6], -acc);
     }
 }
@@ -2836,15 +2998,13 @@ __global__ void k_multipole_moments_spP(double* dp_at, double* qp_at, const doub
     const size_t ne = static_cast<size_t>(nnz);
     const int iat = ao2at[mu];
     for (int k = 0; k < 3; ++k) {
-        const double* dk = dp_sp + static_cast<size_t>(k) * ne;
         double acc = 0.0;
-        for (int e = colptr[mu]; e < colptr[mu + 1]; ++e) acc += Psp[e] * dk[e];
+        for (int e = colptr[mu]; e < colptr[mu + 1]; ++e) acc += Psp[e] * dp_sp[d_mp_at(k, ne, e, 3)];
         if (part) part[static_cast<size_t>(mu) * 9 + k] = acc; else atomicAdd(&dp_at[k + iat * 3], -acc);
     }
     for (int k = 0; k < 6; ++k) {
-        const double* qk = qp_sp + static_cast<size_t>(k) * ne;
         double acc = 0.0;
-        for (int e = colptr[mu]; e < colptr[mu + 1]; ++e) acc += Psp[e] * qk[e];
+        for (int e = colptr[mu]; e < colptr[mu + 1]; ++e) acc += Psp[e] * qp_sp[d_mp_at(k, ne, e, 6)];
         if (part) part[static_cast<size_t>(mu) * 9 + 3 + k] = acc; else atomicAdd(&qp_at[k + iat * 6], -acc);
     }
 }
@@ -2866,7 +3026,7 @@ __global__ void k_d4_grad(int nat, int max_elem, int max_ref,
                           double* __restrict__ e_atom, double* __restrict__ grad,
                           double* __restrict__ dEdcn, double* __restrict__ dEdq)
 {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    const int i = GATHER_ATOM;
     if (i >= nat) return;
     const int ei = Z[i] - 1;
     const int nri = nref[i];
@@ -2881,7 +3041,7 @@ __global__ void k_d4_grad(int nat, int max_elem, int max_ref,
     const double* dWci = dWc + static_cast<size_t>(i) * max_ref;
 
     double eacc = 0.0, gx = 0.0, gy = 0.0, gz = 0.0, cnacc = 0.0, qacc = 0.0;
-    for (int j = 0; j < nat; ++j) {
+    for (int j = GATHER_FIRST; j < nat; j += GATHER_LANES) {
         if (j == i) continue;
         const double dx = xi - xyz[3 * j + 0];
         const double dy = yi - xyz[3 * j + 1];
@@ -2924,6 +3084,13 @@ __global__ void k_d4_grad(int nat, int max_elem, int max_ref,
         cnacc += -dc6dcni * disp_sum;            // CN chain (host distributes via ∂CN/∂R)
         qacc  += -dc6dqi  * disp_sum;            // q-response first half (host folds ∂q/∂R)
     }
+    GATHER_SUM(eacc);
+    GATHER_SUM(gx);
+    GATHER_SUM(gy);
+    GATHER_SUM(gz);
+    GATHER_SUM(cnacc);
+    GATHER_SUM(qacc);
+    GATHER_LAST;
     e_atom[i] = eacc;
     grad[3 * i + 0] = gx; grad[3 * i + 1] = gy; grad[3 * i + 2] = gz;
     dEdcn[i] = cnacc;
@@ -3587,11 +3754,6 @@ __global__ void k_energy_multipole_otf(int nat, const double* __restrict__ xyz, 
 // point, so the (j,i) terms are taken from the (i,j) evaluation bit for bit.
 // CURCUMA_GPU_THREAD_PER_ATOM=1 selects the originals (for comparison).
 // ---------------------------------------------------------------------------------------------
-__device__ __forceinline__ double d_warp_sum(double v)
-{
-    for (int o = 16; o > 0; o >>= 1) v += __shfl_down_sync(0xffffffffu, v, o);
-    return v;
-}
 
 __global__ void k_multipole_potential_otf_w(
     int nat, const double* __restrict__ xyz, const double* __restrict__ mrad, double dmp3, double dmp5,
@@ -3776,43 +3938,131 @@ __global__ void k_energy_multipole_short(int nat, const double* __restrict__ xyz
 // dE_D4/dq. slot[j] = number of the element of atom j among the nslot <= D4_SLOTS elements present, slotz = Z - 1 of a slot,
 // slotr = sqrtZr4r2 of a slot.
 constexpr int D4_SLOTS = 8;
-__global__ void k_d4_dedq_short(int nat, int nslot, const int* __restrict__ slot, const int* __restrict__ slotz,
-                                const double* __restrict__ slotr, const int* __restrict__ nref, const double* __restrict__ xyz,
-                                const double* __restrict__ c6_flat, const double* __restrict__ W, const double* __restrict__ dWq,
-                                double s6, double s8, double a1, double a2, double cut2, double* __restrict__ dEdq)
+// FP32 tables of k_d4_dedq_short, 16 numbers per atom i and element t: 0-6 sum_a dW_i(a) C6(Z_i a, Z_t b), 7 and 8 the damping
+// R0^6 and R0^8, 9 the weight of the r^-8 term; behind them 8 numbers per atom j: W_j and its element.
+__global__ void k_d4_dedq_tables(int nat, int nslot, const int* __restrict__ slot, const int* __restrict__ slotz,
+                                 const double* __restrict__ slotr, const int* __restrict__ nref, const double* __restrict__ c6_flat,
+                                 const double* __restrict__ W, const double* __restrict__ dWq, double s8, double a1, double a2,
+                                 float* __restrict__ u)
 {
     constexpr int MR = 7, ELEM = 118;
+    const int e = blockIdx.x * blockDim.x + threadIdx.x, ne = nat * nslot * 16;
+    if (e >= ne) {
+        const int j = (e - ne) / 8, b = (e - ne) % 8;
+        if (j < nat) u[e] = b == 7 ? static_cast<float>(slot[j]) : b < nref[j] ? static_cast<float>(W[static_cast<size_t>(j) * MR + b]) : 0.0f;
+        return;
+    }
+    const int i = e / (nslot * 16), t = (e / 16) % nslot, b = e % 16;
+    double v = 0.0;
+    if (b < MR) {
+        const size_t base = (static_cast<size_t>(slotz[slot[i]]) * ELEM + slotz[t]) * MR * MR + b;
+        const double* dw = dWq + static_cast<size_t>(i) * MR;
+        for (int a = 0; a < nref[i]; ++a) v += dw[a] * c6_flat[base + static_cast<size_t>(a) * MR];
+    } else if (b < 10) {
+        const double rq = 3.0 * slotr[slot[i]] * slotr[t], r0 = a1 * sqrt(rq) + a2, r2 = r0 * r0;
+        v = b == 7 ? r2 * r2 * r2 : b == 8 ? r2 * r2 * r2 * r2 : s8 * rq;
+    }
+    u[e] = static_cast<float>(v);
+}
+
+__global__ void k_d4_dedq_short(int nat, int nslot, const double* __restrict__ xyz, const float* __restrict__ tab, double s6, double cut2,
+                                double* __restrict__ dEdq)
+{
     const int i = static_cast<int>((static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x) >> 5);
     const int lane = threadIdx.x & 31;
     if (i >= nat) return;
-    double u[D4_SLOTS * MR], r06[D4_SLOTS], r08[D4_SLOTS], s8q[D4_SLOTS];
-    const int ei = slotz[slot[i]], nri = nref[i];
-    const double* dw = dWq + static_cast<size_t>(i) * MR;
-    for (int t = 0; t < nslot; ++t) {
-        const size_t base = (static_cast<size_t>(ei) * ELEM + slotz[t]) * MR * MR;
-        for (int b = 0; b < MR; ++b) {
-            double v = 0.0;
-            for (int a = 0; a < nri; ++a) v += dw[a] * c6_flat[base + static_cast<size_t>(a) * MR + b];
-            u[t * MR + b] = v;
-        }
-        const double rq = 3.0 * slotr[slot[i]] * slotr[t], r0 = a1 * sqrt(rq) + a2, r2 = r0 * r0;
-        r06[t] = r2 * r2 * r2; r08[t] = r06[t] * r2; s8q[t] = s8 * rq;
-    }
+    // Pair terms in FP32, sum in FP64: relative error of a term about 1e-7, of the potential about 1e-11 Eh.
+    const float* ui = tab + static_cast<size_t>(i) * nslot * 16;
+    const float* wj = tab + static_cast<size_t>(nat) * nslot * 16;
+    const float s6f = static_cast<float>(s6), cut2f = static_cast<float>(cut2);
     const double xi = xyz[3*i], yi = xyz[3*i+1], zi = xyz[3*i+2];
     double acc = 0.0;
     for (int j = lane; j < nat; j += 32) {
-        const double x = xi - xyz[3*j], y = yi - xyz[3*j+1], z = zi - xyz[3*j+2];
-        const double r2 = x * x + y * y + z * z;
-        if (j == i || r2 > cut2 || r2 < 1.0e-20) continue;
-        const int t = slot[j], nrj = nref[j];
-        const double r6 = r2 * r2 * r2, b6 = r6 + r06[t], b8 = r6 * r2 + r08[t];
-        const double* Wj = W + static_cast<size_t>(j) * MR;
-        double dc6 = 0.0;
-        for (int b = 0; b < nrj; ++b) dc6 += Wj[b] * u[t * MR + b];
-        acc -= dc6 * (s6 * b8 + s8q[t] * b6) / (b6 * b8);
+        const float x = static_cast<float>(xi - xyz[3*j]), y = static_cast<float>(yi - xyz[3*j+1]), z = static_cast<float>(zi - xyz[3*j+2]);
+        const float r2 = x * x + y * y + z * z;
+        const float* w = wj + static_cast<size_t>(j) * 8;
+        const float* u = ui + 16 * static_cast<int>(w[7]);
+        const float r6 = r2 * r2 * r2, b6 = r6 + u[7], b8 = r6 * r2 + u[8];
+        const float dc6 = w[0]*u[0] + w[1]*u[1] + w[2]*u[2] + w[3]*u[3] + w[4]*u[4] + w[5]*u[5] + w[6]*u[6];
+        const float e = dc6 * (s6f / b6 + u[9] / b8);
+        acc -= static_cast<double>(j == i || r2 > cut2f || r2 < 1.0e-20f ? 0.0f : e);
     }
     acc = d_warp_sum(acc);
     if (lane == 0) dEdq[i] = acc;
+}
+
+// Dense twin of k_multipole_moments_short: column mu of P, dp and qp.
+__global__ void k_multipole_moments_dense_short(const double* __restrict__ P, const double* __restrict__ dp, const double* __restrict__ qp,
+                                                int n, double* __restrict__ part)
+{
+    const int mu = static_cast<int>((static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x) >> 5);
+    const int lane = threadIdx.x & 31;
+    if (mu >= n) return;
+    const size_t nn = static_cast<size_t>(n) * n, c = static_cast<size_t>(mu) * n;
+    double m[9];
+    for (int k = 0; k < 9; ++k) m[k] = 0.0;
+    for (int nu = lane; nu < n; nu += 32) {
+        const double p = P[c + nu];
+        for (int k = 0; k < 3; ++k) m[k] += p * dp[k * nn + c + nu];
+        for (int k = 0; k < 6; ++k) m[3 + k] += p * qp[k * nn + c + nu];
+    }
+    for (int k = 0; k < 9; ++k) {
+        const double v = d_warp_sum(m[k]);
+        if (lane == 0) part[static_cast<size_t>(mu) * 9 + k] = v;
+    }
+}
+
+// Pair terms of the gradient, gathered per atom or shell over all partners: one sub-group each and one addition to the
+// fixed-point gradient, instead of one thread per atom with six atomic additions per pair.
+// Repulsion as k_grad_repulsion with rep_rexp = 1 and rep_kexp = 1.5 (1 between H and He in GFN2).
+__global__ void k_grad_repulsion_short(int nat, int is_gfn2, const int* __restrict__ z, const double* __restrict__ xyz,
+                                       const double* __restrict__ rep_alpha, const double* __restrict__ rep_zeff,
+                                       double* __restrict__ grad)
+{
+    const int i = static_cast<int>((static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x) >> 5);
+    const int lane = threadIdx.x & 31;
+    if (i >= nat) return;
+    const double xi = xyz[3*i], yi = xyz[3*i+1], zi = xyz[3*i+2], ai = rep_alpha[i], qi = rep_zeff[i];
+    const bool light = is_gfn2 && z[i] <= 2;
+    double g0 = 0.0, g1 = 0.0, g2 = 0.0;
+    for (int j = lane; j < nat; j += 32) {
+        const double x = xi - xyz[3*j], y = yi - xyz[3*j+1], zz = zi - xyz[3*j+2];
+        const double r2 = x * x + y * y + zz * zz;
+        if (j == i || r2 < 1.0e-12) continue;
+        const double r = sqrt(r2), a = sqrt(ai * rep_alpha[j]), ir = 1.0 / r;
+        const bool lp = light && z[j] <= 2;
+        const double w = lp ? 1.0 : sqrt(r);                       // r^(kexp - 1)
+        const double f = -(ir + a * (lp ? 1.0 : 1.5) * w) * qi * rep_zeff[j] * ir * ir * exp(-a * r * w);
+        g0 += f * x; g1 += f * y; g2 += f * zz;
+    }
+    g0 = d_warp_sum(g0); g1 = d_warp_sum(g1); g2 = d_warp_sum(g2);
+    if (lane != 0) return;
+    gfix_add(&grad[3*i], g0); gfix_add(&grad[3*i+1], g1); gfix_add(&grad[3*i+2], g2);
+}
+
+// Isotropic Coulomb gradient as k_grad_coulomb with gexp = 2.
+__global__ void k_grad_coulomb_short(int nsh, int is_gfn2, const int* __restrict__ sh2at, const double* __restrict__ g,
+                                     const double* __restrict__ q_sh, const double* __restrict__ xyz, double* __restrict__ grad)
+{
+    const int is = static_cast<int>((static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x) >> 5);
+    const int lane = threadIdx.x & 31;
+    if (is >= nsh) return;
+    const int iat = sh2at[is];
+    const double xi = xyz[3*iat], yi = xyz[3*iat+1], zi = xyz[3*iat+2], gi = g[is];
+    double g0 = 0.0, g1 = 0.0, g2 = 0.0;
+    for (int js = lane; js < nsh; js += 32) {
+        const int jat = sh2at[js];
+        const double x = xi - xyz[3*jat], y = yi - xyz[3*jat+1], z = zi - xyz[3*jat+2];
+        const double r2 = x * x + y * y + z * z;
+        if (jat == iat || r2 < 1.0e-12) continue;
+        const double gam = d_coulomb_average(gi, g[js], is_gfn2 != 0), s = r2 + 1.0 / (gam * gam);
+        const double f = q_sh[js] / (s * sqrt(s));
+        g0 -= f * x; g1 -= f * y; g2 -= f * z;
+    }
+    const double qi = q_sh[is];
+    g0 = qi * d_warp_sum(g0); g1 = qi * d_warp_sum(g1); g2 = qi * d_warp_sum(g2);
+    if (lane != 0) return;
+    gfix_add(&grad[3*iat], g0); gfix_add(&grad[3*iat+1], g1); gfix_add(&grad[3*iat+2], g2);
 }
 
 // Multipole moments from the density on the pattern: 32 lanes per AO, one pass over its entries (part: 9 per AO).
@@ -3827,8 +4077,8 @@ __global__ void k_multipole_moments_short(const double* __restrict__ Psp, const 
     for (int k = 0; k < 9; ++k) m[k] = 0.0;
     for (int e = colptr[mu] + lane; e < colptr[mu + 1]; e += 32) {
         const double p = Psp[e];
-        for (int k = 0; k < 3; ++k) m[k] += p * dp_sp[k * ne + e];
-        for (int k = 0; k < 6; ++k) m[3 + k] += p * qp_sp[k * ne + e];
+        for (int k = 0; k < 3; ++k) m[k] += p * dp_sp[d_mp_at(k, ne, e, 3)];
+        for (int k = 0; k < 6; ++k) m[3 + k] += p * qp_sp[d_mp_at(k, ne, e, 6)];
     }
     for (int k = 0; k < 9; ++k) {
         const double v = d_warp_sum(m[k]);
@@ -8318,6 +8568,7 @@ void XtbGpuContext::setPseudoOccupiedOnly(bool on)
     (void)on;
 #endif
 }
+void XtbGpuContext::setCellScf(bool on) { if (m_impl) m_impl->cell_scf = on; }
 void XtbGpuContext::setPseudoFp64MinNao(int n) { if (m_impl) m_impl->pseudo_fp64_min_nao = n; }
 
 // Claude Generated (Nov 2026, WP-PERIODIC-XTB G1c): the gates of the resident pseudo-diagonalisation for one step
@@ -8371,7 +8622,7 @@ bool XtbGpuContext::eigensolveResidentFock(double* eps_out, bool fp32, int n_eig
     }
 #endif
     const bool pseudo_ok = I.pseudo_enabled && step_ok && !partial && closed_shell
-        && (I.last_dq < I.pseudo_max_dq || (fp32 && n >= Impl::PSEUDO_EARLY_MIN_NAO && I.last_dq < I.pseudo_early_max_dq));
+        && (I.last_dq < I.pseudo_max_dq || (fp32 && n >= Impl::pseudoEarlyMinNao() && I.last_dq < I.pseudo_early_max_dq));
     static const bool pstrace = std::getenv("CURCUMA_PSEUDO_TRACE") != nullptr;
     if (pstrace && I.in_resident_step)
         fprintf(stderr, "PSTRACE call: fp32 %d pseudo_ok %d cprev %d consecutive %d last_dq %.17g\n", fp32 ? 1 : 0,
@@ -8393,7 +8644,9 @@ bool XtbGpuContext::eigensolveResidentFock(double* eps_out, bool fp32, int n_eig
         ++I.pseudo_rejected;
         if (pstrace) fprintf(stderr, "PSTRACE rejected (gate failed): full solve follows\n");
         // dCprev32 may be half-rotated; the full solve below refreshes it.
-    } else if (pseudo_ok && !fp32 && I.pseudo_fp64 && n >= I.pseudo_fp64_min_nao && (I.cprev64_valid || I.cprev_valid)
+    // Not with a cell (Claude Generated, Dec 27, 2026): the periodic gradient (h0PulayGradientPeriodic) builds W from the orbital
+    // energies and needs eigenvectors; after such a step it was wrong by up to 2e-2 Eh/A (64 waters). The cell-free one uses G_oo.
+    } else if (pseudo_ok && !fp32 && I.pseudo_fp64 && !I.cell_scf && n >= I.pseudo_fp64_min_nao && (I.cprev64_valid || I.cprev_valid)
                && I.pseudo_consecutive64 < I.pseudo_max_steps) {
         const int rc = I.pseudoDiagStep64(n);
         if (rc < 0) {
@@ -8426,7 +8679,7 @@ bool XtbGpuContext::eigensolveResidentFock(double* eps_out, bool fp32, int n_eig
         I.cprev_valid = stored;
         I.pseudo_consecutive = 0;
         I.cprev64_valid = false;
-        if (I.pseudo_fp64 && n >= I.pseudo_fp64_min_nao && !fp32) {   // an FP64 solve seeds the FP64 pseudo steps directly
+        if (I.pseudo_fp64 && !I.cell_scf && n >= I.pseudo_fp64_min_nao && !fp32) {   // an FP64 solve seeds the FP64 pseudo steps directly
             try {
                 I.dCprev64.ensure(static_cast<int>(nn));
 #ifdef USE_SYCL
@@ -9768,6 +10021,9 @@ std::string XtbGpuContext::lastError() const
 
 bool XtbGpuContext::beginBasis(const XtbGpuBasisData& b)
 {
+#ifdef USE_SYCL
+    if (m_impl) m_impl->pat_ready = false;
+#endif
     if (!ok() || b.nat <= 0 || b.nsh <= 0 || b.nao <= 0 || b.nprim_total <= 0
         || !b.z || !b.sh2at || !b.ang_sh || !b.iao_sh || !b.nao_sh
         || !b.sh_nprim || !b.sh_prim_off || !b.prim_alpha || !b.prim_coeff
@@ -9926,6 +10182,26 @@ bool XtbGpuContext::buildScreenedPairs(const double* xyz_bohr, bool& use_sparse)
     use_sparse = false;
     Impl& I = *m_impl;
     const int nat = I.basis_nat, nao = I.basis_nao;
+#ifdef USE_SYCL
+    // The list holds pairs up to cutoff + skin and stays valid until an atom has moved by half the skin.
+    static const double skin = [] { const char* e = std::getenv("CURCUMA_GPU_PATTERN_SKIN"); return e && *e ? std::max(0.0, std::atof(e)) : 1.0; }();
+    if (I.pat_ready && I.pat_mode == I.sparse_mode && I.pat_eps == I.sparse_eps && I.pat_xyz.size() == 3 * static_cast<size_t>(nat)) {
+        double far = 0.0;
+        for (int a = 0; a < nat; ++a) {
+            const double dx = xyz_bohr[3*a] - I.pat_xyz[3*a], dy = xyz_bohr[3*a+1] - I.pat_xyz[3*a+1], dz = xyz_bohr[3*a+2] - I.pat_xyz[3*a+2];
+            far = std::max(far, dx*dx + dy*dy + dz*dz);
+        }
+        if (far < 0.25 * skin * skin) {
+            use_sparse = I.pat_sparse;
+            return true;
+        }
+    }
+    I.pat_ready = false;
+    const auto keep = [&] {
+        I.pat_xyz.assign(xyz_bohr, xyz_bohr + 3 * static_cast<size_t>(nat));
+        I.pat_mode = I.sparse_mode; I.pat_eps = I.sparse_eps; I.pat_sparse = use_sparse; I.pat_ready = true;
+    };
+#endif
     I.sp_fraction = 1.0;
     I.screen_nk = 0;
 #ifdef USE_SYCL
@@ -9953,7 +10229,11 @@ bool XtbGpuContext::buildScreenedPairs(const double* xyz_bohr, bool& use_sparse)
     I.sp_rmax = 0.0;
     for (int i = 0; i < nk; ++i)
         for (int j = 0; j < nk; ++j) {
+#ifdef USE_SYCL
+            const double r = skin + screenRadius(k_amin[i], k_cmax[i], k_amin[j], k_cmax[j], rabs, I.sparse_eps);
+#else
             const double r = screenRadius(k_amin[i], k_cmax[i], k_amin[j], k_cmax[j], rabs, I.sparse_eps);
+#endif
             cut2[static_cast<size_t>(i) * nk + j] = r * r;
             I.sp_rmax = std::max(I.sp_rmax, r);
         }
@@ -9989,7 +10269,7 @@ bool XtbGpuContext::buildScreenedPairs(const double* xyz_bohr, bool& use_sparse)
     // The device buffers are int-indexed; the quadrupole block is 6 * nnz.
     if (!want || nnz <= 0 || nnz > INT_MAX / 6) {
 #ifdef USE_SYCL
-        try { I.buildShellPairs(nb, {}, {}); } catch (const std::exception&) { I.shpair_kind = -1; }
+        try { I.buildShellPairs(nb, {}, {}, xyz_bohr); keep(); } catch (const std::exception&) { I.shpair_kind = -1; }
 #endif
         return true;
     }
@@ -10065,7 +10345,7 @@ bool XtbGpuContext::buildScreenedPairs(const double* xyz_bohr, bool& use_sparse)
             I.dSpUp.upload(up.data(), I.sp_nup, I.stream);
         }
 #ifdef USE_SYCL
-        I.buildShellPairs(nb, nb_off, colptr);
+        I.buildShellPairs(nb, nb_off, colptr, xyz_bohr);
 #endif
         I.dSpColPtr.upload(colptr.data(), nao + 1, I.stream);
         I.dSpDiagIdx.upload(diag_idx.data(), nao, I.stream);
@@ -10095,30 +10375,37 @@ bool XtbGpuContext::buildScreenedPairs(const double* xyz_bohr, bool& use_sparse)
             I.screen_nk = 0;   // unscreened dense build, same result
         }
     }
+#ifdef USE_SYCL
+    keep();
+#endif
     return true;
 }
 
 #ifdef USE_SYCL
 void XtbGpuContext::Impl::buildShellPairs(const std::vector<std::vector<int>>& nb, const std::vector<std::vector<int>>& nb_off,
-                                          const std::vector<int>& colptr)
+                                          const std::vector<int>& colptr, const double* xyz_bohr)
 {
     const bool dense = nb_off.empty();
     constexpr int NP = 8;   // primitives per shell, more share the last group
-    std::vector<int> count(9 * NP * NP + 1, 0);
+    constexpr int ND = 16;  // distance groups of 1.5 Bohr: neighbouring work items leave out the same primitive pairs
+    std::vector<int> count(9 * NP * NP * ND + 1, 0);
     const auto visit = [&](const auto& f) {
         for (size_t b = 0; b < nb.size(); ++b)
             for (size_t ia = 0; ia < nb[b].size() && nb[b][ia] < static_cast<int>(b); ++ia) {   // neighbour lists are sorted
                 const int a = nb[b][ia];
+                const double dx = xyz_bohr[3*a] - xyz_bohr[3*b], dy = xyz_bohr[3*a+1] - xyz_bohr[3*b+1], dz = xyz_bohr[3*a+2] - xyz_bohr[3*b+2];
+                const int far = std::min(ND - 1, static_cast<int>(std::sqrt(dx*dx + dy*dy + dz*dz) / 1.5));
                 for (int sb = h_at_sh0[b]; sb < h_at_sh0[b + 1]; ++sb)
                     for (int sa = h_at_sh0[a]; sa < h_at_sh0[a + 1]; ++sa)
-                        f(((3 * h_sh_ang[sa] + h_sh_ang[sb]) * NP + std::min(h_sh_nprim[sa], NP) - 1) * NP + std::min(h_sh_nprim[sb], NP) - 1,
+                        f((((3 * h_sh_ang[sa] + h_sh_ang[sb]) * NP + std::min(h_sh_nprim[sa], NP) - 1) * NP
+                           + std::min(h_sh_nprim[sb], NP) - 1) * ND + far,
                           dense ? h_sh_iao[sa] + h_sh_iao[sb] * basis_nao
                                 : colptr[h_sh_iao[sb]] + nb_off[b][ia] + h_sh_iao[sa] - h_at_ao0[a]);
             }
     };
     visit([&](int key, int) { ++count[key + 1]; });
     for (size_t k = 1; k < count.size(); ++k) count[k] += count[k - 1];
-    for (int c = 0; c <= 9; ++c) shpair_off[c] = count[c * NP * NP];
+    for (int c = 0; c <= 9; ++c) shpair_off[c] = count[c * NP * NP * ND];
     std::vector<int> pairs(std::max(1, count.back()));
     visit([&](int key, int e) { pairs[count[key]++] = e; });
     dShPair.upload(pairs.data(), static_cast<int>(pairs.size()), stream);
@@ -10137,7 +10424,7 @@ bool XtbGpuContext::computeCnSelfEnergy(const double* xyz_bohr)
     m_impl->dXyz.upload(xyz_bohr, 3 * nat, stream);
 
     const int b = 128;
-    k_cn<<<(nat + b - 1) / b, b, 0, stream>>>(nat, m_impl->dXyz.ptr, m_impl->dZ.ptr,
+    k_cn<<<static_cast<unsigned>((static_cast<long long>(GATHER_LANES) * nat + b - 1) / b), b, 0, stream>>>(nat, m_impl->dXyz.ptr, m_impl->dZ.ptr,
                                               m_impl->basis_is_gfn2, m_impl->dCN.ptr);
     if (cudaGetLastError() != cudaSuccess)
         return false;
@@ -10310,14 +10597,21 @@ bool XtbGpuContext::computeIntegrals(const double* xyz_bohr)
         if (cudaGetLastError() != cudaSuccess) return false;
     }
 
+    I.profMark("integrals: gamma");
+
     // GFN2 multipole integrals (dp_int/qp_int); need S for the origin shift.
+#ifdef USE_SYCL
+#define MP_ONSITE , shpair ? 1 : 0
+#else
+#define MP_ONSITE
+#endif
     if (I.basis_is_gfn2) {
         if (use_sparse) {
             const int b1 = 256;
             k_multipole_ints_sp<<<(I.sp_nnz + b1 - 1) / b1, b1, 0, stream>>>(
                 I.sp_nnz, I.dSpRow.ptr, I.dSpCol.ptr, I.dAo2sh.ptr, I.dAo2at.ptr, I.dIaoSh.ptr, I.dAng.ptr,
                 I.dShNprim.ptr, I.dShPrimOff.ptr, I.dPrimAlpha.ptr, I.dPrimCoeff.ptr, I.dXyz.ptr,
-                I.dSpS.ptr, I.dSpDp.ptr, I.dSpQp.ptr);
+                I.dSpS.ptr, I.dSpDp.ptr, I.dSpQp.ptr MP_ONSITE);
             if (cudaGetLastError() != cudaSuccess) return false;
         } else if (!I.dDpInt.empty()) {
             const dim3 mblock(16, 16);
@@ -10326,11 +10620,37 @@ bool XtbGpuContext::computeIntegrals(const double* xyz_bohr)
                 nao, I.dAo2sh.ptr, I.dAo2at.ptr, I.dIaoSh.ptr, I.dAng.ptr,
                 I.dShNprim.ptr, I.dShPrimOff.ptr, I.dPrimAlpha.ptr,
                 I.dPrimCoeff.ptr, I.dXyz.ptr, I.dS.ptr,
-                I.dDpInt.ptr, I.dQpInt.ptr);
+                I.dDpInt.ptr, I.dQpInt.ptr MP_ONSITE);
             if (cudaGetLastError() != cudaSuccess) return false;
         }
+#ifdef USE_SYCL
+        I.profMark("integrals: multipole, one centre");
+        if (shpair && (use_sparse || !I.dDpInt.empty())) {
+            const int bs = 256;
+            const size_t stride = use_sparse ? static_cast<size_t>(1) : static_cast<size_t>(nao) * nao;
+#define SHPAIR_RUN(LA, LB)                                                                                                    \
+    k_multipole_ints_shellpair<LA, LB><<<(np * (2 * LB + 1) + bs - 1) / bs, bs, 0, stream>>>(                                 \
+        np, nao, use_sparse ? 1 : 0, stride, I.dShPair.ptr + o, I.dSpRow.ptr, I.dSpCol.ptr, I.dSpColPtr.ptr,                  \
+        I.dSpPerm.ptr, I.dAo2sh.ptr, I.dAo2at.ptr, I.dShNprim.ptr, I.dShPrimOff.ptr, I.dPrimAlpha.ptr,                        \
+        I.dPrimCoeff.ptr, I.dXyz.ptr, use_sparse ? I.dSpDp.ptr : I.dDpInt.ptr, use_sparse ? I.dSpQp.ptr : I.dQpInt.ptr)
+#define SHPAIR_CASE(LA, LB) case 3 * LA + LB: SHPAIR_RUN(LA, LB); break;
+            for (int cl = 0; cl < 9; ++cl) {
+                const int o = I.shpair_off[cl], np = I.shpair_off[cl + 1] - o;
+                if (np <= 0) continue;
+                switch (cl) {
+                    SHPAIR_CASE(0, 0) SHPAIR_CASE(0, 1) SHPAIR_CASE(0, 2)
+                    SHPAIR_CASE(1, 0) SHPAIR_CASE(1, 1) SHPAIR_CASE(1, 2)
+                    SHPAIR_CASE(2, 0) SHPAIR_CASE(2, 1) SHPAIR_CASE(2, 2)
+                }
+            }
+#undef SHPAIR_RUN
+#undef SHPAIR_CASE
+            if (cudaGetLastError() != cudaSuccess) return false;
+        }
+#endif
     }
-    I.profMark("integrals: gamma + multipole");
+#undef MP_ONSITE
+    I.profMark("integrals: multipole");
 
     (void)nat;
 #ifdef USE_SYCL
@@ -10545,7 +10865,10 @@ bool XtbGpuContext::multipoleMomentsResident(int n, int nat)
     }
     const int b1 = 128;
 #ifdef USE_SYCL
-    if (I.pairShort() && part && I.sparse && !I.p_dense_valid) {
+    if (I.pairShort() && part && !I.sparse) {
+        k_multipole_moments_dense_short<<<static_cast<unsigned>((32LL * n + b1 - 1) / b1), b1, 0, stream>>>(
+            I.dP.ptr, I.dDpInt.ptr, I.dQpInt.ptr, n, part);
+    } else if (I.pairShort() && part && I.sparse && !I.p_dense_valid) {
         k_multipole_moments_short<<<static_cast<unsigned>((32LL * n + b1 - 1) / b1), b1, 0, stream>>>(
             I.dSpP.ptr, I.dSpDp.ptr, I.dSpQp.ptr, I.dSpColPtr.ptr, n, I.sp_nnz, part);
     } else
@@ -10634,11 +10957,10 @@ static bool scatterToHost(CudaBuffer<double>& values, const std::vector<int>& ro
     parallel(static_cast<size_t>(ncomp) * nn,
              [&](size_t a, size_t b) { std::fill(out + a, out + b, 0.0); });
     for (int k = 0; k < ncomp; ++k) {
-        const double* src = v.data() + static_cast<size_t>(k) * nnz;
         double* dst = out + static_cast<size_t>(k) * nn;
         parallel(static_cast<size_t>(nnz), [&](size_t a, size_t b) {
             for (size_t e = a; e < b; ++e)
-                dst[static_cast<size_t>(row[e]) + static_cast<size_t>(col[e]) * n] = src[e];
+                dst[static_cast<size_t>(row[e]) + static_cast<size_t>(col[e]) * n] = v[d_mp_at(k, static_cast<size_t>(nnz), e, ncomp)];
         });
     }
     return true;
@@ -11014,7 +11336,7 @@ bool XtbGpuContext::dispersionGradient(int nat, const double* W, const double* d
     I.dD4dWc.upload(dWc, wlen, stream);
     const double cut2 = I.d4_cut * I.d4_cut;
     const int b = 128;
-    k_d4_grad<<<(nat + b - 1) / b, b, 0, stream>>>(
+    k_d4_grad<<<static_cast<unsigned>((static_cast<long long>(GATHER_LANES) * nat + b - 1) / b), b, 0, stream>>>(
         nat, 118, Impl::D4_MAX_REF, I.dD4Z.ptr, I.dD4Nref.ptr, I.dD4Sqrt.ptr, I.dD4Xyz.ptr,
         I.dD4C6Flat.ptr, I.dD4W.ptr, I.dD4dWq.ptr, I.dD4dWc.ptr,
         I.d4_s6, I.d4_s8, I.d4_a1, I.d4_a2, cut2,
@@ -12126,13 +12448,13 @@ __global__ void k_d4_cn_fold(int nat, const int* __restrict__ Z, const double* _
                              const double* __restrict__ en, double kn, double k4, double k5, double k6,
                              double cutoff, double* __restrict__ grad)
 {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    const int i = GATHER_ATOM;
     if (i >= nat) return;
     const int zi = Z[i];
     if (zi < 1 || zi > 118) return;
     const double hlfosqrtpi = 1.0 / 1.7724538509055159;
     double gx = 0.0, gy = 0.0, gz = 0.0;
-    for (int j = 0; j < nat; ++j) {
+    for (int j = GATHER_FIRST; j < nat; j += GATHER_LANES) {
         if (j == i) continue;
         const int zj = Z[j];
         if (zj < 1 || zj > 118) continue;
@@ -12148,6 +12470,10 @@ __global__ void k_d4_cn_fold(int nat, const int* __restrict__ Z, const double* _
         const double factor = (dEdcn[i] + dEdcn[j]) * dcountf / r;
         gx += factor * rx; gy += factor * ry; gz += factor * rz;
     }
+    GATHER_SUM(gx);
+    GATHER_SUM(gy);
+    GATHER_SUM(gz);
+    GATHER_LAST;
     grad[3*i] += gx; grad[3*i+1] += gy; grad[3*i+2] += gz;
 }
 
@@ -12367,17 +12693,20 @@ bool XtbGpuContext::d4PostScfDevice(int nat, const double* q_at, bool with_atm, 
     I.dD4Rad.upload(rad, 119, stream);
     I.dD4En.upload(en, 119, stream);
     const int b = 128, g = (nat + b - 1) / b;
+    const unsigned gl = static_cast<unsigned>((static_cast<long long>(GATHER_LANES) * nat + b - 1) / b);
     const double cut2 = I.d4_cut * I.d4_cut;
 
+    I.profStart();
     // 1. W, dWq, dWc at the converged charges; 2-body energy / gradient / dE/dCN / dE/dq.
     k_d4_build_refw<<<g, b, 0, stream>>>(nat, MR, I.dD4Q.ptr, I.dD4Cn.ptr, I.dD4Gi.ptr, I.dD4Zeff.ptr,
         I.dD4Nref.ptr, I.dD4Refcn.ptr, I.dD4Refcovcn.ptr, I.dD4Refq.ptr, I.dD4W.ptr, I.dD4dWq.ptr, I.dD4dWc.ptr);
-    k_d4_grad<<<g, b, 0, stream>>>(
+    k_d4_grad<<<gl, b, 0, stream>>>(
         nat, 118, MR, I.dD4Z.ptr, I.dD4Nref.ptr, I.dD4Sqrt.ptr, I.dD4Xyz.ptr, I.dD4C6Flat.ptr,
         I.dD4W.ptr, I.dD4dWq.ptr, I.dD4dWc.ptr, I.d4_s6, I.d4_s8, I.d4_a1, I.d4_a2, cut2,
         I.dD4Eat.ptr, I.dD4Grad.ptr, I.dD4Dcn.ptr, I.dD4Dedq.ptr);
     if (cudaGetLastError() != cudaSuccess) return false;
 
+    I.profMark("dispersion: D4 two-body");
     const double* dcn_final = I.dD4Dcn.ptr;
     const double* grad_final = I.dD4Grad.ptr;
     std::vector<double> e_atm;
@@ -12424,12 +12753,13 @@ bool XtbGpuContext::d4PostScfDevice(int nat, const double* q_at, bool with_atm, 
         e_atm.resize(nat);
         I.dAtmEat.download(e_atm.data(), nat, stream);
     }
+    I.profMark("dispersion: D4 three-body");
     // 3. CN chain rule of dE/dCN into the gradient (in place on the final buffer).
     if (grad_final == I.dD4Grad.ptr) {   // 2-body only: work on the total buffer, keep dD4Grad intact
         cudaMemcpyAsync(I.dD4Gtot.ptr, I.dD4Grad.ptr, sizeof(double) * 3 * nat, cudaMemcpyDeviceToDevice, stream);
         grad_final = I.dD4Gtot.ptr;
     }
-    k_d4_cn_fold<<<g, b, 0, stream>>>(nat, I.dD4Z.ptr, I.dD4Xyz.ptr, dcn_final, I.dD4Rad.ptr, I.dD4En.ptr,
+    k_d4_cn_fold<<<gl, b, 0, stream>>>(nat, I.dD4Z.ptr, I.dD4Xyz.ptr, dcn_final, I.dD4Rad.ptr, I.dD4En.ptr,
                                        kn, k4, k5, k6, cn_cutoff, I.dD4Gtot.ptr);
     if (cudaGetLastError() != cudaSuccess) return false;
     std::vector<double> e2(nat);
@@ -12439,6 +12769,7 @@ bool XtbGpuContext::d4PostScfDevice(int nat, const double* q_at, bool with_atm, 
     if (cudaStreamSynchronize(stream) != cudaSuccess) return false;
     double E = 0.0;
     for (int a = 0; a < nat; ++a) E += e2[a];
+    I.profMark("dispersion: D4 CN chain, download");
     E *= 0.5;                                     // 2-body: the gather counts every pair twice
     if (with_atm) {
         double ea = 0.0;
@@ -12467,13 +12798,13 @@ __global__ void k_d3_cn(int nat, const int* __restrict__ Z, const double* __rest
                         const double* __restrict__ rcov, int nrcov, double k1, double k2, double cut_ang,
                         double* __restrict__ cn)
 {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    const int i = GATHER_ATOM;
     if (i >= nat) return;
     const int ei = Z[i] - 1;
     double c = 0.0;
     if (ei >= 0 && ei < nrcov) {
         const double rci = rcov[ei];
-        for (int j = 0; j < nat; ++j) {
+        for (int j = GATHER_FIRST; j < nat; j += GATHER_LANES) {
             if (j == i) continue;
             const int ej = Z[j] - 1;
             if (ej < 0 || ej >= nrcov) continue;
@@ -12484,6 +12815,8 @@ __global__ void k_d3_cn(int nat, const int* __restrict__ Z, const double* __rest
             c += 1.0 / (1.0 + exp(arg));
         }
     }
+    GATHER_SUM(c);
+    GATHER_LAST;
     cn[i] = c;
 }
 
@@ -12527,7 +12860,7 @@ __global__ void k_d3_pairs(int nat, int nt, const int* __restrict__ Z, const int
                            double s6, double s8, double a1, double a2, double bohr_per_ang, int need_grad,
                            double* __restrict__ e_atom, double* __restrict__ grad, double* __restrict__ dEdcn)
 {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    const int i = GATHER_ATOM;
     if (i >= nat) return;
     e_atom[i] = 0.0; grad[3*i] = grad[3*i+1] = grad[3*i+2] = 0.0; dEdcn[i] = 0.0;
     const int ti = atype[i];
@@ -12535,7 +12868,7 @@ __global__ void k_d3_pairs(int nat, int nt, const int* __restrict__ Z, const int
     const int ni = min(nref_tab[Z[i] - 1], D3_MR);
     if (ni <= 0) return;
     double eacc = 0.0, gx = 0.0, gy = 0.0, gz = 0.0, dcnacc = 0.0;
-    for (int j = 0; j < nat; ++j) {
+    for (int j = GATHER_FIRST; j < nat; j += GATHER_LANES) {
         if (j == i) continue;
         const int tj = atype[j];
         if (tj < 0) continue;
@@ -12573,6 +12906,12 @@ __global__ void k_d3_pairs(int nat, int nt, const int* __restrict__ Z, const int
         const double edisp = s6 * t6 + s8 * r6_ratio * t8;
         dcnacc -= dc6i * edisp;
     }
+    GATHER_SUM(eacc);
+    GATHER_SUM(gx);
+    GATHER_SUM(gy);
+    GATHER_SUM(gz);
+    GATHER_SUM(dcnacc);
+    GATHER_LAST;
     e_atom[i] = eacc;
     grad[3*i] = gx; grad[3*i+1] = gy; grad[3*i+2] = gz;
     dEdcn[i] = dcnacc;
@@ -12582,12 +12921,12 @@ __global__ void k_d3_cn_fold(int nat, const int* __restrict__ Z, const double* _
                              const double* __restrict__ dEdcn, const double* __restrict__ rcov, int nrcov,
                              double k1, double k2, double unit, double cut_ang, double* __restrict__ grad)
 {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    const int i = GATHER_ATOM;
     if (i >= nat) return;
     const int ei = Z[i] - 1;
     if (ei < 0 || ei >= nrcov) return;
     double gx = 0.0, gy = 0.0, gz = 0.0;
-    for (int j = 0; j < nat; ++j) {
+    for (int j = GATHER_FIRST; j < nat; j += GATHER_LANES) {
         if (j == i) continue;
         const int ej = Z[j] - 1;
         if (ej < 0 || ej >= nrcov) continue;
@@ -12601,6 +12940,10 @@ __global__ void k_d3_cn_fold(int nat, const int* __restrict__ Z, const double* _
         const double factor = (dEdcn[i] + dEdcn[j]) * dcount_dr / r;
         gx += factor * rx * unit; gy += factor * ry * unit; gz += factor * rz * unit;
     }
+    GATHER_SUM(gx);
+    GATHER_SUM(gy);
+    GATHER_SUM(gz);
+    GATHER_LAST;
     grad[3*i] += gx; grad[3*i+1] += gy; grad[3*i+2] += gz;
 }
 
@@ -13321,15 +13664,17 @@ bool XtbGpuContext::d3DispersionDevice(int nat, const int* Z, const double* xyz_
     I.dD3Refcn.upload(refcn_tab, D3_ME * D3_MR, stream);
     I.dD3Rcov.upload(rcov_ang, nrcov, stream);
     const int b = 128, g = (nat + b - 1) / b;
-    k_d3_cn<<<g, b, 0, stream>>>(nat, I.dD3Z.ptr, I.dD3Xyz.ptr, I.dD3Rcov.ptr, nrcov, k1, k2, cn_cut_ang, I.dD3Cn.ptr);
+    const unsigned gl = static_cast<unsigned>((static_cast<long long>(GATHER_LANES) * nat + b - 1) / b);
+    I.profStart();
+    k_d3_cn<<<gl, b, 0, stream>>>(nat, I.dD3Z.ptr, I.dD3Xyz.ptr, I.dD3Rcov.ptr, nrcov, k1, k2, cn_cut_ang, I.dD3Cn.ptr);
     k_d3_weights<<<g, b, 0, stream>>>(nat, I.dD3Z.ptr, I.dD3Cn.ptr, I.dD3Nref.ptr, I.dD3Refcn.ptr,
                                       I.dD3Gw.ptr, I.dD3Dgw.ptr);
-    k_d3_pairs<<<g, b, 0, stream>>>(nat, nt, I.dD3Z.ptr, I.dD3Type.ptr, I.dD3Nref.ptr, I.dD3Xyz.ptr,
+    k_d3_pairs<<<gl, b, 0, stream>>>(nat, nt, I.dD3Z.ptr, I.dD3Type.ptr, I.dD3Nref.ptr, I.dD3Xyz.ptr,
                                     I.dD3Gw.ptr, I.dD3Dgw.ptr, I.dD3C6.ptr, I.dD3R6.ptr, s6, s8, a1, a2,
                                     bohr_per_ang, need_gradient ? 1 : 0,
                                     I.dD3Eat.ptr, I.dD3Grad.ptr, I.dD3Dcn.ptr);
     if (need_gradient)
-        k_d3_cn_fold<<<g, b, 0, stream>>>(nat, I.dD3Z.ptr, I.dD3Xyz.ptr, I.dD3Dcn.ptr, I.dD3Rcov.ptr, nrcov,
+        k_d3_cn_fold<<<gl, b, 0, stream>>>(nat, I.dD3Z.ptr, I.dD3Xyz.ptr, I.dD3Dcn.ptr, I.dD3Rcov.ptr, nrcov,
                                           k1, k2, fold_unit, cn_cut_ang, I.dD3Grad.ptr);
     if (cudaGetLastError() != cudaSuccess) return false;
     std::vector<double> e(nat);
@@ -13338,6 +13683,7 @@ bool XtbGpuContext::d3DispersionDevice(int nat, const int* Z, const double* xyz_
     if (cudaStreamSynchronize(stream) != cudaSuccess) return false;
     double E = 0.0;
     for (int a = 0; a < nat; ++a) E += e[a];
+    I.profMark("dispersion: D3");
     *energy_out = 0.5 * E;   // every pair is gathered from both of its atoms
     return true;
 }
@@ -14405,10 +14751,13 @@ bool XtbGpuContext::buildDevicePotentialOnly(int n)
         if (cudaGetLastError() != cudaSuccess) return false;
 #ifdef USE_SYCL
     } else if (m_impl->pairShort() && m_impl->d4_nslot > 0) {
+        const int nu = nat * (m_impl->d4_nslot * 16 + 8);
+        try { m_impl->dD4Tab.ensure(nu); } catch (...) { return false; }
+        k_d4_dedq_tables<<<(nu + b - 1) / b, b, 0, stream>>>(
+            nat, m_impl->d4_nslot, m_impl->dD4Slot.ptr, m_impl->dD4SlotZ.ptr, m_impl->dD4SlotR.ptr, m_impl->dD4Nref.ptr, m_impl->dD4C6Flat.ptr,
+            m_impl->dD4W.ptr, m_impl->dD4dWq.ptr, m_impl->d4_s8, m_impl->d4_a1, m_impl->d4_a2, m_impl->dD4Tab.ptr);
         k_d4_dedq_short<<<static_cast<unsigned>((32LL * nat + b - 1) / b), b, 0, stream>>>(
-            nat, m_impl->d4_nslot, m_impl->dD4Slot.ptr, m_impl->dD4SlotZ.ptr, m_impl->dD4SlotR.ptr, m_impl->dD4Nref.ptr,
-            m_impl->dD4Xyz.ptr, m_impl->dD4C6Flat.ptr, m_impl->dD4W.ptr, m_impl->dD4dWq.ptr, m_impl->d4_s6, m_impl->d4_s8,
-            m_impl->d4_a1, m_impl->d4_a2, m_impl->d4_cut * m_impl->d4_cut, m_impl->dD4Dedq.ptr);
+            nat, m_impl->d4_nslot, m_impl->dD4Xyz.ptr, m_impl->dD4Tab.ptr, m_impl->d4_s6, m_impl->d4_cut * m_impl->d4_cut, m_impl->dD4Dedq.ptr);
         if (cudaGetLastError() != cudaSuccess) return false;
 #endif
     } else {
@@ -14856,6 +15205,12 @@ bool XtbGpuContext::computeGradient(const double* P, const double* C, const doub
     const double kexp_light = m_impl->basis_is_gfn2 ? 1.0 : 1.5;
 
     const int b1 = 128;
+#ifdef USE_SYCL
+    if (m_impl->pairShort())
+        k_grad_repulsion_short<<<static_cast<unsigned>((32LL * nat + b1 - 1) / b1), b1, 0, stream>>>(
+            nat, m_impl->basis_is_gfn2, m_impl->dZ.ptr, m_impl->dXyz.ptr, m_impl->dRepAlpha.ptr, m_impl->dRepZeff.ptr, m_impl->dGrad.ptr);
+    else
+#endif
     k_grad_repulsion<<<(nat + b1 - 1) / b1, b1, 0, stream>>>(
         nat, m_impl->basis_is_gfn2, m_impl->dZ.ptr, m_impl->dXyz.ptr,
         m_impl->dRepAlpha.ptr, m_impl->dRepZeff.ptr, kexp, rexp, kexp_light, m_impl->dGrad.ptr);
@@ -14945,6 +15300,12 @@ bool XtbGpuContext::computeGradient(const double* P, const double* C, const doub
                       : m_impl->sparse ? "grad: H0 Pulay (screened pair kernel)"
                                        : "grad: H0 Pulay (dense)");
 
+#ifdef USE_SYCL
+    if (m_impl->pairShort())
+        k_grad_coulomb_short<<<static_cast<unsigned>((32LL * nsh + b1 - 1) / b1), b1, 0, stream>>>(
+            nsh, m_impl->basis_is_gfn2, m_impl->dSh2at.ptr, m_impl->dHardness.ptr, m_impl->dQsh.ptr, m_impl->dXyz.ptr, m_impl->dGrad.ptr);
+    else
+#endif
     k_grad_coulomb<<<(nsh + b1 - 1) / b1, b1, 0, stream>>>(
         nsh, m_impl->basis_is_gfn2, m_impl->dSh2at.ptr, m_impl->dHardness.ptr,
         m_impl->dQsh.ptr, m_impl->dXyz.ptr, 2.0, m_impl->dGrad.ptr);

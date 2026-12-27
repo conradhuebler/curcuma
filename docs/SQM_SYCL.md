@@ -112,7 +112,8 @@ The CUDA kernels treat every pair of basis functions on its own: nine times the 
 derivatives of the dipole and quadrupole integrals per function pair. On this backend (Dec 24, 2026) S, H0 and the H0/Pulay gradient run
 over shell pairs. In the gradient the weights are contracted first, so that one operator of second order around atom B is left per
 shell pair; the formulas are at `k_grad_h0_shellpair` in `xtb_gpu_context.cu`. The pair list is built on the host with the screening
-cutoffs, sorted by angular momentum and number of primitives. Not changed: multipole integrals (38 ms at 2910 atoms), cells.
+cutoffs, sorted by angular momentum and number of primitives. Not changed: cells. The multipole integrals followed on Dec 27 ([below](#integrals-pair-sums-and-dispersion-second-round)).
+The tables in this section are from Dec 24.
 
 | Time in ms, before / after | 231 atoms | 648 | 1410 | 2910 |
 |---|---|---|---|---|
@@ -138,7 +139,7 @@ rotation step decide (gap above 0.05 Eh, angle below 0.05), otherwise the full s
 angles instead of two ([below](#coupled-angles-in-the-first-scf-step)). A full solve is forced after 200 geometries (20 until the true gap was tested in every geometry, see [below](#homo-lumo-and-gap-with-carried-orbitals-wrong-until-dec-25-2026)) and after an SCF with more than 4 extra steps.
 `CURCUMA_GPU_CARRY=<n>` sets the 20, 0 switches it off.
 
-Used from 1000 basis functions on, closed shell, resident loop. Not used with a cell, spin polarisation or ALPB with gfn1 (other loop).
+Used from 250 basis functions on (1000 until Dec 27, 2026), closed shell, resident loop. Not used with a cell, spin polarisation or ALPB with gfn1 (other loop).
 
 | MD, ms per step, before / after | 648 atoms | 1410 | 2910 |
 |---|---|---|---|
@@ -338,6 +339,51 @@ reference C6 contracted with the weights of atom i once per element (up to 8 ele
 MD step gfn2: 600 to 501 ms (1410 atoms), 1925 to 1615 ms (2910), one run each, same number of iterations. Gradient against the CPU at 1410 atoms: 4.6e-10
 Eh/A at `-scf_threshold 1e-9`, 4.3e-7 at the default, both as before. Kernels are plain CUDA source behind `USE_SYCL`; not tried on CUDA or ROCm.
 
+## Wrong gradient with a cell and FP64 rotation steps (until Dec 27, 2026)
+
+The periodic gradient (`h0PulayGradientPeriodic`) builds W from the orbital energies and needs eigenvectors. After an FP64 rotation step the occupied
+orbitals are mixed; the cell-free gradient takes that into account (W from C_o^T F C_o), the periodic one does not: 1.6e-2 (gfn2) and 2.0e-2 Eh/A
+(gfn1) for 64 waters, energies right. Affected, from commit `4ded3678` (Dec 24, 2026) on: gfn1/gfn2 with `-gpu sycl`, **a cell and at least 2000 basis
+functions** (gradient, MD, optimisation, virial), below that only with `-scf_pseudo_diag_fp64 true`. On CUDA by the same code only with that option
+(not run). The limit of 2000 follows from the code; a cell of that size was not run with the old build. Such results have to be repeated. The test box had 384 basis functions and could not show it; it did when the limit fell to 250. The step is now
+refused with a cell (`setCellScf`), and `xtb_sycl_periodic` asks for it explicitly. ROCm rotates the occupied block back to eigenvectors and was not affected.
+
+## Integrals, pair sums and dispersion, second round
+
+Dec 27, 2026, molecules without a cell; dense or screened storage. All of it is CUDA source behind `USE_SYCL`, not tried on CUDA or ROCm.
+
+- **Multipole integrals by shell pairs** (`k_multipole_ints_shellpair`): moments about atom B, the transposed element by the shift of the origin.
+  The nine components of a pair lie side by side in the screened storage (`d_mp_at`); written to nine separate arrays, the two stores took 20 of 33 ms.
+- **Primitive pairs with an exponent factor below exp(-52) are skipped** in S, H0, their gradient and the multipole integrals; pairs of similar
+  distance are neighbours in the list, so that a sub-group skips them together.
+- **Pair list kept over geometries**: built with a skin of 1 Bohr, renewed when an atom has moved by half of it. `CURCUMA_GPU_PATTERN_SKIN=<Bohr>`, 0 = every geometry.
+- **One sub-group per atom** instead of one thread (`GATHER_*`, `k_grad_repulsion_short`, `k_grad_coulomb_short`): repulsion, Coulomb gradient, CN, D3, D4 pairs and their CN terms.
+- **D4 dE/dq** with FP32 terms and FP64 sums (`k_d4_dedq_tables`).
+- **GFN2 multipole matrices are never stored** (`preferOnTheFlyMultipole`, plugin ABI 56): computing them in every iteration is faster on this card
+  at 173 to 1410 atoms (first measurement: 32 to 28.5, 65 to 56 and 395 to 354 ms per MD step). `-gpu_multipole_otf off` stores them.
+- **Rotation steps, carried orbitals and (without a cell) FP64 steps without a full solve from 250 basis functions on.** 325 atoms: gfn1 33 to 25 ms per step, gfn2
+  about 5 %; 173 atoms: 10 and 4 %. Below about 300 basis functions not measured.
+
+| ms per step at 1410 atoms, gfn2 | before | after |
+|---|---|---|
+| set-up of the integrals (of it multipole integrals) | 75 | 25 (19) |
+| H0/Pulay, Coulomb and repulsion gradient | 51 | 10 |
+| dispersion after the SCF | 13 | 6 |
+| multipole potential, per iteration | 3.9 | 0.4 |
+
+| MD, ms per step, before / after | 173 atoms | 325 | 1410 |
+|---|---|---|---|
+| gfn2 | 32 / 20 | 65 / 41 | 395 / 260 |
+| gfn1 | 24 / 18 | 38 / 25 | 288 / 236 |
+
+(8 host threads, medians of three runs.) For comparison, gfn2 on the CPU of this machine with 8 threads: about 15, 34 and 820 ms. **Below some hundred atoms
+the CPU is as fast or faster.**
+
+Gradient against the CPU at `-scf_threshold 1e-9`: at most 4.7e-10 Eh/A (325 and 1410 atoms, both methods); at the default threshold 4.3e-7 (1410 atoms) and
+3.4e-6 (325 atoms, the same with the former thresholds). NVE over 0.5 ps (325 atoms, 0.5 fs, both methods) and 60 fs (1410 atoms, gfn2): drift and
+scatter of the total energy as without the skin and the new thresholds (n = 1). `CURCUMA_GPU_PAIR_SHORT=0` selects the former pair kernels where both exist,
+`CURCUMA_GPU_EARLY_MIN=<n>` the limit of the FP32 steps. Not measured: 2910 atoms, open shell, heavy elements in MD.
+
 ## Split products in the FP64 step and in W
 
 The last SCF step (FP64, occupied orbitals only, from 2000 functions) and the energy-weighted density W use FP32 products where the error
@@ -399,7 +445,7 @@ default threshold). Systems above 4000 atoms, where the pair data are freed afte
 ## FP64 steps without a full solve
 
 `-scf_pseudo_diag_fp64` (one rotation between occupied and virtual orbitals in FP64, started from the FP32 vectors) is on by default from
-2000 basis functions on; an explicit value holds for every size. 2910 atoms: gfn1 14.1 to 10.9 s, gfn2 7.9 to 5.9 s; the gradient then builds
+250 basis functions on (2000 until Dec 27, 2026); an explicit value holds for every size. 2910 atoms: gfn1 14.1 to 10.9 s, gfn2 7.9 to 5.9 s; the gradient then builds
 its energy-weighted density from the occupied block of the Fock matrix (next paragraph). 1410 atoms, default threshold, against the CPU at
 `-scf_threshold 1e-9`: 2.2e-7 (gfn1) and 3.5e-7 Eh/A (gfn2), with full solves 5.1e-6 and 7.0e-6.
 
@@ -414,7 +460,7 @@ the rebuilt form within 4e-10 Eh/A. With the switch forced on, 75 (gfn2) and 73 
 Checked with the switch forced on for the 112 structures. This found a defect of the shared CUDA code, corrected here: with a gap between
 30 kT and about 55 kT the gradient took the LUMO as occupied (CsI, Cl2 with gfn1, up to 0.27 Eh/A). ROCm was not affected.
 
-In FP32 the same kind of step now replaces the full solves of iterations 1 and 2 as well: from 1000 basis functions on, up to max|dq| = 1.5
+In FP32 the same kind of step now replaces the full solves of iterations 1 and 2 as well: from 250 basis functions on (1000 until Dec 27, 2026), up to max|dq| = 1.5
 (`-scf_pseudo_diag_max_dq`, 0.3 on the other backends), if the gap is above 0.05 Eh and all rotation angles are below 0.05. One full solve
 is left at the start; the iteration counts of the timed systems do not change. 2910 atoms: gfn1 10.9 to 7.4 s, gfn2 5.9 to 4.9 s. Tested for
 all sizes on the 112 structures: same energies, iterations +1 % in sum, one case 13 to 20. Without the two extra conditions

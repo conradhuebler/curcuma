@@ -463,6 +463,8 @@ struct GpuScfBackend {
     /// Claude Generated (Nov 2026, WP-PERIODIC-XTB E1): closed-shell density of the host-driven loop as
     /// P = 2 (S^-1 - C_v C_v^T) when every occupied orbital carries occ = 2 exactly (else the GEMM). Default: no-op.
     virtual void setHostLoopDensityComplement(bool on) { (void)on; }
+    /// The coming SCF has a unit cell (Claude Generated, Dec 27, 2026): the periodic gradient needs eigenvectors, not rotated orbitals.
+    virtual void setCellScf(bool on) { (void)on; }
     /// Claude Generated (Nov 2026, WP-PERIODIC-XTB A1r): full FP64 solves of the SCF as an FP32 solve plus FP64
     /// iterative refinement (emulated FP64 GEMMs); a refinement that misses the FP64 acceptance runs the full solve.
     /// Default: no-op.
@@ -977,6 +979,9 @@ struct GpuScfBackend {
     /// CURCUMA_GPU_MP_OTF) keep the stored interaction matrices for this atom count although the 1 GB rule asks for
     /// the on-the-fly path (the ROCm stored limit is 4 GB). Default false: the 1 GB rule (CUDA unchanged).
     virtual bool preferStoredMultipole(int nat) const { (void)nat; return false; }
+    /// Claude Generated (Dec 2026): in the automatic choice rebuild the interaction matrices at every size (Intel GPUs:
+    /// reading 18 nat^2 stored doubles costs more than evaluating the pairs). Default false: the 1 GB rule.
+    virtual bool preferOnTheFlyMultipole() const { return false; }
     /// Claude Generated (Oct 2026): the stored multipole interaction matrices are built on the device from the
     /// geometry (no host matrices); needs setupMultipole(..., defer_amat) on the host side.
     virtual bool supportsStoredMultipoleOnDevice() const { return false; }

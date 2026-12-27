@@ -1654,6 +1654,7 @@ double XTB::Calculation(bool gradient)
         if (const char* e = std::getenv("CURCUMA_GPU_MP_OTF")) { otf = (e[0] == '1'); otf_forced = true; }
         // ROCm WP11: the automatic choice keeps the stored matrices while they fit the backend's own limit.
         if (otf && !otf_forced && m_gpu_scf->preferStoredMultipole(nat)) otf = false;
+        if (!otf && !otf_forced && m_gpu_scf->preferOnTheFlyMultipole()) otf = true;
         if (otf && m_gpu_scf->supportsOnTheFlyMultipole()) {
             std::vector<double> xyzb(3 * static_cast<size_t>(nat));
             for (int i = 0; i < nat; ++i)
@@ -2027,6 +2028,7 @@ double XTB::Calculation(bool gradient)
     double pbc_last_gpu_band = 0.0;   // G1b: Tr(P H0) of the last host-driven device step (host H0 deferred)
     if (m_gpu_scf) m_gpu_scf->setHostLoopPseudo(false, 0, 0.0, 0, 0.0, 0.0);   // G1c: nothing left from a failed SCF
     if (m_gpu_scf) m_gpu_scf->setHostLoopDensityComplement(false);             // E1
+    if (m_gpu_scf) m_gpu_scf->setCellScf(m_pbc);
     // A1r (Claude Generated, Nov 2026): FP64 solves of the periodic SCF by FP32 solve + FP64 refinement on the device;
     // CURCUMA_PBC_GPU_HOST=eigref keeps the full FP64 solve.
     if (m_gpu_scf) m_gpu_scf->setEigenRefinement(m_pbc && !pbcGpuStageOnHost("eigref"));
