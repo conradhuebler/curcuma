@@ -1088,7 +1088,7 @@ Fewer than one electron of one spin (H atom), processors without AVX-512 and `-s
 atoms, cation and triplet, both methods, at most 2.2e-9 Eh/A, 1 against 8 threads 1.4e-9; O2, OH, H, a cluster with Cl (spin 2, 4) and 24 Mn complexes (gfn2, spin 2) at most 2.8e-9.
 24 Mn complexes with gfn1 do not converge in 150 iterations on either path. Differences: 3.4e-7 Eh/A, all of it the error of the difference formula at one atom
 (16 times larger at twice the step). ctest `xtb_spin_split_*` fails when no rotation step runs. Not tested: optimisations, NVE, more than 336 atoms.
-The GPU path is unchanged (FP32 far from convergence as before).
+Intel GPUs do the same: [SQM_SYCL.md](SQM_SYCL.md), "Spin polarisation". CUDA and ROCm keep two eigensolves per iteration.
 
 ## Tested / not tested
 

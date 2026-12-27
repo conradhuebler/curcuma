@@ -432,6 +432,28 @@ NVE 0.5 ps, cation of 173 atoms: drift -2.0e-5 (gfn2) and -7e-7 Eh/ps (gfn1), CP
 Not tested: more than two unpaired electrons, d elements, metals. The energies of the virtual orbitals are those of the last eigensolve of the SCF (as on the CPU): one
 that fell below the Fermi level from more than 0.03 Eh or 24 levels above it would not be noticed; not seen in these runs. CUDA and ROCm keep full eigensolves; the step uses helpers of the SYCL build.
 
+### Spin polarisation
+
+AI-generated, machine-tested, Dec 27, 2026, one Arc Pro B70. With `-xtb.spin_polarization true` each spin runs as a closed shell with 2 n_s electrons in its own Fock
+matrix (as on the CPU, [SQM_THREADING.md](SQM_THREADING.md)): `XtbGpuContext::spinChannelSolve` exchanges the orbitals, the density and the state of the rotation steps
+of that spin (`Impl::SpinChannel`) with those of the context and runs the SCF step of a molecule without polarisation. A spin with a gap above 0.04 Eh and 40 kT takes the
+steps for doubly occupied orbitals, else `fractionalStep()`. P, Pm and W are put together after the SCF; density and orbitals reach the host when something reads them
+(orbitals after rotation steps by one more eigensolve per spin). Potential and mixing stay on the host. From 250 basis functions on, at least one electron per spin;
+`CURCUMA_GPU_SPIN_CHANNELS=0` selects the former path (two eigensolves per iteration), the one of CUDA and ROCm.
+
+| ms per MD step (steps 14 to 44), cation, 8 threads, gfn2 / gfn1 | before (n = 1) | now (n = 2) | without polarisation | CPU, with polarisation |
+|---|---|---|---|---|
+| 173 atoms | 121 / 144 | 58 / 41 | 26 / 20 | 55 / 63 |
+| 231 atoms | 260 / 324 | 100 / 72 | 45 / 43 | 107 / 133 |
+| 325 atoms | 455 / 584 | 140 / 103 | 64 / 55 | 107 / 133 |
+
+gfn2 is not faster than the CPU here. Left at 231 atoms: 3 FP32 eigensolves per spin and SCF (46 of about 100 ms), potential with D4 on the host (20 ms).
+Gradient against the CPU at a threshold of 1e-9, 173, 231 and 325 atoms, cation and triplet, both methods: at most 2.3e-9 Eh/A; screened and dense storage, FP64 only, ALPB: 2.4e-9; O2, OH
+(former path): 1.1e-10; default threshold 2.0e-5. Differences of the printed energy: 1.1e-6 at a resolution of 1.5e-6. The central
+differences of the ctest are off by 5.5e-6 at h = 0.002 A, growing with h^2 and the same on the CPU (error of the formula). ctest `xtb_sycl_spin` fails when no rotation step runs; it also compares the gradient made on the host
+from the density and orbitals of the card (`CURCUMA_GPU_HOST_GRADIENT=1`). nvcc 13.5: no error.
+Not tested: more than 325 atoms, more than two unpaired electrons, d elements, NVE, optimisations, two GPUs.
+
 ## Pair kernels on CUDA
 
 `-gpu_pair_kernels auto|on|off` (Dec 27, 2026) selects the integrals and the H0 gradient by shell pairs, the atom-pair sums `k_*_short`, the FP32 D4

@@ -96,6 +96,13 @@ public:
     // Alpha: Fock with v - u, then its eigenvectors are kept in dCa; beta: Fock with v + u (dC).
     bool supportsSpinPolarization() const override { return true; }
 
+    /// Intel GPUs (Claude Generated, Dec 2026), see XtbGpuContext::spinChannelSolve
+    bool useSpinChannels(double n_alpha, double n_beta, double Tele, double last_dq, bool first) override
+    {
+        m_channels = m_ctx && m_ctx->useSpinChannels(n_alpha, n_beta, Tele, last_dq, first);
+        return m_channels;
+    }
+
     bool solveSpin(const Eigen::VectorXd& v_ao, const Eigen::VectorXd& u_ao,
                    const Eigen::MatrixXd* v_dp, const Eigen::MatrixXd* v_qp,
                    Vector& eps_a, Vector& eps_b, bool fp32) override
@@ -106,6 +113,12 @@ public:
             return mp ? solveMultipole(v, *v_dp, *v_qp, eps, fp32, 0) : solve(v, eps, fp32, 0);
         };
         const Eigen::VectorXd va = v_ao - u_ao, vb = v_ao + u_ao;
+        if (m_channels) {
+            eps_a.resize(m_n);
+            eps_b.resize(m_n);
+            return m_ctx->spinChannelSolve(0, va.data(), mp ? v_dp->data() : nullptr, mp ? v_qp->data() : nullptr, m_n, m_nat, eps_a.data(), fp32)
+                && m_ctx->spinChannelSolve(1, vb.data(), mp ? v_dp->data() : nullptr, mp ? v_qp->data() : nullptr, m_n, m_nat, eps_b.data(), fp32);
+        }
         return one(va, eps_a) && m_ctx->residentSpinKeepAlpha(m_n) && one(vb, eps_b);
     }
 
@@ -116,8 +129,17 @@ public:
         pop_ao.resize(m_n);
         spop_ao.resize(m_n);
         band = 0.0;
+        if (m_channels) return m_ctx->spinChannelPopulations(m_n, pop_ao.data(), spop_ao.data(), &band);
         return m_ctx->residentDensitySpin(occ_a.data(), ncol_a, occ_b.data(), ncol_b, m_n,
                                           pop_ao.data(), spop_ao.data(), &band);
+    }
+
+    bool finalSpinEnergies(Vector& eps_a, Vector& eps_b) override
+    {
+        if (!m_channels) return false;
+        eps_a.resize(m_n);
+        eps_b.resize(m_n);
+        return m_ctx->spinChannelEnergies(eps_a.data(), eps_b.data(), m_n);
     }
 
     bool finalizeSpin(Matrix& P, Matrix& Pm, Matrix& Ca, Matrix& Cb) override
@@ -179,6 +201,7 @@ public:
         if (!m_ctx || m_nat <= 0) return false;
         dp_at.resize(3, m_nat);
         qp_at.resize(6, m_nat);
+        if (m_channels) return m_ctx->spinChannelMoments(m_nat, dp_at.data(), qp_at.data());
         return m_ctx->residentMultipoleMoments(dp_at.data(), qp_at.data(), m_n, m_nat);
     }
 
@@ -336,7 +359,12 @@ public:
     }
 
     // ---- Device nuclear gradient (Stage 4) --------------------------------
-    bool supportsGradient() const override { return true; }
+    /// CURCUMA_GPU_HOST_GRADIENT=1: gradient on the host from the downloaded density and orbitals (check of that way, ctest xtb_sycl_spin)
+    bool supportsGradient() const override
+    {
+        static const bool host = [] { const char* e = std::getenv("CURCUMA_GPU_HOST_GRADIENT"); return e && *e == '1'; }();
+        return !host;
+    }
 #ifdef USE_SYCL
     bool lazyHostWavefunction() const override { return true; }
 #endif
@@ -925,6 +953,7 @@ public:
     }
 
 private:
+    bool m_channels = false;   ///< useSpinChannels
     XtbGpuContext* m_ctx = nullptr;
     int            m_n   = 0;
     int            m_nat = 0;

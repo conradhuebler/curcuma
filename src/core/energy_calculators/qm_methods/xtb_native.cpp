@@ -689,7 +689,7 @@ double XTB::Calculation(bool gradient)
     // Nov 22, 2026: CUDA runs it on the host-driven device loop (GpuScfBackend::supportsSpinPolarization,
     // see the spin branch of the SCF loop); Nov 24, 2026 (A4): ROCm the same (HipScfBackend). Vulkan has no
     // such backend and stays a hard error.
-    m_gpu_spin_loop = false;
+    m_gpu_spin_loop = m_gpu_spin_channels = m_gpu_spin_lazy = false;
     if (spinPolActive()) {
         std::string why;
         const bool gpu = m_gpu_scf || m_external_eigensolver;
@@ -1598,6 +1598,7 @@ double XTB::Calculation(bool gradient)
             return m_E_total;
         }
         m_gpu_spin_loop = true;
+        m_gpu_spin_channels = m_gpu_scf->useSpinChannels(m_nalpha, m_nbeta, m_electronic_temp, 1.0e30, true);
         if (verb >= 2)
             CurcumaLogger::info("SCF: spin polarisation on the host-driven device loop (alpha/beta solves on the GPU, "
                                 "potential on the host; device potential build and resident loop not used)");
@@ -2048,7 +2049,7 @@ double XTB::Calculation(bool gradient)
     int iter;
     // G1b: the host-driven device loop with a cell reads no host S/H0/L (only its CPU branch, which a failure
     // reaches through the restart below, which ensures them).
-    if (!use_resident_loop && !(m_pbc_sx_deferred && use_gpu_resident)) ensureHostIntegrals();   // the host-driven loops read m_S / m_H0 / m_X
+    if (!use_resident_loop && !(m_pbc_sx_deferred && use_gpu_resident) && !m_gpu_spin_channels) ensureHostIntegrals();   // the host-driven loops read m_S / m_H0 / m_X
     // Fock matrix as blocks of atom pairs only: nobody but the split eigensolve reads it
     const bool pair_fock = mode == ScfMode::Broyden && m_pair_blocks.valid && (m_mp_initialized || !m_pair_blocks.integrals) && m_x_pending
         && !m_external_eigensolver && !carryWanted() && !m_pseudo_cpu && !scf_jac_active && splitEigensolveAllowed() && !std::getenv("CURCUMA_DUMP_FS")
@@ -2348,6 +2349,7 @@ double XTB::Calculation(bool gradient)
             }
             t_fock = clock::now();
             Vector eps_b;
+            if (m_gpu_spin_channels) m_gpu_scf->useSpinChannels(m_nalpha, m_nbeta, m_electronic_temp, dq_prev, false);
             bool ok = m_gpu_scf->solveSpin(v_ao, u_ao, gpu_multipole ? &m_pot.v_dp : nullptr,
                                            gpu_multipole ? &m_pot.v_qp : nullptr, m_wfn.eps, eps_b, m_eig_fp32);
             Eigen::VectorXd fa, fb, pop_ao, spop_ao;
@@ -3135,7 +3137,9 @@ double XTB::Calculation(bool gradient)
             // Spin polarisation: P, Pm and both orbital sets (C/eps keep the alpha set, as solveEigenUhf).
             // W is not built here: the device gradient builds its own, the host fallback calls
             // spinHostEnergyWeightedDensity(). Claude Generated (Nov 2026).
-            if (!m_gpu_scf->finalizeSpin(m_wfn.P, m_wfn.Pm, m_wfn.C, m_gpu_spin_Cb)) {
+            m_gpu_spin_lazy = m_gpu_spin_channels && m_wf_save.empty() && m_d4_charge_source != "cpscf";
+            if (m_gpu_spin_lazy) { m_wfn.P.resize(0, 0); m_wfn.Pm.resize(0, 0); m_wfn.C.resize(0, 0); m_gpu_spin_Cb.resize(0, 0); }
+            else if (!downloadSpinWavefunction()) {
                 setHardError("native GPU spin-polarised SCF: download of the converged density failed");
                 return m_E_total;
             }
@@ -3230,7 +3234,7 @@ double XTB::Calculation(bool gradient)
     // computed from the same converged P that finalize() downloaded.
     const bool pbc_band_dev = m_pbc_sx_deferred && use_gpu_resident;
     m_E_electronic   += (m_wfn_on_device || use_resident_loop) ? resident_band
-                      : pbc_band_dev ? pbc_last_gpu_band
+                      : pbc_band_dev || m_gpu_spin_channels ? pbc_last_gpu_band
                       : m_density_pairs || m_h0_pairs ? bandEnergyFromPairBlocks()   // P of the last updatePopulations()
                       : (m_wfn.P.cwiseProduct(m_H0)).sum();
     post_mark("band energy Tr(P H0)");
@@ -3297,7 +3301,7 @@ double XTB::Calculation(bool gradient)
     }
 
     // Mirror the converged wavefunction for the wrapper accessors
-    if (!m_wfn_on_device) m_mo = m_wfn.C;
+    if (!m_wfn_on_device && !m_gpu_spin_lazy) m_mo = m_wfn.C;
     else m_mo.resize(0, 0);
     m_energies = m_wfn.eps;
     m_num_electrons = static_cast<int>(m_wfn.nocc);

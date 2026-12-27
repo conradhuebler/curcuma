@@ -119,8 +119,30 @@ namespace MI = multipole_ints;
  *  2. CN-dependent damping radii mrad                                *
  *  3. Interaction matrices amat_sd, amat_dd, amat_sq                 *
  * ------------------------------------------------------------------ */
+// Claude Generated (Dec 2026): after rotation steps the backend solves the last Fock matrices once more; energies and occupations have to be those of the
+// orbitals it returns, otherwise W = sum f e C C^T of the host gradient mixes two sets.
+bool XTB::downloadSpinWavefunction()
+{
+    if (!m_gpu_scf || !m_gpu_scf->finalizeSpin(m_wfn.P, m_wfn.Pm, m_wfn.C, m_gpu_spin_Cb)) return false;
+    if (m_gpu_scf->finalSpinEnergies(m_wfn.eps, m_gpu_spin_eb)) {
+        const double kT = m_electronic_temp * CurcumaUnit::Constants::BOLTZMANN_HARTREE_K_XTB;
+        double unused = 0.0;
+        fermiFillingChannel(m_wfn.eps, m_nalpha, kT, m_gpu_spin_fa, unused);
+        fermiFillingChannel(m_gpu_spin_eb, m_nbeta, kT, m_gpu_spin_fb, unused);
+        m_wfn.focc = m_gpu_spin_fa + m_gpu_spin_fb;
+    }
+    return true;
+}
+
 void XTB::ensureHostWavefunction()
 {
+    if (m_gpu_spin_lazy) {   // Claude Generated (Dec 2026)
+        m_gpu_spin_lazy = false;
+        if (!downloadSpinWavefunction())
+            throw std::runtime_error("spin-polarised SCF on the GPU: download of density and orbitals failed");
+        m_mo = m_wfn.C;
+        return;
+    }
     if (!m_wfn_on_device) return;
     m_wfn_on_device = false;
     if (m_gpu_scf) {

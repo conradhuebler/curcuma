@@ -818,6 +818,49 @@ struct XtbGpuContext::Impl {
     /// Claude Generated (Dec 2026): Cw = C (2 G) for an occupied block G close to diagonal: diagonal in FP64, the rest in FP32.
     bool scaleByGoo(const double* C, const double* G, double* Cw, int n, int no);
     bool pseudo_occ64 = true;        ///< setPseudoOccupiedOnly
+    /// Claude Generated (Dec 2026), spin polarisation: what belongs to the orbitals of one spin. swapSpin(s) exchanges it with the members of the same
+    /// names; between two swaps the SCF step of a molecule without polarisation (Fock matrix, rotation step or eigensolve, density) runs on it.
+    struct SpinChannel {
+        CudaBuffer<double> dC, dEps, dOcc, dP, dSpP, dCprev64, dPsGov64, dPsG, dDensBase;
+        CudaBuffer<float>  dCprev32, dPsGov, dOccCg, dEdge;
+        std::vector<double> fr_ev;
+        int    last_ncol = 0, dens_base_ncol = 0, fr_core = 0, fr_m = 0, fr_full = 0, c_cols_valid = 0, pseudo_consecutive = 0, pseudo_consecutive64 = 0;
+        float  ps_orth_rest = 0.0f, fr_rest = 0.0f, pseudo_last_max_theta = 0.0f;
+        bool   p_dense_valid = false, cprev_valid = false, cprev64_valid = false, cprev64_occ_only = false, c_exact_eigenvectors = true;
+        bool   ps_gv_valid = false, ps_gvv_valid = false, ps_orth_valid = false, dens_base_split = false, fr_ready = false, fr_overlap64 = false;
+        // not exchanged
+        double electrons = 0.0, band = 0.0;
+        bool   gap = false;              // the last eigensolve left a gap: steps for doubly occupied orbitals, else for fractional occupations
+        std::vector<double> v, pop, dp, qp;
+    } spin[2];
+    bool   spin_channels = false, spin_combined = false;
+    double spin_last_dq = 1.0e30;
+    void swapSpin(int s)
+    {
+        SpinChannel& c = spin[s];
+        std::swap(dC, c.dC); std::swap(dEps, c.dEps); std::swap(dOcc, c.dOcc); std::swap(dP, c.dP); std::swap(dSpP, c.dSpP);
+        std::swap(dCprev64, c.dCprev64); std::swap(dPsGov64, c.dPsGov64); std::swap(dPsG, c.dPsG); std::swap(dDensBase, c.dDensBase);
+        std::swap(dCprev32, c.dCprev32); std::swap(dPsGov, c.dPsGov); std::swap(dOccCg, c.dOccCg); std::swap(dEdge, c.dEdge);
+        std::swap(fr_ev, c.fr_ev);
+        std::swap(last_ncol, c.last_ncol); std::swap(dens_base_ncol, c.dens_base_ncol); std::swap(fr_core, c.fr_core); std::swap(fr_m, c.fr_m);
+        std::swap(fr_full, c.fr_full); std::swap(c_cols_valid, c.c_cols_valid);
+        std::swap(pseudo_consecutive, c.pseudo_consecutive); std::swap(pseudo_consecutive64, c.pseudo_consecutive64);
+        std::swap(ps_orth_rest, c.ps_orth_rest); std::swap(fr_rest, c.fr_rest); std::swap(pseudo_last_max_theta, c.pseudo_last_max_theta);
+        std::swap(p_dense_valid, c.p_dense_valid); std::swap(cprev_valid, c.cprev_valid); std::swap(cprev64_valid, c.cprev64_valid);
+        std::swap(cprev64_occ_only, c.cprev64_occ_only); std::swap(c_exact_eigenvectors, c.c_exact_eigenvectors);
+        std::swap(ps_gv_valid, c.ps_gv_valid); std::swap(ps_gvv_valid, c.ps_gvv_valid); std::swap(ps_orth_valid, c.ps_orth_valid);
+        std::swap(dens_base_split, c.dens_base_split); std::swap(fr_ready, c.fr_ready); std::swap(fr_overlap64, c.fr_overlap64);
+    }
+    /// The loop variables an SCF step of spin s reads
+    void spinLoop(int s, int n)
+    {
+        loop_nao = n;
+        loop_nelec = 2.0 * spin[s].electrons;
+        loop_nalpha = loop_nbeta = spin[s].electrons;
+        loop_nocc_pairs = static_cast<int>(std::lround(spin[s].electrons));
+        loop_open = !spin[s].gap;
+        last_dq = spin_last_dq;
+    }
     bool cprev64_occ_only = false;   ///< dCprev64 holds the occupied columns only
 #endif
     // Claude Generated (Nov 2026, WP-PERIODIC-XTB A1r): FP64 eigenpairs of F C = S C eps by iterative refinement of an
@@ -10205,10 +10248,240 @@ bool XtbGpuContext::residentDensitySpin(const double* occ_a, int ncol_a, const d
     return cudaStreamSynchronize(stream) == cudaSuccess;
 }
 
+#ifdef USE_SYCL
+// P (in: P_b, out: (P_a + P_b)/2) and Pm (in: P_a, out: (P_a - P_b)/2), P_s the density of the closed shell of spin s (Claude Generated, Dec 2026).
+__global__ void k_spin_mean(double* __restrict__ P, double* __restrict__ Pm, size_t nn)
+{
+    const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i < nn) {
+        const double pb = P[i], pa = Pm[i];
+        P[i]  = 0.5 * (pa + pb);
+        Pm[i] = 0.5 * (pa - pb);
+    }
+}
+
+bool XtbGpuContext::useSpinChannels(double n_alpha, double n_beta, double Tele, double last_dq, bool first)
+{
+    if (!ok()) return false;
+    Impl& I = *m_impl;
+    if (first) {
+        static const bool off = [] { const char* e = std::getenv("CURCUMA_GPU_SPIN_CHANNELS"); return e && *e == '0'; }();   // 0: two eigensolves per iteration
+        const auto whole = [](double x) { return x >= 1.0 && std::fabs(x - std::round(x)) < 1.0e-9; };
+        for (Impl::SpinChannel& c : I.spin) c = Impl::SpinChannel();
+        I.spin_channels = !off && I.pseudo_enabled && I.resident_n >= Impl::pseudoEarlyMinNao() && whole(n_alpha) && whole(n_beta);
+        I.spin_combined = false;
+        I.dens_compl = false;
+        I.scf_steps = 1;   // no orbitals carried over from the previous geometry
+        I.spin[0].electrons = n_alpha;
+        I.spin[1].electrons = n_beta;
+        I.loop_Tele = Tele;
+    }
+    I.spin_last_dq = last_dq;
+    return I.spin_channels;
+}
+
+bool XtbGpuContext::spinChannelSolve(int spin, const double* v_ao, const double* v_dp, const double* v_qp, int n, int nat, double* eps, bool fp32)
+{
+    Impl& I = *m_impl;
+    if (!ok() || !I.spin_channels || n != I.resident_n || spin < 0 || spin > 1) return false;
+    cudaStream_t stream = I.stream;
+    const bool mp = v_dp && v_qp;
+    Impl::SpinChannel& c = I.spin[spin];
+    I.spin_combined = false;
+    I.swapSpin(spin);
+    I.spinLoop(spin, n);
+    bool done = false;
+    try {
+        I.dC.ensure(n * n); I.dEps.ensure(n); I.dOcc.ensure(n); I.dVao.ensure(n); I.dOccA.ensure(n); I.dOccB.ensure(n); I.dOccNcol.ensure(1); I.dOccMu.ensure(1);
+        if (!I.sparse) I.dP.ensure(n * n);
+        c.v.assign(v_ao, v_ao + n);
+        c.pop.resize(n);
+        I.dVao.upload(c.v.data(), n, stream);
+        if (mp && spin == 0) {
+            I.dVdp.ensure(3 * nat); I.dVqp.ensure(6 * nat);
+            I.dVdp.upload(v_dp, 3 * nat, stream);
+            I.dVqp.upload(v_qp, 6 * nat, stream);
+        }
+        I.in_resident_step = true;
+        done = buildFockIntoC(n, mp) && eigensolveResidentFock(eps, fp32, 0, true);
+        I.in_resident_step = false;
+        if (done && I.c_exact_eigenvectors) {   // new levels: which kind of rotation steps may follow
+            const int no = I.loop_nocc_pairs;
+            constexpr double wide = 0.04;       // Eh, at 300 K 40 kT: all occupations 2 or 0
+            c.gap = no < n && eps[no] - eps[no - 1] > std::max(wide, 40.0 * I.loop_Tele * CurcumaUnit::Constants::BOLTZMANN_HARTREE_K_XTB);
+            I.spinLoop(spin, n);
+        }
+        if (done) {
+            const int b = 256;
+            const double kT = I.loop_Tele * CurcumaUnit::Constants::BOLTZMANN_HARTREE_K_XTB;
+            k_occupations_uhf<<<1, b, 2 * b * sizeof(double), stream>>>(I.dEps.ptr, I.dOcc.ptr, I.dOccA.ptr, I.dOccB.ptr, n, kT, c.electrons, c.electrons, I.dOccNcol.ptr);
+            int ncol = n;
+            I.dOccNcol.download(&ncol, 1, stream);
+            done = cudaGetLastError() == cudaSuccess && cudaStreamSynchronize(stream) == cudaSuccess && ncol > 0 && ncol <= n;
+            if (!I.c_exact_eigenvectors && !I.loop_open) ncol = I.loop_nocc_pairs;
+            I.step_fp32 = fp32;
+            done = done && residentDensityResident(n, ncol, &c.band) && (!mp || multipoleMomentsResident(n, nat));
+            if (done) {
+                I.dPop.download(c.pop.data(), n, stream);
+                if (mp) {
+                    c.dp.resize(3 * nat); c.qp.resize(6 * nat);
+                    I.dDpAt.download(c.dp.data(), 3 * nat, stream);
+                    I.dQpAt.download(c.qp.data(), 6 * nat, stream);
+                }
+                done = cudaStreamSynchronize(stream) == cudaSuccess;
+            }
+            I.profMark("scf: density and populations of one spin");
+        }
+    } catch (...) { done = false; I.in_resident_step = false; }
+    I.swapSpin(spin);
+    return done;
+}
+
+bool XtbGpuContext::spinChannelPopulations(int n, double* pop_ao, double* spop_ao, double* band)
+{
+    const Impl::SpinChannel &a = m_impl->spin[0], &b = m_impl->spin[1];
+    if (static_cast<int>(a.pop.size()) != n || static_cast<int>(b.pop.size()) != n) return false;
+    for (int i = 0; i < n; ++i) {
+        pop_ao[i] = 0.5 * (a.pop[i] + b.pop[i]);
+        spop_ao[i] = 0.5 * (a.pop[i] - b.pop[i]);
+    }
+    *band = 0.5 * (a.band + b.band);
+    return true;
+}
+
+bool XtbGpuContext::spinChannelMoments(int nat, double* dp_at, double* qp_at)
+{
+    const Impl::SpinChannel &a = m_impl->spin[0], &b = m_impl->spin[1];
+    if (a.dp.size() != 3 * static_cast<size_t>(nat) || b.dp.size() != a.dp.size()) return false;
+    for (int i = 0; i < 3 * nat; ++i) dp_at[i] = 0.5 * (a.dp[i] + b.dp[i]);
+    for (int i = 0; i < 6 * nat; ++i) qp_at[i] = 0.5 * (a.qp[i] + b.qp[i]);
+    return true;
+}
+
+/// P and Pm of the converged SCF as dense matrices in dP and dPm.
+bool XtbGpuContext::spinChannelDensity(int n)
+{
+    Impl& I = *m_impl;
+    if (I.spin_combined) return true;
+    cudaStream_t stream = I.stream;
+    const size_t nn = static_cast<size_t>(n) * n;
+    const int b = 256;
+    for (int s = 0; s < 2; ++s) {
+        I.swapSpin(s);
+        const bool made = ensureDenseDensity(n);
+        I.swapSpin(s);
+        if (!made) return false;
+    }
+    std::swap(I.dPm, I.spin[0].dP);
+    std::swap(I.dP, I.spin[1].dP);
+    k_spin_mean<<<static_cast<unsigned>((nn + b - 1) / b), b, 0, stream>>>(I.dP.ptr, I.dPm.ptr, nn);
+    if (cudaGetLastError() != cudaSuccess) return false;
+    I.p_dense_valid = true;
+    I.last_ncol = 0;
+    I.spin_combined = true;
+    return true;
+}
+
+/// dW = (W_a + W_b)/2 - Pm (u_mu + u_nu)/2. After a rotation step W_s = C G C^T with G = 2 C^T F_s C among the full orbitals (their block of F is not diagonal).
+bool XtbGpuContext::spinChannelWeightedDensity(const double* u_ao, int n)
+{
+    Impl& I = *m_impl;
+    cudaStream_t stream = I.stream;
+    const double one = 1.0, zero = 0.0, half = 0.5;
+    if (!spinChannelDensity(n)) return false;
+    I.releaseEigenWorkspaces();
+    I.dW.ensure(n * n);
+    if (cudaMemsetAsync(I.dW.ptr, 0, sizeof(double) * static_cast<size_t>(n) * n, stream) != cudaSuccess) return false;
+    CudaBuffer<double> F, T, G, CG;
+    for (int s = 0; s < 2; ++s) {
+        Impl::SpinChannel& c = I.spin[s];
+        const int no = c.last_ncol;
+        if (no <= 0 || no > n) return false;
+        T.ensure(n * no); G.ensure(no * no); CG.ensure(n * no);
+        std::vector<double> e(n), occ(n);
+        c.dEps.download(e.data(), n, stream);
+        c.dOcc.download(occ.data(), n, stream);
+        if (cudaStreamSynchronize(stream) != cudaSuccess) return false;
+        for (int k = 0; k < no; ++k) e[k] *= occ[k];
+        I.dOcc.upload(e.data(), no, stream);
+        const double* C = c.dC.ptr;
+        if (c.c_exact_eigenvectors) {
+            const dim3 block(16, 16), grid((n + 15) / 16, (no + 15) / 16);
+            k_scale_cols<<<grid, block, 0, stream>>>(CG.ptr, C, I.dOcc.ptr, n, no);
+        } else {
+            F.ensure(n * n);
+            I.dVao.upload(c.v.data(), n, stream);
+            std::swap(I.dC, F);
+            const bool built = buildFockIntoC(n, I.basis_is_gfn2 && !c.dp.empty());
+            std::swap(I.dC, F);
+            if (!built || cublasDgemm(I.cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, no, n, &one, F.ptr, n, C, n, &zero, T.ptr, n) != CUBLAS_STATUS_SUCCESS
+                || cublasDgemm(I.cublas, CUBLAS_OP_T, CUBLAS_OP_N, no, no, n, &one, C, n, T.ptr, n, &zero, G.ptr, no) != CUBLAS_STATUS_SUCCESS) return false;
+            k_fractional_weight<<<256, 256, 0, stream>>>(G.ptr, I.dOcc.ptr, no, c.fr_ready ? std::min(no, c.fr_full) : no);
+            if (cublasDgemm(I.cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, no, no, &one, C, n, G.ptr, no, &zero, CG.ptr, n) != CUBLAS_STATUS_SUCCESS) return false;
+        }
+        if (cudaGetLastError() != cudaSuccess
+            || cublasDgemm(I.cublas, CUBLAS_OP_N, CUBLAS_OP_T, n, n, no, &half, CG.ptr, n, C, n, &one, I.dW.ptr, n) != CUBLAS_STATUS_SUCCESS
+            || cudaStreamSynchronize(stream) != cudaSuccess) return false;
+    }
+    I.dVao.upload(u_ao, n, stream);
+    const dim3 block(16, 16), grid((n + 15) / 16, (n + 15) / 16);
+    k_spin_w_shift<<<grid, block, 0, stream>>>(I.dW.ptr, I.dPm.ptr, I.dVao.ptr, n);
+    if (cudaGetLastError() != cudaSuccess || cudaStreamSynchronize(stream) != cudaSuccess) return false;
+    I.w_spin_override = true;
+    return true;
+}
+
+bool XtbGpuContext::spinChannelEnergies(double* eps_a, double* eps_b, int n)
+{
+    Impl& I = *m_impl;
+    if (!ok() || !I.spin_channels || n != I.resident_n || !I.spin[0].c_exact_eigenvectors || !I.spin[1].c_exact_eigenvectors) return false;
+    I.spin[0].dEps.download(eps_a, n, I.stream);
+    I.spin[1].dEps.download(eps_b, n, I.stream);
+    return cudaStreamSynchronize(I.stream) == cudaSuccess;
+}
+
+/// Orbitals of both spins to the host, after rotation steps by an eigensolve of the last Fock matrices; P and Pm as well.
+bool XtbGpuContext::spinChannelFinalize(double* P, double* Pm, double* Ca, double* Cb, int n)
+{
+    Impl& I = *m_impl;
+    cudaStream_t stream = I.stream;
+    if (!spinChannelDensity(n)) return false;
+    I.dP.download(P, n * n, stream);
+    I.dPm.download(Pm, n * n, stream);
+    std::vector<double> eps(n);
+    for (int s = 0; s < 2; ++s) {
+        Impl::SpinChannel& c = I.spin[s];
+        if (!c.c_exact_eigenvectors) {
+            const std::vector<double> v = c.v;
+            I.swapSpin(s);
+            I.dVao.upload(v.data(), n, stream);
+            const bool solved = buildFockIntoC(n, I.basis_is_gfn2 && !c.dp.empty()) && eigensolveResidentFockFull(eps.data(), false, 0, true);
+            I.c_exact_eigenvectors = solved;
+            I.swapSpin(s);
+            if (!solved) return false;
+        }
+        c.dC.download(s == 0 ? Ca : Cb, n * n, stream);
+    }
+    I.releaseEigenWorkspaces();
+    return cudaStreamSynchronize(stream) == cudaSuccess;
+}
+#else
+bool XtbGpuContext::useSpinChannels(double, double, double, double, bool) { return false; }
+bool XtbGpuContext::spinChannelSolve(int, const double*, const double*, const double*, int, int, double*, bool) { return false; }
+bool XtbGpuContext::spinChannelPopulations(int, double*, double*, double*) { return false; }
+bool XtbGpuContext::spinChannelMoments(int, double*, double*) { return false; }
+bool XtbGpuContext::spinChannelEnergies(double*, double*, int) { return false; }
+#endif
+
 bool XtbGpuContext::residentFinalizeSpin(double* P_colmajor, double* Pm_colmajor, double* Ca_colmajor,
                                          double* Cb_colmajor, int n)
 {
     Impl& I = *m_impl;
+#ifdef USE_SYCL
+    if (ok() && I.spin_channels && n == I.resident_n && P_colmajor && Pm_colmajor && Ca_colmajor && Cb_colmajor) {
+        try { return spinChannelFinalize(P_colmajor, Pm_colmajor, Ca_colmajor, Cb_colmajor, n); } catch (...) { return false; }
+    }
+#endif
     if (!ok() || n <= 0 || n != I.resident_n || !P_colmajor || !Pm_colmajor || !Ca_colmajor || !Cb_colmajor
         || I.dPm.n < n * n || I.dCa.n < n * n)
         return false;
@@ -10227,6 +10500,11 @@ bool XtbGpuContext::spinWeightedDensity(const double* we_a, int ncol_a, const do
 {
     Impl& I = *m_impl;
     I.w_spin_override = false;
+#ifdef USE_SYCL
+    if (ok() && I.spin_channels && n == I.resident_n && n == I.basis_nao && u_ao) {
+        try { return spinChannelWeightedDensity(u_ao, n); } catch (...) { return false; }
+    }
+#endif
     if (!ok() || n <= 0 || n != I.resident_n || n != I.basis_nao || !u_ao
         || ncol_a < 0 || ncol_a > n || ncol_b < 0 || ncol_b > n
         || I.dPm.n < n * n || I.dCa.n < n * n || I.dC.n < n * n)

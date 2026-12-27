@@ -181,6 +181,14 @@ public:
     /// uses this W instead of building one from C (one-shot flag).
     bool spinWeightedDensity(const double* we_a, int ncol_a, const double* we_b, int ncol_b,
                              const double* u_ao, int n);
+    /// Claude Generated (Dec 2026), Intel GPUs only: each spin (0 = alpha, 1 = beta) as a closed shell with 2 n_s electrons in its own Fock matrix, with
+    /// orbitals, density and rotation steps of its own. spinChannelSolve: Fock matrix of the potential v, orbitals and density. The populations,
+    /// the band energy and the moments are those of P = (P_a + P_b)/2 and Pm = (P_a - P_b)/2. See Impl::SpinChannel.
+    bool useSpinChannels(double n_alpha, double n_beta, double Tele, double last_dq, bool first);
+    bool spinChannelSolve(int spin, const double* v_ao, const double* v_dp, const double* v_qp, int n, int nat, double* eps, bool fp32);
+    bool spinChannelPopulations(int n, double* pop_ao, double* spop_ao, double* band);
+    bool spinChannelMoments(int nat, double* dp_at, double* qp_at);
+    bool spinChannelEnergies(double* eps_a, double* eps_b, int n);   ///< after residentFinalizeSpin
 
     /* ----- Device-side integral build (Stage 3) -------------------------- *
      * Move the one-time-per-geometry integral build (CN, self-energies, S, H0,
@@ -816,6 +824,9 @@ private:
     bool residentDensityResident(int n, int ncol, double* band_out);
 
     struct Impl;
+    bool spinChannelDensity(int n);   // Intel GPUs only, see useSpinChannels
+    bool spinChannelWeightedDensity(const double* u_ao, int n);
+    bool spinChannelFinalize(double* P, double* Pm, double* Ca, double* Cb, int n);
     std::unique_ptr<Impl> m_impl;
 };
 

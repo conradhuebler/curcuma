@@ -1059,6 +1059,11 @@ struct GpuScfBackend {
      * and Pm = Pa - Pb from the host Fermi fillings of the two channels. A backend without it
      * (ROCm, Vulkan) keeps false and XTB::Calculation stops with an error. */
     virtual bool supportsSpinPolarization() const { return false; }
+    /// Claude Generated (Dec 2026): called before every solveSpin(); first = first iteration of an SCF. true: the backend runs each spin with orbitals
+    /// of its own through its rotation steps; solveSpin() then makes the densities too, densitySpin() ignores the occupations of the host, and
+    /// finalizeSpin() may be called at any time until the next SCF. Default: two full eigensolves per iteration.
+    virtual bool useSpinChannels(double n_alpha, double n_beta, double Tele, double last_dq, bool first)
+    { (void)n_alpha; (void)n_beta; (void)Tele; (void)last_dq; (void)first; return false; }
     /// Both eigensolves. v_dp/v_qp: GFN2 multipole potentials (nullptr for GFN1). eps_a/eps_b ascending.
     virtual bool solveSpin(const Eigen::VectorXd& v_ao, const Eigen::VectorXd& u_ao,
                            const Eigen::MatrixXd* v_dp, const Eigen::MatrixXd* v_qp,
@@ -1071,6 +1076,8 @@ struct GpuScfBackend {
     /// Converged P, Pm and both orbital sets to the host.
     virtual bool finalizeSpin(Matrix& P, Matrix& Pm, Matrix& Ca, Matrix& Cb)
     { (void)P; (void)Pm; (void)Ca; (void)Cb; return false; }
+    /// Orbital energies that belong to the orbitals finalizeSpin() returned; false: those of the last solveSpin() (Claude Generated, Dec 2026).
+    virtual bool finalSpinEnergies(Vector& eps_a, Vector& eps_b) { (void)eps_a; (void)eps_b; return false; }
     /// Device W for the next gradient(): sum_s C_s diag(we_s) C_s^T - 1/2 Pm o (u_mu + u_nu), we_s = f_s eps_s.
     virtual bool spinWeightedDensity(const Vector& we_a, int ncol_a, const Vector& we_b, int ncol_b,
                                      const Vector& u_ao)
@@ -1712,6 +1719,7 @@ private:
     /// Download the converged density P and MO coefficients C from the device if a large
     /// GPU single point skipped that (Claude Generated, Sep 2026).
     void ensureHostWavefunction();
+    bool downloadSpinWavefunction();   ///< P, Pm, orbitals, energies and occupations of both spins from the device
     Vector computeCoordinationNumbers() const;           // xtb_native.cpp
     void buildReferenceOccupations();                    // xtb_native.cpp
 
@@ -2216,6 +2224,8 @@ private:
     // beta orbitals and both Fermi fillings, kept for the device W (spinWeightedDensity) and for
     // the host gradient fallback, which rebuilds m_wfn.W from them (spinHostEnergyWeightedDensity).
     bool   m_gpu_spin_loop   = false;   ///< this SCF ran spin-polarised on the device loop
+    bool   m_gpu_spin_channels = false; ///< with GpuScfBackend::useSpinChannels
+    bool   m_gpu_spin_lazy   = false;   ///< P, Pm and the orbitals are still on the device (ensureHostWavefunction)
     Matrix m_gpu_spin_Cb;               ///< beta eigenvectors (host copy after finalizeSpin)
     Vector m_gpu_spin_eb, m_gpu_spin_fa, m_gpu_spin_fb;   ///< beta eps; alpha / beta occupations [0,1]
 

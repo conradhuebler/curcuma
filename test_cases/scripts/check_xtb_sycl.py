@@ -6,6 +6,7 @@
 Modes:  sp        closed and open shells, d and heavy elements, charged systems, up to 231 atoms
         options   solvation, spin polarisation, FP64 only, SCF guess
         open      cations, anions and triplets of 173 and 325 atoms (steps with fractional occupations), one of them against differences
+        spin      spin polarisation, cation and triplet of 173 atoms; fails when no rotation step runs
         periodic  water box with a cell
         md        short MD, potential energy per step
         fd        gradient of the device against central differences of its own energy
@@ -97,6 +98,25 @@ def main():
                             ("325 cation", large, cation), ("325 triplet", large, triplet)):
                 sp(n, path(f), o)
             res.append(fd(f"{m} 173 cation", binary, path(small), cation, 3))
+        elif mode == "spin":     # rotation steps for each spin (XtbGpuContext::spinChannelSolve)
+            f, pol = path("clusters/jl22-bgal.conf6.xyz"), ["-xtb.spin_polarization", "true"]
+            cation, triplet = ["-charge", "1", "-spin", "1"] + pol, ["-spin", "2"] + pol
+            for n, o in (("cation", cation), ("triplet", triplet), ("cation, screened", cation + ["-gpu_sparse_integrals", "on"]),
+                         ("triplet, FP64", triplet + ["-scf_mixed_precision", "false"])):
+                sp("173 " + n + ", spin polarisation", f, o)
+            res.append(fd(f"{m} 173 triplet, spin polarisation", binary, f, triplet, 3))
+            _, g_cpu = c.run(binary, f, TIGHT + cation)
+            os.environ["CURCUMA_GPU_HOST_GRADIENT"] = "1"     # needs P, Pm and the orbitals of both spins on the host
+            _, g_host = c.run(binary, f, ["-gpu", "sycl"] + TIGHT + cation)
+            del os.environ["CURCUMA_GPU_HOST_GRADIENT"]
+            dev = max(abs(x - y) for a, b in zip(g_cpu, g_host) for x, y in zip(a, b))
+            print(f"{m} gradient on the host from the orbitals of the card: max |dG| = {dev:.1e} Eh/A {'ok' if dev <= 1e-8 else 'FAIL'}")
+            res.append(dev <= 1e-8)
+            out = subprocess.run([binary, "-sp", f, "-method", m, "-gpu", "sycl", "-no_bmt"] + triplet, capture_output=True, text=True,
+                                 cwd=tempfile.gettempdir(), env={**os.environ, "CURCUMA_PSEUDO_TRACE": "1"})
+            steps = out.stderr.count("fractional step: core") + out.stderr.count("pseudo step taken")
+            print(f"{m} rotation steps: {steps} {'ok' if steps > 0 else 'FAIL'}")
+            res.append(steps > 0)
         elif mode == "options":
             f = path("medium/caffeine.xyz")
             for o in (["-solvent_model", "alpb", "-solvent", "water"], ["-solvent_model", "gbsa", "-solvent", "water"],
