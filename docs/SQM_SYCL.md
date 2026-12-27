@@ -634,7 +634,16 @@ So the second card begins to pay between these sizes, for F C first. Not built.
 
 `polymer_2x`: single point -11784.87804495 Eh in 20 s of SCF, CPU reference -11784.87804452 ([MULTI_GPU.md](MULTI_GPU.md)). MD, 5 geometries, 1 fs: 9 to 10 iterations and 9 to 10 s per SCF (16 to 20 s before the second change),
 card memory 20.5 GB, host 1.6 GB. Largest parts per geometry (7.4 s with profile): carried orbitals 1.5 s, F C of the rotation step 1.2, W 1.1, orthonormalisation 0.65, densities 0.66.
-gfn1 at this size not run.
+
+Near the memory limit of one card (32 GB), one run of two geometries each, no reference at these sizes:
+
+| | basis functions | card, GB | SCF, first geometry | SCF, second geometry |
+|---|---|---|---|---|
+| gfn2, 7320 atoms | 15444 | 20.5 | 12 iterations, 20 s | 10 iterations, 10 s |
+| gfn2, 9000 atoms (sphere of 3000 water molecules) | 18000 | 28.3 | 11, 32 s | 10, 16 s |
+| gfn1, 7320 atoms | 20056 | 28.8 | 10, 36 s | 8, 15 s |
+
+Host memory 1.6 to 2.7 GB. Larger molecules need the matrices themselves on both cards. gfn1, 7320 atoms: F C of the rotation step is the largest part, 2.3 of 9.1 s per geometry.
 
 ## Density
 
