@@ -839,10 +839,35 @@ Not tested: long NVE runs, more than 1410 atoms, more than 8 threads, optimisati
 ### Open shell (Dec 27, 2026)
 
 AI-generated, machine-tested. Without `-xtb.spin_polarization` an open shell has one Fock matrix and only other occupations. It now takes the blocks of atom
-pairs and the eigensolve in parts as well, but no rotation steps (fractional occupations): the FP64 iterations are eigensolves.
+pairs and the eigensolve in parts as well; rotation steps: next section.
 MD step, cations with one unpaired electron, 8 threads, ms, n = 1: 173 atoms gfn2 65 -> 36, gfn1 75 -> 45; 325 atoms gfn2 291 -> 96, gfn1 357 -> 138.
 At an SCF threshold of 1e-9 gradients agree within 1.7e-9 Eh/A (cations with one and neutral molecules with two unpaired electrons, 103 to 107 structures each).
 Not tested: MD runs, more than 325 atoms. d elements and spin polarisation keep the former path.
+
+### Rotation steps with fractional occupations (Dec 27, 2026)
+
+AI-generated, machine-tested, on with `-scf_refine_max_angle` > 0 (default). `refineStep()` needed doubly occupied orbitals and a gap. Now the orbitals with
+occupations between 0 and 2, and up to 24 on both sides (fewer where a gap of 0.03 Eh is nearer), are *active* (`refineSplitLevels`): F among them is
+diagonalised exactly in every step (FP64, 20 to 70 orbitals), their occupations follow from these energies, and they are turned by angles against the doubly
+occupied and the virtual orbitals (`refineActive`). Rotations between two full or two empty orbitals are left out: they do not change the density, and
+their energies lie as close as 0.005 Eh, which made the angles too large (63 refusals in 20 MD steps, none since). W takes F among all full orbitals.
+Second cause of the slow open shell: the guard for a stalled FP32 phase counted iterations at max|dq| = 0.3, where the SCF of a cation oscillates, and
+switched to FP64 eigensolves for the rest. On the CPU it counts below 1e-2 only (GPU loops: unchanged).
+
+| ms per MD step, 8 threads, n = 2 | eigensolves (`-scf_refine_max_angle 0`) | rotation steps | closed shell |
+|---|---|---|---|
+| 173 atoms, cation, gfn2 / gfn1 | 38 / 44 | 32 / 35 | 16 / 15 |
+| 173 atoms, triplet, gfn2 / gfn1 | 46 / 54 | 39 / 42 | |
+| 325 atoms, cation, gfn2 / gfn1 | 95 / 124 | 70 / 82 | 34 / 38 |
+| 325 atoms, triplet, gfn2 / gfn1 | 86 / 90 | 56 / 55 | |
+| 1410 atoms, cation, gfn2 (n = 1) | 3839 | 2884 | 820 |
+
+The rest of the distance to the closed shell is the number of iterations (325 atoms: 13 to 14 against 8). Checks: gradients against eigensolves at an SCF threshold of 1e-9,
+cation, anion and triplet of 173, 231 and 325 atoms, both methods: at most 1.4e-9 Eh/A; neutral molecules at 800 and 1200 K 3.9e-10 Eh/A; from 1800 K on the
+division is refused (too many partly occupied orbitals) and the steps are eigensolves. Caffeine cation with the path forced, 4-point differences of 0.01 A:
+6.6e-7 (gfn2), 4.7e-7 Eh/A (gfn1), the rounding of the printed energies. NVE 0.5 ps, cation of 173 atoms: drift -2.9e-5 against -3.0e-5 (gfn2), -1.3e-5 against
+-1.0e-5 Eh/ps (gfn1), n = 1. Tests: ctest `xtb_fp64_refine_cation_*`, `xtb_fp64_refine_triplet_*`.
+Not tested: more than two unpaired electrons, metals and other systems without a gap, optimisations. d elements and spin polarisation keep the former path.
 
 ### Orbitals of the previous geometry with the rotation steps (Dec 27, 2026)
 

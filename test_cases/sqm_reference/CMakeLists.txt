@@ -168,7 +168,11 @@ target_compile_features(test_xtb_fp64_refine PRIVATE cxx_std_17)
 foreach(_split_method gfn1 gfn2)
     add_test(NAME xtb_fp64_refine_${_split_method}
         COMMAND test_xtb_fp64_refine ${_split_method} ${CMAKE_SOURCE_DIR}/test_cases/structures/clusters/jl22-bgal.xtb-gfn2-opt.xyz)
-    set_tests_properties(xtb_fp64_refine_${_split_method} PROPERTIES PROCESSORS 4 ENVIRONMENT "GOMP_SPINCOUNT=1000" TIMEOUT 120 LABELS "scf_extrapolation;${_split_method}")
+    add_test(NAME xtb_fp64_refine_cation_${_split_method}
+        COMMAND test_xtb_fp64_refine ${_split_method} ${CMAKE_SOURCE_DIR}/test_cases/structures/clusters/jl22-bgal.xtb-gfn2-opt.xyz 1 1)
+    add_test(NAME xtb_fp64_refine_triplet_${_split_method}
+        COMMAND test_xtb_fp64_refine ${_split_method} ${CMAKE_SOURCE_DIR}/test_cases/structures/clusters/jl22-bgal.xtb-gfn2-opt.xyz 0 2)
+    set_tests_properties(xtb_fp64_refine_${_split_method} xtb_fp64_refine_cation_${_split_method} xtb_fp64_refine_triplet_${_split_method} PROPERTIES PROCESSORS 4 ENVIRONMENT "GOMP_SPINCOUNT=1000" TIMEOUT 120 LABELS "scf_extrapolation;${_split_method}")
 endforeach()
 
 # -scf_carry_orbitals: carried orbitals against eigensolves over several geometries (Claude Generated, Dec 2026)

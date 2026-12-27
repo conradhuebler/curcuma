@@ -5,7 +5,9 @@
  * Energy, gradient, HOMO and LUMO against the same SCF with an eigensolve in every iteration, also when every rotation is refused; three equal
  * runs with four threads must be bitwise equal. Two geometries with the same object. Without AVX-512 products both sides are the LAPACK path.
  *
- *   test_xtb_fp64_refine <gfn1|gfn2> <file.xyz>
+ * Charge and unpaired electrons (default 0 0): with fractional occupations some orbitals next to the gap are solved exactly in every step.
+ *
+ *   test_xtb_fp64_refine <gfn1|gfn2> <file.xyz> [charge] [unpaired electrons]
  *
  * Claude Generated (Dec 2026). GPL-3.0.
  */
@@ -49,6 +51,8 @@ int main(int argc, char** argv)
         std::getline(f, line);
         Z[i] = Elements::String2Element(el);
     }
+    const double charge = argc > 3 ? std::atof(argv[3]) : 0.0;
+    const int unpaired = argc > 4 ? std::atoi(argv[4]) : 0;
     const auto run = [&](double angle, double threshold) {
         XTB m(std::string(argv[1]) == "gfn1" ? MethodType::GFN1 : MethodType::GFN2);
         m.setScfThreshold(threshold);
@@ -56,7 +60,7 @@ int main(int argc, char** argv)
         m.setRefineMaxAngle(angle);
         m.setIntraThreads(4);
         Result r;
-        if (!m.InitialiseMolecule(Z.data(), x.data(), nat, 0.0, 0)) { r.steps = -1; return r; }
+        if (!m.InitialiseMolecule(Z.data(), x.data(), nat, charge, unpaired)) { r.steps = -1; return r; }
         for (int g = 0; g < 2; ++g) {
             if (g > 0) {
                 Matrix geom(nat, 3);

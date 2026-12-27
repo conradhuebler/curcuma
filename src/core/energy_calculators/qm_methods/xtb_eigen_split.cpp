@@ -373,9 +373,14 @@ bool XTB::splitWeightedPairs()
         if (!r.a.set(r.Cf.data(), n, true, m, n, run) || !r.a.multiply(r.R.data(), n, false, m, r.K.data(), m, run)) return false;
         Mat<float> G(m, m);
         onThreads([&](int tid, int nth) { for (int j = tid; j < m; j += nth) for (int i = 0; i < m; ++i) G(i, j) = r.K(i, j) + r.K(j, i); });   // 2 x the mean
+        if (r.active())   // G is diagonal among the active orbitals and zero between partly occupied and other ones after refineActive()
+            for (int j = r.core; j < m; ++j) {
+                G.col(j).tail(m - r.core).setZero();
+                if (!(m_wfn.focc(j) > 2.0 - 1.0e-12)) { G.col(j).setZero(); G.row(j).setZero(); }
+            }
         if (!r.b.set(r.Cf.data(), n, false, n, m, run) || !r.b.multiply(G.data(), m, false, m, r.D.data(), n, run)) return false;
         Y.resize(n, m);
-        onThreads([&](int tid, int nth) { for (int i = tid; i < m; i += nth) Y.col(i) = 2.0 * r.e[i] * C.col(i) + r.D.col(i).cast<double>(); });
+        onThreads([&](int tid, int nth) { for (int i = tid; i < m; i += nth) Y.col(i) = (r.active() ? m_wfn.focc(i) : 2.0) * r.e[i] * C.col(i) + r.D.col(i).cast<double>(); });
         return splitPairDensityT<double>(m, Eigen::VectorXd(), &PairBlocks::Column::w);
     }
     return splitPairDensityT<double>(m_split->ncol, m_wfn.focc.cwiseProduct(m_wfn.eps), &PairBlocks::Column::w);
@@ -672,6 +677,88 @@ bool XTB::refineCarry()
     return true;
 }
 
+/// Division of the levels for fractional occupations (open shell, small gap), from the FP32 eigensolve. The orbitals with occupations between
+/// 0 and 2, and up to 24 on both sides of them, are the active ones, less where a wide gap is nearer. The levels at the borders are full or empty
+/// on both sides, so only the distance of the partly occupied ones to the borders has to be large. false: no such division. Claude Generated (Dec 2026).
+bool XTB::refineSplitLevels()
+{
+    EigenSplit::Refine& r = m_split->r;
+    const std::vector<float>& e = r.levels;
+    const int n = static_cast<int>(e.size()), margin = 24;
+    int lo = n, hi = -1;
+    for (int i = 0; i < n; ++i) {
+        const double f = m_wfn.focc(i);
+        if (f < 2.0 - 1.0e-12) lo = std::min(lo, i);
+        if (f > 1.0e-12) hi = i;
+    }
+    if (hi < 0) return false;
+    const auto widest = [&](int from, int to) {   // border before level i
+        int best = -1;
+        for (int i = std::max(1, from); i <= std::min(n - 1, to); ++i)
+            if (best < 0 || e[i] - e[i - 1] > e[best] - e[best - 1]) best = i;
+        return best;
+    };
+    constexpr float wide = 0.03f;   // Eh
+    const int below = std::min(lo, hi + 1), above = hi + 1;
+    r.core = widest(below - margin, below);
+    r.m = widest(above, above + margin);
+    if (r.core > 0 && e[r.core] - e[r.core - 1] < wide) r.core = std::max(1, below - margin);
+    if (r.m > 0 && e[r.m] - e[r.m - 1] < wide) r.m = std::min(n - 1, above + margin);
+    const bool ok = r.core > 0 && r.m > r.core && r.m - r.core <= std::max(64, r.core / 2);
+    if (!ok) r.core = 0;
+    return ok;
+}
+
+/// Step of the active orbitals A in refineStep(), before theta: they become eigenvectors of A^T F A = e + A^T R (exact, small matrix, FP64), T and
+/// S C follow, then the angles against the doubly occupied orbitals C_c, theta_ca = -(C_c^T R)_ca / (e_c - e_a), to r.Tc, 0 where a is full
+/// as well: that rotation does not change the density. The occupations (r.occ) are those of the new energies; false: they do not fit to the division any more. Claude Generated (Dec 2026).
+bool XTB::refineActive(Eigen::MatrixXd* SC)
+{
+    EigenSplit& s = *m_split;
+    EigenSplit::Refine& r = s.r;
+    const int n = m_basis.nao, m = r.m, mc = r.core, na = m - mc, nv = n - m;
+    Mat<double>& C = s.d.C;
+    r.Cf.resize(n, m);
+    onThreads([&](int tid, int nth) { for (int i = tid; i < m; i += nth) r.Cf.col(i) = C.col(i).cast<float>(); });
+    Mat<float> X(m, na);
+    if (!r.b.set(r.Cf.data(), n, true, m, n, run) || !r.b.multiply(r.R.data() + static_cast<std::size_t>(n) * mc, n, false, na, X.data(), m, run)) return false;
+    Eigen::MatrixXd G(na, na);
+    for (int j = 0; j < na; ++j)
+        for (int i = 0; i < na; ++i) G(i, j) = (i == j ? r.e[mc + i] : 0.0) + 0.5 * (static_cast<double>(X(mc + i, j)) + X(mc + j, i));
+    const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> solver(G);
+    if (solver.info() != Eigen::Success) return false;
+    const Eigen::MatrixXd& U = solver.eigenvectors();
+    const Eigen::MatrixXf Uf = U.cast<float>();
+    for (int j = 0; j < na; ++j) r.e[mc + j] = solver.eigenvalues()(j);
+    const auto turnRows = [&](auto& M, int cols0, const auto& V) {   // rows of M(:, cols0 ..) times V, one block of rows per thread
+        using Plain = Eigen::Matrix<typename std::decay_t<decltype(M)>::Scalar, Eigen::Dynamic, Eigen::Dynamic>;
+        const Eigen::Index rows = M.rows();
+        onThreads([&](int tid, int nth) {
+            for (Eigen::Index at = 0, block = 0; at < rows; at += 128, ++block) {
+                if (block % nth != tid) continue;
+                const Eigen::Index k = std::min<Eigen::Index>(128, rows - at);
+                const Plain old = M.block(at, cols0, k, na);
+                M.block(at, cols0, k, na).noalias() = old * V;
+            }
+        });
+    };
+    turnRows(C, mc, U);
+    turnRows(r.T, mc, Uf);
+    turnRows(r.R, mc, Uf);   // for C_c^T R in splitWeightedPairs()
+    if (SC) turnRows(*SC, mc, U);
+    r.Tc = X.topRows(mc) * Uf;
+    Vector eps(n);
+    for (int i = 0; i < n; ++i) eps(i) = i < m ? r.e[i] : r.ev[i - m];
+    int ncol = 0;
+    occupationsFromEps(eps, r.occ, ncol);
+    if (ncol > m || nv <= 0 || !(r.occ.head(mc).minCoeff() > 2.0 - 1.0e-12)) return false;
+    for (int j = 0; j < na; ++j) {
+        const bool full = r.occ(mc + j) > 2.0 - 1.0e-12;
+        for (int i = 0; i < mc; ++i) r.Tc(i, j) = full ? 0.0f : -r.Tc(i, j) / static_cast<float>(r.e[i] - r.e[mc + j]);
+    }
+    return true;
+}
+
 /// Density of the rotated orbitals d.C (single: f.C, FP32) and the state after a step without an eigensolve.
 void XTB::refineDensity(bool single)
 {
@@ -679,7 +766,8 @@ void XTB::refineDensity(bool single)
     EigenSplit::Refine& r = s.r;
     const int n = m_basis.nao, m = r.m;
     Eigen::VectorXd occ = Eigen::VectorXd::Zero(n);
-    occ.head(m).setConstant(2.0);
+    if (r.active()) occ = r.occ;   // the entropy belongs to them, too
+    else occ.head(m).setConstant(2.0);
     if (!(single ? splitPairDensityT<float>(m, occ, &PairBlocks::Column::p) : splitPairDensityT<double>(m, occ, &PairBlocks::Column::p))) throw std::bad_alloc();
     m_density_pairs = true;
     m_wfn.focc = occ;
@@ -699,7 +787,7 @@ void XTB::refineDensity(bool single)
 ///     R = F C_o - S C_o e,   theta = -(C_v^T R)_ki / (e_k - e_i),   C_o <- C_o + C_v theta - C_o U,  U + U^T = C_o^T S C_o - 1 + theta^T theta
 /// First order in the change of F, exact at the fixed point R = 0 of the SCF, where R has FP64 accuracy; everything else is a small correction
 /// and FP32 is enough. F comes from the blocks of atom pairs, so one full product less than the reduction. false: no gap, an angle above
-/// -scf_refine_max_angle, no FP32 solution: the caller solves the eigenvalue problem. Far from convergence (m_refine_early) R and the density are
+/// -scf_refine_max_angle, no FP32 solution: the caller solves the eigenvalue problem. Fractional occupations: refineSplitLevels(), refineActive(). Far from convergence (m_refine_early) R and the density are
 /// FP32 as well, and the step counts as an FP32 iteration, on which the SCF does not end. Claude Generated (Dec 2026).
 bool XTB::refineStep()
 {
@@ -712,24 +800,32 @@ bool XTB::refineStep()
     auto t = std::chrono::steady_clock::now(), lap = t;
     const auto mark = [&](const char* what) { if (trace) std::fprintf(stderr, "REFINE %-10s %6.2f ms\n", what, since(lap)); };
     const int n = m_basis.nao;
-    const auto refuse = [&] { r.usable = r.ready = false; return false; };
+    const auto refuse = [&](int line = __builtin_LINE()) { if (trace) std::fprintf(stderr, "REFINE refused, line %d, core %d, m %d\n", line, r.core, r.m); r.usable = r.ready = false; return false; };
     const bool first = !r.ready;
     if (first) {
         const long nel = std::lround(m_wfn.nocc);
         r.m = static_cast<int>(nel / 2);
-        if (nel % 2 != 0 || r.m <= 0 || r.m >= n || s.ncol != r.m || !((m_wfn.focc.head(r.m).array() - 2.0).abs() < 1.0e-12).all()) { m_refine_ok = false; return refuse(); }
+        r.core = 0;
+        const bool whole = nel % 2 == 0 && r.m > 0 && r.m < n && s.ncol == r.m && ((m_wfn.focc.head(r.m).array() - 2.0).abs() < 1.0e-12).all();
         EigenSplit::Part<float>& p = s.f;
-        const int m = r.m, nv = n - m;
+        if (!whole) {
+            r.levels.resize(n);
+            for (int i = 0; i < n; ++i) r.levels[i] = static_cast<float>(m_wfn.eps(i));
+            if (!refineSplitLevels()) { m_refine_ok = false; return refuse(); }
+        }
+        // active orbitals come from the new solution like the virtual ones: within a degenerate level the two solutions may differ
+        const int m = r.m, own = whole ? m : r.core, nv = n - own;
         static thread_local avx512::DivideConquer<float> dc;
         std::vector<float> d = p.d;
         p.Y.resize(n, n);
         if (!dc.solve(n, d.data(), p.e.data(), n, p.Z.data(), p.Y.data())) return refuse();
         r.Cv.resize(n, nv);
-        if (!applyQ(p, p.Y.data() + static_cast<std::size_t>(n) * m, nv)
-            || !p.inv_t.multiply(p.Y.data() + static_cast<std::size_t>(n) * m, n, false, nv, r.Cv.data(), n, run, false, 1.0f, false, Shape::Upper)) return refuse();
+        if (!applyQ(p, p.Y.data() + static_cast<std::size_t>(n) * own, nv)
+            || !p.inv_t.multiply(p.Y.data() + static_cast<std::size_t>(n) * own, n, false, nv, r.Cv.data(), n, run, false, 1.0f, false, Shape::Upper)) return refuse();
         r.ev.assign(d.begin() + m, d.end());
         s.d.C.resize(n, m);
-        onThreads([&](int tid, int nth) { for (int i = tid; i < m; i += nth) s.d.C.col(i) = p.C.col(i).cast<double>(); });
+        onThreads([&](int tid, int nth) { for (int i = tid; i < m; i += nth) { if (i < own) s.d.C.col(i) = p.C.col(i).cast<double>(); else s.d.C.col(i) = r.Cv.col(i - own).cast<double>(); } });
+        if (own < m) { const Mat<float> rest = r.Cv.rightCols(n - m); r.Cv = rest; }
         r.turn = false;
         r.ready = true;
         mark("virtual");
@@ -765,9 +861,12 @@ bool XTB::refineStep()
     }
     if (!r.a.set(r.Cv.data(), n, true, nv, n, run) || !r.a.multiply(r.R.data(), n, false, m, r.T.data(), nv, run)) return refuse();
     std::vector<float> largest(m), square(m);
+    if (r.active() && !refineActive(overlap ? &SC : nullptr)) return refuse();
     onThreads([&](int tid, int nth) {
-        for (int i = tid; i < m; i += nth)
+        for (int i = tid; i < m; i += nth) {
+            if (r.active() && r.occ(i) < 1.0e-12) { r.theta.col(i).setZero(); continue; }   // both empty: no change of the density
             for (int k = 0; k < nv; ++k) r.theta(k, i) = -r.T(k, i) / static_cast<float>(r.ev[k] - r.e[i]);
+        }
     });
     if (r.Gv.rows() == nv && m_carry_dq > 1.0e-4 && !refineAngles(s, r.T)) return refuse();   // later it saves no iteration
     onThreads([&](int tid, int nth) {
@@ -778,6 +877,10 @@ bool XTB::refineStep()
                 top = std::max(top, std::abs(x));
                 sum += x * x;
             }
+            if (r.active()) {
+                if (i >= r.core) for (int k = 0; k < r.core; ++k) { const float x = r.Tc(k, i - r.core); top = std::max(top, std::abs(x)); sum += x * x; }
+                else for (int k = 0; k < m - r.core; ++k) sum += r.Tc(i, k) * r.Tc(i, k);
+            }
             largest[i] = top;
             square[i] = sum;
         }
@@ -786,10 +889,17 @@ bool XTB::refineStep()
     const double angle = *std::max_element(largest.begin(), largest.end()), kT = m_electronic_temp * CurcumaUnit::Constants::BOLTZMANN_HARTREE_K_XTB;
     mark("angles");
     if (trace) std::fprintf(stderr, "REFINE largest angle %.2e, gap %.4f Eh\n", angle, lumo - homo);
-    if (!(lumo - homo > std::max(56.0 * kT, 1.0e-3))) m_refine_ok = false;   // not in this SCF
+    if (!r.active() && !(lumo - homo > std::max(56.0 * kT, 1.0e-3))) m_refine_ok = false;   // not in this SCF
     if (!m_refine_ok || !(angle <= m_refine_max_angle) || !r.theta.allFinite()) return refuse();
     r.D.resize(n, m);
     if (!r.a.set(r.Cv.data(), n, false, n, nv, run) || !r.a.multiply(r.theta.data(), nv, false, m, r.D.data(), n, run)) return refuse();
+    if (r.active()) {   // C_a += C_c theta_ca, C_c -= C_a theta_ca^T
+        const int mc = r.core, na = m - mc;
+        toFloat();
+        const std::size_t to = static_cast<std::size_t>(n) * mc;
+        if (!r.b.set(r.Cf.data(), n, false, n, mc, run) || !r.b.multiply(r.Tc.data(), mc, false, na, r.D.data() + to, n, run, false, 1.0f, true)
+            || !r.b.set(r.Cf.data() + to, n, false, n, na, run) || !r.b.multiply(r.Tc.data(), mc, true, mc, r.D.data(), n, run, false, -1.0f, true)) return refuse();
+    }
     // orthonormality to second order, |theta|^4 is left; without it |theta|^2, which does not matter at the end of the SCF
     const double turned = std::accumulate(square.begin(), square.end(), 0.0);
     if (overlap) r.rest = 0.0;
@@ -812,10 +922,20 @@ bool XTB::refineStep()
             r.rest += 2.0 * *std::max_element(error.begin(), error.end());
             onThreads([&](int tid, int nth) { for (int j = tid; j < m; j += nth) for (int i = 0; i <= j; ++i) r.K(i, j) += static_cast<float>(E(i, j)); });
         }
+        if (r.active()) {   // C (1 - K / 2), which does not turn the active orbitals
+            const int mc = r.core;
+            if (!small) {
+                r.K.topLeftCorner(mc, mc).noalias() += r.Tc * r.Tc.transpose();
+                r.K.bottomRightCorner(m - mc, m - mc).noalias() += r.Tc.transpose() * r.Tc;
+            }
+            onThreads([&](int tid, int nth) { for (int j = tid; j < m; j += nth) for (int i = j + 1; i < m; ++i) r.K(i, j) = r.K(j, i); });
+            if (!r.b.set(r.Cf.data(), n, false, n, m, run) || !r.b.multiply(r.K.data(), m, false, m, r.D.data(), n, run, false, -0.5f, true)) return refuse();
+        } else {
         // C (1 - U) with U + U^T = K, U upper triangular: orthonormal like C (1 - K / 2) for half the work, the same space
         onThreads([&](int tid, int nth) { for (int j = tid; j < m; j += nth) { r.K(j, j) *= 0.5f; std::fill(&r.K(0, j) + j + 1, &r.K(0, j) + m, 0.0f); } });
         toFloat();
         if (!r.b.set(r.Cf.data(), n, false, n, m, run) || !r.b.multiply(r.K.data(), m, false, m, r.D.data(), n, run, false, -1.0f, true, Shape::Full, Shape::Upper)) return refuse();
+        }
     }
     onThreads([&](int tid, int nth) { for (int i = tid; i < m; i += nth) C.col(i) += r.D.col(i).cast<double>(); });
     r.turn = !small;
@@ -865,7 +985,7 @@ bool XTB::refineEigenvectors(bool orbitals)
 void XTB::splitNewOverlap()
 {
     m_refine_prev.reset();
-    if (m_carry_cpu && m_refine_converged && m_split && m_split->r.last && m_split->r.ready) {   // for refineCarry(), without the workspace
+    if (m_carry_cpu && m_refine_converged && m_split && m_split->r.last && m_split->r.ready && !m_split->r.active()) {   // for refineCarry(), without the workspace
         m_refine_prev = std::make_shared<EigenSplit>();
         m_refine_prev->d.C.swap(m_split->d.C);
         m_refine_prev->r = std::move(m_split->r);

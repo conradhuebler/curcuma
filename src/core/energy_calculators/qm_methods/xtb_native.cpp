@@ -1393,6 +1393,8 @@ double XTB::Calculation(bool gradient)
     auto note_fp32_progress = [&](double dq_now) {
         if (!m_eig_fp32) { note_fp64_reality_check(dq_now); return; }
         dq_fp32_last = dq_now;
+        // CPU: far above the FP32 floor a residual that does not fall is the SCF itself (open shells oscillate at 0.1 e), FP64 does not help
+        if (!m_gpu_scf && dq_now > 1.0e-2) return;
         if (dq_now < 0.7 * dq_best_fp32) {     // still making real progress
             dq_best_fp32 = dq_now;
             fp32_stall = 0;

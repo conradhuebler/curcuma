@@ -1813,6 +1813,8 @@ private:
     bool splitWeightedDensity(Matrix& W) const;
     bool splitWeightedPairs();   // the same to PairBlocks::Column::w
     bool refineStep();           // FP64 iteration by a rotation of the FP32 orbitals
+    bool refineSplitLevels();    // its division into doubly occupied, active and virtual orbitals for fractional occupations
+    bool refineActive(Eigen::MatrixXd* SC);         // its rotation of the active orbitals among themselves and against the doubly occupied ones
     bool refineEigenvectors(bool orbitals);   // the eigenvectors and energies after it, on demand; false: the last step was none
     template <typename Real, class M, class Done> void pairProducts(const M& C, Done&& done) const;
     template <typename Real> void refineResidual(Eigen::MatrixXd* SC);

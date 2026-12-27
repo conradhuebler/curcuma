@@ -43,8 +43,14 @@ struct EigenSplit {
         bool energies = false;          // XTB::m_wfn.eps are eigenvalues
         double rest = 0.0;              // bound of the error of C^T S C = 1 left by the steps so far
         int m = 0;                      // occupied orbitals
+        int core = 0;                   // fractional occupations: the first core columns of d.C hold two electrons, the other m - core are
+                                        // the active ones, ascending eigenvectors; 0: all m hold two electrons
+        bool active() const { return core > 0; }
         Mat<float> Cv, Cf, R, T, theta, D, K;   // virtual orbitals; d.C; F C - S C e; Cv^T R; angles; workspace
         std::vector<double> e, ev;      // orbital energies, occupied and virtual
+        std::vector<float> levels;      // all of the FP32 eigensolve, for refineSplitLevels()
+        Eigen::VectorXd occ;            // occupations of the active division
+        Mat<float> Tc;                  // angles between the doubly occupied (rows) and the active orbitals
         avx512::Packed<float> a, b;
         Mat<float> Gv, Go;              // off-diagonal parts of C^T F C, virtual and occupied, after refineCarry(); else empty
         avx512::Packed<float> gv;       // Gv
