@@ -1808,7 +1808,7 @@ private:
     bool splitWeightedPairs();   // the same to PairBlocks::Column::w
     bool refineStep();           // FP64 iteration by a rotation of the FP32 orbitals
     bool refineEigenvectors(bool orbitals);   // the eigenvectors and energies after it, on demand; false: the last step was none
-    void refineResidual(Eigen::MatrixXd* SC);
+    template <typename Real> void refineResidual(Eigen::MatrixXd* SC);
     void completeOrbitals();
     template <typename T> bool splitPairDensityT(int m, const Eigen::VectorXd& occ, std::vector<double> PairBlocks::Column::*to);   // xtb_eigen_split.cpp
     void completeDensity();   // m_wfn.P of the last split eigensolve outside the pairs of m_pair_blocks as well

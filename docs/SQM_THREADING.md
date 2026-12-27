@@ -806,9 +806,12 @@ AI-generated, machine-tested. `XTB::refineStep` in `xtb_eigen_split.cpp`, defaul
 
 The last FP32 solution gives all orbitals. An FP64 iteration then rotates the occupied ones, C_o in FP64, C_v in FP32:
 
-    R = F C_o - S C_o e,   theta_ki = -(C_v^T R)_ki / (e_k - e_i),   C_o <- C_o + C_v theta - 1/2 C_o (C_o^T S C_o - 1 + theta^T theta)
+    R = F C_o - S C_o e,   theta_ki = -(C_v^T R)_ki / (e_k - e_i),   C_o <- C_o + C_v theta - C_o U,   U + U^T = C_o^T S C_o - 1 + theta^T theta,  U upper triangular
 
 - first order in the change of F, exact at the fixed point R = 0; only R needs FP64, and it comes from the blocks of atom pairs
+- R row by row of F and S (up to four rows, two vectors of orbitals, eight strips share the packed rows): 35 -> 27 ms per step (gfn2), 57 -> 43 ms (gfn1)
+- U instead of half the symmetric matrix: same space, half the work of the product
+- while max|dq| is above `-scf_fp32_threshold`, R and the density are FP32 too; the SCF does not end on such a step
 - W of the gradient is 2 C_o G C_o^T with the full matrix G = C_o^T F C_o
 - the error of the orthonormality left by the steps is summed up; above 1e-4 x the SCF threshold C_o^T S C_o is computed
 - used from max|dq| = 1e-2 on, as a step is cheaper than an FP32 eigensolve; a value of `-scf_fp32_threshold` set by the user stays the switch point
@@ -827,6 +830,9 @@ MD step at 1410 atoms, 8 threads, verbosity 0, two alternating runs, ms (togethe
 The gradient error is against an SCF threshold of 1e-9. On 103 (gfn2) and 104 (gfn1) small structures with the path forced the largest error does not change
 (9.6e-6 and 7.1e-6). At a threshold of 1e-10 the gradients differ by at most 7.0e-10 (gfn2) and 9.1e-10 (gfn1) from the eigensolver, with up to 7 more iterations. HOMO and LUMO of two molecules are equal in all printed digits, six equal runs are bitwise equal.
 NVE, 0.5 fs, 600 K start, 0.3 to 0.7 ps, two molecules x two methods x two seeds: drift of both versions between -0.18 and 0.06 mEh/ps.
+The row kernel, U and the FP32 steps came after this table: gfn2 950 -> 820 ms, gfn1 1246 -> 1090 ms (four alternating runs each), gradient errors as in
+the table. At 1e-10 the gradients then differ by at most 7.0e-10 (106 structures, gfn2) and 6.7e-10 Eh/A (107, gfn1), with up to 6 more iterations.
+Caffeine with the path forced, 18 coordinates, 4-point differences of energies printed to 1e-8 Eh: 5.6e-7 (gfn2), 4.7e-7 Eh/A (gfn1).
 Tests: ctest `xtb_fp64_refine_gfn1`, `_gfn2`.
 Not tested: long NVE runs, more than 1410 atoms, more than 8 threads, optimisations with a gap that closes on the way.
 
