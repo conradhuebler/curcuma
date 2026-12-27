@@ -887,9 +887,10 @@ void XTB::buildGammaMatrixPeriodic()
     Eigen::MatrixXd pos(nat, 3);
     for (int i = 0; i < nat; ++i)
         for (int k = 0; k < 3; ++k) pos(i, k) = xyz_bohr[3 * i + k];
-    const curcuma::ewald::EwaldParameters par = curcuma::ewald::chooseEwaldParameters(
-        m_cell_bohr, m_pbc_ewald_tolerance, m_pbc_ewald_r_cut > 0.0 ? m_pbc_ewald_r_cut : -1.0);
-    const curcuma::ewald::EwaldSum ewald(m_cell_bohr, par);
+    const bool over_images = m_gpu_scf && m_gpu_scf->ewaldOverImages();
+    const curcuma::ewald::EwaldParameters par = over_images ? hostEwaldParameters(m_cell_bohr, m_pbc_ewald_tolerance, m_pbc_ewald_r_cut)
+        : curcuma::ewald::chooseEwaldParameters(m_cell_bohr, m_pbc_ewald_tolerance, m_pbc_ewald_r_cut > 0.0 ? m_pbc_ewald_r_cut : -1.0);
+    const curcuma::ewald::EwaldSum ewald = reciprocalEwald(m_cell_bohr, par);
     std::vector<double> g(nsh);
     for (int is = 0; is < nsh; ++is)
         g[is] = coulomb::shell_hardness(meth, m_basis.z[m_basis.sh2at[is]], m_basis.ang_sh[is]);
@@ -905,7 +906,7 @@ void XTB::buildGammaMatrixPeriodic()
             for (int k = 0; k < 3; ++k) tr[3 * t + k] = images.trans[t][k];
         m_gamma.resize(nsh, nsh);
         const bool gm_device = !pbcGpuStageInjectFail("gamma") && m_gpu_scf->ewaldGammaPeriodic(nat, xyz_bohr.data(), m_cell_bohr.L, ewald.parameters().alpha,
-            ewald.volume(), ewald.parameters().r_cut, ewald.numberOfKVectors(), ktab.data(), nsh, m_basis.sh2at.data(), g.data(),
+            ewald.volume(), par.r_cut, ewald.numberOfKVectors(), ktab.data(), nsh, m_basis.sh2at.data(), g.data(),
             meth == coulomb::Method::GFN1, gexp, static_cast<int>(images.trans.size()), tr.data(), rcut, m_gamma.data());
         if (!gm_device) pbcGpuStageFallback("gamma", m_gpu_scf->lastError());
         if (gm_device) {
@@ -1673,13 +1674,19 @@ void XTB::calculateGradientPeriodic()
     const bool h0_device_try = m_gpu_scf && m_pbc_device_scf && m_pbc_dev_wfn && !pbcGpuStageOnHost("h0grad")
         && m_gpu_scf->periodicStageOnDevice("h0grad")   // ROCm A3: a backend without the stage skips it uncounted
         && !(m_wfn.W_valid && m_wfn.W.rows() == nao && m_wfn.W.cols() == nao)
-        && m_wfn.focc.size() == nao && m_wfn.C.cols() == nao;
+        && m_wfn.focc.size() == nao && (m_wfn_on_device || m_wfn.C.cols() == nao);
     if (h0_device_try) {
         for (int i = 0; i < nao; ++i)
             if (m_wfn.focc(i) > 1.0e-12) h0_ncol = i + 1;
         h0_we = (m_wfn.focc.head(h0_ncol).array() * m_wfn.eps.head(h0_ncol).array()).matrix();
     }
+    Vector p_diagonal;   // of P, when P and C stay on the device
+    if (m_wfn_on_device && !(h0_device_try && h0_ncol > 0 && m_gpu_scf->densityDiagonal(p_diagonal))) {
+        p_diagonal.resize(0);
+        ensureHostWavefunction();
+    }
     auto buildW = [&]() {
+    ensureHostWavefunction();
     if (m_wfn.W_valid && m_wfn.W.rows() == nao && m_wfn.W.cols() == nao) {
         W = m_wfn.W;
     } else if (splitWeightedDensity(W)) {   // xtb_eigen_split.cpp
@@ -1804,7 +1811,7 @@ void XTB::calculateGradientPeriodic()
         const int iat = m_basis.sh2at[ish];
         for (int ia = 0; ia < m_basis.nao_sh[ish]; ++ia) {
             const int mu = m_basis.iao_sh[ish] + ia, k = pairs ? mu - m_pair_blocks.first_ao[iat] : 0;
-            dEdcn(iat) += (-m_h0.kcn[ish]) * (pairs ? on_atom[iat][k * (m_pair_blocks.n_ao[iat] + 1)] : m_wfn.P(mu, mu));
+            dEdcn(iat) += (-m_h0.kcn[ish]) * (pairs ? on_atom[iat][k * (m_pair_blocks.n_ao[iat] + 1)] : p_diagonal.size() == nao ? p_diagonal(mu) : m_wfn.P(mu, mu));
         }
     }
 
@@ -2012,16 +2019,17 @@ void XTB::calculateGradientPeriodic()
         Eigen::MatrixXd pos(nat, 3);
         for (int i = 0; i < nat; ++i)
             for (int k = 0; k < 3; ++k) pos(i, k) = xyz[3 * i + k];
-        const curcuma::ewald::EwaldParameters par = curcuma::ewald::chooseEwaldParameters(
-            m_cell_bohr, m_pbc_ewald_tolerance, m_pbc_ewald_r_cut > 0.0 ? m_pbc_ewald_r_cut : -1.0);
-        const curcuma::ewald::EwaldSum ewald(m_cell_bohr, par);
+        const bool over_images = m_gpu_scf && m_gpu_scf->ewaldOverImages();
+        const curcuma::ewald::EwaldParameters par = over_images ? hostEwaldParameters(m_cell_bohr, m_pbc_ewald_tolerance, m_pbc_ewald_r_cut)
+            : curcuma::ewald::chooseEwaldParameters(m_cell_bohr, m_pbc_ewald_tolerance, m_pbc_ewald_r_cut > 0.0 ? m_pbc_ewald_r_cut : -1.0);
+        const curcuma::ewald::EwaldSum ewald = reciprocalEwald(m_cell_bohr, par);
         // H2 (Nov 2026): real and reciprocal parts on the CUDA device (host on failure or CURCUMA_PBC_GPU_HOST=ewgrad)
         bool ew_device = false;
         if (m_gpu_scf && m_pbc_device_scf && !pbcGpuStageOnHost("ewgrad")) {
             const std::vector<double> ktab = ewald.kVectorTable();
             std::vector<double> g(3 * nat, 0.0), v9(9, 0.0);
             ew_device = !pbcGpuStageInjectFail("ewgrad") && m_gpu_scf->ewaldGradientPeriodic(nat, xyz.data(), m_wfn.q_at.data(), m_cell_bohr.L,
-                ewald.parameters().alpha, ewald.parameters().r_cut, ewald.numberOfKVectors(), ktab.data(), want_vir,
+                ewald.parameters().alpha, par.r_cut, ewald.numberOfKVectors(), ktab.data(), want_vir,
                 g.data(), v9.data());
             if (!ew_device) pbcGpuStageFallback("ewgrad", m_gpu_scf->lastError());
             if (ew_device) {

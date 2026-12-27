@@ -302,6 +302,7 @@ public:
     void setPairKernels(bool on);   ///< shell-pair and atom-pair kernels of Dec 2026 (-gpu_pair_kernels), before the first geometry
     bool pairKernels() const;
     bool orbitalsAreEigenvectors() const;   ///< see GpuScfBackend
+    bool residentDensityDiagonal(double* diagonal, int n);   ///< see GpuScfBackend::densityDiagonal
     void setPseudoFp64MinNao(int n);
     /// Claude Generated (Dec 2026): allow the FP64 pseudo step for the occupied orbitals only (Intel GPUs; no effect elsewhere).
     /// Off for tight SCF thresholds, see pseudoDiagStepOcc64.

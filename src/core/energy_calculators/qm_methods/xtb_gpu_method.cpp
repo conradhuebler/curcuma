@@ -308,6 +308,8 @@ public:
         if (m_ctx) m_ctx->setHostLoopPseudo(on, n, n_elec, nocc_pairs, Tele, last_dq);
     }
     // Claude Generated (Nov 2026, WP-PERIODIC-XTB E1): complement density in the host-driven loop.
+    bool ewaldOverImages() const override { return true; }
+    bool densityDiagonal(Vector& d) override { d.resize(m_n); return m_ctx && m_ctx->residentDensityDiagonal(d.data(), m_n); }
     bool orbitalsAreEigenvectors() const override { return !m_ctx || m_ctx->orbitalsAreEigenvectors(); }
     void setHostLoopDensityComplement(bool on) override
     {

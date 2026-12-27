@@ -356,6 +356,20 @@ the D4 three-body term is FP32 as without a cell. 216 waters, 18.65 A box, one A
 Gradient against the CPU for seven kernel combinations: within 5.7e-10 Eh/A (gfn2) and 8.1e-11 (gfn1); virial within 3e-8 Eh. Compiled with
 nvcc 13.5, not run on CUDA. A cation of 64 waters with a cell: CPU and card within 6.1e-10 Eh/A.
 
+Second round (Dec 27, 2026, plugin ABI 58), same box: **gfn2 137 to 83 ms per step, gfn1 107 to 71** (medians of three runs).
+
+- **Only translations that can count** go to the card (`pbcReachable`): the Klopman-Ohno remainder of this box needs one instead of 27.
+- **Klopman-Ohno gradient, one block per shell** (gfn1 12 to 0.4 ms): with one atomic addition per shell pair, neighbouring pairs collided on the same atoms.
+- **Ewald sums over images** with r_cut = shortest edge (`ewaldOverImages`): 823 instead of 6602 k vectors. A backend without it keeps the nearest image.
+- **Multipole integrals by shell pairs over the images** (13.4 to 4.2 ms); multipole gradient in closed form with half of the k vectors (20 to 5.5);
+  interaction matrices with tabulated phases, written in place (10.7 to 6.9; the rest is mostly `erf`/`exp` of the 27 translations of the model).
+- **Neighbour list of the three-body term** in 16 sub-groups per atom (count 7.4 to 1.9 ms).
+- **P and C stay on the card**; the gradient asks for the diagonal of P (`densityDiagonal`) and downloads them only for a stage on the host.
+
+Checks: gradient against the CPU for seven kernel combinations within 5.7e-10 Eh/A (gfn2) and 8.3e-11 (gfn1), virial 1.6e-8 Eh, cation of 64 waters 5.9e-10,
+central differences of three components (error falls with the square of the step, CPU and card alike). One box size, orthorhombic; not run on CUDA.
+Left: HOMO/LUMO search (gfn1, 10 ms per step; Cholesky factor on the host brought nothing, starting from the vectors of the previous step not tried).
+
 ## Integrals, pair sums and dispersion, second round
 
 Dec 27, 2026, molecules without a cell; dense or screened storage.

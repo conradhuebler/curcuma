@@ -466,6 +466,11 @@ struct GpuScfBackend {
     /// false: the occupied orbitals of the last SCF were rotated and do not diagonalise F (Claude Generated, Dec 2026). C diag(f e) C^T is
     /// then not the energy-weighted density; energyWeightedDensity and h0PulayGradientPeriodic know it, the host product does not.
     virtual bool orbitalsAreEigenvectors() const { return true; }
+    /// Claude Generated (Dec 2026): the direct sums of ewaldGammaPeriodic and ewaldGradientPeriodic run over the images, so r_cut may exceed
+    /// half the shortest edge; false = nearest image only.
+    virtual bool ewaldOverImages() const { return false; }
+    /// Claude Generated (Dec 2026): diagonal of the converged density, for the periodic gradient without a download of P and C.
+    virtual bool densityDiagonal(Vector& d) { (void)d; return false; }
     /// Claude Generated (Nov 2026, WP-PERIODIC-XTB A1r): full FP64 solves of the SCF as an FP32 solve plus FP64
     /// iterative refinement (emulated FP64 GEMMs); a refinement that misses the FP64 acceptance runs the full solve.
     /// Default: no-op.

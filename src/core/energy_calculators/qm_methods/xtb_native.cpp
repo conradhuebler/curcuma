@@ -3123,11 +3123,13 @@ double XTB::Calculation(bool gradient)
         // need P/C on the host.
         const bool big_wfn = 9.0 * static_cast<double>(m_basis.nao) * m_basis.nao * sizeof(double) > 2.0e9;
         // The CPSCF charge response of the D4 term reads the host C.
-        const bool keep_wfn = big_wfn || (m_gpu_scf->lazyHostWavefunction() && !m_gpu_spin_loop && !m_pbc
+        const bool keep_wfn = big_wfn || (m_gpu_scf->lazyHostWavefunction() && !m_gpu_spin_loop
                                           && m_d4_charge_source != "cpscf");
-        if (use_resident_loop && keep_wfn && (m_mp_ints_deferred || gfn1_resident) && (!gradient || device_grad_will_run)
-            && (m_wf_save.empty() || !m_wf_orbitals))   // the wavefunction file needs the host C
+        if (use_resident_loop && keep_wfn && (m_mp_ints_deferred || gfn1_resident || m_pbc) && (!gradient || device_grad_will_run || m_pbc)
+            && (m_wf_save.empty() || !m_wf_orbitals)) {   // the wavefunction file needs the host C
             m_wfn_on_device = true;
+            m_pbc_dev_wfn = m_pbc;   // calculateGradientPeriodic() downloads P and C only for a stage on the host
+        }
         else if (m_gpu_spin_loop) {
             // Spin polarisation: P, Pm and both orbital sets (C/eps keep the alpha set, as solveEigenUhf).
             // W is not built here: the device gradient builds its own, the host fallback calls
@@ -3361,7 +3363,7 @@ double XTB::Calculation(bool gradient)
             rebuild_host_potentials();
         }
         if (!gpu_grad) {
-            ensureHostWavefunction();
+            if (!m_pbc) ensureHostWavefunction();
             if (!m_pbc && !m_pair_blocks.valid) ensureHostMultipoleIntegrals();   // G1b: the periodic gradient reads no AO multipole integrals
             if (m_gpu_spin_loop) spinHostEnergyWeightedDensity();   // W of both spins for the host gradient
             calculateGradient();   // fills m_gradient in Eh/Bohr
