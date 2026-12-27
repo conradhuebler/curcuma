@@ -98,6 +98,49 @@ CURCUMA_SHELLPAIR_CLONES void sums(int ne, const double* __restrict__ p, const d
         s[k] = t;
     }
 }
+/// contract() and sums() of a far pair: S = block[0 .. ne-1] in FP64, the nine others in FP32, the arithmetic in FP64.
+CURCUMA_SHELLPAIR_CLONES void contractFar(int ne, const double* __restrict__ w, const double* __restrict__ S, double* __restrict__ f)
+{
+    typedef float F8 __attribute__((vector_size(32)));
+    const float* rest = reinterpret_cast<const float*>(S + ne);
+    if (ne == 16) {
+        V8 a, b;
+        std::memcpy(&a, S, 64); std::memcpy(&b, S + 8, 64);
+        a *= w[0]; b *= w[0];
+        for (int k = 0; k < 9; ++k) {
+            F8 x, y;
+            std::memcpy(&x, rest + 16 * k, 32); std::memcpy(&y, rest + 16 * k + 8, 32);
+            a += w[k + 1] * __builtin_convertvector(x, V8);
+            b += w[k + 1] * __builtin_convertvector(y, V8);
+        }
+        std::memcpy(f, &a, 64); std::memcpy(f + 8, &b, 64);
+        return;
+    }
+    for (int e = 0; e < ne; ++e) f[e] = w[0] * S[e];
+    for (int k = 0; k < 9; ++k)
+        for (int e = 0; e < ne; ++e) f[e] += w[k + 1] * rest[k * ne + e];
+}
+CURCUMA_SHELLPAIR_CLONES void sumsFar(int ne, const double* __restrict__ p, const double* __restrict__ S, double* __restrict__ s)
+{
+    typedef float F8 __attribute__((vector_size(32)));
+    const float* rest = reinterpret_cast<const float*>(S + ne);
+    if (ne == 16) {
+        V8 a, b;
+        std::memcpy(&a, p, 64); std::memcpy(&b, p + 8, 64);
+        for (int k = 0; k < 9; ++k) {
+            F8 x, y;
+            std::memcpy(&x, rest + 16 * k, 32); std::memcpy(&y, rest + 16 * k + 8, 32);
+            const V8 v = a * __builtin_convertvector(x, V8) + b * __builtin_convertvector(y, V8);
+            s[k + 1] = ((v[0] + v[4]) + (v[1] + v[5])) + ((v[2] + v[6]) + (v[3] + v[7]));
+        }
+        return;
+    }
+    for (int k = 0; k < 9; ++k) {
+        double t = 0.0;
+        for (int e = 0; e < ne; ++e) t += p[e] * rest[k * ne + e];
+        s[k + 1] = t;
+    }
+}
 CURCUMA_SHELLPAIR_CLONES void symmetricColumn(int n, const double* m, double qj, const double* q, double* y, double& dot)
 {
     V8 sum[2] = {}, a, b, c;
@@ -136,6 +179,8 @@ void integrals(PairWork*, int, bool) {}
 void moments(const KindPair&, double, const double*, double (*)[9], bool) {}
 void contract(int, const double*, const double*, double*) {}
 void sums(int, const double*, const double*, double*) {}
+void contractFar(int, const double*, const double*, double*) {}
+void sumsFar(int, const double*, const double*, double*) {}
 void symmetricColumn(int n, const double* m, double qj, const double* q, double* y, double& dot) { for (int i = 0; i < n; ++i) { y[i] += m[i] * qj; dot += m[i] * q[i]; } }
 void coulombRow(int, const double*, const double*, const double*, const double*, const double*, double, double, double, double, bool, double*) {}
 #endif
@@ -259,6 +304,10 @@ bool XTB::overlapH0Blocks(const Vector& se, Matrix& S, Matrix& H0) const
     return true;
 }
 
+/// A pair whose dipole and quadrupole integrals (atomic units, operators at atom B) are all below this keeps them in FP32: rounding below
+/// kFarIntegral 2^-24. The overlap stays in FP64. CURCUMA_FAR_INTEGRAL: diagnostic, 0 = everything in FP64.
+static const double kFarIntegral = [] { const char* e = std::getenv("CURCUMA_FAR_INTEGRAL"); return e ? std::atof(e) : 1.0e-2; }();
+
 /// Integrals and H0 of a geometry as blocks of atom pairs, S as a dense matrix too (for the eigensolver). false = not possible, S unchanged.
 bool XTB::buildPairBlocks(const Vector& se, Matrix& S)
 {
@@ -307,6 +356,8 @@ bool XTB::buildPairBlocks(const Vector& se, Matrix& S)
                 if (col.s.size() < len) col.s.resize(len + len / 8);
             } else if (col.data.size() < 10 * len) col.data.resize(10 * (len + len / 8));
             double *block = B.integrals ? col.data.data() : col.s.data(), *h0 = col.h.data();
+            col.far.assign(col.atom.size(), 0);
+            unsigned char* far = col.far.data();
             for (const int iat : col.atom) {
                 const int na = B.n_ao[iat], ne = na * nb;
                 const double dR[3] = { R(jat, 0) - R(iat, 0), R(jat, 1) - R(iat, 1), R(jat, 2) - R(iat, 2) };
@@ -332,7 +383,22 @@ bool XTB::buildPairBlocks(const Vector& se, Matrix& S)
                                 for (int k = 4; k < 10; ++k) block[k * ne + to] = 1.5 * out[k][from] - (k == 4 || k == 6 || k == 9 ? tr : 0.0);
                             }
                     }
-                block += B.integrals ? 10 * ne : ne;
+                if (B.integrals) {
+                    double largest = 0.0;
+                    for (int e = ne; e < 10 * ne; ++e) largest = std::max(largest, std::abs(block[e]));
+                    *far = largest < kFarIntegral;
+                    if (*far) {   // in place: the FP32 value k is written behind the FP64 value k, which has been read
+                        float* rest = reinterpret_cast<float*>(block + ne);
+                        for (int e = 0; e < 9 * ne; ++e) {
+                            double x;
+                            std::memcpy(&x, block + ne + e, sizeof(x));
+                            const float y = static_cast<float>(x);
+                            std::memcpy(rest + e, &y, sizeof(y));
+                        }
+                    }
+                }
+                block += B.integrals ? PairBlocks::blockLength(ne, *far) : ne;
+                ++far;
                 h0 += ne;
             }
             if (!Eigen::Map<const Eigen::VectorXd>(col.h.data(), elements).allFinite()) finite = false;   // H0 = S x factor: S as well
@@ -342,7 +408,7 @@ bool XTB::buildPairBlocks(const Vector& se, Matrix& S)
     S = std::move(m_S_space);
     S.resize(m_basis.nao, m_basis.nao);
     parallelStripes(threads, [&](int tid, int nth) { for (int mu = tid; mu < m_basis.nao; mu += nth) S.row(mu).setZero(); });
-    scatterPairBlocks(B.integrals ? &PairBlocks::Column::data : &PairBlocks::Column::s, B.integrals ? 10 : 1, S);
+    scatterPairBlocks(B.integrals ? &PairBlocks::Column::data : &PairBlocks::Column::s, B.integrals, S);
     B.valid = true;
     return true;
 }
@@ -382,6 +448,7 @@ template <class Out> void XTB::potentialOfPairBlocks(const Eigen::VectorXd& v_ao
             const double* block = B.integrals ? col.data.data() : col.s.data();
             const int nb = B.n_ao[jat], nu0 = B.first_ao[jat];
             std::size_t first = 0;
+            const unsigned char* far = col.far.data();
             for (const int iat : col.atom) {
                 const int na = B.n_ao[iat], mu0 = B.first_ao[iat], ne = na * nb;
                 if (B.integrals) {
@@ -393,14 +460,15 @@ template <class Out> void XTB::potentialOfPairBlocks(const Eigen::VectorXd& v_ao
                     w[0] = x * di[0] + y * di[1] + z * di[2] + 0.5 * (x * ux + y * uy + z * uz);
                     w[1] = di[0] + dj[0] + ux; w[2] = di[1] + dj[1] + uy; w[3] = di[2] + dj[2] + uz;
                     for (int k = 0; k < 6; ++k) w[4 + k] = qi[k] + qj[k];
-                    shellpair::contract(ne, w, block, f);
+                    if (*far) shellpair::contractFar(ne, w, block, f); else shellpair::contract(ne, w, block, f);
                     for (int a = 0; a < na; ++a)
                         for (int b = 0; b < nb; ++b) f[a * nb + b] = 0.5 * (f[a * nb + b] + block[a * nb + b] * (v_ao(mu0 + a) + v_ao(nu0 + b)));
                 } else
                     for (int a = 0; a < na; ++a)
                         for (int b = 0; b < nb; ++b) f[a * nb + b] = 0.5 * block[a * nb + b] * (v_ao(mu0 + a) + v_ao(nu0 + b));
                 out(iat, jat, first, f);
-                block += B.integrals ? 10 * ne : ne;
+                block += B.integrals ? PairBlocks::blockLength(ne, *far) : ne;
+                ++far;
                 first += ne;
             }
         }
@@ -445,13 +513,14 @@ void XTB::pairFock()
     m_fock_pairs = true;
 }
 
-/// M(mu, nu) = M(nu, mu) = elements of the blocks; every stride-th block of from (1, or 10 for S in Column::data).
-void XTB::scatterPairBlocks(std::vector<double> PairBlocks::Column::*from, int stride, Matrix& M) const
+/// M(mu, nu) = M(nu, mu) = elements of the blocks; integrals: from is Column::data, its S.
+void XTB::scatterPairBlocks(std::vector<double> PairBlocks::Column::*from, bool integrals, Matrix& M) const
 {
     const PairBlocks& B = m_pair_blocks;
     parallelStripes(effectiveIntraThreads(m_basis.nao), [&](int tid, int nth) {
         for (int jat = tid; jat < m_atomcount; jat += nth) {
             const double* x = (B.columns[jat].*from).data();
+            const unsigned char* far = B.columns[jat].far.data();
             for (const int iat : B.columns[jat].atom) {
                 const int na = B.n_ao[iat], nb = B.n_ao[jat], mu0 = B.first_ao[iat], nu0 = B.first_ao[jat];
                 for (int a = 0; a < na; ++a)
@@ -459,7 +528,8 @@ void XTB::scatterPairBlocks(std::vector<double> PairBlocks::Column::*from, int s
                         M(mu0 + a, nu0 + b) = x[a * nb + b];
                         if (iat != jat) M(nu0 + b, mu0 + a) = x[a * nb + b];
                     }
-                x += stride * na * nb;
+                x += integrals ? PairBlocks::blockLength(na * nb, *far) : na * nb;
+                ++far;
             }
         }
     });
@@ -470,7 +540,7 @@ void XTB::completeFock()
     if (!m_fock_pairs) return;
     m_fock_pairs = false;
     m_F = Matrix::Zero(m_basis.nao, m_basis.nao);
-    scatterPairBlocks(&PairBlocks::Column::f, 1, m_F);
+    scatterPairBlocks(&PairBlocks::Column::f, false, m_F);
 }
 
 void XTB::completeH0()
@@ -478,7 +548,7 @@ void XTB::completeH0()
     if (!m_h0_pairs) return;
     m_h0_pairs = false;
     m_H0 = Matrix::Zero(m_basis.nao, m_basis.nao);
-    scatterPairBlocks(&PairBlocks::Column::h, 1, m_H0);
+    scatterPairBlocks(&PairBlocks::Column::h, false, m_H0);
 }
 
 /// Tr(P H0), sums per atom added in the order of the atoms (independent of the thread count). After populationsFromPairBlocks().
@@ -533,6 +603,7 @@ void XTB::populationsFromPairBlocks(Vector& n_sh)
         for (int jat = tid; jat < nat; jat += nth) {
             const PairBlocks::Column& col = B.columns[jat];
             const double *block = col.data.data(), *p = col.p.data();
+            const unsigned char* far = col.far.data();
             const int nb = B.n_ao[jat], nu0 = B.first_ao[jat];
             for (const int iat : col.atom) {
                 const int na = B.n_ao[iat], mu0 = B.first_ao[iat], ne = na * nb;
@@ -545,7 +616,7 @@ void XTB::populationsFromPairBlocks(Vector& n_sh)
                         if (iat != jat) t.n(nu0 + b) += ps;
                     }
                 }
-                shellpair::sums(ne, p, block, s);
+                if (*far) shellpair::sumsFar(ne, p, block, s); else shellpair::sums(ne, p, block, s);
                 for (int k = 0; k < 3; ++k) t.d(k, jat) -= s[1 + k];
                 for (int k = 0; k < 6; ++k) t.q(k, jat) -= s[4 + k];
                 if (iat != jat) {
@@ -558,7 +629,8 @@ void XTB::populationsFromPairBlocks(Vector& n_sh)
                     t.d(0, iat) -= dx + x * n; t.d(1, iat) -= dy + y * n; t.d(2, iat) -= dz + z * n;
                     for (int k = 0; k < 6; ++k) t.q(k, iat) -= s[4 + k] + shift[k];
                 }
-                block += 10 * ne;
+                block += PairBlocks::blockLength(ne, *far);
+                ++far;
                 p += ne;
             }
         }
@@ -593,12 +665,15 @@ void XTB::addPairBlockGradient(const Vector& se, bool mp_grad, Vector& dEdcn)
         double sum_ps[16], shp[16];   // sum P S, factor of the shell polynomials
         for (int jat = tid; jat < nat; jat += nth) {
             const PairBlocks::Column& col = B.columns[jat];
-            const int nb = B.n_ao[jat], stride = B.integrals ? 10 : 1;
+            const int nb = B.n_ao[jat];
+            const unsigned char* far = col.far.data();
             const double *P = col.p.data(), *W = col.w.data(), *H = col.h.data(), *S = B.integrals ? col.data.data() : col.s.data();
             for (const int iat : col.atom) {
                 const int ne = B.n_ao[iat] * nb;
                 const double *p = P, *w = W, *h = H, *s = S;
-                P += ne; W += ne; H += ne; S += stride * ne;
+                P += ne; W += ne; H += ne;
+                S += B.integrals ? PairBlocks::blockLength(ne, *far) : ne;
+                ++far;
                 if (iat == jat) {   // H0 on the diagonal is the self-energy
                     for (int ish = m_basis.ish_at[iat]; ish < m_basis.ish_at[iat] + m_basis.nsh_at[iat]; ++ish)
                         for (int a = m_basis.iao_sh[ish] - B.first_ao[iat], end = a + m_basis.nao_sh[ish]; a < end; ++a) dcn(iat) -= m_h0.kcn[ish] * p[a * nb + a];

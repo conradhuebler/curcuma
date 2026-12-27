@@ -1,0 +1,98 @@
+/*
+ * <FP64 SCF iterations by rotation of the FP32 orbitals (XTB::refineStep), native GFN1/GFN2 on the CPU>
+ * Copyright (C) 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
+ *
+ * Energy, gradient, HOMO and LUMO against the same SCF with an eigensolve in every iteration, also when every rotation is refused; three equal
+ * runs with four threads must be bitwise equal. Two geometries with the same object. Without AVX-512 products both sides are the LAPACK path.
+ *
+ *   test_xtb_fp64_refine <gfn1|gfn2> <file.xyz>
+ *
+ * Claude Generated (Dec 2026). GPL-3.0.
+ */
+
+#include "src/core/elements.h"
+#include "src/core/energy_calculators/qm_methods/xtb_native.h"
+
+#include "src/core/energy_calculators/qm_methods/avx512_product.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <string>
+#include <vector>
+
+using curcuma::xtb::MethodType;
+using curcuma::xtb::XTB;
+
+namespace {
+struct Result { double e[2], homo[2], lumo[2]; Eigen::MatrixXd g[2]; int steps = 0; };
+}
+
+int main(int argc, char** argv)
+{
+    if (argc < 3) return 2;
+#ifndef _WIN32
+    setenv("CURCUMA_SPLIT_MIN_NAO", "2", 1);
+#endif
+    std::ifstream f(argv[2]);
+    int nat = 0;
+    std::string line;
+    if (!(f >> nat) || nat < 1) { std::printf("cannot read %s\n", argv[2]); return 2; }
+    std::getline(f, line);
+    std::getline(f, line);
+    std::vector<int> Z(nat);
+    std::vector<double> x(3 * nat);
+    for (int i = 0; i < nat; ++i) {
+        std::string el;
+        if (!(f >> el >> x[3 * i] >> x[3 * i + 1] >> x[3 * i + 2])) return 2;
+        std::getline(f, line);
+        Z[i] = Elements::String2Element(el);
+    }
+    const auto run = [&](double angle, double threshold) {
+        XTB m(std::string(argv[1]) == "gfn1" ? MethodType::GFN1 : MethodType::GFN2);
+        m.setScfThreshold(threshold);
+        m.setFp32ThresholdCpu(1.0e-4);
+        m.setRefineMaxAngle(angle);
+        m.setIntraThreads(4);
+        Result r;
+        if (!m.InitialiseMolecule(Z.data(), x.data(), nat, 0.0, 0)) { r.steps = -1; return r; }
+        for (int g = 0; g < 2; ++g) {
+            if (g > 0) {
+                Matrix geom(nat, 3);
+                for (int i = 0; i < nat; ++i)
+                    for (int k = 0; k < 3; ++k) geom(i, k) = x[3 * i + k] + 0.02 * std::sin(1.7 * i + 2.3 * k);
+                if (!m.UpdateMolecule(geom)) { r.steps = -1; return r; }
+            }
+            r.e[g] = m.Calculation(true);
+            r.g[g] = m.Gradient();
+            r.steps += m.refineSteps();
+            r.homo[g] = m.getHOMOEnergy();
+            r.lumo[g] = m.getLUMOEnergy();
+        }
+        return r;
+    };
+    const Result full = run(0.0, 1.0e-10);
+    bool ok = full.steps == 0;
+    for (const double angle : { 0.02, 1.0e-12 }) {
+        const Result r = run(angle, 1.0e-10);
+        if (r.steps < 0) return 1;
+        for (int g = 0; g < 2; ++g) {
+            const double de = std::abs(r.e[g] - full.e[g]), dg = (r.g[g] - full.g[g]).cwiseAbs().maxCoeff();
+            const double dl = std::max(std::abs(r.homo[g] - full.homo[g]), std::abs(r.lumo[g] - full.lumo[g]));
+            std::printf("%s largest angle %.0e, geometry %d: %d rotation steps so far, dE %.1e Eh, gradient %.1e Eh/A, HOMO and LUMO %.1e Eh\n", argv[1], angle, g, r.steps, de, dg, dl);
+            ok = ok && de < 1.0e-8 && dg < 5.0e-9 && dl < 1.0e-7;
+        }
+        if (angle > 0.01 && curcuma::avx512::available<double>()) ok = ok && r.steps > 0;
+    }
+    const Result a = run(0.02, 2.0e-5);
+    for (int k = 0; k < 2; ++k) {
+        const Result b = run(0.02, 2.0e-5);
+        for (int g = 0; g < 2; ++g) {
+            const bool same = a.e[g] == b.e[g] && (a.g[g].array() == b.g[g].array()).all();
+            if (!same) std::printf("equal runs differ: geometry %d, gradient by %.1e\n", g, (a.g[g] - b.g[g]).cwiseAbs().maxCoeff());
+            ok = ok && same;
+        }
+    }
+    return ok ? 0 : 1;
+}

@@ -160,6 +160,17 @@ foreach(_split_method gfn1 gfn2)
     set_tests_properties(xtb_eigen_split_${_split_method} PROPERTIES TIMEOUT 120 LABELS "scf_extrapolation;${_split_method}")
 endforeach()
 
+# FP64 iterations by rotation of the FP32 orbitals against eigensolves, equal runs bitwise equal (Claude Generated, Dec 2026)
+add_executable(test_xtb_fp64_refine test_xtb_fp64_refine.cpp)
+target_link_libraries(test_xtb_fp64_refine PRIVATE curcuma_core)
+target_include_directories(test_xtb_fp64_refine PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/external)
+target_compile_features(test_xtb_fp64_refine PRIVATE cxx_std_17)
+foreach(_split_method gfn1 gfn2)
+    add_test(NAME xtb_fp64_refine_${_split_method}
+        COMMAND test_xtb_fp64_refine ${_split_method} ${CMAKE_SOURCE_DIR}/test_cases/structures/clusters/jl22-bgal.xtb-gfn2-opt.xyz)
+    set_tests_properties(xtb_fp64_refine_${_split_method} PROPERTIES PROCESSORS 4 TIMEOUT 120 LABELS "scf_extrapolation;${_split_method}")
+endforeach()
+
 # -scf_carry_orbitals: carried orbitals against eigensolves over several geometries (Claude Generated, Dec 2026)
 add_executable(test_xtb_carry_orbitals test_xtb_carry_orbitals.cpp)
 target_link_libraries(test_xtb_carry_orbitals PRIVATE curcuma_core)

@@ -35,6 +35,7 @@
 #include <Eigen/Dense>
 #include <functional>
 #include <memory>
+#include <new>
 #include <vector>
 
 // Optional intra-evaluator worker pool (WP2 extension): the GFN2 whole-molecule D4
@@ -42,6 +43,7 @@
 // out of this widely-included file; d4_evaluator.cpp includes it.
 class CxxThreadPool;
 namespace curcuma::d4pair { struct Kind; }   // d4_pair_kernel.h
+namespace curcuma::atm { struct Pair; }      // d4_atm_kernel.h
 
 namespace curcuma::dispersion {
 
@@ -266,6 +268,10 @@ private:
     std::unique_ptr<CxxThreadPool> m_pool;
     Parallel m_parallel;
     void onThreads(int n, const std::function<void(int, int)>& worker);
+    /// Table of the pairs for the three-body term, computeATM() with setFastPow (Claude Generated, Dec 2026).
+    struct AlignedDelete { void operator()(curcuma::atm::Pair* p) const { ::operator delete(p, std::align_val_t(64)); } };
+    std::unique_ptr<curcuma::atm::Pair[], AlignedDelete> m_atm_pairs;
+    std::size_t m_atm_pairs_size = 0;
     double m_last_atm_setup_ms = 0.0;
 };
 

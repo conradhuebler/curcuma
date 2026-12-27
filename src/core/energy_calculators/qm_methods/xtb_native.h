@@ -1139,10 +1139,10 @@ public:
                                 std::vector<double>& zeff, std::vector<double>& refcn,
                                 std::vector<double>& refcovcn, std::vector<double>& refq,
                                 std::vector<int>& nref) const;            // xtb_native.cpp
-    Vector  getOrbitalEnergies() const { if (m_carry_pending) const_cast<XTB*>(this)->carryEigenvectors(); return m_wfn.eps; }
+    Vector  getOrbitalEnergies() const { if (m_carry_pending) const_cast<XTB*>(this)->carryEigenvectors(false); return m_wfn.eps; }
     Matrix  getMOCoefficients() const { const_cast<XTB*>(this)->ensureHostWavefunction(); const_cast<XTB*>(this)->carryEigenvectors(); return m_wfn.C; }
     Matrix  MolecularOrbitals() const { const_cast<XTB*>(this)->ensureHostWavefunction(); const_cast<XTB*>(this)->carryEigenvectors(); return m_mo; }
-    Vector  Energies() const { if (m_carry_pending) const_cast<XTB*>(this)->carryEigenvectors(); return m_energies; }
+    Vector  Energies() const { if (m_carry_pending) const_cast<XTB*>(this)->carryEigenvectors(false); return m_energies; }
     int     NumElectrons() const { return m_num_electrons; }
     Matrix  getDensity() const { const_cast<XTB*>(this)->ensureHostWavefunction(); const_cast<XTB*>(this)->completeDensity(); return m_wfn.P; }
     // Converged per-iteration SCC energy components (Eh), cached from the last
@@ -1474,6 +1474,8 @@ public:
     void setPseudoDiagCpu(bool on, double max_dq, int max_steps, int min_nao)
     { m_pseudo_cpu = on; if (max_dq > 0.0) m_pseudo_max_dq = max_dq; if (max_steps > 0) m_pseudo_max_steps = max_steps; if (min_nao >= 0) m_pseudo_min_nao = min_nao; }
     void setCarryOrbitals(bool on) { m_carry_cpu = on; }   // -scf_carry_orbitals (Claude Generated, Dec 2026)
+    void setRefineMaxAngle(double a) { m_refine_max_angle = a; }   // -scf_refine_max_angle (Claude Generated, Dec 2026)
+    int  refineSteps() const { return m_refine_steps; }             // FP64 iterations of the last SCF without an eigensolve
     void setCarryMinNao(int n) { m_carry_min_nao = std::max(1, n); }
     int  carrySteps() const { return m_carry_steps; }      // rotation steps of the last SCF
     int  pseudoDiagCpuCounts(int& rejected) const { rejected = m_pseudo_rejected; return m_pseudo_taken; }
@@ -1670,7 +1672,8 @@ private:
     struct PairBlocks {
         struct Column {                 // atom B with all atoms A <= B in reach
             std::vector<int> atom;
-            std::vector<double> data;   // per pair: S, D (3), Q (6), each n_ao(A) x n_ao(B), row by row
+            std::vector<double> data;   // per pair: S, D (3), Q (6), each n_ao(A) x n_ao(B), row by row; D and Q in FP32 where far is set
+            std::vector<unsigned char> far;   // per pair: all elements of D and Q are small, see kFarIntegral in xtb_pair_blocks.cpp
             std::vector<double> s, h, f, p, w;   // S (GFN1 only), H0, F, P and W, each n_ao(A) x n_ao(B) per pair
         };
         bool valid = false;
@@ -1679,6 +1682,7 @@ private:
         std::vector<int> first_ao, n_ao;
         std::vector<Column> columns;
         std::shared_ptr<shellpair::Kinds> kinds;
+        static std::size_t blockLength(int ne, bool far) { return far ? ne + (9 * static_cast<std::size_t>(ne) + 1) / 2 : 10 * static_cast<std::size_t>(ne); }
         mutable const double* fock = nullptr;   // storage of the last Fock matrix of this geometry: zero outside the pairs
     };
     void   shellKinds(const std::vector<CGTO::Shell>& shells, shellpair::Kinds& out) const;
@@ -1748,7 +1752,7 @@ private:
                                const Eigen::MatrixXd& qp_at) const;
     template <class Out> void potentialOfPairBlocks(const Eigen::VectorXd& v_ao, const Potential& pot, Out&& out) const;
     Vector gammaTimes(const Vector& q) const;                            // xtb_coulomb.cpp
-    void scatterPairBlocks(std::vector<double> PairBlocks::Column::*from, int stride, Matrix& M) const;
+    void scatterPairBlocks(std::vector<double> PairBlocks::Column::*from, bool integrals, Matrix& M) const;
     void gatherPairBlocks(const Matrix& M, std::vector<double> PairBlocks::Column::*to);   // blocks of a dense symmetric matrix
     void pairFock();                                                     // F of m_pot to Column::f, m_F stays empty (m_fock_pairs)
     void completeFock();                                                 // m_F from Column::f
@@ -1793,7 +1797,7 @@ private:
     void carryProduct(const MA& A, bool ta, const MB& B, bool tb, MC& C, bool upper = false, typename MC::Scalar alpha = 1, bool add = false) const;
     template <class Mat> double carryEdge(const Mat& G, int sign, int blocks) const;
     void carryEnd(bool converged);
-    void carryEigenvectors();
+    void carryEigenvectors(bool orbitals = true);   // false: the orbital energies are enough
     // Eigensolve in parts, occupied orbitals only (xtb_eigen_split.cpp, Claude Generated, Dec 2026)
     bool splitEigensolveAllowed() const;
     bool splitFactorOverlap();
@@ -1802,6 +1806,9 @@ private:
     template <typename T> bool splitEigensolveT(const Matrix& F, const std::function<void(const std::function<void()>&)>& placed);
     bool splitWeightedDensity(Matrix& W) const;
     bool splitWeightedPairs();   // the same to PairBlocks::Column::w
+    bool refineStep();           // FP64 iteration by a rotation of the FP32 orbitals
+    bool refineEigenvectors(bool orbitals);   // the eigenvectors and energies after it, on demand; false: the last step was none
+    void refineResidual(Eigen::MatrixXd* SC);
     void completeOrbitals();
     template <typename T> bool splitPairDensityT(int m, const Eigen::VectorXd& occ, std::vector<double> PairBlocks::Column::*to);   // xtb_eigen_split.cpp
     void completeDensity();   // m_wfn.P of the last split eigensolve outside the pairs of m_pair_blocks as well
@@ -2282,6 +2289,10 @@ private:
     int         m_pseudo_taken = 0, m_pseudo_rejected = 0;
     // Orbitals of the previous geometry on the CPU (xtb_orbital_carry.cpp, Claude Generated, Dec 2026)
     bool        m_carry_cpu = false;             // -scf_carry_orbitals
+    double      m_refine_max_angle = 0.02;       // -scf_refine_max_angle, 0 = off
+    int         m_refine_steps = 0;              // of this SCF
+    bool        m_refine_ok = false;             // this SCF may use refineStep(): F as pair blocks, no refusal for want of a gap
+    bool        m_refine_early = false;          // this iteration would be FP32 without refineStep(): its replacement if refused
     int         m_carry_min_nao = 400;             // -scf_carry_min_nao
     double      m_carry_dq = 0.0;                // max|dq| of the previous iteration
     double      m_carry_rest = 0.0;              // bound of |C_o^T S C_o - 1| left by steps that only restored the norms
@@ -2558,6 +2569,7 @@ inline void applyXtbScfConfig(XTB& xtb, const json& cfg)
         xtb.setPseudoDiagCpu(pd, pdq, pst, pmin);
     }
     lookup("scf_carry_orbitals", [&](const json& v){ if (v.is_boolean()) xtb.setCarryOrbitals(v.get<bool>()); });
+    lookup("scf_refine_max_angle", [&](const json& v){ if (v.is_number()) xtb.setRefineMaxAngle(v.get<double>()); });
     lookup("scf_carry_min_nao",  [&](const json& v){ if (v.is_number()) xtb.setCarryMinNao(static_cast<int>(std::lround(v.get<double>()))); });
     // Performance knobs (Claude Generated, Sep 2026). Defaults are the measured ones;
     // these exist so a machine can be tuned without a rebuild (scripts/tuning_sweep.py).

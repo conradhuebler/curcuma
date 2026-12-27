@@ -140,7 +140,8 @@
 // 51 = Dec 26 2026: D4Evaluator members of the two-body kernel (m_elements, m_atom_at, m_xyz_at) instead of the pair list.
 // 52 = Dec 26 2026: XTB members of the atom pair blocks (PairBlocks, m_fock_pairs, m_h0_pairs, m_S_space), D4Evaluator::m_parallel.
 // 53 = Dec 26 2026: merge of both branches; no plugin built from either of them fits.
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 53
+// 54 = Dec 26 2026: XTB gained m_refine_*, PairBlocks::Column::far; D4Evaluator gained m_atm_pairs.
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 54
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

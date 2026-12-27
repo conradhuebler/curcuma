@@ -34,10 +34,25 @@ struct EigenSplit {
     };
     Part<double> d;
     Part<float> f;
+    /// FP64 iterations without an eigensolve (refineStep): the occupied orbitals are d.C, the rest here.
+    struct Refine {
+        bool usable = false;            // f holds a solution of this geometry
+        bool ready = false;             // Cv and ev are made, d.C and e are current
+        bool last = false;              // the density belongs to d.C, G is not diagonal
+        bool turn = false;              // Cv is not turned by theta yet
+        bool energies = false;          // XTB::m_wfn.eps are eigenvalues
+        double rest = 0.0;              // bound of the error of C^T S C = 1 left by the steps so far
+        int m = 0;                      // occupied orbitals
+        Mat<float> Cv, Cf, R, T, theta, D, K;   // virtual orbitals; d.C; F C - S C e; Cv^T R; angles; workspace
+        std::vector<double> e, ev;      // orbital energies, occupied and virtual
+        avx512::Packed<float> a, b;
+    } r;
     Eigen::MatrixXd inv;                // L^-1
     int ncol = 0;                       // columns of C that are orbitals
     bool pending = false;               // m_wfn.C is not formed yet (from A, tau and the tridiagonal matrix)
     bool valid = false;                 // C belongs to the current density
+    bool eigen_only = false;            // no density (refineEigenvectors)
+    bool energies_only = false;         // no orbitals either
     bool pending_f = false;             // the last step was FP32
     void newOverlap() { *this = EigenSplit(); }
 };

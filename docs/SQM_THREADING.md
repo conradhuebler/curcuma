@@ -799,6 +799,49 @@ With 2910 atoms one FP64 step is left, too few to remove the FP32 noise, hence t
 (66, 173 and 197 atoms) and 2 pairs of 1.7 and 1.9 ps, at most 0.03 K/ps per atom apart. NVE with 1410 atoms was not run.
 The first version of this section (Dec 25) named larger errors: the script had read the gradient norm in the file header as a gradient.
 
+### FP64 iterations without an eigensolve (Dec 27, 2026)
+
+AI-generated, machine-tested. `XTB::refineStep` in `xtb_eigen_split.cpp`, default on where the eigensolve in parts and the blocks of atom pairs are used
+(AMD with AVX-512, molecules, closed shell, s and p shells, from 200 basis functions); `-scf_refine_max_angle 0` switches it off.
+
+The last FP32 solution gives all orbitals. An FP64 iteration then rotates the occupied ones, C_o in FP64, C_v in FP32:
+
+    R = F C_o - S C_o e,   theta_ki = -(C_v^T R)_ki / (e_k - e_i),   C_o <- C_o + C_v theta - 1/2 C_o (C_o^T S C_o - 1 + theta^T theta)
+
+- first order in the change of F, exact at the fixed point R = 0; only R needs FP64, and it comes from the blocks of atom pairs
+- W of the gradient is 2 C_o G C_o^T with the full matrix G = C_o^T F C_o
+- the error of the orthonormality left by the steps is summed up; above 1e-4 x the SCF threshold C_o^T S C_o is computed
+- used from max|dq| = 1e-2 on, as a step is cheaper than an FP32 eigensolve; a value of `-scf_fp32_threshold` set by the user stays the switch point
+- a gap below 56 kT, fractional occupations: the former path for the rest of the SCF. An angle above 0.02: an eigensolve for this iteration
+- orbital energies (HOMO, LUMO at verbosity 2 and above) cost one more reduction with eigenvalues, orbitals one full eigensolve, both only on request;
+  neither changes the energy or the gradient
+
+MD step at 1410 atoms, 8 threads, verbosity 0, two alternating runs, ms (together with the three changes of the next section):
+
+| | before | switch at 1e-4 | 1e-3 | 1e-2 (default) | 1e-1 |
+|---|---|---|---|---|---|
+| gfn2 | 1532 | 1235 | 1092 | 951 | 960 |
+| gfn1 | 1860 | 1652 | 1432 | 1224 | 1228 |
+| largest gradient error, gfn2 / gfn1, 1e-6 Eh/A | 4.1 / 7.9 | 3.5 / 7.9 | 2.2 / 2.5 | 2.1 / 3.2 | 2.1 / 3.2 |
+
+The gradient error is against an SCF threshold of 1e-9. On 103 (gfn2) and 104 (gfn1) small structures with the path forced the largest error does not change
+(9.6e-6 and 7.1e-6). At a threshold of 1e-10 the gradients differ by at most 7.0e-10 (gfn2) and 9.1e-10 (gfn1) from the eigensolver, with up to 7 more iterations. HOMO and LUMO of two molecules are equal in all printed digits, six equal runs are bitwise equal.
+NVE, 0.5 fs, 600 K start, 0.3 to 0.7 ps, two molecules x two methods x two seeds: drift of both versions between -0.18 and 0.06 mEh/ps.
+Tests: ctest `xtb_fp64_refine_gfn1`, `_gfn2`.
+Not tested: long NVE runs, more than 1410 atoms, more than 8 threads, optimisations with a gap that closes on the way.
+
+### Finer tiles, FP32 for small integrals and for the three-body term (Dec 27, 2026)
+
+AI-generated, machine-tested. Per MD step, 1410 atoms:
+
+- density and W: a tile leaves out its rows without a near pair in steps of one vector (8 or 16 rows): 4 ms (gfn2), 6 ms (gfn1), bitwise equal
+- gfn2 dipole and quadrupole integrals of a pair are FP32 when all of them are below 1e-2 (rounding below 6e-10): Fock matrix 11.8 -> 8.7 ms,
+  populations 13.0 -> 8.8 ms. `CURCUMA_FAR_INTEGRAL=0`: all in FP64
+- D4 three-body term: one FP32 record per pair instead of five FP64 tables, 16 triples at a time: D4 19.5 -> 12.3 ms.
+  `-xtb.fast_cpu_levers eig,ints,reduce` keeps the FP64 loop
+
+At an SCF threshold of 1e-10 the last two change gradients by at most 9.4e-11 Eh/A (106 structures).
+
 ## The eigensolve — was the wall, now threads (WP1, fixed)
 
 Originally the per-iteration eigensolve did **not** thread (dsyevd unchanged t1→t8 at

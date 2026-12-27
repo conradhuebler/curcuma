@@ -1477,6 +1477,7 @@ double XTB::Calculation(bool gradient)
     m_t_xfx = m_t_diag = m_t_back = m_t_dens = m_t_xfx_copy = 0.0;
     m_t_pop_nsh = m_t_pop_mp = 0.0;
     m_eig_calls_native = m_eig_calls_fp32 = m_eig_calls_lapack = 0;
+    m_refine_steps = 0;
 
     // Intra-molecule thread count for the per-iteration eigensolve. The eigensolve
     // (dsygst/dsyevd/dtrsm) is the one region handed to MKL rather than the
@@ -2048,6 +2049,8 @@ double XTB::Calculation(bool gradient)
     const bool pair_fock = mode == ScfMode::Broyden && m_pair_blocks.valid && (m_mp_initialized || !m_pair_blocks.integrals) && m_x_pending
         && !m_external_eigensolver && !carryWanted() && !m_pseudo_cpu && !scf_jac_active && splitEigensolveAllowed() && !std::getenv("CURCUMA_DUMP_FS");
     if (!pair_fock) completeH0();
+    constexpr double kRefineSwitch = 1.0e-2;   // max|dq| from which on refineStep() is tried (docs/SQM_THREADING.md)
+    m_refine_ok = pair_fock && m_refine_max_angle > 0.0;
     bool fock_is_last = false;   // m_F holds the Fock matrix of the last iteration (CPU loop)
     if (m_carry_cpu) {
         MklThreadScope carry_scope(eig_threads);
@@ -2575,6 +2578,9 @@ double XTB::Calculation(bool gradient)
             // (previous max|dq| above the threshold; iter 0 starts in FP32 via dq_prev=1e30),
             // reverting to FP64 near convergence so the converged energy is FP64. Claude Generated.
             m_eig_fp32 = fp32_wanted(dq_prev);
+            // FP64 iterations by rotation (refineStep) cost less than an FP32 eigensolve: earlier, unless the user has set the switch point
+            m_refine_early = m_eig_fp32 && m_refine_ok && m_scf_fp32_threshold_cpu > 0.0 && dq_prev <= kRefineSwitch;
+            if (m_refine_early) m_eig_fp32 = false;
             m_carry_dq = std::max(dq_prev, 0.0);
             // Oct 2026 (opt-in -scf_pseudo_diag_cpu): a pseudo-diagonalisation step may replace the
             // eigensolve while the residual is below scf_pseudo_diag_max_dq and still above 10x the
@@ -3400,6 +3406,7 @@ double XTB::Calculation(bool gradient)
                                     m_t_xfx_copy, m_t_xfx_copy / it);
         CurcumaLogger::info_fmt("      - eigensolve branch calls: lapack {}, native {}, fp32 {}",
                                 m_eig_calls_lapack, m_eig_calls_native, m_eig_calls_fp32);
+        if (m_refine_steps > 0) CurcumaLogger::info_fmt("      - FP64 iterations by rotation of the FP32 orbitals: {}", m_refine_steps);
         if (m_blas_threads > 0)
             CurcumaLogger::info_fmt("      - BLAS/LAPACK threads in the solve : {}", m_blas_threads);
         CurcumaLogger::info_fmt("    - dsyevd      : {:8.2f} ms ({:5.2f}/it)", m_t_diag,   m_t_diag / it);
@@ -3989,14 +3996,14 @@ void XTB::buildReferenceOccupations()
  * ------------------------------------------------------------------------- */
 double XTB::getHOMOEnergy() const
 {
-    if (m_carry_pending) const_cast<XTB*>(this)->carryEigenvectors();   // else the energies are there, with or without orbitals
+    if (m_carry_pending) const_cast<XTB*>(this)->carryEigenvectors(false);   // else the energies are there, with or without orbitals
     const int homo_idx = static_cast<int>(std::floor(m_wfn.nocc / 2.0)) - 1;
     if (homo_idx < 0 || homo_idx >= m_wfn.eps.size()) return 0.0;
     return m_wfn.eps(homo_idx);
 }
 double XTB::getLUMOEnergy() const
 {
-    if (m_carry_pending) const_cast<XTB*>(this)->carryEigenvectors();   // else the energies are there, with or without orbitals
+    if (m_carry_pending) const_cast<XTB*>(this)->carryEigenvectors(false);   // else the energies are there, with or without orbitals
     const int lumo_idx = static_cast<int>(std::floor(m_wfn.nocc / 2.0));
     if (lumo_idx < 0 || lumo_idx >= m_wfn.eps.size()) return 0.0;
     return m_wfn.eps(lumo_idx);

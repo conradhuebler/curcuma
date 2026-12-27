@@ -136,6 +136,62 @@ CURCUMA_KERNEL(kernel, CURCUMA_AVX512_BF16, BF16, float, __m512, 16, __mmask16, 
     const __m512bh x = (__m512bh)_mm512_set1_epi32(reinterpret_cast<const int*>(b)[j]);
     for (int i = 0; i < 3; ++i) s[j][i] = _mm512_dpbf16_ps(s[j][i], (__m512bh)_mm512_load_si512(a + 32 * i), x);)
 #undef CURCUMA_KERNEL
+
+/// kernel() for the V < 3 vectors of rows at[0 .. V-1] of the panel only, the same operations for each element. Claude Generated (Dec 2026).
+template <int V> CURCUMA_AVX512 inline void kernelRows(const int* at, int kc, const double* a, const double* b, double* c, std::int64_t ldc, int rows, int cols, double alpha)
+{
+    __m512d s[8][V];
+    for (auto& r : s) for (auto& v : r) v = _mm512_setzero_pd();
+    const double* av[V];
+    for (int i = 0; i < V; ++i) av[i] = a + 8 * at[i];
+    for (int k = 0; k < kc; ++k, b += 8) {
+        __m512d x[V];
+        for (int i = 0; i < V; ++i) x[i] = _mm512_load_pd(av[i] + 24 * static_cast<std::ptrdiff_t>(k));
+        _Pragma("GCC unroll 8") for (int j = 0; j < 8; ++j) {
+            const __m512d y = _mm512_set1_pd(b[j]);
+            for (int i = 0; i < V; ++i) s[j][i] = _mm512_fmadd_pd(x[i], y, s[j][i]);
+        }
+    }
+    for (int j = 0; j < cols; ++j)
+        for (int i = 0; i < V; ++i) {
+            const __mmask8 m = static_cast<__mmask8>((1u << std::clamp(rows - 8 * at[i], 0, 8)) - 1u);
+            double* p = c + j * ldc + 8 * at[i];
+            if (m) _mm512_mask_storeu_pd(p, m, _mm512_fmadd_pd(s[j][i], _mm512_set1_pd(alpha), _mm512_maskz_loadu_pd(m, p)));
+        }
+}
+template <int V> CURCUMA_AVX512 inline void kernelRows(const int* at, int kc, const float* a, const float* b, float* c, std::int64_t ldc, int rows, int cols, float alpha)
+{
+    __m512 s[8][V];
+    for (auto& r : s) for (auto& v : r) v = _mm512_setzero_ps();
+    const float* av[V];
+    for (int i = 0; i < V; ++i) av[i] = a + 16 * at[i];
+    for (int k = 0; k < kc; ++k, b += 8) {
+        __m512 x[V];
+        for (int i = 0; i < V; ++i) x[i] = _mm512_load_ps(av[i] + 48 * static_cast<std::ptrdiff_t>(k));
+        _Pragma("GCC unroll 8") for (int j = 0; j < 8; ++j) {
+            const __m512 y = _mm512_set1_ps(b[j]);
+            for (int i = 0; i < V; ++i) s[j][i] = _mm512_fmadd_ps(x[i], y, s[j][i]);
+        }
+    }
+    for (int j = 0; j < cols; ++j)
+        for (int i = 0; i < V; ++i) {
+            const __mmask16 m = static_cast<__mmask16>((1u << std::clamp(rows - 16 * at[i], 0, 16)) - 1u);
+            float* p = c + j * ldc + 16 * at[i];
+            if (m) _mm512_mask_storeu_ps(p, m, _mm512_fmadd_ps(s[j][i], _mm512_set1_ps(alpha), _mm512_maskz_loadu_ps(m, p)));
+        }
+}
+/// The vectors of rows in mask (bits 0 to 2).
+template <class K, class Real> void kernelMasked(unsigned mask, int kc, const K* a, const K* b, Real* c, std::int64_t ldc, int rows, int cols, Real alpha)
+{
+    if constexpr (Traits<K>::step == 1)
+        if (mask != 7u) {
+            static constexpr int at[7][2] = { { 0, 0 }, { 0, 0 }, { 1, 1 }, { 0, 1 }, { 2, 2 }, { 0, 2 }, { 1, 2 } };
+            if (mask == 3u || mask == 5u || mask == 6u) kernelRows<2>(at[mask], kc, a, b, c, ldc, rows, cols, alpha);
+            else kernelRows<1>(at[mask], kc, a, b, c, ldc, rows, cols, alpha);
+            return;
+        }
+    kernel(kc, a, b, c, ldc, rows, cols, alpha);
+}
 #endif
 
 /// Nonzero part of a factor, multiply() skips the rest: Upper = right of and on the diagonal, Lower = left of and on it.
@@ -146,7 +202,7 @@ template <class K> class Packed {
 public:
 #ifdef CURCUMA_AVX512_KERNEL
     using Real = typename Traits<K>::Real;
-    static constexpr int NR = 8, MR = 3 * 64 / static_cast<int>(sizeof(Real)), KC = 2048 / static_cast<int>(sizeof(K)) / 2 * (sizeof(K) == 2 ? 1 : 2);
+    static constexpr int NR = 8, VR = 64 / static_cast<int>(sizeof(Real)), MR = 3 * VR, KC = 2048 / static_cast<int>(sizeof(K)) / 2 * (sizeof(K) == 2 ? 1 : 2);
     static constexpr int MC = MR * std::max(1, 384 * 1024 / static_cast<int>(sizeof(K)) / KC / MR);
 
     template <class Run> bool set(const Real* A, std::int64_t lda, bool trans, int m, int k, Run&& run)
@@ -163,8 +219,8 @@ public:
 
     /// C = alpha op(A) op(B), op(B): k x n; add: C += ..; upper: only the elements r <= c (some below as well) are computed, the others are
     /// zero (add: unchanged). shape: op(A) is square and triangular; shapeB: the same for op(B), its other elements must be zero.
-    /// tiles (with upper, without add): only the MR x NR tiles with tiles[row / MR + column / NR * rowTiles()] != 0 are computed, the others keep
-    /// what was there.
+    /// tiles (with upper, without add): tiles[row / MR + column / NR * rowTiles()] = which of the 3 vectors of rows (VR each, bits 0 to 2) of the
+    /// MR x NR tile are computed, the others keep what was there.
     template <class Run> bool multiply(const Real* B, std::int64_t ldb, bool transB, int n, Real* C, std::int64_t ldc, Run&& run, bool upper = false, Real alpha = Real(1), bool add = false, Shape shape = Shape::Full, Shape shapeB = Shape::Full, const unsigned char* tiles = nullptr)
     {
         const int m = m_rows, k = m_cols, groups = (n + NR - 1) / NR;
@@ -194,10 +250,10 @@ private:
     void columns(const Real* B, std::int64_t ldb, bool transB, int n, Real* C, std::int64_t ldc, int g0, int g1, K* pb, bool upper, Real alpha, bool add, Shape shape, Shape shapeB, const unsigned char* tiles)
     {
         const int m = m_rows, k = m_cols;
-        const auto wanted = [&](int i, int g) { return !tiles || tiles[i / MR + static_cast<std::size_t>(g) * rowTiles()] != 0; };
+        const auto wanted = [&](int i, int g) { return tiles ? static_cast<unsigned>(tiles[i / MR + static_cast<std::size_t>(g) * rowTiles()]) : 7u; };
         for (int j = g0 * NR; !add && j < std::min(n, g1 * NR); ++j) {
             if (!tiles) std::memset(C + j * ldc, 0, sizeof(Real) * m);
-            else for (int i = 0; i < std::min(m, (j / NR + 1) * NR); i += MR) if (wanted(i, j / NR)) std::memset(C + j * ldc + i, 0, sizeof(Real) * std::min(MR, m - i));
+            else for (int i = 0; i < std::min(m, (j / NR + 1) * NR); i += VR) if (wanted(i, j / NR) >> (i % MR / VR) & 1u) std::memset(C + j * ldc + i, 0, sizeof(Real) * std::min(VR, m - i));
         }
         for (int k0 = 0; k0 < k; k0 += KC) {
             const int kc = std::min(KC, k - k0);
@@ -213,7 +269,7 @@ private:
                 for (int g = ga; g < gb; ++g) {
                     const int end = std::min({ i0 + MC, top, upper ? (g + 1) * NR : m });
                     for (int i = i0; i < end; i += MR)
-                        if (wanted(i, g)) kernel(kc, panel(i / MR) + static_cast<std::size_t>(k0) * MR, part(g), C + i + static_cast<std::int64_t>(g) * NR * ldc, ldc,
+                        if (const unsigned v = wanted(i, g)) kernelMasked<K, Real>(v, kc, panel(i / MR) + static_cast<std::size_t>(k0) * MR, part(g), C + i + static_cast<std::int64_t>(g) * NR * ldc, ldc,
                                std::min(MR, m - i), std::min(NR, n - g * NR), alpha);
                 }
         }

@@ -143,6 +143,8 @@ systems (up to 20736 atoms), same MD energies up to 77760 atoms. Not used with a
 Why the hydrogen bonds stay on the first card: the timeline at 41472 atoms shows the first card waiting about 5 ms for D4 on the
 second before the EEQ solve. Moving more work there would lengthen the step. A small part of D4 on the first card
 (`dev_disp_share` 0.8 to 0.92) changed the step by no more than the scatter (1 to 2 ms, n = 1-2).
+Highest queue priority for the EEQ tiles of the second card (a gain of 2 ms on two A4500): no gain on two B70, 20577 atoms 21.4 / 22.8
+ms without and 22.5 / 22.9 ms with it, 41472 atoms 67.7 and 67.8 ms; not adopted (Dec 26, 2026).
 
 Tried and removed (Dec 24, 2026): launching the next EEQ direction and product while the residual norm travels to the host. Same
 charges, 25 of 15672 products launched in vain, but slower: 7.3-7.5 instead of 6.9-7.1 ms at 7320 atoms, 39.3 instead of 36.0 at

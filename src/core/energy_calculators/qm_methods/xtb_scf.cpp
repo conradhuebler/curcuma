@@ -659,6 +659,8 @@ bool XTB::solveEigen(const Matrix& F, const Matrix& S)
 #endif
             f();
         };
+        if (!m_eig_fp32 && refineStep()) { m_pseudo_c_valid = false; return true; }
+        if (m_refine_early) m_eig_fp32 = true;   // the SCF loop reads this flag again: no convergence on such a step
         if (!splitEigensolve(F, placed)) return false;
         ++(m_eig_fp32 ? m_eig_calls_fp32 : m_eig_calls_lapack);
         m_pseudo_c_valid = false;

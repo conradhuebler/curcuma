@@ -1,5 +1,5 @@
 /*
- * <Three-body dispersion energy of D4, eight atom triples at a time>
+ * <Three-body dispersion energy of D4, 16 atom triples at a time>
  * Copyright (C) 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
  *
  * This program is free software: you can redistribute it and/or modify
@@ -21,81 +21,106 @@
 #define CURCUMA_ATM_CLONES
 #endif
 
+#if defined(__has_builtin)
+#if __has_builtin(__builtin_shufflevector)
+#define CURCUMA_ATM_SHUFFLE 1
+#endif
+#endif
+
 namespace curcuma::atm {
 
-/// Quantities of the pairs (i, k) in the order of the neighbours k of i; padded to a multiple of 8.
-struct PairRow {
-    const double *s;      ///< sqrt|c6|, 0 outside the cutoff
-    const double *pw;     ///< (r0 / r)^(alpha / 3)
-    const double *inv;    ///< 1 / r
-    const double *own;    ///< dC6/dCN of the first atom / C6
-    const double *other;  ///< dC6/dCN of atom k / C6
+/// One pair (a, b), b < a, FP32: half a cache line, so that the values of a pair (j, k) come with one access.
+struct alignas(32) Pair {
+    float s;      ///< sqrt|c6|, 0 outside the cutoff
+    float pw;     ///< (r0 / r)^(alpha / 3)
+    float inv;    ///< 1 / r
+    float own;    ///< dC6/dCN of atom a / C6
+    float other;  ///< dC6/dCN of atom b / C6
+    float unused[3];
 };
 
-/// Adds the triples (i, j, k), k = 0 .. n - 1, for one pair (i, j). x, y, z, r2: r_k - r_i and its square; ij[5]: s (with -s9), pw, inv, own,
-/// other of the pair (i, j); row[m][index[k]]: the same five of the pair (j, k), blocks of 8 with all s = 0 are left out; d[4]: r_j - r_i and its square. g[4][k]: gradient and dE/dCN of the atoms k, gj[4]: of j, dcn_i of i.
-/// Returns the energy.
-CURCUMA_ATM_CLONES inline double triples(int n, const double* x, const double* y, const double* z, const double* r2, const PairRow& ik,
-    const int* index, const double* const* row, const double* ij, const double* d, double alpha, double* const* g, double* gj, double* dcn_i)
+/// Values of the pairs (i, k) in the order of the neighbours k of i, padded with zeros to a multiple of 16. x, y, z, r2: r_k - r_i and its square.
+struct Row { const float *x, *y, *z, *r2, *s, *pw, *inv, *own, *other; };
+
+/// Adds the triples (i, j, k), k = 0 .. n - 1, for one pair (i, j) = ij at d = r_j - r_i, d[3] = its square. row[index[k]]: the pair (j, k); blocks
+/// of 16 with all s = 0 are left out. g[4][k]: gradient and dE/dCN of the atoms k, gj[4]: of j, dcn_i of i. Returns the energy.
+/// FP32 throughout: every value is a difference or a pair quantity, the sums run over the neighbours of one atom only.
+CURCUMA_ATM_CLONES inline double triples(int n, const Row& ik, const int* index, const Pair* row, const Pair& ij, float s9, const float* d, float alpha,
+    float* const* g, double* gj, double* dcn_i)
 {
-    typedef double V __attribute__((vector_size(64), aligned(8), may_alias));
-    const auto at = [](const double* p) -> const V& { return *reinterpret_cast<const V*>(p); };
-    const double A = d[3], iA = ij[2] * ij[2];
+    typedef float V __attribute__((vector_size(64), aligned(4), may_alias));
+    static const Pair none {};
+    const auto at = [](const float* p) -> const V& { return *reinterpret_cast<const V*>(p); };
+    const float A = d[3], iA = ij.inv * ij.inv, sij = -s9 * ij.s;
     V e {}, jx {}, jy {}, jz {}, jd {}, id {};
-    for (int k = 0; k < n; k += 8) {
-        int place[8];
-        double js[8], any = 0.0;
-        for (int l = 0; l < 8; ++l) {
-            place[l] = index[k + l < n ? k + l : k];
-            js[l] = k + l < n ? row[0][place[l]] : 0.0;
-            any += js[l];
-        }
-        if (any == 0.0) continue;
-        double jpw[8], jinv[8], jown[8], jother[8];
-        for (int l = 0; l < 8; ++l) { jpw[l] = row[1][place[l]]; jinv[l] = row[2][place[l]]; jown[l] = row[3][place[l]]; jother[l] = row[4][place[l]]; }
-        const V dx = at(x + k) - d[0], dy = at(y + k) - d[1], dz = at(z + k) - d[2];
-        const V B = at(r2 + k), C = dx * dx + dy * dy + dz * dz;
-        const V inv_ik = at(ik.inv + k), inv_jk = at(jinv);
-        const V u = ij[2] * inv_ik * inv_jk, u2 = u * u, u3 = u2 * u, u5 = 0.375 * u3 * u2;
-        const V c9 = ij[0] * at(ik.s + k) * at(js), pw = ij[1] * at(ik.pw + k) * at(jpw);
-        const V f = 1.0 / (1.0 + 6.0 * pw);
+    for (int k = 0; k < n; k += 16) {
+        const Pair* q[16];
+        for (int l = 0; l < 16; ++l) q[l] = k + l < n ? row + index[k + l] : &none;
+        V js, jpw, jinv, jown, jother;
+#if CURCUMA_ATM_SHUFFLE
+        typedef float H __attribute__((vector_size(32)));   // 8 x 8 transposition, twice
+        const auto columns = [&](int o, H* c) __attribute__((always_inline)) {
+            const auto load = [&](int l) __attribute__((always_inline)) { return *reinterpret_cast<const H*>(q[o + l]); };
+            H t[4], h[4];
+            for (int m = 0; m < 4; ++m) {
+                const H a = load(2 * m), b = load(2 * m + 1);
+                t[m] = __builtin_shufflevector(a, b, 0, 8, 1, 9, 4, 12, 5, 13);
+                h[m] = __builtin_shufflevector(a, b, 2, 10, 3, 11, 6, 14, 7, 15);
+            }
+            const H a0 = __builtin_shufflevector(t[0], t[1], 0, 1, 8, 9, 4, 5, 12, 13), b0 = __builtin_shufflevector(t[2], t[3], 0, 1, 8, 9, 4, 5, 12, 13);
+            const H a1 = __builtin_shufflevector(t[0], t[1], 2, 3, 10, 11, 6, 7, 14, 15), b1 = __builtin_shufflevector(t[2], t[3], 2, 3, 10, 11, 6, 7, 14, 15);
+            const H a2 = __builtin_shufflevector(h[0], h[1], 0, 1, 8, 9, 4, 5, 12, 13), b2 = __builtin_shufflevector(h[2], h[3], 0, 1, 8, 9, 4, 5, 12, 13);
+            const H a3 = __builtin_shufflevector(h[0], h[1], 2, 3, 10, 11, 6, 7, 14, 15), b3 = __builtin_shufflevector(h[2], h[3], 2, 3, 10, 11, 6, 7, 14, 15);
+            c[0] = __builtin_shufflevector(a0, b0, 0, 1, 2, 3, 8, 9, 10, 11);
+            c[1] = __builtin_shufflevector(a1, b1, 0, 1, 2, 3, 8, 9, 10, 11);
+            c[2] = __builtin_shufflevector(a2, b2, 0, 1, 2, 3, 8, 9, 10, 11);
+            c[3] = __builtin_shufflevector(a3, b3, 0, 1, 2, 3, 8, 9, 10, 11);
+            c[4] = __builtin_shufflevector(a0, b0, 4, 5, 6, 7, 12, 13, 14, 15);
+        };
+        H lo[5], hi[5];
+        columns(0, lo);
+        columns(8, hi);
+        const auto join = [&](int m) __attribute__((always_inline)) { return __builtin_shufflevector(lo[m], hi[m], 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15); };
+        js = join(0); jpw = join(1); jinv = join(2); jown = join(3); jother = join(4);
+#else
+        for (int l = 0; l < 16; ++l) { js[l] = q[l]->s; jpw[l] = q[l]->pw; jinv[l] = q[l]->inv; jown[l] = q[l]->own; jother[l] = q[l]->other; }
+#endif
+        float any = 0.0f;
+        for (int l = 0; l < 16; ++l) any += js[l];
+        if (any == 0.0f) continue;
+        const V dx = at(ik.x + k) - d[0], dy = at(ik.y + k) - d[1], dz = at(ik.z + k) - d[2];
+        const V B = at(ik.r2 + k), C = dx * dx + dy * dy + dz * dz;
+        const V inv_ik = at(ik.inv + k);
+        const V u = ij.inv * inv_ik * jinv, u2 = u * u, u3 = u2 * u, u5 = 0.375f * u3 * u2;
+        const V c9 = sij * at(ik.s + k) * js, pw = ij.pw * at(ik.pw + k) * jpw;
+        const V f = 1.0f / (1.0f + 6.0f * pw);
         const V ang = (A + C - B) * (A - C + B) * (C + B - A) * u5 + u3;
         const V dE = ang * f * c9;
         e += dE;
-        const V h = -2.0 * alpha * ang * pw * f * f, w = f * u5;   // - d(angular part) f + (angular part) df, each over r^2
-        const V AA = A * A + 0.0 * B, BB = B * B, CC = C * C;
-        const V gij = c9 * iA * (h + w * (A * AA + AA * (C + B) + A * (3.0 * CC + 2.0 * C * B + 3.0 * BB) - 5.0 * (C - B) * (C - B) * (C + B)));
-        const V gik = c9 * inv_ik * inv_ik * (h + w * (B * BB + BB * (C + A) + B * (3.0 * CC + 2.0 * C * A + 3.0 * AA) - 5.0 * (C - A) * (C - A) * (C + A)));
-        const V gjk = c9 * inv_jk * inv_jk * (h + w * (C * CC + CC * (B + A) + C * (3.0 * BB + 2.0 * B * A + 3.0 * AA) - 5.0 * (B - A) * (B - A) * (B + A)));
+        const V h = -2.0f * alpha * ang * pw * f * f, w = f * u5;   // - d(angular part) f + (angular part) df, each over r^2
+        const float AA = A * A;
+        const V BB = B * B, CC = C * C;
+        const V gij = c9 * iA * (h + w * (A * AA + AA * (C + B) + A * (3.0f * CC + 2.0f * C * B + 3.0f * BB) - 5.0f * (C - B) * (C - B) * (C + B)));
+        const V gik = c9 * inv_ik * inv_ik * (h + w * (B * BB + BB * (C + A) + B * (3.0f * CC + 2.0f * C * A + 3.0f * AA) - 5.0f * (C - A) * (C - A) * (C + A)));
+        const V gjk = c9 * jinv * jinv * (h + w * (C * CC + CC * (B + A) + C * (3.0f * BB + 2.0f * B * A + 3.0f * AA) - 5.0f * (B - A) * (B - A) * (B + A)));
         jx += gij * d[0] - gjk * dx;
         jy += gij * d[1] - gjk * dy;
         jz += gij * d[2] - gjk * dz;
-        const auto add = [&](double* p, const V& v) { *reinterpret_cast<V*>(p) += v; };
-        add(g[0] + k, gik * at(x + k) + gjk * dx);
-        add(g[1] + k, gik * at(y + k) + gjk * dy);
-        add(g[2] + k, gik * at(z + k) + gjk * dz);
-        const V half = 0.5 * dE;
-        id -= half * (ij[3] + at(ik.own + k));
-        jd -= half * (ij[4] + at(jown));
-        add(g[3] + k, -half * (at(ik.other + k) + at(jother)));
+        const auto add = [&](float* p, const V& v) { *reinterpret_cast<V*>(p) += v; };
+        add(g[0] + k, gik * at(ik.x + k) + gjk * dx);
+        add(g[1] + k, gik * at(ik.y + k) + gjk * dy);
+        add(g[2] + k, gik * at(ik.z + k) + gjk * dz);
+        const V half = 0.5f * dE;
+        id -= half * (ij.own + at(ik.own + k));
+        jd -= half * (ij.other + jown);
+        add(g[3] + k, -half * (at(ik.other + k) + jother));
     }
     double sum = 0.0;
-    for (int l = 0; l < 8; ++l) {
+    for (int l = 0; l < 16; ++l) {
         sum -= e[l];
         gj[0] += jx[l]; gj[1] += jy[l]; gj[2] += jz[l]; gj[3] += jd[l];
         *dcn_i += id[l];
     }
     return sum;
-}
-
-/// out[m][k] = table m (row of atom j) at the neighbours k of i.
-CURCUMA_ATM_CLONES inline void gatherRow(int n, const int* index, const double* const* row, double* const* out)
-{
-    for (int m = 0; m < 5; ++m) {
-        const double* a = row[m];
-        double* o = out[m];
-#pragma GCC ivdep
-        for (int k = 0; k < n; ++k) o[k] = a[index[k]];
-    }
 }
 } // namespace curcuma::atm

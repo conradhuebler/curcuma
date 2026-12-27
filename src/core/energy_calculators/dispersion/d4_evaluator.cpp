@@ -599,7 +599,7 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms_in,
     if (std::abs(m_params.s9) < 1e-300 || m_data == nullptr) return 0.0;
     const int nat = static_cast<int>(atoms_in.size());
     if (nat < 3) return 0.0;
-    // setFastPow: the triples in the order of spatialOrder(), so that blocks of eight neighbours are inside or outside the cutoff together
+    // setFastPow: the triples in the order of spatialOrder(), so that blocks of 16 neighbours are inside or outside the cutoff together
     std::vector<int> order, atoms_sorted;
     Matrix geometry_sorted, gradient_sorted;
     Vector dcn_sorted;
@@ -641,9 +641,16 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms_in,
     // (r0/r)^(alpha/3) = prod over the three pairs of (r0_ab/r_ab)^(alpha/3), with r0 = r0ij r0ik r0jk and
     // r = rij rik rjk. One std::pow per neighbour pair (pw_pair) instead of one per triple; the product of three
     // table entries differs from the direct pow at rounding level.
-    Matrix pw_pair, inv_pair;
+    // The pair (a, b) is entry a nat + b of one table, b <= a only. Up to 512 MB it is kept for the next geometry: new pages cost more than the values.
+    curcuma::atm::Pair* pairs = nullptr;
     if (fast_pow) {
-        for (Matrix* m : { &c6, &pw_pair, &inv_pair, &dc6dcn, &dc6dcnT }) m->resize(nat, nat);   // row a: fillC6, entries b <= a only
+        const std::size_t size = static_cast<std::size_t>(nat) * nat;
+        if (m_atm_pairs_size < size) {
+            m_atm_pairs.reset();
+            m_atm_pairs.reset(static_cast<curcuma::atm::Pair*>(::operator new(size * sizeof(curcuma::atm::Pair), std::align_val_t(64))));
+            m_atm_pairs_size = size;
+        }
+        pairs = m_atm_pairs.get();
     } else {
         c6 = Matrix::Zero(nat, nat);
         if (with_gradient) { dc6dcn = Matrix::Zero(nat, nat); dc6dcnT = Matrix::Zero(nat, nat); }
@@ -690,23 +697,23 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms_in,
     // peo201 (1410 atoms, 25 Bohr): 340k of 994k pairs.
     auto fillC6 = [&](int a) {
         fillNeighbours(a);
-        if (fast_pow) for (Matrix* m : { &c6, &pw_pair, &inv_pair, &dc6dcn, &dc6dcnT }) m->row(a).head(a + 1).setZero();
+        curcuma::atm::Pair* const row = fast_pow ? pairs + static_cast<std::size_t>(a) * nat : nullptr;
+        if (fast_pow) std::fill_n(row, a + 1, curcuma::atm::Pair {});
         for (const int b : nb[a]) {
             if (fast_pow) {
                 const double rab = (geometry_bohr.row(a) - geometry_bohr.row(b)).norm();
                 const double r0ab = a1 * std::sqrt(3.0 * m_data->getSqrtZr4r2(atoms[a]) * m_data->getSqrtZr4r2(atoms[b])) + a2;
-                const double p = std::pow(r0ab / rab, alp / 3.0);
-                pw_pair(a, b) = p;
-                inv_pair(a, b) = 1.0 / rab;
+                row[b].pw = static_cast<float>(std::pow(r0ab / rab, alp / 3.0));
+                row[b].inv = static_cast<float>(1.0 / rab);
             }
             const D4ParameterGenerator::C6Gfn2 g = m_data->contractC6Gfn2(
                 refw0[a], refw0[b], atoms[a], atoms[b], with_gradient, false);
             if (fast_pow) {   // tables of curcuma::atm::triples, b < a only
                 const double scale = g.c6 != 0.0 ? 1.0 / g.c6 : 0.0;
-                c6(a, b) = std::sqrt(std::abs(g.c6));
+                row[b].s = static_cast<float>(std::sqrt(std::abs(g.c6)));
                 if (with_gradient) {
-                    dc6dcn(a, b) = g.dc6dcni * scale;
-                    dc6dcnT(a, b) = g.dc6dcnj * scale;
+                    row[b].own = static_cast<float>(g.dc6dcni * scale);
+                    row[b].other = static_cast<float>(g.dc6dcnj * scale);
                 }
                 continue;
             }
@@ -822,45 +829,37 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms_in,
         }
     };  // processIat
 
-    // setFastPow: the same triples eight at a time (d4_atm_kernel.h), everything about the neighbours k of iat in arrays of their
-    // order, the values of the pairs (jat, k) gathered from row jat of the tables. Claude Generated (Dec 2026).
+    // setFastPow: the same triples 16 at a time in FP32 (d4_atm_kernel.h), everything about the neighbours k of iat in arrays of their
+    // order, the values of the pairs (jat, k) from row jat of the table. Claude Generated (Dec 2026).
     auto processIatFast = [&](int iat, double& E, Matrix& grad, Vector& dcn) {
         const auto& nbi = nb[iat];
-        const int n = static_cast<int>(nbi.size()), len = (n + 7) / 8 * 8;
+        const int n = static_cast<int>(nbi.size()), len = (n + 15) / 16 * 16;
         if (n < 2) return;
-        std::vector<double> space(static_cast<std::size_t>(len) * 13, 0.0);
-        const auto column = [&](int c) { return space.data() + static_cast<std::size_t>(c) * len; };
-        double *const x = column(0), *const y = column(1), *const z = column(2), *const r2 = column(3);
-        double* const g[4] = { column(9), column(10), column(11), column(12) };
-        const auto rowOf = [&](int a, const double** t) {
-            t[0] = c6.data() + static_cast<std::size_t>(a) * nat;
-            t[1] = pw_pair.data() + static_cast<std::size_t>(a) * nat;
-            t[2] = inv_pair.data() + static_cast<std::size_t>(a) * nat;
-            t[3] = dc6dcn.data() + static_cast<std::size_t>(a) * nat;
-            t[4] = dc6dcnT.data() + static_cast<std::size_t>(a) * nat;
-        };
-        const double* row[5];
-        double* const own[5] = { column(4), column(5), column(6), column(7), column(8) };
-        rowOf(iat, row);
-        curcuma::atm::gatherRow(n, nbi.data(), row, own);
+        static thread_local std::vector<float> space;
+        space.assign(static_cast<std::size_t>(len) * 13, 0.0f);
+        float* c[13];
+        for (int m = 0; m < 13; ++m) c[m] = space.data() + static_cast<std::size_t>(m) * len;
+        const curcuma::atm::Pair* const own = pairs + static_cast<std::size_t>(iat) * nat;
         for (int k = 0; k < n; ++k) {
-            x[k] = geometry_bohr(nbi[k], 0) - geometry_bohr(iat, 0);
-            y[k] = geometry_bohr(nbi[k], 1) - geometry_bohr(iat, 1);
-            z[k] = geometry_bohr(nbi[k], 2) - geometry_bohr(iat, 2);
-            r2[k] = x[k] * x[k] + y[k] * y[k] + z[k] * z[k];
+            const int a = nbi[k];
+            const double x = geometry_bohr(a, 0) - geometry_bohr(iat, 0), y = geometry_bohr(a, 1) - geometry_bohr(iat, 1), z = geometry_bohr(a, 2) - geometry_bohr(iat, 2);
+            const curcuma::atm::Pair& p = own[a];
+            const float v[9] = { static_cast<float>(x), static_cast<float>(y), static_cast<float>(z), static_cast<float>(x * x + y * y + z * z), p.s, p.pw, p.inv, p.own, p.other };
+            for (int m = 0; m < 9; ++m) c[m][k] = v[m];
         }
-        const curcuma::atm::PairRow ik { own[0], own[1], own[2], own[3], own[4] };
+        const curcuma::atm::Row ik { c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8] };
+        float* const g[4] = { c[9], c[10], c[11], c[12] };
         double dcn_i = 0.0;
         for (int j = 1; j < n; ++j) {
-            rowOf(nbi[j], row);
-            const double ij[5] = { -s9 * own[0][j], own[1][j], own[2][j], own[3][j], own[4][j] }, d[4] = { x[j], y[j], z[j], r2[j] };
+            const float d[4] = { c[0][j], c[1][j], c[2][j], c[3][j] };
             double gj[4] = {};
-            E += curcuma::atm::triples(j, x, y, z, r2, ik, nbi.data(), row, ij, d, alp, g, gj, &dcn_i);
-            for (int c = 0; c < 4; ++c) g[c][j] += gj[c];
+            E += curcuma::atm::triples(j, ik, nbi.data(), pairs + static_cast<std::size_t>(nbi[j]) * nat, own[nbi[j]], static_cast<float>(s9), d,
+                static_cast<float>(alp), g, gj, &dcn_i);
+            for (int m = 0; m < 4; ++m) g[m][j] += static_cast<float>(gj[m]);
         }
         if (!with_gradient) return;
         for (int k = 0; k < n; ++k) {
-            for (int c = 0; c < 3; ++c) { grad(nbi[k], c) += g[c][k]; grad(iat, c) -= g[c][k]; }
+            for (int m = 0; m < 3; ++m) { grad(nbi[k], m) += g[m][k]; grad(iat, m) -= g[m][k]; }
             dcn(nbi[k]) += g[3][k];
         }
         dcn(iat) += dcn_i;
@@ -907,6 +906,7 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms_in,
             }
         }
     }
+    if (m_atm_pairs_size * sizeof(curcuma::atm::Pair) > (std::size_t(512) << 20)) { m_atm_pairs.reset(); m_atm_pairs_size = 0; }
     if (fast_pow && with_gradient)
         for (int a = 0; a < nat; ++a) { gradient_out.row(order[a]) += gradient_sorted.row(a); dEdCN_out(order[a]) += dcn_sorted(a); }
     if (CurcumaLogger::get_verbosity() >= 3) {

@@ -230,6 +230,8 @@ void moments(const KindPair& k, double r2, const double* dR, double (*out)[9], b
 /// f[e] = sum_k w[k] block[k][e] and s[k] = sum_e p[e] block[k][e] (k > 0) for a block of ten integrals of ne function pairs.
 void contract(int ne, const double* w, const double* block, double* f);
 void sums(int ne, const double* p, const double* block, double* s);
+void contractFar(int ne, const double* w, const double* S, double* f);   // FP32 dipole and quadrupole integrals
+void sumsFar(int ne, const double* p, const double* S, double* s);
 
 /// The integrals of n shell pairs, s and p shells only; mp: with the dipole and quadrupole operator. Compiled for x86-64-v4 (AVX-512),
 /// v3 (AVX2) and the baseline, chosen at run time. Defined in xtb_pair_blocks.cpp.
