@@ -611,6 +611,31 @@ runs full eigensolves any more, so the estimate below only holds for the first g
 Measured, not built: one column of the reduction with half of the product on each card, exchange 17 to 40 us, pays from about 3000 rows on.
 Estimate for gfn1 at 2910 atoms with full solves: 1.3 to 1.7 s of 13.9 s. A shared SYCL context of the two cards fails (out of device memory).
 
+Exchange through pinned host memory included (7320 atoms gfn2: n = 15444, 9626 occupied, ms, FP32 products alone, best of 3, bf16 parts as in the SCF):
+
+| product | n = 6000, one / two cards | n = 15444, one / two cards |
+|---|---|---|
+| density, lower triangle, 3 parts | 6.0 / 8.9 | 100 / 87 |
+| F C_occ, 3 parts | 9.5 / 10.3 | 171 / 117 |
+| F C_occ, 2 parts | not measured | 96 / 81 |
+
+So the second card begins to pay between these sizes, for F C first. Not built.
+
+## 7320 atoms on one card (Dec 27, 2026)
+
+**gfn2 did not converge at this size before**, two causes:
+
+- oneMKL's FP32 `trsm` (2026.2, Arc Pro B70) returns wrong results when B has about 14000 rows or more and their number is not a multiple of 32, for a lower factor with left/transposed
+  and right/plain: right up to 13500, errors up to 100 % at 14000, 14500, 18000, 3 % at 15444, right at 14336, 15200, 16000. The orbitals after a full solve were wrong, the SCF ended
+  with an error, no wrong energy was returned in the case seen. `trsm` in `syclrt_mkl.cpp` now splits into at most 8192 rows; 6000 to 20001 rows: at most 1e-7 in all eight variants.
+  FP64 `trsm` (14500, 15444), FP32 `potrf`, `trmm`, `syrk` are right. No ctest covers this size.
+- Not an error, only slow: above 16384 electrons empty orbitals got occupations just above 1e-12 from the rounding of the electron count, and the density was computed in FP64. The limit now
+  grows with the number of electrons (Intel GPUs only).
+
+`polymer_2x`: single point -11784.87804495 Eh in 20 s of SCF, CPU reference -11784.87804452 ([MULTI_GPU.md](MULTI_GPU.md)). MD, 5 geometries, 1 fs: 9 to 10 iterations and 9 to 10 s per SCF (16 to 20 s before the second change),
+card memory 20.5 GB, host 1.6 GB. Largest parts per geometry (7.4 s with profile): carried orbitals 1.5 s, F C of the rotation step 1.2, W 1.1, orthonormalisation 0.65, densities 0.66.
+gfn1 at this size not run.
+
 ## Density
 
 - FP32 products while the eigenvectors are FP32 and the previous step had max|dq| > 3e-4 (`CURCUMA_GPU_DENSITY_FP32_DQ`). At 2910 atoms

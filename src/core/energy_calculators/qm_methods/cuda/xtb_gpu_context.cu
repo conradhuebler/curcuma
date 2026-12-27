@@ -5988,12 +5988,19 @@ __global__ void k_occupations(const double* __restrict__ eps, double* __restrict
         if (mu_hi_s - mu_lo_s < 1e-14) break;
     }
     const double mu_f = 0.5 * (mu_lo_s + mu_hi_s);
+#ifdef USE_SYCL
+    // In a wide gap every mu gives the right sum and the bisection ends below the LUMO, where the sum changes by its last digit:
+    // 3.6e-12 above 16384 electrons, so empty orbitals passed 1e-12 and densitySplit was not used. Claude Generated (Dec 27, 2026).
+    const double occ_min = fmax(1.0e-12, 1.0e-15 * n_elec);
+#else
+    const double occ_min = 1.0e-12;
+#endif
     int local_ncol = 0;
     for (int i = tid; i < n; i += nthreads) {
         const double x = (eps[i] - mu_f) / kT;
         const double o = 2.0 / (1.0 + exp(fmin(x, 500.0)));
         occ[i] = o;
-        if (o > 1.0e-12) local_ncol = i + 1;
+        if (o > occ_min) local_ncol = i + 1;
     }
     __syncthreads();
     sdata[tid] = static_cast<double>(local_ncol); __syncthreads();

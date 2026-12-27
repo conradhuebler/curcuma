@@ -383,6 +383,42 @@ mkl::blas::compute_mode mode()
     }
     return cm::standard;
 }
+/**
+ * Triangular solve, in FP32 with at most 8192 rows of B and a factor of at most 8192 per oneMKL call, products for the rest, Claude
+ * Generated (Dec 27, 2026). oneMKL's FP32 trsm (2026.2, Arc Pro B70) returns wrong results from about 14000 rows of B on when their number
+ * is not a multiple of 32, for a lower factor with left/transposed and right/plain (checked: right up to 13500; errors up to 100 % at
+ * 14000, 14500, 18000, 3 % at 15444). The other variants lose a factor of 30 in accuracy there. FP64 is right at 14500 and 15444.
+ */
+template <typename T>
+void trsm(sycl::queue& q, mkl::side sd, mkl::uplo ul, mkl::transpose tr, mkl::diag dg, std::int64_t m, std::int64_t n, T alpha, const T* A,
+          std::int64_t lda, T* B, std::int64_t ldb)
+{
+    const bool left = sd == mkl::side::left;
+    const std::int64_t k = left ? m : n;
+    if (std::is_same_v<T, float> && !left && m > 8192) {   // the rows of B are independent of each other
+        for (std::int64_t i = 0; i < m; i += 8192) trsm<T>(q, sd, ul, tr, dg, std::min<std::int64_t>(8192, m - i), n, alpha, A, lda, B + i, ldb);
+        return;
+    }
+    if (!std::is_same_v<T, float> || k <= 8192) {
+        bl::trsm(q, sd, ul, tr, dg, m, n, alpha, A, lda, B, ldb);
+        return;
+    }
+    const std::int64_t k1 = (k / 2 + 255) / 256 * 256, k2 = k - k1;
+    const bool lower = ul == mkl::uplo::lower, plain = tr == mkl::transpose::nontrans;
+    const T* A22 = A + k1 + k1 * lda;
+    const T* off = lower ? A + k1 : A + k1 * lda;   // A21 (k2 x k1) or A12 (k1 x k2)
+    T* B2 = left ? B + k1 : B + k1 * ldb;
+    const auto part = [&](bool first, T f) {
+        trsm<T>(q, sd, ul, tr, dg, left ? (first ? k1 : k2) : m, left ? n : (first ? k1 : k2), f, first ? A : A22, lda, first ? B : B2, ldb);
+    };
+    const bool first = left == (lower == plain);   // which half does not depend on the other
+    part(first, alpha);
+    T *X = first ? B : B2, *Y = first ? B2 : B;
+    const std::int64_t kx = first ? k1 : k2, ky = first ? k2 : k1;
+    if (left) bl::gemm(q, tr, mkl::transpose::nontrans, ky, n, kx, T(-1), off, lda, X, ldb, alpha, Y, ldb);
+    else bl::gemm(q, mkl::transpose::nontrans, tr, m, ky, kx, T(-1), X, ldb, off, lda, alpha, Y, ldb);
+    part(!first, T(1));
+}
 #define SYCLRT_XTB_IMPL(P, T) \
     cublasStatus_t cublas##P##nrm2(cublasHandle_t h, int n, const T* x, int ix, T* r) { return nrm2(h, n, x, ix, r); } \
     cublasStatus_t cublas##P##scal(cublasHandle_t h, int n, const T* a, T* x, int ix) \
@@ -396,7 +432,7 @@ mkl::blas::compute_mode mode()
     cublasStatus_t cublas##P##syrk(cublasHandle_t h, cublasFillMode_t u, cublasOperation_t t, int n, int k, const T* a, const T* A, int lda, const T* b, T* C, int ldc) \
     { return blas(h, [&](sycl::queue& q) { bl::syrk(q, up(u), tr(t), n, k, scalar(h, q, a), A, lda, scalar(h, q, b), C, ldc, mode<T>()); }); } \
     cublasStatus_t cublas##P##trsm(cublasHandle_t h, cublasSideMode_t s, cublasFillMode_t u, cublasOperation_t t, cublasDiagType_t d, int m, int n, const T* a, const T* A, int lda, T* B, int ldb) \
-    { return blas(h, [&](sycl::queue& q) { bl::trsm(q, sd(s), up(u), tr(t), dg(d), m, n, scalar(h, q, a), A, lda, B, ldb); }); } \
+    { return blas(h, [&](sycl::queue& q) { trsm<T>(q, sd(s), up(u), tr(t), dg(d), m, n, scalar(h, q, a), A, lda, B, ldb); }); } \
     cublasStatus_t cublas##P##trmm(cublasHandle_t h, cublasSideMode_t s, cublasFillMode_t u, cublasOperation_t t, cublasDiagType_t d, int m, int n, const T* a, const T* A, int lda, const T* B, int ldb, T* C, int ldc) \
     { return blas(h, [&](sycl::queue& q) { bl::trmm(q, sd(s), up(u), tr(t), dg(d), m, n, scalar(h, q, a), A, lda, B, ldb, T(0), C, ldc); }); } \
     cusolverStatus_t cusolverDn##P##syevd_bufferSize(cusolverDnHandle_t h, cusolverEigMode_t, cublasFillMode_t, int, const T*, int, const T*, int* lw) \
