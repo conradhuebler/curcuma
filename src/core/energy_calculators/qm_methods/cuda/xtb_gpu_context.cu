@@ -19,6 +19,7 @@
 #include <cusolverDn.h>
 
 #include <algorithm>
+#include <numeric>
 #include <chrono>
 #include <climits>
 #include <cmath>
@@ -704,6 +705,21 @@ struct XtbGpuContext::Impl {
     CudaBuffer<double> dGridH;   ///< grids of exactOverlapTimesC / exactGram: n rows of S, no columns of C, no columns of X
     bool splitProduct(int n, int no, const float* O, const double* d, const double* C, const float* Cf, float* W, double* T);
     bool weightedDensityF(int n, int no, const double* C, const double* T, double s, bool pattern);
+    /// Claude Generated (Dec 2026): products of a matrix with the screened pair pattern (F, S) and a dense one, see patternTimes.
+    static constexpr int PT_ROWS = 512;   ///< rows per block
+    static constexpr int PT_PIECE = 4096; ///< columns of C at a time
+    struct PtSpan { int row, first, count, packed; };   ///< block of rows, columns first .. first + count - 1, position in the packed matrix
+    std::vector<PtSpan> pt_span;
+    int                 pt_packed = 0;                  ///< columns of the packed matrix
+    long                pt_generation = -1;             ///< pattern_generation the spans belong to
+    CudaBuffer<int>     dPtPerm, dPtCol, dPtRow;        ///< functions in spatial order; column and first row per packed column
+    void buildPatternBlocks(const std::vector<std::vector<int>>& nb, const double* xyz_bohr);
+    bool patternTimes(int n, int nc, const float* A, const float* C, float* T);
+    std::vector<PtSpan> pt_low;                         ///< pt_span from the block's own first row on
+    int                 pt_low_packed = 0;
+    CudaBuffer<int>     dPtPos, dPtLow;                 ///< spatial position of a function; per block and function: column in the packed lower part
+    bool patternWanted(int n, int nc, int packed, double most) const;
+    int  patternOuter(int n, int ncol, float scale, float* A, float* B, bool add, double* Psp);
     CudaBuffer<double> dDbT, dDbRow;
     CudaBuffer<float>  dDbTf, dDbCwf, dDbCf;
     bool step_fp32 = false;   ///< the eigenvectors of the running SCF step come from an FP32 solve
@@ -7041,7 +7057,14 @@ int XtbGpuContext::Impl::pseudoRotateOrthonormalise(int n, int no, const R* F, c
     const bool fp32_step = std::is_same_v<R, float>;
     if (fp32_step && I.ps_gv_valid && I.carry_rotations == 0 && I.last_dq < 1.0e-2 && (Impl::stepShort() & 1)) nt = no;
 #endif
-    if (pb::gemm(I.cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, nt, n, &one, F, n, C, n, &zero, Tb, n) != CUBLAS_STATUS_SUCCESS)
+    bool product = false;
+#ifdef USE_SYCL
+    if constexpr (std::is_same_v<R, float>) {
+        if (!I.patternTimes(n, nt, F, C, Tb)) return 0;
+        product = true;
+    }
+#endif
+    if (!product && pb::gemm(I.cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, nt, n, &one, F, n, C, n, &zero, Tb, n) != CUBLAS_STATUS_SUCCESS)
         return 0;
     k_pseudo_coldot<R><<<nt, b, b * sizeof(double), stream>>>(C, Tb, n, g);
 #ifdef USE_SYCL
@@ -7419,13 +7442,133 @@ __global__ void k_gram_diag2(const float* __restrict__ C, const float* __restric
     M[k + static_cast<size_t>(k) * ld] = static_cast<float>(a);
 }
 
+// Columns of A in spatial order, PT_ROWS rows of the block each (Claude Generated, Dec 2026).
+__global__ void k_pattern_pack(const float* __restrict__ A, const int* __restrict__ perm, const int* __restrict__ col, const int* __restrict__ row,
+                               float* __restrict__ P, int n, int nr, size_t total)
+{
+    const size_t e = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x;
+    if (e >= total) return;
+    const size_t c = e / nr;
+    const int i = row[c] + static_cast<int>(e % nr);
+    if (i < n) P[e] = A[perm[i] + static_cast<size_t>(perm[col[c]]) * n];
+}
+
+// Rows of X in spatial order (back = 0) or from it (back = 1). Claude Generated (Dec 2026).
+__global__ void k_pattern_rows(const float* __restrict__ X, const int* __restrict__ perm, float* __restrict__ Y, int back, int n, size_t total)
+{
+    const size_t e = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x;
+    if (e >= total) return;
+    const size_t i = e % n, o = e - i;
+    if (back) Y[o + perm[i]] = X[e];
+    else Y[e] = X[o + perm[i]];
+}
+
+/**
+ * T = A C (n x nc, FP32) for A = F or S, which vanish outside the screened pair pattern (Claude Generated, Dec 2026).
+ * The functions are taken in spatial order (buildPatternBlocks); each block of PT_ROWS rows is multiplied with the spans of columns it
+ * couples to only, half of the work at 7000 atoms. C is handled in pieces of columns, so that the scratch stays below 1 GB.
+ * Small systems, dense patterns, no memory for the scratch: the full product. CURCUMA_GPU_PATTERN_PRODUCTS=0 always, =1 at any size.
+ */
+bool XtbGpuContext::Impl::patternTimes(int n, int nc, const float* A, const float* C, float* T)
+{
+    const float one = 1.0f, zero = 0.0f;
+    bool use = patternWanted(n, nc, pt_packed, 0.8);
+    CudaBuffer<float> P, X, Y;
+    const int m = std::min(nc, PT_PIECE);
+    if (use) {
+        try {
+            P.ensure(static_cast<size_t>(pt_packed) * PT_ROWS);
+            X.ensure(static_cast<size_t>(n) * m);
+            Y.ensure(static_cast<size_t>(n) * m);
+        } catch (...) { use = false; }
+    }
+    if (!use) return cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, nc, n, &one, A, n, C, n, &zero, T, n) == CUBLAS_STATUS_SUCCESS;
+    const int b = 256;
+    auto blocks = [b](size_t len) { return static_cast<int>((len + b - 1) / b); };
+    const size_t np = static_cast<size_t>(pt_packed) * PT_ROWS;
+    k_pattern_pack<<<blocks(np), b, 0, stream>>>(A, dPtPerm.ptr, dPtCol.ptr, dPtRow.ptr, P.ptr, n, PT_ROWS, np);
+    bool ok = true;
+    for (int j = 0; j < nc && ok; j += m) {
+        const int w = std::min(m, nc - j);
+        const size_t len = static_cast<size_t>(n) * w, off = static_cast<size_t>(n) * j;
+        k_pattern_rows<<<blocks(len), b, 0, stream>>>(C + off, dPtPerm.ptr, X.ptr, 0, n, len);
+        int last = -1;
+        for (const PtSpan& s : pt_span) {
+            ok = ok && cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, std::min(PT_ROWS, n - s.row), w, s.count, &one,
+                                   P.ptr + static_cast<size_t>(s.packed) * PT_ROWS, PT_ROWS, X.ptr + s.first, n,
+                                   s.row == last ? &one : &zero, Y.ptr + s.row, n) == CUBLAS_STATUS_SUCCESS;
+            last = s.row;
+        }
+        k_pattern_rows<<<blocks(len), b, 0, stream>>>(Y.ptr, dPtPerm.ptr, T + off, 1, n, len);
+    }
+    return cudaGetLastError() == cudaSuccess && cudaStreamSynchronize(stream) == cudaSuccess && ok;   // the scratch is released here
+}
+
+/// Blocks of the pattern instead of the full product? packed: columns of all blocks, most: largest share of n x n that pays.
+bool XtbGpuContext::Impl::patternWanted(int n, int nc, int packed, double most) const
+{
+    static const int wanted = [] { const char* e = std::getenv("CURCUMA_GPU_PATTERN_PRODUCTS"); return e && *e ? std::atoi(e) : -1; }();
+    if (wanted == 0 || !sparse || pt_generation != pattern_generation || pt_span.empty() || dPtPerm.n < n) return false;
+    return wanted > 0 || (n >= 8000 && nc >= 1024 && static_cast<double>(packed) * PT_ROWS < most * n * n);
+}
+
+// Stored entries from the packed blocks of patternOuter; up: one entry of each symmetric pair (Claude Generated, Dec 2026).
+__global__ void k_pattern_gather(const float* __restrict__ T, const int* __restrict__ up, const int* __restrict__ row, const int* __restrict__ col,
+                                 const int* __restrict__ perm, const int* __restrict__ pos, const int* __restrict__ low, double* __restrict__ Psp,
+                                 int add, int n, int nr, int nup)
+{
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= nup) return;
+    const int e = up[t], p = pos[row[e]], q = pos[col[e]], a = p < q ? p : q, z = p < q ? q : p, k = a / nr;
+    const double v = (add ? Psp[e] : 0.0) + T[(a - k * nr) + static_cast<size_t>(low[static_cast<size_t>(k) * n + z]) * nr];
+    Psp[e] = v;
+    Psp[perm[e]] = v;
+}
+
+/**
+ * Psp = scale A B^T (add = false; A B^T symmetric) or Psp += scale (A B^T + B A^T) (add = true) on the stored entries of the screened
+ * pattern, A, B n x ncol in FP32 (Claude Generated, Dec 2026). Blocks as in patternTimes, each pair of blocks once: a quarter of the full
+ * product at 7000 atoms, half of the triangle. The rows of A and B are left in spatial order.
+ * 1 = done, 0 = not used (A, B, Psp untouched), -1 = failed.
+ */
+int XtbGpuContext::Impl::patternOuter(int n, int ncol, float scale, float* A, float* B, bool add, double* Psp)
+{
+    if (!patternWanted(n, ncol, pt_low_packed, 0.42)) return 0;
+    const int b = 256, m = std::min(ncol, PT_PIECE);
+    const float one = 1.0f, zero = 0.0f;
+    CudaBuffer<float> T, X;
+    try {
+        T.ensure(static_cast<size_t>(pt_low_packed) * PT_ROWS);
+        X.ensure(static_cast<size_t>(n) * m);
+    } catch (...) { return 0; }
+    for (int side = 0; side < (A == B ? 1 : 2); ++side) {
+        float* M = side ? B : A;
+        for (int j = 0; j < ncol; j += m) {
+            const size_t len = static_cast<size_t>(n) * std::min(m, ncol - j);
+            float* at = M + static_cast<size_t>(n) * j;
+            k_pattern_rows<<<static_cast<int>((len + b - 1) / b), b, 0, stream>>>(at, dPtPerm.ptr, X.ptr, 0, n, len);
+            if (cudaMemcpyAsync(at, X.ptr, sizeof(float) * len, cudaMemcpyDeviceToDevice, stream) != cudaSuccess) return -1;
+        }
+    }
+    bool ok = true;
+    for (const PtSpan& s : pt_low) {
+        const int w = std::min(PT_ROWS, n - s.row);
+        float* at = T.ptr + static_cast<size_t>(s.packed) * PT_ROWS;
+        ok = ok && cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_T, w, s.count, ncol, &scale, A + s.row, n, B + s.first, n, &zero, at, PT_ROWS) == CUBLAS_STATUS_SUCCESS
+            && (!add || cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_T, w, s.count, ncol, &scale, B + s.row, n, A + s.first, n, &one, at, PT_ROWS) == CUBLAS_STATUS_SUCCESS);
+    }
+    k_pattern_gather<<<(sp_nup + b - 1) / b, b, 0, stream>>>(T.ptr, dSpUp.ptr, dSpRow.ptr, dSpCol.ptr, dSpPerm.ptr, dPtPos.ptr, dPtLow.ptr, Psp,
+                                                             add ? 1 : 0, n, PT_ROWS, sp_nup);
+    return ok && cudaGetLastError() == cudaSuccess && cudaStreamSynchronize(stream) == cudaSuccess ? 1 : -1;   // the scratch is released here
+}
+
 /// T = S C, upper triangle of M = C^T S C (nc x nc) in FP32, its diagonal summed in FP64; Sf = S (Claude Generated, Dec 2026).
 bool XtbGpuContext::Impl::gramWithS(int n, int nc, const float* Sf, const float* C, float* T, float* M)
 {
     const int nb = 1024, b = 256;
     const float one = 1.0f, zero = 0.0f;
     PRODUCT_SCOPE(P_OVERLAP);
-    if (cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, nc, n, &one, Sf, n, C, n, &zero, T, n) != CUBLAS_STATUS_SUCCESS) return false;
+    if (!patternTimes(n, nc, Sf, C, T)) return false;
     for (int j = 0; j < nc; j += nb) {
         const int w = std::min(nb, nc - j);
         const size_t off = static_cast<size_t>(j);
@@ -7707,7 +7850,7 @@ bool XtbGpuContext::Impl::exactOverlapTimesC(int n, int no, const double* C, con
                 k_grid_part_sp<<<blocks(sp_nnz), b, 0, stream>>>(dSpS.ptr, dSpRow.ptr, dSpCol.ptr, Hs, O, t == 2, n, sp_nnz);
             } else k_grid_part<<<blocks(nn), b, 0, stream>>>(dS.ptr, Hs, O, t == 2, 1, n, nn);
         }
-        if (cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, no, n, &one, O, n, right[t], n, &zero, W, n) != CUBLAS_STATUS_SUCCESS) return false;
+        if (!patternTimes(n, no, O, right[t], W)) return false;
         k_add_f2d<<<blocks(nc), b, 0, stream>>>(W, X, nc);
     }
     return cudaGetLastError() == cudaSuccess;
@@ -7897,8 +8040,7 @@ int XtbGpuContext::Impl::pseudoDiagStepOcc64(int n)
     const bool kept = reuse && use_angles && split && ps_gvv_valid && nocc + static_cast<size_t>(no) * no <= nn
         && dOccCg.n >= static_cast<int>(static_cast<size_t>(nv) * n);
     if ((!split && cublasDgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, no, n, &one, dC.ptr, n, Co, n, &zero, T, n) != CUBLAS_STATUS_SUCCESS)
-        || (!kept && cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, nv, n, &onef, dCf.ptr, n, Cvf, n, &zerof, Tf, n)
-            != CUBLAS_STATUS_SUCCESS))
+        || (!kept && !patternTimes(n, nv, dCf.ptr, Cvf, Tf)))
         return 0;
     k_pseudo_coldot<double><<<no, b, b * sizeof(double), stream>>>(Co, T, n, dPsG.ptr);
     if (!kept) k_pseudo_coldot<float><<<nv, b, b * sizeof(double), stream>>>(Cvf, Tf, n, dPsG.ptr + no);
@@ -7999,7 +8141,7 @@ int XtbGpuContext::Impl::pseudoDiagStepOcc64(int n)
         profMark("eig FP64 pseudo (occ): coupled angles");
     }
     if (cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, no, nv, &onef, Cvf, n, dPsGov.ptr, nv, &zerof, Tf, n) != CUBLAS_STATUS_SUCCESS
-        || cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, no, n, &onef, dCf.ptr, n, Tf, n, &zerof, Xf, n) != CUBLAS_STATUS_SUCCESS
+        || !patternTimes(n, no, dCf.ptr, Tf, Xf)
         || (split ? cublasSsyrk(cublas, CUBLAS_FILL_MODE_UPPER, CUBLAS_OP_T, no, nv, &onef, dPsGov.ptr, nv, &zerof, dCf.ptr, no)
                   : cublasStrmm(cublas, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_T, CUBLAS_DIAG_NON_UNIT, n, no, &onef, dLf.ptr, n,
                                 Tf, n, dCf.ptr, n)) != CUBLAS_STATUS_SUCCESS
@@ -8409,7 +8551,7 @@ const double* XtbGpuContext::fockTimesC(int n, int no, bool multipole)
     } catch (...) { return nullptr; }
     k_d2f<<<blocks(nocc), b, 0, stream>>>(I.dC.ptr, Cf.ptr, nocc);
     PRODUCT_SCOPE(P_CORRECT64);
-    if (cublasSgemm(I.cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, no, n, &onef, Ff.ptr, n, Cf.ptr, n, &zerof, D.ptr, n) != CUBLAS_STATUS_SUCCESS)
+    if (!I.patternTimes(n, no, Ff.ptr, Cf.ptr, D.ptr))
         return nullptr;
     k_add_f2d<<<blocks(nocc), b, 0, stream>>>(D.ptr, T, nocc);
     return cudaGetLastError() == cudaSuccess && cudaStreamSynchronize(stream) == cudaSuccess ? T : nullptr;
@@ -9690,7 +9832,7 @@ bool XtbGpuContext::Impl::densityPatternBlocks(int n, int ncol, double* Psp, boo
     const size_t nc = static_cast<size_t>(n) * ncol;
     std::vector<int> cp(n + 1);
     try {
-        if (fp32) { dDbTf.ensure(n * nb); dDbCwf.ensure(static_cast<int>(nc)); dDbCf.ensure(static_cast<int>(nc)); }
+        if (fp32) { dDbCwf.ensure(static_cast<int>(nc)); dDbCf.ensure(static_cast<int>(nc)); }
         else dDbT.ensure(n * nb);
         dSpColPtr.download(cp.data(), n + 1, stream);
     } catch (...) { return false; }
@@ -9702,6 +9844,10 @@ bool XtbGpuContext::Impl::densityPatternBlocks(int n, int ncol, double* Psp, boo
         const int g = static_cast<int>((nc + b - 1) / b);
         k_d2f<<<g, b, 0, stream>>>(dCw.ptr, dDbCwf.ptr, nc);
         k_d2f<<<g, b, 0, stream>>>(dC.ptr, dDbCf.ptr, nc);
+    }
+    if (fp32) {
+        if (const int rc = patternOuter(n, ncol, 1.0f, dDbCwf.ptr, dDbCf.ptr, false, Psp)) return rc > 0;
+        try { dDbTf.ensure(n * nb); } catch (...) { return false; }
     }
     for (int j = 0; j < n; j += nb) {
         const int w = std::min(nb, n - j), m = n - j, ne = cp[j + w] - cp[j];
@@ -9811,6 +9957,8 @@ int XtbGpuContext::Impl::densityDelta(int n, int ncol)
     if (!sparse) {
         if (syclrtSsyr2kLower(cublas, n, ncol, D, n, S, n, dDbTf.ptr, n) != CUBLAS_STATUS_SUCCESS) return -1;
         k_density_add_lower<<<grid_for_square(n), dim3(16, 16), 0, stream>>>(dDbTf.ptr, dP.ptr, n);
+    } else if (const int rc = patternOuter(n, ncol, 1.0f, dDbCf.ptr, dDbCwf.ptr, true, dSpP.ptr)) {
+        if (rc < 0) return -1;
     } else {
         for (int j = 0; j < n; j += nb) {
             const int w = std::min(nb, n - j), m = n - j, ne = cp[j + w] - cp[j];
@@ -9903,6 +10051,11 @@ int XtbGpuContext::Impl::densitySplit(int n, int ncol)
                       : cublasSsyrk(cublas, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_N, n, ncol, &two, G, n, &zero, dDbTf.ptr, n)) != CUBLAS_STATUS_SUCCESS)
                 return -1;
             k_density_add_lower<<<grid_for_square(n), dim3(16, 16), 0, stream>>>(dDbTf.ptr, dP.ptr, n);
+            continue;
+        }
+        if (const int rc = rest ? patternOuter(n, ncol, one, dDbCf.ptr, dDbCwf.ptr, true, dSpP.ptr)
+                                : patternOuter(n, ncol, two, dDbCf.ptr, dDbCf.ptr, false, dSpP.ptr)) {
+            if (rc < 0) return -1;
             continue;
         }
         for (int j = 0; j < n; j += nb) {
@@ -11057,12 +11210,18 @@ bool XtbGpuContext::buildScreenedPairs(const double* xyz_bohr, bool& use_sparse)
         I.buildShellPairs(nb, nb_off, colptr, xyz_bohr);
         I.dSpColPtr.upload(colptr.data(), nao + 1, I.stream);
         I.dSpDiagIdx.upload(diag_idx.data(), nao, I.stream);
+#ifdef USE_SYCL
+        I.buildPatternBlocks(nb, xyz_bohr);
+#endif
     } catch (const std::exception& ex) {
         I.last_error = std::string("screened pair upload failed: ") + ex.what();
         return false;
     }
     I.sp_nnz = static_cast<int>(nnz);
     ++I.pattern_generation;
+#ifdef USE_SYCL
+    I.pt_generation = I.pattern_generation;
+#endif
     use_sparse = true;
     // Claude Generated (Sep 29, 2026): the same cutoff table for the dense S/H0 build. Widened by
     // 1e-6 relative so a pair the host put into the pattern can never be skipped on the device
@@ -11086,6 +11245,84 @@ bool XtbGpuContext::buildScreenedPairs(const double* xyz_bohr, bool& use_sparse)
     keep();
     return true;
 }
+
+#ifdef USE_SYCL
+/// Spatial order of the basis functions (recursive bisection of the atoms along the longest side) and, per block of PT_ROWS functions, the
+/// spans of functions it couples to; gaps up to 256 functions are filled, short products are slow (Claude Generated, Dec 2026).
+void XtbGpuContext::Impl::buildPatternBlocks(const std::vector<std::vector<int>>& nb, const double* xyz_bohr)
+{
+    const int nat = static_cast<int>(nb.size()), n = basis_nao, gap = 256;
+    std::vector<int> order(nat);
+    std::iota(order.begin(), order.end(), 0);
+    std::vector<std::pair<int, int>> open{ { 0, nat } };
+    while (!open.empty()) {
+        const auto [lo, hi] = open.back();
+        open.pop_back();
+        if (hi - lo <= 8) continue;
+        int axis = 0;
+        double side = -1.0;
+        for (int d = 0; d < 3; ++d) {
+            double a = 1.0e300, z = -1.0e300;
+            for (int k = lo; k < hi; ++k) { const double x = xyz_bohr[3 * order[k] + d]; a = std::min(a, x); z = std::max(z, x); }
+            if (z - a > side) { side = z - a; axis = d; }
+        }
+        const int mid = lo + (hi - lo) / 2;
+        std::nth_element(order.begin() + lo, order.begin() + mid, order.begin() + hi, [&](int p, int q) {
+            const double x = xyz_bohr[3 * p + axis], y = xyz_bohr[3 * q + axis];
+            return x != y ? x < y : p < q;
+        });
+        open.push_back({ lo, mid });
+        open.push_back({ mid, hi });
+    }
+    std::vector<int> perm, start(nat), col, row;
+    perm.reserve(n);
+    for (int a : order) {
+        start[a] = static_cast<int>(perm.size());
+        for (int k = 0; k < h_at_nao[a]; ++k) perm.push_back(h_at_ao0[a] + k);
+    }
+    pt_span.clear();
+    pt_packed = 0;
+    std::vector<char> near(nat);
+    for (int r0 = 0, first = 0; r0 < n; r0 += PT_ROWS) {
+        std::fill(near.begin(), near.end(), 0);
+        while (start[order[first]] + h_at_nao[order[first]] <= r0) ++first;
+        for (int k = first; k < nat && start[order[k]] < r0 + PT_ROWS; ++k)
+            for (int a : nb[order[k]]) near[a] = 1;
+        const size_t begin = pt_span.size();
+        for (int a : order) {
+            if (!near[a]) continue;
+            const int s = start[a], e = s + h_at_nao[a];
+            if (pt_span.size() > begin && s - (pt_span.back().first + pt_span.back().count) <= gap) pt_span.back().count = e - pt_span.back().first;
+            else pt_span.push_back({ r0, s, e - s, 0 });
+        }
+        for (size_t i = begin; i < pt_span.size(); ++i) {
+            pt_span[i].packed = pt_packed;
+            pt_packed += pt_span[i].count;
+            for (int c = 0; c < pt_span[i].count; ++c) { col.push_back(pt_span[i].first + c); row.push_back(r0); }
+        }
+    }
+    // the lower part: each block with the functions from its own first one on
+    std::vector<int> pos(n), low(static_cast<size_t>((n + PT_ROWS - 1) / PT_ROWS) * n, 0);
+    for (int i = 0; i < n; ++i) pos[perm[i]] = i;
+    pt_low.clear();
+    pt_low_packed = 0;
+    for (const PtSpan& s : pt_span) {
+        const int first = std::max(s.first, s.row), count = s.first + s.count - first;
+        if (count <= 0) continue;
+        pt_low.push_back({ s.row, first, count, pt_low_packed });
+        for (int c = 0; c < count; ++c) low[static_cast<size_t>(s.row / PT_ROWS) * n + first + c] = pt_low_packed + c;
+        pt_low_packed += count;
+    }
+    dPtPos.upload(pos.data(), n, stream);
+    dPtLow.upload(low.data(), static_cast<int>(low.size()), stream);
+    dPtPerm.upload(perm.data(), n, stream);
+    dPtCol.upload(col.data(), pt_packed, stream);
+    dPtRow.upload(row.data(), pt_packed, stream);
+    static const bool trace = std::getenv("CURCUMA_PSEUDO_TRACE") != nullptr;
+    if (trace) fprintf(stderr, "PSTRACE pattern products: %.1f %% of the work, %zu spans, density %.1f %%\n", 100.0 * pt_packed * PT_ROWS / n / n,
+                       pt_span.size(), 100.0 * pt_low_packed * PT_ROWS / n / n);
+}
+#endif
 
 void XtbGpuContext::Impl::buildShellPairs(const std::vector<std::vector<int>>& nb, const std::vector<std::vector<int>>& nb_off,
                                           const std::vector<int>& colptr, const double* xyz_bohr)

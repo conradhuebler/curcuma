@@ -54,4 +54,4 @@ The eigensolve in parts, the rotation steps, the atom pair blocks and the fast s
 
 ## Intel (this machine), left
 
-Orthonormalisation of the carried orbitals (173 / 298 ms of a geometry at 2820 atoms, gfn2 / gfn1), COSMO/CPCM solver on the host. Two cards for one molecule: not built, see [SQM_SYCL.md](SQM_SYCL.md#two-cards).
+F C of the rotation step (174 of 819 / 249 of 1010 ms of a geometry at 2820 atoms, gfn2 / gfn1), COSMO/CPCM solver on the host. Two cards for one molecule: not built, see [SQM_SYCL.md](SQM_SYCL.md#two-cards).

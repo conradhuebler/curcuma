@@ -605,7 +605,8 @@ FP32 steps with rotations below 1e-2 orthonormalise only the occupied orbitals, 
 FP64 pattern kernel, about 130 ms per density at 2820 atoms, the block products of one card take 11 to 14. Now only on request. MD step, 2820 atoms (two 1410-atom molecules), 10 steps, 8 threads:
 gfn2 1556 to 956 ms, gfn1 2117 to 1141. The large systems of this document may have been measured with it; not repeated. The setting of the eigensolver makes no difference.
 
-Largest parts of a geometry there (gfn2 / gfn1, profile with synchronisation, 792 / 1165 ms): carried orbitals made orthonormal 173 / 298, W 126 / 161, F C of the rotation step 81 / 111. MD hardly
+Largest parts of a geometry there (gfn2 / gfn1, mean of 5, profile with synchronisation, 819 / 1010 ms): F C of the rotation step 174 / 249, orthonormalisation 104 / 94,
+carried orbitals 69 / 119, rotation 61 / 89. MD hardly
 runs full eigensolves any more, so the estimate below only holds for the first geometry.
 
 Measured, not built: one column of the reduction with half of the product on each card, exchange 17 to 40 us, pays from about 3000 rows on.
@@ -633,7 +634,8 @@ So the second card begins to pay between these sizes, for F C first. Not built.
   grows with the number of electrons (Intel GPUs only).
 
 `polymer_2x`: single point -11784.87804495 Eh in 20 s of SCF, CPU reference -11784.87804452 ([MULTI_GPU.md](MULTI_GPU.md)). MD, 5 geometries, 1 fs: 9 to 10 iterations and 9 to 10 s per SCF (16 to 20 s before the second change),
-card memory 20.5 GB, host 1.6 GB. Largest parts per geometry (7.4 s with profile): carried orbitals 1.5 s, F C of the rotation step 1.2, W 1.1, orthonormalisation 0.65, densities 0.66.
+card memory 20.5 GB, host 1.6 GB. Largest parts of one geometry (9.7 s with profile): F C of the rotation step 2.3,
+orthonormalisation 1.5, carried orbitals 0.7, rotation 0.7, FP32 density 0.7.
 
 Near the memory limit of one card (32 GB), one run of two geometries each, no reference at these sizes:
 
@@ -643,7 +645,25 @@ Near the memory limit of one card (32 GB), one run of two geometries each, no re
 | gfn2, 9000 atoms (sphere of 3000 water molecules) | 18000 | 28.3 | 11, 32 s | 10, 16 s |
 | gfn1, 7320 atoms | 20056 | 28.8 | 10, 36 s | 8, 15 s |
 
-Host memory 1.6 to 2.7 GB. Larger molecules need the matrices themselves on both cards. gfn1, 7320 atoms: F C of the rotation step is the largest part, 2.3 of 9.1 s per geometry.
+Host memory 1.6 to 2.7 GB. Larger molecules need the matrices themselves on both cards. F C of the rotation step is the largest part: gfn1, 7320 atoms 4.6 of 16 s per geometry, gfn2,
+9000 atoms 4.3 of 17.4 s.
+
+### Products on the pair pattern in spatial order (Dec 27, 2026)
+
+F and S vanish outside the screened pair pattern (6.9 % of the pairs at 7320 atoms), but the products with the orbitals were full ones. `buildPatternBlocks` sorts the basis functions
+by place (recursive bisection of the atoms) and lists, per block of 512 rows, the spans of columns it couples to (gaps up to 256 are filled: many short products are slower).
+`patternTimes` (F C, S C) multiplies these spans only, `patternOuter` (densities, W) forms only the pairs of blocks with stored entries, each once. Exact up to rounding and the pattern.
+
+| | share of F C | share of the density (triangle: 50 %) | geometry with profile, before / after |
+|---|---|---|---|
+| gfn2, 7320 atoms | 50 % | 26 % | 9.8 / 8.5 s |
+| gfn1, 7320 atoms | 51 % | 26 % | 16.2 / 14.2 s (second geometry) |
+| gfn2, 9000 water atoms | 67 % | 35 % | 17.4 / 16.6 s |
+
+Without profile: MD step gfn2, 7320 atoms 9.8 to 8.6 s (run of 3 minus run of 1 step, n = 1). Energies equal to all printed digits (1e-6 Eh). The FP32 density at 9000 atoms does not gain (1.10 / 1.18 s).
+Used from 8000 basis functions on and for at most 80 % (F C) or 42 % (density) of the full square; at 6222 functions there is no gain. Scratch up to about 1 GB, without that memory the
+full product runs. `CURCUMA_GPU_PATTERN_PRODUCTS=0` switches it off, `=1` uses it at any size: so the `xtb_sycl_*` ctests ran, they do not reach the size by themselves.
+Not used in `splitProduct` (FP64 step, blocks of 1024 rows for the rounding), open shell and FP64 products. Not on CUDA/ROCm (candidate).
 
 ## Density
 
