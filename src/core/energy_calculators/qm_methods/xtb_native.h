@@ -1802,7 +1802,7 @@ private:
     // Eigensolve in parts, occupied orbitals only (xtb_eigen_split.cpp, Claude Generated, Dec 2026)
     bool splitEigensolveAllowed() const;
     bool splitFactorOverlap();
-    int  splitThreads() const;
+    int  splitThreads(int all) const;   ///< size of the thread team of the SCF, all = threads that may be used
     bool splitEigensolve(const Matrix& F, const std::function<void(const std::function<void()>&)>& placed);
     template <typename T> bool splitEigensolveT(const Matrix& F, const std::function<void(const std::function<void()>&)>& placed);
     bool splitWeightedDensity(Matrix& W) const;

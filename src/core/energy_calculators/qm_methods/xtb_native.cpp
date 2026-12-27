@@ -165,7 +165,7 @@ void XTB::parallelStripes(int n_threads,
         std::exception_ptr error;
         int got = 0;
         const int all = effectiveIntraThreads(std::numeric_limits<int>::max());
-        const int team = splitEigensolveAllowed() ? std::min(all, std::max(1, m_basis.nao / 64)) : std::max(all, n_threads);   // as splitThreads()
+        const int team = splitEigensolveAllowed() ? splitThreads(all) : std::max(all, n_threads);
 #pragma omp parallel num_threads(team)
         {
 #pragma omp single

@@ -69,6 +69,15 @@ template <class F> void onThreads(F&& f)
 }
 const auto run = [](auto&& f) { onThreads(f); };
 
+int maxThreads()
+{
+#ifdef _OPENMP
+    return omp_get_max_threads();
+#else
+    return 1;
+#endif
+}
+
 template <class T, class Out> void mirrorUpper(const Mat<T>& U, Out& out)
 {
     const int n = static_cast<int>(U.rows()), nb = 64, blocks = (n + nb - 1) / nb;
@@ -168,7 +177,7 @@ bool XTB::splitFactorOverlap()
     const int n = m_basis.nao;
     if (m_split && m_split->inv.rows() == n) return true;
     auto state = std::make_shared<EigenSplit>();
-    MklThreadScope threads(splitThreads());
+    MklThreadScope threads(splitThreads(maxThreads()));
     state->inv.resize(n, n);
     onThreads([&](int tid, int nth) {
         for (int j = tid; j < n; j += nth) std::copy_n(m_S.data() + static_cast<std::size_t>(j) * n, j + 1, &state->inv(0, j));   // symmetric, row j = column j
@@ -182,16 +191,6 @@ bool XTB::splitFactorOverlap()
 #endif
     if (ok) m_split = std::move(state);
     return ok;
-}
-
-/// small matrices: the threads would wait for each other more than they work
-int XTB::splitThreads() const
-{
-#ifdef _OPENMP
-    return std::min(omp_get_max_threads(), std::max(1, m_basis.nao / 64));
-#else
-    return 1;
-#endif
 }
 
 /// C diag(occ) C^T on the pairs of m_pair_blocks (row atom <= column atom), as the SCF and the gradient read it, to Column::p or w. Tiles
@@ -349,7 +348,7 @@ template <typename T> bool XTB::splitEigensolveT(const Matrix& F, const std::fun
 
 bool XTB::splitEigensolve(const Matrix& F, const std::function<void(const std::function<void()>&)>& placed)
 {
-    MklThreadScope threads(splitThreads());
+    MklThreadScope threads(splitThreads(maxThreads()));
     return m_eig_fp32 ? splitEigensolveT<float>(F, placed) : splitEigensolveT<double>(F, placed);
 }
 
@@ -578,7 +577,7 @@ bool XTB::refineCarry()
     constexpr int inner = 2;
     auto t = std::chrono::steady_clock::now(), lap = t;
     const auto mark = [&](const char* what) { if (trace) std::fprintf(stderr, "REFINE %-10s %6.2f ms\n", what, since(lap)); };
-    MklThreadScope threads(splitThreads());
+    MklThreadScope threads(splitThreads(maxThreads()));
     if (old->r.turn && !refineTurn(*old)) return false;
     auto state = std::make_shared<EigenSplit>();
     EigenSplit& s = *state;
@@ -709,7 +708,7 @@ bool XTB::refineStep()
     EigenSplit::Refine& r = s.r;
     if (!r.usable) return false;
     static const bool trace = std::getenv("CURCUMA_REFINE_TRACE") != nullptr;
-    MklThreadScope threads(splitThreads());
+    MklThreadScope threads(splitThreads(maxThreads()));
     auto t = std::chrono::steady_clock::now(), lap = t;
     const auto mark = [&](const char* what) { if (trace) std::fprintf(stderr, "REFINE %-10s %6.2f ms\n", what, since(lap)); };
     const int n = m_basis.nao;
@@ -850,7 +849,7 @@ bool XTB::refineEigenvectors(bool orbitals)
     const bool density_pairs = m_density_pairs, pairs_ok = m_density_pairs_ok;
     m_split->eigen_only = true;
     m_split->energies_only = !orbitals;
-    MklThreadScope threads(std::min(effectiveIntraThreads(m_atomcount), std::max(1, m_basis.nao / 64)));   // called outside the SCF loop
+    MklThreadScope threads(splitThreads(effectiveIntraThreads(m_atomcount)));   // called outside the SCF loop
     const bool ok = splitEigensolveT<double>(m_F, [](const std::function<void()>& f) { f(); });
     if (ok && orbitals) { m_split->pending = true; m_split->pending_f = false; completeOrbitals(); }
     if (ok) m_energies = m_wfn.eps;

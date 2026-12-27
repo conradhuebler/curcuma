@@ -607,6 +607,25 @@ bool XTB::pseudoDiagStepCpu(const Matrix& F)
     return true;
 }
 
+#ifdef CURCUMA_XTB_FAST_EIG
+static constexpr int kPinMinAo = 600;            // measured on a Ryzen 9 9950X3D (docs/SQM_THREADING.md, "More than eight threads")
+static constexpr int kSecondDomainMinAo = 1600;
+#endif
+
+/// Small matrices: the threads would wait for each other more than they work. With several L3 domains (chiplets) the threads of a second one pay
+/// only for large matrices. Claude Generated (Dec 2026).
+int XTB::splitThreads(int all) const
+{
+    int team = std::min(all, std::max(1, m_basis.nao / 64));
+#ifdef CURCUMA_XTB_FAST_EIG
+    if (m_fast_eig && m_basis.nao < kSecondDomainMinAo) {
+        const int domain = static_cast<int>(largestL3DomainCores().size());
+        if (domain >= 2) team = std::min(team, domain);
+    }
+#endif
+    return team;
+}
+
 bool XTB::solveEigen(const Matrix& F, const Matrix& S)
 {
     ensureHostIntegrals(__func__);   // Claude Generated (Oct 2026): host copies of S/H0/L/gamma are lazy
@@ -642,9 +661,14 @@ bool XTB::solveEigen(const Matrix& F, const Matrix& S)
     const auto split = [&] {
         if (!m_split_ok || !splitEigensolveAllowed()) return false;
 #ifdef CURCUMA_XTB_FAST_EIG
+        // One thread per core: up to the size of the largest-L3 domain there, above on all CPUs (without that two threads often share a core while
+        // others are idle). Small matrices are faster without: the threads are moved twice per iteration.
         std::optional<L3PinScope> pin_all;
-        if (m_x_pending && m_fast_eig) pinEigensolveIfFits(pin_all);     // else the caller has done it
-        if (m_x_pending && m_fast_place && !pin_all) pinEigensolveAllCpus(pin_all);
+        if (m_x_pending && m_fast_eig && m_basis.nao >= kPinMinAo && largestL3DomainCores().size() >= 2) {
+            MklThreadScope team(splitThreads(omp_get_max_threads()));
+            pinEigensolveIfFits(pin_all);
+            if (!pin_all) pinEigensolveAllCpus(pin_all);
+        } else if (m_x_pending && m_fast_place) pinEigensolveAllCpus(pin_all);
 #endif
         if (m_refine_prev && refineCarry()) { m_pseudo_c_valid = false; return true; }
         if (!m_eig_fp32 && refineStep()) { m_pseudo_c_valid = false; return true; }

@@ -918,6 +918,38 @@ MD, ms for the whole run, Ryzen 9 9950X3D:
 - Not tested: other processors, native HF/DFT, GPU runs, macOS and Windows (unchanged there), start through `ld.so` (no restart, default of libgomp).
 - Test programs of their own do not restart; `xtb_fp64_refine_*`, `xtb_carry_orbitals_*` and `lobpcg` get the variable from ctest.
 
+### More than eight threads, several molecules (Dec 27, 2026)
+
+AI-generated, machine-tested, Ryzen 9 9950X3D (two chiplets with eight cores each, 96 and 32 MB L3). With as many threads as cores the system often put two
+threads on one core while another was idle. Rules for the eigensolve in parts, only where the process may use several L3 domains (`XTB::splitThreads`):
+
+- below 600 basis functions the threads are not pinned (pinning twice per iteration costs more than it gives);
+- below 1600 basis functions at most as many threads as the largest L3 domain has cores, pinned there;
+- above that all threads, each on a core of its own.
+
+The limits were set from the four structures below. `-xtb.fast_cpu_levers ints,atm,reduce` switches the rules off, `all,place` pins at every size.
+
+ms per MD step on cores 0-15, 16 threads, two runs each:
+
+| | before | now | 8 threads, now |
+|---|---|---|---|
+| 325 atoms, gfn2 | 35, 39 | 38, 35 | 34, 33 |
+| 325 atoms, gfn1 | 48, 49 | 31, 31 | 30, 29 |
+| 216 waters, gfn2 | 148, 143 | 98, 103 | 96, 96 |
+| 216 waters, gfn1 | 190, 222 | 133, 134 | 143, 143 |
+
+1410 atoms, 16 threads, SCF of steps 4 to 7: gfn2 661-839 to 557-656 ms, gfn1 787-1095 to 725-841 ms; with 8 threads 696-842 and 937-1098 ms.
+
+- **8 threads:** bitwise the results of before on cores 0-7 and 0-15 (173 and 325 atoms, 216 waters). 16 threads: equal runs are bitwise equal.
+- **SMT gives nothing.** 1410 atoms on cores 0-7 with their second threads, ms per step with 8, 12 and 16 threads: gfn2 815, 955, 901, gfn1 1164, 1262, 1152.
+- **One to eight threads**, gfn2: 1410 atoms 4986 to about 820 ms (6 times), 173 atoms 38 to 16 ms (2.4 times).
+- **Several molecules.** 173 atoms, gfn2, eight cores, steps per second of all runs together: 1 x 8 threads 57, 2 x 4 104, 4 x 2 151, 8 x 1 170. Many
+  small molecules are done faster one per core.
+- **Two programs on the same 16 cores**, 173 atoms, 8 threads each: 3.3 to 2.4 s, as both had been pinned to the same eight cores. Larger molecules
+  still are; give such runs separate cores with `taskset`.
+- GFN-FF, 1410 atoms: 16 threads are not faster than 8 (9.9 and 9.7 ms per step).
+- Not tested: Intel, processors with more than two L3 domains, OpenBLAS (the rules need MKL).
+
 ## The eigensolve — was the wall, now threads (WP1, fixed)
 
 Originally the per-iteration eigensolve did **not** thread (dsyevd unchanged t1→t8 at
