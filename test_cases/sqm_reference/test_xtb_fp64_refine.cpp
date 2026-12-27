@@ -97,11 +97,12 @@ int main(int argc, char** argv)
                 if (g > 0 && !m.UpdateMolecule(geom)) return 1;
                 r[parts].e[g] = m.Calculation(true);
                 r[parts].g[g] = m.Gradient();
+                r[parts].steps += m.refineSteps();
                 r[parts].homo[g] = m.getHOMOEnergy();
                 r[parts].lumo[g] = m.getLUMOEnergy();
             }
             if (parts == 0) continue;
-            const double h = 0.005;
+            const double h = 0.0025;   // error of the differences at one atom (GFN1, triplet): 5.6e-6 at 0.005, 16 times less at half the step
             double worst = 0.0;
             for (int q = 0; q < 6; ++q) {
                 const int i = (q * nat) / 6, k = q % 3;
@@ -123,6 +124,8 @@ int main(int argc, char** argv)
             std::printf("%s spin polarisation, geometry %d: dE %.1e Eh, gradient %.1e Eh/A, HOMO and LUMO %.1e Eh\n", argv[1], g, de, dg, dl);
             ok = ok && de < 1.0e-8 && dg < 5.0e-9 && dl < 1.0e-7;
         }
+        std::printf("%s spin polarisation: %d rotation steps\n", argv[1], r[1].steps);
+        if (curcuma::avx512::available<double>()) ok = ok && r[1].steps > 0;
         return ok ? 0 : 1;
     }
     const Result full = run(0.0, 1.0e-10);

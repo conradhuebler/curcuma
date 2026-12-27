@@ -598,6 +598,7 @@ set(curcuma_core_SRC
         src/core/energy_calculators/qm_methods/xtb_orbital_carry.cpp
         src/core/energy_calculators/qm_methods/xtb_pair_blocks.cpp
         src/core/energy_calculators/qm_methods/xtb_eigen_split.cpp
+        src/core/energy_calculators/qm_methods/xtb_spin_channels.cpp
         src/core/energy_calculators/qm_methods/xtb_precond.cpp
         src/core/energy_calculators/qm_methods/xtb_wavefunction_io.cpp
         src/core/wavefunction_file.cpp

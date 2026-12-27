@@ -2051,7 +2051,8 @@ double XTB::Calculation(bool gradient)
     if (!use_resident_loop && !(m_pbc_sx_deferred && use_gpu_resident)) ensureHostIntegrals();   // the host-driven loops read m_S / m_H0 / m_X
     // Fock matrix as blocks of atom pairs only: nobody but the split eigensolve reads it
     const bool pair_fock = mode == ScfMode::Broyden && m_pair_blocks.valid && (m_mp_initialized || !m_pair_blocks.integrals) && m_x_pending
-        && !m_external_eigensolver && !carryWanted() && !m_pseudo_cpu && !scf_jac_active && splitEigensolveAllowed() && !std::getenv("CURCUMA_DUMP_FS");
+        && !m_external_eigensolver && !carryWanted() && !m_pseudo_cpu && !scf_jac_active && splitEigensolveAllowed() && !std::getenv("CURCUMA_DUMP_FS")
+        && (!spin_pol || std::min(m_nalpha, m_nbeta) >= 1.0);
     if (!pair_fock) completeH0();
     const double kRefineSwitch = openShell() ? 5.0e-2 : 1.0e-2;   // max|dq| from which on refineStep() is tried (docs/SQM_THREADING.md)
     m_refine_ok = pair_fock && m_refine_max_angle > 0.0;
@@ -2538,10 +2539,10 @@ double XTB::Calculation(bool gradient)
             // Spin polarisation: alpha/beta Fock matrices F +- 1/2 S (u_mu + u_nu), u = W m from the SCC
             // input magnetisation (m_wfn.m_sh, as q_sh feeds the charge potential). Claude Generated (Nov 2026).
             Matrix F_alpha, F_beta;
+            Vector u_spin;
             if (spin_pol) {
-                Vector u_sh;
-                spinPotential(m_wfn.m_sh, u_sh);
-                buildSpinFocks(F, m_S, u_sh, F_alpha, F_beta);
+                spinPotential(m_wfn.m_sh, u_spin);
+                if (!pair_fock) buildSpinFocks(F, m_S, u_spin, F_alpha, F_beta);
             }
 
             // --- SCF acceleration strategy (Claude Generated) -----------------
@@ -2607,7 +2608,7 @@ double XTB::Calculation(bool gradient)
                 MklThreadScope eig_scope(eig_threads);
                 m_split_ok = true;
                 m_density_pairs_ok = mode == ScfMode::Broyden && m_pair_blocks.valid && (m_mp_initialized || !m_pair_blocks.integrals);
-                eig_ok = spin_pol ? solveEigenUhf(F_alpha, F_beta, m_S) : solveEigen(F, m_S);
+                eig_ok = !spin_pol ? solveEigen(F, m_S) : pair_fock ? solveSpinPairs(u_spin) : solveEigenUhf(F_alpha, F_beta, m_S);
                 m_split_ok = m_density_pairs_ok = false;
             }
             if (!eig_ok) {
@@ -3364,7 +3365,7 @@ double XTB::Calculation(bool gradient)
         }
         if (!gpu_grad) {
             if (!m_pbc) ensureHostWavefunction();
-            if (!m_pbc && !m_pair_blocks.valid) ensureHostMultipoleIntegrals();   // G1b: the periodic gradient reads no AO multipole integrals
+            if (!m_pbc && (!m_pair_blocks.valid || (spinPolActive() && !m_channels))) ensureHostMultipoleIntegrals();   // G1b: the periodic gradient reads no AO multipole integrals
             if (m_gpu_spin_loop) spinHostEnergyWeightedDensity();   // W of both spins for the host gradient
             calculateGradient();   // fills m_gradient in Eh/Bohr
         }

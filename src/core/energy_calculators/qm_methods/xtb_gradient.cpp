@@ -114,7 +114,8 @@ void XTB::calculateGradient()
     };
     Matrix W;
     // P and W by atom pairs (xtb_pair_blocks.cpp)
-    const bool pairs = m_pair_blocks.valid && (m_mp_initialized || !m_pair_blocks.integrals) && !spinPolActive();
+    const bool pairs = m_pair_blocks.valid && (m_mp_initialized || !m_pair_blocks.integrals) && (!spinPolActive() || m_channels);
+    if (m_channels && !pairs) throw std::runtime_error("gradient of the spin-polarised SCF: blocks of atom pairs are missing");
     if (!pairs) completeDensity();
     if (pairs && splitWeightedPairs()) {
     } else if (m_wfn.W_valid && m_wfn.W.rows() == nao && m_wfn.W.cols() == nao) {

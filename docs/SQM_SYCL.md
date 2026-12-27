@@ -383,7 +383,7 @@ Dec 27, 2026, molecules without a cell; dense or screened storage.
 - **D4 dE/dq** with FP32 terms and FP64 sums (`k_d4_dedq_tables`).
 - **GFN2 multipole matrices are never stored** (`preferOnTheFlyMultipole`, plugin ABI 56): computing them in every iteration is faster on this card
   at 173 to 1410 atoms (first measurement: 32 to 28.5, 65 to 56 and 395 to 354 ms per MD step). `-gpu_multipole_otf off` stores them.
-- **Rotation steps, carried orbitals and (without a cell) FP64 steps without a full solve from 250 basis functions on.** 325 atoms: gfn1 33 to 25 ms per step, gfn2
+- **Rotation steps, carried orbitals and (without a cell) FP64 steps without a full solve from 250 basis functions on.** 231 atoms: gfn1 33 to 25 ms per step, gfn2
   about 5 %; 173 atoms: 10 and 4 %. Below about 300 basis functions not measured.
 
 | ms per step at 1410 atoms, gfn2 | before | after |
@@ -393,7 +393,7 @@ Dec 27, 2026, molecules without a cell; dense or screened storage.
 | dispersion after the SCF | 13 | 6 |
 | multipole potential, per iteration | 3.9 | 0.4 |
 
-| MD, ms per step, before / after | 173 atoms | 325 | 1410 |
+| MD, ms per step, before / after | 173 atoms | 231 | 1410 |
 |---|---|---|---|
 | gfn2 | 32 / 20 | 65 / 41 | 395 / 260 |
 | gfn1 | 24 / 18 | 38 / 25 | 288 / 236 |
@@ -401,8 +401,8 @@ Dec 27, 2026, molecules without a cell; dense or screened storage.
 (8 host threads, medians of three runs.) For comparison, gfn2 on the CPU of this machine with 8 threads: about 15, 34 and 820 ms. **Below some hundred atoms
 the CPU is as fast or faster.**
 
-Gradient against the CPU at `-scf_threshold 1e-9`: at most 4.7e-10 Eh/A (325 and 1410 atoms, both methods); at the default threshold 4.3e-7 (1410 atoms) and
-3.4e-6 (325 atoms, the same with the former thresholds). NVE over 0.5 ps (325 atoms, 0.5 fs, both methods) and 60 fs (1410 atoms, gfn2): drift and
+Gradient against the CPU at `-scf_threshold 1e-9`: at most 4.7e-10 Eh/A (231 and 1410 atoms, both methods); at the default threshold 4.3e-7 (1410 atoms) and
+3.4e-6 (231 atoms, the same with the former thresholds). NVE over 0.5 ps (231 atoms, 0.5 fs, both methods) and 60 fs (1410 atoms, gfn2): drift and
 scatter of the total energy as without the skin and the new thresholds (n = 1). `CURCUMA_GPU_PAIR_SHORT=0` selects the former pair kernels where both exist,
 `CURCUMA_GPU_EARLY_MIN=<n>` the limit of the FP32 steps. Not measured: 2910 atoms, heavy elements in MD.
 

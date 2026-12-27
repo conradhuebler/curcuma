@@ -1209,6 +1209,8 @@ bool XTB::solveEigenUhf(const Matrix& Fa, const Matrix& Fb, const Matrix& S)
     m_pseudo_used = false;
     m_pseudo_c_valid = false;
     m_pseudo_consecutive = 0;
+    m_channels = false;
+    if (m_x_pending) { buildOrthonormalizer(); m_x_pending = false; }
     if (splitSpinSolve(Fa, Fb)) return true;
     m_eig_fp32 = false;            // two FP64 eigensolves; mixed precision and pseudo-diagonalisation are not used
     splitDrop();
@@ -1351,7 +1353,8 @@ void XTB::updatePopulations(const Matrix& S)
 
     // Spin polarisation: shell magnetisation m_l = sum_{mu in l, nu} Pm_{mu nu} S_{nu mu}
     // (alpha - beta population), the second Broyden variable next to q_sh. Claude Generated (Nov 2026).
-    if (spinPolActive() && m_wfn.Pm.rows() == nao && m_wfn.Pm.cols() == nao) {
+    if (m_channels) m_wfn.m_sh = spinPairPopulations();   // xtb_spin_channels.cpp
+    else if (spinPolActive() && m_wfn.Pm.rows() == nao && m_wfn.Pm.cols() == nao) {
         Vector msh = Vector::Zero(nsh);
         for (int s = 0; s < nsh; ++s) {
             const int ao_start = m_basis.iao_sh[s];

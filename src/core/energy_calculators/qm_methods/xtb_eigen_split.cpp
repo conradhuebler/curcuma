@@ -163,7 +163,7 @@ double since(std::chrono::steady_clock::time_point& t)
 }
 } // namespace
 
-bool XTB::splitEigensolveAllowed() const { return !spinPolActive() && splitSolverUsable(); }
+bool XTB::splitEigensolveAllowed() const { return splitSolverUsable(); }
 
 bool XTB::splitSolverUsable() const
 {
@@ -239,6 +239,7 @@ template <typename T> bool XTB::splitPairDensityT(int m, const Eigen::VectorXd& 
 void XTB::completeDensity()
 {
     if (!m_density_pairs) return;
+    if (m_channels) { completeSpinDensity(); return; }
     m_density_pairs = false;
     MklThreadScope threads(effectiveIntraThreads(m_atomcount));
     const bool ok = m_split->pending_f ? weightedSquare(m_split->f, m_split->ncol, m_wfn.focc, m_wfn.P)
@@ -419,6 +420,7 @@ bool XTB::splitWeightedDensity(Matrix& W) const
 /// The gradient has the same cutoff for its shell pairs as the blocks (S < 1e-19 elsewhere).
 bool XTB::splitWeightedPairs()
 {
+    if (m_channels) return spinWeightedPairs();
     if (!m_split || !m_split->valid || (m_split->pending_f && !m_split->r.last) || !m_pair_blocks.valid) return false;
     MklThreadScope threads(effectiveIntraThreads(m_atomcount));
     if (EigenSplit::Refine& r = m_split->r; r.last) {   // 2 C G C^T, G = C^T F C = e + C^T R, both of before the last (small) rotation
@@ -1011,6 +1013,7 @@ bool XTB::refineStep()
 /// Orbital energies, on request the orbitals too, after refineStep(): one eigensolve of the last Fock matrix. Density and gradient stay as they are.
 bool XTB::refineEigenvectors(bool orbitals)
 {
+    if (m_channels) return spinEigenvectors(orbitals);
     if (!m_split || !m_split->r.last) return false;
     if (!orbitals && m_split->r.energies) return true;
     const std::shared_ptr<EigenSplit> keep = m_split;
@@ -1041,6 +1044,9 @@ bool XTB::refineEigenvectors(bool orbitals)
 void XTB::splitNewOverlap()
 {
     m_refine_prev.reset();
+    if (m_channels) m_split.reset();
+    for (SpinChannel& c : m_channel) c = SpinChannel();
+    m_channels = false;
     if (m_carry_cpu && m_refine_converged && m_split && m_split->r.last && m_split->r.ready && !m_split->r.active()) {   // for refineCarry(), without the workspace
         m_refine_prev = std::make_shared<EigenSplit>();
         m_refine_prev->d.C.swap(m_split->d.C);
@@ -1064,7 +1070,7 @@ bool XTB::refineStep() { return false; }
 bool XTB::refineCarry() { return false; }
 bool XTB::refineEigenvectors(bool) { return false; }
 void XTB::completeDensity() {}
-void XTB::splitNewOverlap() { m_pair_blocks.valid = false; }
+void XTB::splitNewOverlap() { m_channels = false; m_pair_blocks.valid = false; }
 void XTB::splitDrop() {}
 #endif
 

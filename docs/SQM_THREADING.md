@@ -1073,7 +1073,22 @@ has not improved ten times, the rest of the SCF uses eigensolves. No effect at t
 | 325 atoms, gfn2 / gfn1 | 1443 / 2360 | 470 / 643 |
 
 Checks: gradients against LAPACK at 1e-9: at most 1.3e-9 Eh/A (cation, triplet, both sizes and methods); against differences 9.2e-9; test: ctest `xtb_spin_split_*`.
-Not done: blocks of atom pairs and rotation steps with two sets of orbitals. The GPU path is unchanged (FP32 far from convergence as before).
+
+**Blocks of atom pairs and rotation steps with two sets of orbitals** (`xtb_spin_channels.cpp`, `solveSpinPairs`). The density of spin s is half of that of a closed shell with
+2 n_s electrons in F_s. Each spin runs as such a closed shell through the existing eigensolve in parts, rotation steps and densities on atom pairs;
+P, Pm and the entropy are the half sum and the half difference. The spin term of the gradient is part of W: W' = (W_a + W_b)/2 - Pm (u_a + u_b)/2.
+Fewer than one electron of one spin (H atom), processors without AVX-512 and `-scf_pseudo_diag_cpu` keep the former path.
+
+| MD, ms per step, cation, 8 threads | before | now | without polarisation |
+|---|---|---|---|
+| 231 atoms, gfn2 / gfn1 | 176 / 194 | 113 / 140 | 55 / 70 |
+| 325 atoms, gfn2 / gfn1 | not measured | 108 / 129 | 60 / 72 |
+
+(two runs, before: n = 1.) Two sets of orbitals cost twice the time of one. Checks at an SCF threshold of 1e-9 against eigensolves (`CURCUMA_SPLIT_MIN_NAO=100000`): 231 and 325
+atoms, cation and triplet, both methods, at most 2.2e-9 Eh/A, 1 against 8 threads 1.4e-9; O2, OH, H, a cluster with Cl (spin 2, 4) and 24 Mn complexes (gfn2, spin 2) at most 2.8e-9.
+24 Mn complexes with gfn1 do not converge in 150 iterations on either path. Differences: 3.4e-7 Eh/A, all of it the error of the difference formula at one atom
+(16 times larger at twice the step). ctest `xtb_spin_split_*` fails when no rotation step runs. Not tested: optimisations, NVE, more than 336 atoms.
+The GPU path is unchanged (FP32 far from convergence as before).
 
 ## Tested / not tested
 

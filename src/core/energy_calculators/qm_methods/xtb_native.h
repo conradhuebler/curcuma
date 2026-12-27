@@ -1690,6 +1690,7 @@ private:
             std::vector<double> other, image;
             std::vector<int> n_image;
             std::vector<double> s, h, f, p, w;   // S (GFN1 only), H0, F, P and W, each n_ao(A) x n_ao(B) per pair
+            std::vector<double> g, q;   // spin polarisation (xtb_spin_channels.cpp): workspace, P_alpha - P_beta
         };
         static constexpr int kPad = 256;
         bool valid = false;
@@ -1864,6 +1865,23 @@ private:
     /// W = sum_s sum_i f^s_i eps^s_i C^s_i C^s_i^T from the orbitals of the CUDA spin loop
     /// (m_wfn.C/eps = alpha, m_gpu_spin_Cb/eb = beta); sets m_wfn.W_valid. Host gradient fallback only.
     void   spinHostEnergyWeightedDensity();
+    // The same on blocks of atom pairs, each spin as a closed shell (xtb_spin_channels.cpp, Claude Generated, Dec 2026)
+    struct ChannelNumbers;
+    struct SpinChannel {
+        std::shared_ptr<EigenSplit> split;
+        Vector eps;
+        Eigen::VectorXd focc;
+        Matrix C, P;                 // orbitals and density of a LAPACK solution
+        bool refine = true;          // m_refine_ok of this spin
+        bool pairs = false;          // the density was made on atom pairs only
+    };
+    bool   solveSpinPairs(const Vector& u_sh);
+    Vector spinPairPopulations();
+    bool   spinWeightedPairs();
+    void   completeSpinDensity();
+    bool   spinEigenvectors(bool orbitals);
+    void   swapChannel(int s);
+    template <class F> void overSpinBlocks(const Vector& u_sh, F&& f);
     bool pseudoDiagStepCpu(const Matrix& F);                            // xtb_scf.cpp (Oct 2026)
     void updatePopulations(const Matrix& S);                             // xtb_scf.cpp
 
@@ -2334,6 +2352,8 @@ private:
     int         m_carry_steps = 0;               // rotation steps of this SCF
     bool        m_carry_active = false;          // inside an SCF that uses them
     std::shared_ptr<EigenSplit> m_split;         // state of splitEigensolve()
+    SpinChannel m_channel[2];                    // alpha, beta
+    bool        m_channels = false;              // the last SCF iteration was solveSpinPairs()
     std::shared_ptr<EigenSplit> m_refine_prev;   // orbitals of the previous geometry for refineCarry()
     bool        m_density_pairs = false;         // P is in PairBlocks::Column::p only, m_wfn.P is not made
     bool        m_h0_pairs = false;              // H0 is in PairBlocks::Column::h only, m_H0 is empty
