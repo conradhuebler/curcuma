@@ -950,6 +950,21 @@ ms per MD step on cores 0-15, 16 threads, two runs each:
 - GFN-FF, 1410 atoms: 16 threads are not faster than 8 (9.9 and 9.7 ms per step).
 - Not tested: Intel, processors with more than two L3 domains, OpenBLAS (the rules need MKL).
 
+### Two-stage tridiagonalisation: not built (Dec 27, 2026)
+
+Reduction to a band and from there to tridiagonal form avoids the products limited by the memory. Measured with the AVX-512 kernels, 8 threads, FP32, ms per
+solve; the lower bound has only the rank-2k updates (band 64) and the additional back-transformation of n/2 orbitals, not the QR of the panels and
+not the step from band to tridiagonal form:
+
+| n | reduction now | lower bound of two stages |
+|---|---|---|
+| 1296 | 7.7 | 3.0 |
+| 3222 (1410 atoms) | 67 | 34 |
+| 7000 | 552 | 372 |
+
+An MD step at 1410 atoms has two full solves, so less than 66 of 820 ms could be saved; the two missing parts are expected to take most of it
+(estimate, not measured). Worth another look above about 5000 basis functions.
+
 ## The eigensolve — was the wall, now threads (WP1, fixed)
 
 Originally the per-iteration eigensolve did **not** thread (dsyevd unchanged t1→t8 at
