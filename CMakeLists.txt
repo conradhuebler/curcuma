@@ -865,6 +865,7 @@ endif()
 
 add_executable(curcuma
         src/main.cpp
+        src/openmp_wait.cpp   # GOMP_SPINCOUNT, see the file
 )
 
 # Enable precompiled headers for main executable

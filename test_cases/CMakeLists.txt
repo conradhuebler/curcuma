@@ -1444,7 +1444,7 @@ if(USE_PCH)
 endif()
 add_test(NAME lobpcg COMMAND test_lobpcg
          WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
-set_tests_properties(lobpcg PROPERTIES TIMEOUT 60 LABELS "native_xtb;eigensolver;lobpcg")
+set_tests_properties(lobpcg PROPERTIES ENVIRONMENT "GOMP_SPINCOUNT=1000" TIMEOUT 60 LABELS "native_xtb;eigensolver;lobpcg")
 
 # Claude Generated (2026, AP ∂q/∂x — Phase 1): D4 dE/dq analytical-vs-FD test
 add_executable(test_d4_dedq unit/test_d4_dedq.cpp)

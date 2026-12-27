@@ -168,7 +168,7 @@ target_compile_features(test_xtb_fp64_refine PRIVATE cxx_std_17)
 foreach(_split_method gfn1 gfn2)
     add_test(NAME xtb_fp64_refine_${_split_method}
         COMMAND test_xtb_fp64_refine ${_split_method} ${CMAKE_SOURCE_DIR}/test_cases/structures/clusters/jl22-bgal.xtb-gfn2-opt.xyz)
-    set_tests_properties(xtb_fp64_refine_${_split_method} PROPERTIES PROCESSORS 4 TIMEOUT 120 LABELS "scf_extrapolation;${_split_method}")
+    set_tests_properties(xtb_fp64_refine_${_split_method} PROPERTIES PROCESSORS 4 ENVIRONMENT "GOMP_SPINCOUNT=1000" TIMEOUT 120 LABELS "scf_extrapolation;${_split_method}")
 endforeach()
 
 # -scf_carry_orbitals: carried orbitals against eigensolves over several geometries (Claude Generated, Dec 2026)
@@ -182,13 +182,13 @@ foreach(_carry_mol medium/caffeine clusters/jl22-bgal.xtb-gfn2-opt)
         string(REGEX REPLACE "[.].*" "" _carry_name ${_carry_name})
         add_test(NAME xtb_carry_orbitals_${_carry_name}_${_carry_method}
             COMMAND test_xtb_carry_orbitals ${_carry_method} ${CMAKE_SOURCE_DIR}/test_cases/structures/${_carry_mol}.xyz)
-        set_tests_properties(xtb_carry_orbitals_${_carry_name}_${_carry_method} PROPERTIES TIMEOUT 300 LABELS "scf_extrapolation;${_carry_method}")
+        set_tests_properties(xtb_carry_orbitals_${_carry_name}_${_carry_method} PROPERTIES ENVIRONMENT "GOMP_SPINCOUNT=1000" TIMEOUT 300 LABELS "scf_extrapolation;${_carry_method}")
     endforeach()
 endforeach()
 foreach(_carry_method gfn1 gfn2)   # the code without blocks of atom pairs, which the processor with AVX-512 products does not take by itself
     add_test(NAME xtb_carry_orbitals_dense_${_carry_method}
         COMMAND test_xtb_carry_orbitals ${_carry_method} ${CMAKE_SOURCE_DIR}/test_cases/structures/clusters/jl22-bgal.xtb-gfn2-opt.xyz 5 dense)
-    set_tests_properties(xtb_carry_orbitals_dense_${_carry_method} PROPERTIES PROCESSORS 4 TIMEOUT 300 LABELS "scf_extrapolation;${_carry_method}")
+    set_tests_properties(xtb_carry_orbitals_dense_${_carry_method} PROPERTIES PROCESSORS 4 ENVIRONMENT "GOMP_SPINCOUNT=1000" TIMEOUT 300 LABELS "scf_extrapolation;${_carry_method}")
 endforeach()
 
 # Per-molecule ctest entries — track the GFN2 D4 SCF potential vs tblite. Each

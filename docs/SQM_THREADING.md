@@ -895,6 +895,29 @@ for r_jk, so its powers are computed in the kernel. `-xtb.fast_cpu_levers eig,in
 - Not tested: MD and NPT runs beyond the existing ctests, open shell with a cell, cells of more than 648 atoms.
 - Native DFT-D4 keeps the FP64 loop: the DFT part takes 34 s for caffeine (`pbe-d4`, def2-SVP, 4 threads), three-body term of 24 atoms not timed.
 
+### Waiting threads (Dec 27, 2026)
+
+AI-generated, machine-tested, Linux with glibc and libgomp only. Idle OpenMP threads wait actively before they sleep, in libgomp 300000 turns. On cores that
+other threads or programs need, this blocks the work. curcuma now sets `GOMP_SPINCOUNT=1000`; libgomp reads it when it is loaded, so the program
+restarts itself once at the very beginning (`src/openmp_wait.cpp`, about 1 ms). A `GOMP_SPINCOUNT` or `OMP_WAIT_POLICY` of the user is kept, and programs
+that curcuma starts do not see the variable. `GOMP_SPINCOUNT=300000` restores the former behaviour.
+
+MD, ms for the whole run, Ryzen 9 9950X3D:
+
+| | before | now |
+|---|---|---|
+| gfnff, 1410 atoms, 100 steps, 8 threads on 8 cores | 2544-2799 | 1061-1085 |
+| the same on 8 cores with SMT (16 logical) | 1292-1353 | 1209-1237 |
+| gfn2, 173 atoms, 60 steps, 8 threads on 8 cores | 993-1006 | 1023-1037 |
+| gfn1, the same | 894-900 | 924-935 |
+| two gfn2 runs at once, 4 threads each, on the same 4 cores, 20 steps | stopped after 15 s | 1021-1301 |
+
+- The first row is the case of a batch system that gives a job as many cores as threads.
+- 173 atoms, gfn1 and gfn2 alone: about 3 % slower. 1410 atoms, gfn2: no difference (measured with 2000).
+- Fully passive waiting (0) costs a single gfn2 run about 40 %; 5000 and 20000 are slower than 1000 for a single run and for two.
+- Not tested: other processors, native HF/DFT, GPU runs, macOS and Windows (unchanged there), start through `ld.so` (no restart, default of libgomp).
+- Test programs of their own do not restart; `xtb_fp64_refine_*`, `xtb_carry_orbitals_*` and `lobpcg` get the variable from ctest.
+
 ## The eigensolve — was the wall, now threads (WP1, fixed)
 
 Originally the per-iteration eigensolve did **not** thread (dsyevd unchanged t1→t8 at
