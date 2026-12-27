@@ -113,7 +113,7 @@ void XTB::calculateGradient()
         });
     };
     Matrix W;
-    // P and W by atom pairs (xtb_pair_blocks.cpp): s and p shells, closed shell
+    // P and W by atom pairs (xtb_pair_blocks.cpp)
     const bool pairs = m_pair_blocks.valid && (m_mp_initialized || !m_pair_blocks.integrals) && !spinPolActive();
     if (!pairs) completeDensity();
     if (pairs && splitWeightedPairs()) {
@@ -312,8 +312,8 @@ void XTB::calculateGradient()
     std::vector<CGTO::Shell> shells(nsh);
     for (int ish = 0; ish < nsh; ++ish)
         shells[ish] = as_cgto_shell(m_basis.cgto[ish]);
-    // Claude Generated (Dec 2026): s and p shells through xtb_gradient_shellpair.h, tables per pair of shell kinds.
-    // CURCUMA_GRAD_SHELLPAIR=0 selects the scalar loop below, which stays for d shells.
+    // Claude Generated (Dec 2026): xtb_gradient_shellpair.h with tables per pair of shell kinds.
+    // CURCUMA_GRAD_SHELLPAIR=0 selects the scalar loop below.
     const bool mp_grad = m_method == MethodType::GFN2 && m_mp_initialized && !m_mp_grad_off;
     shellpair::Kinds kinds;
     if (pairs) {}
@@ -376,9 +376,9 @@ void XTB::calculateGradient()
                         for (int i = 0; i < ia_nao; ++i) {
                             const double *P = &m_wfn.P(ia_start + i, jb_start), *S = &m_S(ia_start + i, jb_start);
                             const double *H = &m_H0(ia_start + i, jb_start), *Wr = &W(ia_start + i, jb_start);
-                            const int a = ia_nao == 1 ? 0 : ao_to_type(1, i) - 1;
+                            const int a = shellpair::functionIndex(m_basis.ang_sh[ish_a], i);
                             for (int j = 0; j < jb_nao; ++j) {
-                                const int at = a + ia_nao * (jb_nao == 1 ? 0 : ao_to_type(1, j) - 1);
+                                const int at = a + ia_nao * shellpair::functionIndex(m_basis.ang_sh[ish_b], j);
                                 ps += P[j] * S[j];
                                 ph += P[j] * H[j];
                                 double ws = m_sval_h0_only ? 2.0 * P[j] * h_av : P[j] * (2.0 * h_av - v_ab) - 2.0 * Wr[j];

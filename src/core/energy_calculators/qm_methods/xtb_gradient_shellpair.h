@@ -1,5 +1,5 @@
 /*
- * <Native GFN1/GFN2: integrals and H0/Pulay gradient by shell pairs, s and p shells, CPU>
+ * <Native GFN1/GFN2: integrals and H0/Pulay gradient by shell pairs, s, p and d shells, CPU>
  * Copyright (C) 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
  *
  * This program is free software: you can redistribute it and/or modify
@@ -19,8 +19,12 @@
  * Everything that depends only on the two kinds of shells (element, angular momentum, contraction) is tabulated once: H0 scale and,
  * sorted by eta = a_i a_j / (a_i + a_j), the primitive pairs. The pairs with exp(-eta r^2) < 1e-20 are then the end of the
  * list and are skipped. Eight primitive pairs are computed at a time.
+ *
+ * d shells: six Cartesian functions (xx, yy, zz, xy, xz, yz) in the kernels, the matrix dtrafo of xtb_ao_utils.hpp outside of them.
  */
 #pragma once
+
+#include "xtb_ao_utils.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -66,11 +70,14 @@ inline KindPair makeKindPair(int la, const std::vector<double>& aa, const std::v
 constexpr double kMaxExponent = 36.0;   // exp(-36) = 2e-16, the rounding of a sum of order 1
 
 /// What the integrals of one shell pair need and give.
+/// Position of AO i of a shell in the tables below: p in the order x, y, z, d as in the basis (m = -2 .. 2).
+inline int functionIndex(int l, int i) { return l == 1 ? ao_to_type(1, i) - 1 : i; }
+
 struct PairWork {
     const KindPair* k;
     double r2, dR[3];             // B - A
     double c[3], q[6];            // operator at B, order xx, xy, yy, xz, yz, zz
-    double w[9], p[9];            // weights of the functions, a + na b in the order x, y, z; p = -P
+    double w[25], p[25];          // weights of the functions, a + na b in the order of functionIndex(); p = -P
     double G[3], D[3];            // d/dA of the contracted integral, -sum P <a| r |b>
 };
 
@@ -96,13 +103,38 @@ CURCUMA_SHELLPAIR_INLINE void exp8(const V8& x, V8& y)
     y = s * f;
 }
 
+/// Powers of x, y, z of the Cartesian functions of a shell.
+template <int L> constexpr int powers[L == 2 ? 6 : 2 * L + 1][3] = {};
+template <> inline constexpr int powers<1>[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+template <> inline constexpr int powers<2>[6][3] = { { 2, 0, 0 }, { 0, 2, 0 }, { 0, 0, 2 }, { 1, 1, 0 }, { 1, 0, 1 }, { 0, 1, 1 } };
+constexpr int cartesians(int l) { return l == 2 ? 6 : 2 * l + 1; }
+/// Coefficient of the Cartesian function c in the function i of functionIndex().
+inline double coefficient(int l, int i, int c) { return l == 2 ? dsh::dtrafo[i][c] : i == c ? 1.0 : 0.0; }
+
 template <int LA, int LB, bool MP> CURCUMA_SHELLPAIR_INLINE void integrals(PairWork& s)
 {
-    constexpr int CA = 2 * LA + 1, CB = 2 * LB + 1, TB = LB + 1 + (MP ? 2 : 0);   // TB: powers at B
+    constexpr int CA = cartesians(LA), CB = cartesians(LB), TB = LB + 1 + (MP ? 2 : 0);   // TB: powers at B
     const KindPair& k = *s.k;
     const V8 none = V8 {} * 0.0;
     V8 G0 = none, G1 = none, G2 = none, D0 = none, D1 = none, D2 = none;
-    const double *c = s.c, *q = s.q;
+    const double *c = s.c, *q = s.q, *weight = s.w, *density = s.p;
+    double wc[LA == 2 || LB == 2 ? CA * CB : 1], pc[LA == 2 || LB == 2 ? CA * CB : 1];
+    if constexpr (LA == 2 || LB == 2) {
+        for (int b = 0; b < CB; ++b)
+            for (int a = 0; a < CA; ++a) {
+                double w = 0.0, p = 0.0;
+                for (int j = 0; j < 2 * LB + 1; ++j)
+                    for (int i = 0; i < 2 * LA + 1; ++i) {
+                        const double t = coefficient(LA, i, a) * coefficient(LB, j, b);
+                        w += t * s.w[i + (2 * LA + 1) * j];
+                        p += t * s.p[i + (2 * LA + 1) * j];
+                    }
+                wc[a + CA * b] = w;
+                pc[a + CA * b] = p;
+            }
+        weight = wc;
+        density = pc;
+    }
     for (int first = 0; first < k.n && k.eta[first] * s.r2 < kMaxExponent; first += 8) {
         V8 eta, ai, aj, ig, pre, ex;
         std::memcpy(&eta, &k.eta[first], 64); std::memcpy(&ai, &k.ai[first], 64); std::memcpy(&aj, &k.aj[first], 64);
@@ -118,6 +150,7 @@ template <int LA, int LB, bool MP> CURCUMA_SHELLPAIR_INLINE void integrals(PairW
             t[0][0] = none + 1.0;
             t[1][0] = PA;
             if constexpr (LA > 0) t[2][0] = PA * PA + h;
+            if constexpr (LA > 1) t[3][0] = PA * t[2][0] + 2.0 * h * PA;
             for (int j = 0; j + 1 < TB; ++j)
                 for (int i = 0; i <= LA + 1; ++i) {
                     t[i][j + 1] = PB * t[i][j];
@@ -127,13 +160,14 @@ template <int LA, int LB, bool MP> CURCUMA_SHELLPAIR_INLINE void integrals(PairW
             for (int j = 0; j < TB; ++j) {
                 d[xyz][0][j] = 2.0 * ai * t[1][j];
                 if constexpr (LA > 0) d[xyz][1][j] = 2.0 * ai * t[2][j] - t[0][j];
+                if constexpr (LA > 1) d[xyz][2][j] = 2.0 * ai * t[3][j] - 2.0 * t[1][j];
             }
         }
         V8 g0 = none, g1 = none, g2 = none, d0 = none, d1 = none, d2 = none;
         for (int b = 0; b < CB; ++b)
             for (int a = 0; a < CA; ++a) {
-                const int ax = LA && a == 0, ay = LA && a == 1, az = LA && a == 2, bx = LB && b == 0, by = LB && b == 1, bz = LB && b == 2;
-                const double W = s.w[a + CA * b], Q = s.p[a + CA * b];
+                const int ax = powers<LA>[a][0], ay = powers<LA>[a][1], az = powers<LA>[a][2], bx = powers<LB>[b][0], by = powers<LB>[b][1], bz = powers<LB>[b][2];
+                const double W = weight[a + CA * b], Q = density[a + CA * b];
                 const V8 *X = &o[0][ax][bx], *Y = &o[1][ay][by], *Z = &o[2][az][bz];
                 const V8 *dX = &d[0][ax][bx], *dY = &d[1][ay][by], *dZ = &d[2][az][bz];
                 if constexpr (!MP) {
@@ -165,11 +199,11 @@ template <int LA, int LB, bool MP> CURCUMA_SHELLPAIR_INLINE void integrals(PairW
     s.D[0] = sum(D0); s.D[1] = sum(D1); s.D[2] = sum(D2);
 }
 
-/// <a| 1, x, y, z, xx, xy, yy, xz, yz, zz |b> with the operator relative to atom B: out[op][a + na b], functions in the order x, y, z.
+/// <a| 1, x, y, z, xx, xy, yy, xz, yz, zz |b> with the operator relative to atom B: out[op][a + na b], functions in the order of functionIndex().
 /// MP false: overlap only.
-template <int LA, int LB, bool MP> CURCUMA_SHELLPAIR_INLINE void moments(const KindPair& k, double r2, const double* dR, double (*out)[9])
+template <int LA, int LB, bool MP> CURCUMA_SHELLPAIR_INLINE void moments(const KindPair& k, double r2, const double* dR, double (*out)[25])
 {
-    constexpr int CA = 2 * LA + 1, CB = 2 * LB + 1, TB = LB + 1 + (MP ? 2 : 0), OPS = MP ? 10 : 1;
+    constexpr int CA = cartesians(LA), CB = cartesians(LB), TB = LB + 1 + (MP ? 2 : 0), OPS = MP ? 10 : 1;
     const V8 none = V8 {} * 0.0;
     V8 sum[OPS][CA * CB];
     for (auto& op : sum) for (auto& v : op) v = none;
@@ -187,16 +221,17 @@ template <int LA, int LB, bool MP> CURCUMA_SHELLPAIR_INLINE void moments(const K
             auto& t = o[xyz];
             t[0][0] = none + 1.0;
             if constexpr (LA > 0) t[1][0] = aj * ig * dR[xyz];
+            if constexpr (LA > 1) t[2][0] = t[1][0] * t[1][0] + h;
             for (int j = 0; j + 1 < TB; ++j)
                 for (int i = 0; i <= LA; ++i) {
                     t[i][j + 1] = PB * t[i][j];
-                    if (i > 0) t[i][j + 1] += h * t[i - 1][j];
+                    if (i > 0) t[i][j + 1] += static_cast<double>(i) * h * t[i - 1][j];
                     if (j > 0) t[i][j + 1] += static_cast<double>(j) * h * t[i][j - 1];
                 }
         }
         for (int b = 0; b < CB; ++b)
             for (int a = 0; a < CA; ++a) {
-                const V8 *X = &o[0][LA && a == 0][LB && b == 0], *Y = &o[1][LA && a == 1][LB && b == 1], *Z = &o[2][LA && a == 2][LB && b == 2];
+                const V8 *X = &o[0][powers<LA>[a][0]][powers<LB>[b][0]], *Y = &o[1][powers<LA>[a][1]][powers<LB>[b][1]], *Z = &o[2][powers<LA>[a][2]][powers<LB>[b][2]];
                 const int e = a + CA * b;
                 const V8 x0 = fac * X[0], xy = x0 * Y[0];
                 sum[0][e] += xy * Z[0];
@@ -208,32 +243,42 @@ template <int LA, int LB, bool MP> CURCUMA_SHELLPAIR_INLINE void moments(const K
                 }
             }
     }
-    for (int op = 0; op < OPS; ++op)
+    for (int op = 0; op < OPS; ++op) {
+        double cart[CA * CB];
+        double* to = LA == 2 || LB == 2 ? cart : out[op];
         for (int e = 0; e < CA * CB; ++e) {
             const V8& v = sum[op][e];
-            out[op][e] = ((v[0] + v[4]) + (v[1] + v[5])) + ((v[2] + v[6]) + (v[3] + v[7]));
+            to[e] = ((v[0] + v[4]) + (v[1] + v[5])) + ((v[2] + v[6]) + (v[3] + v[7]));
         }
+        if constexpr (LA == 2 || LB == 2)
+            for (int j = 0; j < 2 * LB + 1; ++j)
+                for (int i = 0; i < 2 * LA + 1; ++i) {
+                    double x = 0.0;
+                    for (int b = 0; b < CB; ++b)
+                        for (int a = 0; a < CA; ++a) x += coefficient(LA, i, a) * coefficient(LB, j, b) * cart[a + CA * b];
+                    out[op][i + (2 * LA + 1) * j] = x;
+                }
+    }
 }
 #endif
 
-/// Shells sorted into kinds (-1: d shell) with the tables of all pairs of kinds.
+/// Shells sorted into kinds with the tables of all pairs of kinds.
 struct Kinds {
     std::vector<int> of;
     int n = 0;
-    bool all = false;             // no d shell
     std::vector<KindPair> pairs;  // [kind_a * n + kind_b]
     const KindPair& at(int sh_a, int sh_b) const { return pairs[of[sh_a] * n + of[sh_b]]; }
 };
 
 /// <a| 1, r, r r |b> of one shell pair, see the template. Defined in xtb_pair_blocks.cpp.
-void moments(const KindPair& k, double r2, const double* dR, double (*out)[9], bool mp);
+void moments(const KindPair& k, double r2, const double* dR, double (*out)[25], bool mp);
 /// f[e] = sum_k w[k] block[k][e] and s[k] = sum_e p[e] block[k][e] (k > 0) for a block of ten integrals of ne function pairs.
 void contract(int ne, const double* w, const double* block, double* f);
 void sums(int ne, const double* p, const double* block, double* s);
 void contractFar(int ne, const double* w, const double* S, double* f);   // FP32 dipole and quadrupole integrals
 void sumsFar(int ne, const double* p, const double* S, double* s);
 
-/// The integrals of n shell pairs, s and p shells only; mp: with the dipole and quadrupole operator. Compiled for x86-64-v4 (AVX-512),
+/// The integrals of n shell pairs; mp: with the dipole and quadrupole operator. Compiled for x86-64-v4 (AVX-512),
 /// v3 (AVX2) and the baseline, chosen at run time. Defined in xtb_pair_blocks.cpp.
 void integrals(PairWork* work, int n, bool mp);
 bool available();

@@ -7,7 +7,10 @@
  *
  * Charge and unpaired electrons (default 0 0): with fractional occupations some orbitals next to the gap are solved exactly in every step.
  *
- *   test_xtb_fp64_refine <gfn1|gfn2> <file.xyz> [charge] [unpaired electrons]
+ * With "spin": spin polarisation, both Fock matrices by the eigensolve in parts (XTB::splitSpinSolve) against LAPACK, and the gradient of the
+ * former against central differences of its energy.
+ *
+ *   test_xtb_fp64_refine <gfn1|gfn2> <file.xyz> [charge] [unpaired electrons] [spin]
  *
  * Claude Generated (Dec 2026). GPL-3.0.
  */
@@ -76,6 +79,52 @@ int main(int argc, char** argv)
         }
         return r;
     };
+    if (argc > 5 && std::string(argv[5]) == "spin") {
+        Result r[2];
+        bool ok = true;
+        for (int parts = 0; parts < 2; ++parts) {
+            XTB m(std::string(argv[1]) == "gfn1" ? MethodType::GFN1 : MethodType::GFN2);
+            m.setScfThreshold(1.0e-10);
+            m.setFp32ThresholdCpu(1.0e-4);
+            m.setSpinPolarization(true, 1.0);
+            m.setIntraThreads(4);
+            if (parts == 0) m.setPseudoDiagCpu(true, 0.0, 0, 0);   // no eigensolve in parts with this option, and no other effect here
+            if (!m.InitialiseMolecule(Z.data(), x.data(), nat, charge, unpaired)) return 1;
+            Matrix geom(nat, 3);
+            for (int g = 0; g < 2; ++g) {
+                for (int i = 0; i < nat; ++i)
+                    for (int k = 0; k < 3; ++k) geom(i, k) = x[3 * i + k] + (g > 0 ? 0.02 * std::sin(1.7 * i + 2.3 * k) : 0.0);
+                if (g > 0 && !m.UpdateMolecule(geom)) return 1;
+                r[parts].e[g] = m.Calculation(true);
+                r[parts].g[g] = m.Gradient();
+                r[parts].homo[g] = m.getHOMOEnergy();
+                r[parts].lumo[g] = m.getLUMOEnergy();
+            }
+            if (parts == 0) continue;
+            const double h = 0.005;
+            double worst = 0.0;
+            for (int q = 0; q < 6; ++q) {
+                const int i = (q * nat) / 6, k = q % 3;
+                double e[4];
+                for (int s = 0; s < 4; ++s) {
+                    Matrix moved = geom;
+                    moved(i, k) += h * (s < 2 ? s - 2 : s - 1);
+                    if (!m.UpdateMolecule(moved)) return 1;
+                    e[s] = m.Calculation(false);
+                }
+                worst = std::max(worst, std::abs((e[0] - 8.0 * e[1] + 8.0 * e[2] - e[3]) / (12.0 * h) - r[1].g[1](i, k)));
+            }
+            std::printf("%s spin polarisation: gradient against differences %.1e Eh/A\n", argv[1], worst);
+            ok = ok && worst < 1.0e-6;
+        }
+        for (int g = 0; g < 2; ++g) {
+            const double de = std::abs(r[0].e[g] - r[1].e[g]), dg = (r[0].g[g] - r[1].g[g]).cwiseAbs().maxCoeff();
+            const double dl = std::max(std::abs(r[0].homo[g] - r[1].homo[g]), std::abs(r[0].lumo[g] - r[1].lumo[g]));
+            std::printf("%s spin polarisation, geometry %d: dE %.1e Eh, gradient %.1e Eh/A, HOMO and LUMO %.1e Eh\n", argv[1], g, de, dg, dl);
+            ok = ok && de < 1.0e-8 && dg < 5.0e-9 && dl < 1.0e-7;
+        }
+        return ok ? 0 : 1;
+    }
     const Result full = run(0.0, 1.0e-10);
     bool ok = full.steps == 0;
     for (const double angle : { 0.02, 1.0e-12 }) {

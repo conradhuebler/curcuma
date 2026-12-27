@@ -1206,10 +1206,12 @@ bool XTB::solveEigenUhf(const Matrix& Fa, const Matrix& Fb, const Matrix& S)
 {
     const int nao = m_basis.nao;
     m_wfn.W_valid = false;
-    m_eig_fp32 = false;            // two FP64 eigensolves; mixed precision and pseudo-diagonalisation are not used
     m_pseudo_used = false;
     m_pseudo_c_valid = false;
     m_pseudo_consecutive = 0;
+    if (splitSpinSolve(Fa, Fb)) return true;
+    m_eig_fp32 = false;            // two FP64 eigensolves; mixed precision and pseudo-diagonalisation are not used
+    splitDrop();
 
     const auto t0 = std::chrono::steady_clock::now();
     Matrix Ca, Cb;

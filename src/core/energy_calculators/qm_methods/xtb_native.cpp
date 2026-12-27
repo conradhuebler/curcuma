@@ -2056,6 +2056,8 @@ double XTB::Calculation(bool gradient)
     if (!pair_fock) completeH0();
     const double kRefineSwitch = openShell() ? 5.0e-2 : 1.0e-2;   // max|dq| from which on refineStep() is tried (docs/SQM_THREADING.md)
     m_refine_ok = pair_fock && m_refine_max_angle > 0.0;
+    double refine_best = 1.0;     // smallest max|dq| below 1e-7, and the iterations since
+    int refine_stalled = 0;
     bool fock_is_last = false;   // m_F holds the Fock matrix of the last iteration (CPU loop)
     if (m_carry_cpu) {
         MklThreadScope carry_scope(eig_threads);
@@ -2583,6 +2585,11 @@ double XTB::Calculation(bool gradient)
             // (previous max|dq| above the threshold; iter 0 starts in FP32 via dq_prev=1e30),
             // reverting to FP64 near convergence so the converged energy is FP64. Claude Generated.
             m_eig_fp32 = fp32_wanted(dq_prev);
+            // The rotation steps leave a noise of 3e-11 to 3e-10 in max|dq|: a threshold in that range is reached with eigensolves
+            if (m_refine_ok && dq_prev > 0.0 && dq_prev < 1.0e-7) {
+                if (dq_prev < refine_best) { refine_best = dq_prev; refine_stalled = 0; }
+                else if (++refine_stalled >= 10) m_refine_ok = false;
+            }
             // FP64 iterations by rotation (refineStep) cost less than an FP32 eigensolve: earlier, unless the user has set the switch point
             m_refine_early = m_eig_fp32 && m_refine_ok && m_scf_fp32_threshold_cpu > 0.0 && dq_prev <= (m_refine_age > 0 ? 1.0 : kRefineSwitch);
             if (m_refine_early) m_eig_fp32 = false;

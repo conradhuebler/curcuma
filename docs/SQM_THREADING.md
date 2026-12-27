@@ -501,7 +501,7 @@ probably no gain in FP64 and FP32), Intel processors, more than one CCD.
 For every gfn1/gfn2 gradient on the CPU without a cell, with or without carried orbitals:
 
 - H0/Pulay by shell pairs (`xtb_gradient_shellpair.h`, formulas of the Intel GPU kernel): weights contracted first, tables per pair of
-  shell kinds, primitive pairs below 1e-20 skipped, eight at a time, AVX-512, AVX2 or baseline chosen at run time. d shells keep the former loop.
+  shell kinds, primitive pairs below 1e-20 skipped, eight at a time, AVX-512, AVX2 or baseline chosen at run time. d shells since Dec 27, 2026, see "d shells and spin polarisation".
 - Coulomb: `(r^2 + gam^-2)^(-3/2)` instead of four `pow`, vectorised and threaded; before one thread
 - multipole pairs of gfn2: threaded; before one thread
 
@@ -713,7 +713,7 @@ For other backends: leaving out blocks beyond the cutoff also fits the three-bod
 
 ### All matrices of an SCF step by atom pairs, one set of threads (Dec 26, 2026)
 
-AI-generated, machine-tested. s and p shells, molecules, closed shell; everything else runs as before.
+AI-generated, machine-tested. Molecules (d shells since Dec 27, 2026), no spin polarisation; everything else runs as before.
 
 - **Threads.** Small parts ran on a thread pool of their own (`parallelStripes`, D4) while the OpenMP threads of the eigensolve still waited
   actively on the same cores. They now run on the OpenMP threads. The team has the size the eigensolve uses (nao / 64, at most `-threads`):
@@ -802,7 +802,7 @@ The first version of this section (Dec 25) named larger errors: the script had r
 ### FP64 iterations without an eigensolve (Dec 27, 2026)
 
 AI-generated, machine-tested. `XTB::refineStep` in `xtb_eigen_split.cpp`, default on where the eigensolve in parts and the blocks of atom pairs are used
-(AMD with AVX-512, molecules, closed shell, s and p shells, from 200 basis functions); `-scf_refine_max_angle 0` switches it off.
+(AMD with AVX-512, molecules, no spin polarisation, from 200 basis functions); `-scf_refine_max_angle 0` switches it off.
 
 The last FP32 solution gives all orbitals. An FP64 iteration then rotates the occupied ones, C_o in FP64, C_v in FP32:
 
@@ -1017,6 +1017,38 @@ This is why the totals above scale 2.3–3.1× rather than the pre-WP1 1.3–1.4
 scales best (3.07×); gfn2 is gated by the serial D4 in-SCF potential (~180 ms),
 addressed by WP2. Further headroom (custom CPU divide-and-conquer eigensolver,
 purification, GPU) is tracked in [SQM_THREADING_WP.md](SQM_THREADING_WP.md).
+
+## d shells and spin polarisation (Dec 27, 2026)
+
+AI-generated, machine-tested, one machine (Ryzen 9 9950X3D, 8 threads).
+
+**d shells.** One d shell anywhere in the molecule switched off the blocks of atom pairs, and with them the rotation steps: also S, P, Cl, Br, I in
+gfn2. The kernels of `xtb_gradient_shellpair.h` now take d shells, as six Cartesian functions with the transformation to five outside of the
+loop over primitives. The s and p kernels are unchanged.
+
+| ms per MD step (1 fs, n = 1) | build of the morning | now |
+|---|---|---|
+| 24 Mn complexes, 336 atoms, gfn2 / gfn1 | 696 / 497 | 100 / 165 |
+| 182 atoms with Cl, gfn2 / gfn1 | 115 / 42 | 50 / 25 |
+| 325 atoms, C and H only, gfn2 / gfn1 | 33 / 38 | 35 / 37 |
+
+Single point of the 336 atoms, gfn2: gradient 155 to 5.5 ms, Fock matrix 6.7 to 0.09 ms per iteration. The Mn system is one MOR41 structure copied on a grid of 9 A.
+Checks: 13 structures (Al, Si, S, Cl, I, Ti, Mn, Zn, Hg, Cs among them), both methods, against the former loops (`CURCUMA_GRAD_SHELLPAIR=0`): energies equal,
+gradients within 6e-10 Eh/A at an SCF threshold of 1e-10; central differences on four molecules at most 9e-7 Eh/A (step 0.01 A, energies with 8 decimals).
+Test: ctest `xtb_pair_blocks_d`. Not tested: lanthanides, NVE, more than 336 atoms.
+
+**Noise of the rotation steps.** max|dq| does not fall below 3e-11 to 3e-10 with them; the 336 atoms did not converge at `-scf_threshold 1e-10`. When max|dq| is below 1e-7 and
+has not improved ten times, the rest of the SCF uses eigensolves. No effect at the default threshold.
+
+**Spin polarisation.** `splitSpinSolve`: both Fock matrices with the eigensolve in parts, in FP32 until max|dq| is below the switch point, instead of two LAPACK solutions in FP64.
+
+| SCF in ms, cation | before | now |
+|---|---|---|
+| 173 atoms, gfn2 / gfn1 | 260 / 353 | 134 / 180 |
+| 325 atoms, gfn2 / gfn1 | 1443 / 2360 | 470 / 643 |
+
+Checks: gradients against LAPACK at 1e-9: at most 1.3e-9 Eh/A (cation, triplet, both sizes and methods); against differences 9.2e-9; test: ctest `xtb_spin_split_*`.
+Not done: blocks of atom pairs and rotation steps with two sets of orbitals. The GPU path is unchanged (FP32 far from convergence as before).
 
 ## Tested / not tested
 

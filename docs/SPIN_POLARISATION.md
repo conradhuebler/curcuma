@@ -66,6 +66,7 @@ against 30.1 s without (26 against 33 steps/s, not half), 20.4 against 20.0 SCF 
 
 ## Known limits
 
+- Times on the CPU: since Dec 27, 2026 both solutions use the eigensolve in parts and FP32 ([SQM_THREADING.md](SQM_THREADING.md), "d shells and spin polarisation"); the times above are older.
 - The SCF has several solutions (different magnetisation patterns). The result depends on guess and damping: GFN1 full system uhf 4, 2000 K: `-scf_guess eeq` (default) -42.50317, `-scf_guess h0` -42.51162 (tblite -42.51162).
   Multi-solution cases were not resolved; compare energies only where both programs converge to the same solution. At 300 K the 13-atom system often needs more than 500 Broyden cycles (also in tblite).
 - Not tested: MD beyond 1000 steps, `-opt` of open-shell metal clusters (only a smoke run on O2), solvation, `-hessian`, periodic or charged systems, elements other than H, O, Pt, GFN1 d-shell systems other than Pt.

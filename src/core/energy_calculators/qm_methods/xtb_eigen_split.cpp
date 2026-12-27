@@ -163,11 +163,13 @@ double since(std::chrono::steady_clock::time_point& t)
 }
 } // namespace
 
-bool XTB::splitEigensolveAllowed() const
+bool XTB::splitEigensolveAllowed() const { return !spinPolActive() && splitSolverUsable(); }
+
+bool XTB::splitSolverUsable() const
 {
     // smallest basis with a gain, docs/SQM_THREADING.md; CURCUMA_SPLIT_MIN_NAO: diagnostic
     static const int min_nao = [] { const char* e = std::getenv("CURCUMA_SPLIT_MIN_NAO"); return e ? std::atoi(e) : 200; }();
-    return m_basis.nao >= std::max(2, min_nao) && avx512::available<double>() && !spinPolActive() && !m_pseudo_cpu
+    return m_basis.nao >= std::max(2, min_nao) && avx512::available<double>() && !m_pseudo_cpu
         && m_eigensolver != "native" && m_eigensolver != "dnc" && m_eigensolver != "lobpcg" && m_eigensolver != "purify";
 }
 
@@ -350,6 +352,60 @@ bool XTB::splitEigensolve(const Matrix& F, const std::function<void(const std::f
 {
     MklThreadScope threads(splitThreads(maxThreads()));
     return m_eig_fp32 ? splitEigensolveT<float>(F, placed) : splitEigensolveT<double>(F, placed);
+}
+
+/// solveEigenUhf() by the eigensolve in parts, FP32 far from convergence (m_eig_fp32; no W then, the SCF does not end on such a step).
+/// Beta first: the orbitals of the alpha set are made on demand from the last solution (completeOrbitals). false: nothing changed that
+/// the usual path does not set again. Claude Generated (Dec 2026).
+bool XTB::splitSpinSolve(const Matrix& Fa, const Matrix& Fb)
+{
+    const int n = m_basis.nao;
+    if (m_fock_pairs || m_X.rows() != n || !splitSolverUsable()) return false;
+    MklThreadScope threads(splitThreads(maxThreads()));
+    const double kT = m_electronic_temp * CurcumaUnit::Constants::BOLTZMANN_HARTREE_K_XTB;
+    const bool fp32 = m_eig_fp32;
+    Eigen::VectorXd occ[2];
+    Matrix P[2], W[2];
+    double entropy = 0.0;
+    if (!m_split) m_split = std::make_shared<EigenSplit>();
+    for (const int s : { 1, 0 }) {
+        const Matrix& F = s == 0 ? Fa : Fb;
+        m_split->eigen_only = true;
+        const auto direct = [](const std::function<void()>& f) { f(); };
+        const bool ok = fp32 ? splitEigensolveT<float>(F, direct) : splitEigensolveT<double>(F, direct);
+        if (!m_split) return false;
+        m_split->eigen_only = false;
+        if (!ok) return false;
+        double ts = 0.0;
+        fermiFillingChannel(m_wfn.eps, s == 0 ? m_nalpha : m_nbeta, kT, occ[s], ts);
+        entropy += ts;
+        int m = 0;
+        for (int i = 0; i < n; ++i) if (occ[s](i) > 1.0e-12) m = i + 1;
+        if (m > m_split->ncol) return false;
+        if (m == 0) { P[s] = Matrix::Zero(n, n); W[s] = P[s]; continue; }
+        const auto form = [&](auto& part) {
+            return weightedSquare(part, m, occ[s], P[s]) && (fp32 || weightedSquare(part, m, occ[s].cwiseProduct(m_wfn.eps), W[s]));
+        };
+        if (!(fp32 ? form(m_split->f) : form(m_split->d))) return false;
+    }
+    m_ts_uhf = entropy;
+    m_wfn.P.resize(n, n);
+    m_wfn.Pm.resize(n, n);
+    if (!fp32) m_wfn.W.resize(n, n);
+    onThreads([&](int tid, int nth) {
+        for (int i = tid; i < n; i += nth) {
+            m_wfn.P.row(i) = P[0].row(i) + P[1].row(i);
+            m_wfn.Pm.row(i) = P[0].row(i) - P[1].row(i);
+            if (!fp32) m_wfn.W.row(i) = W[0].row(i) + W[1].row(i);
+        }
+    });
+    m_wfn.W_valid = !fp32;
+    m_wfn.C.resize(0, 0);
+    m_wfn.focc = occ[0] + occ[1];
+    m_split->pending = true;
+    m_split->pending_f = fp32;
+    m_split->valid = false;
+    return true;
 }
 
 /// W = sum f eps c c^T of the last split eigensolve; false = there is none.
@@ -997,6 +1053,8 @@ void XTB::splitNewOverlap()
 void XTB::splitDrop() { if (m_split) m_split->pending = m_split->valid = m_split->r.last = false; }
 #else
 bool XTB::splitEigensolveAllowed() const { return false; }
+bool XTB::splitSolverUsable() const { return false; }
+bool XTB::splitSpinSolve(const Matrix&, const Matrix&) { return false; }
 bool XTB::splitFactorOverlap() { return false; }
 bool XTB::splitEigensolve(const Matrix&, const std::function<void(const std::function<void()>&)>&) { return false; }
 bool XTB::splitWeightedDensity(Matrix&) const { return false; }

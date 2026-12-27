@@ -14,7 +14,7 @@
  *     F = H0 - 1/2 [ S (v_a + v_b + dR.v_dp(A) + dR u dR) + (v_dp(A) + v_dp(B) + 2 u dR).D + (v_qp(A) + v_qp(B)).Q ]
  * and the moments of A follow from the sums over P S, P D and P Q of the block (shift of the origin by dR).
  * GFN1 has no multipoles and uses the list of pairs only, with the dense S and H0: both are zero outside the pairs.
- * Not with d shells, cells, a device SCF: those use the dense matrices.
+ * Not with cells, a device SCF: those use the dense matrices.
  */
 
 #include "xtb_native.h"
@@ -44,29 +44,49 @@ CURCUMA_SHELLPAIR_CLONES void integrals(PairWork* work, int n, bool mp)
 {
     for (int i = 0; i < n; ++i) {
         PairWork& s = work[i];
-        switch (4 * mp + 2 * s.k->la + s.k->lb) {
+        switch (9 * mp + 3 * s.k->la + s.k->lb) {
         case 0: integrals<0, 0, false>(s); break;
         case 1: integrals<0, 1, false>(s); break;
-        case 2: integrals<1, 0, false>(s); break;
-        case 3: integrals<1, 1, false>(s); break;
-        case 4: integrals<0, 0, true>(s); break;
-        case 5: integrals<0, 1, true>(s); break;
-        case 6: integrals<1, 0, true>(s); break;
-        default: integrals<1, 1, true>(s); break;
+        case 2: integrals<0, 2, false>(s); break;
+        case 3: integrals<1, 0, false>(s); break;
+        case 4: integrals<1, 1, false>(s); break;
+        case 5: integrals<1, 2, false>(s); break;
+        case 6: integrals<2, 0, false>(s); break;
+        case 7: integrals<2, 1, false>(s); break;
+        case 8: integrals<2, 2, false>(s); break;
+        case 9: integrals<0, 0, true>(s); break;
+        case 10: integrals<0, 1, true>(s); break;
+        case 11: integrals<0, 2, true>(s); break;
+        case 12: integrals<1, 0, true>(s); break;
+        case 13: integrals<1, 1, true>(s); break;
+        case 14: integrals<1, 2, true>(s); break;
+        case 15: integrals<2, 0, true>(s); break;
+        case 16: integrals<2, 1, true>(s); break;
+        default: integrals<2, 2, true>(s); break;
         }
     }
 }
-CURCUMA_SHELLPAIR_CLONES void moments(const KindPair& k, double r2, const double* dR, double (*out)[9], bool mp)
+CURCUMA_SHELLPAIR_CLONES void moments(const KindPair& k, double r2, const double* dR, double (*out)[25], bool mp)
 {
-    switch (4 * mp + 2 * k.la + k.lb) {
+    switch (9 * mp + 3 * k.la + k.lb) {
     case 0: moments<0, 0, false>(k, r2, dR, out); break;
     case 1: moments<0, 1, false>(k, r2, dR, out); break;
-    case 2: moments<1, 0, false>(k, r2, dR, out); break;
-    case 3: moments<1, 1, false>(k, r2, dR, out); break;
-    case 4: moments<0, 0, true>(k, r2, dR, out); break;
-    case 5: moments<0, 1, true>(k, r2, dR, out); break;
-    case 6: moments<1, 0, true>(k, r2, dR, out); break;
-    default: moments<1, 1, true>(k, r2, dR, out); break;
+    case 2: moments<0, 2, false>(k, r2, dR, out); break;
+    case 3: moments<1, 0, false>(k, r2, dR, out); break;
+    case 4: moments<1, 1, false>(k, r2, dR, out); break;
+    case 5: moments<1, 2, false>(k, r2, dR, out); break;
+    case 6: moments<2, 0, false>(k, r2, dR, out); break;
+    case 7: moments<2, 1, false>(k, r2, dR, out); break;
+    case 8: moments<2, 2, false>(k, r2, dR, out); break;
+    case 9: moments<0, 0, true>(k, r2, dR, out); break;
+    case 10: moments<0, 1, true>(k, r2, dR, out); break;
+    case 11: moments<0, 2, true>(k, r2, dR, out); break;
+    case 12: moments<1, 0, true>(k, r2, dR, out); break;
+    case 13: moments<1, 1, true>(k, r2, dR, out); break;
+    case 14: moments<1, 2, true>(k, r2, dR, out); break;
+    case 15: moments<2, 0, true>(k, r2, dR, out); break;
+    case 16: moments<2, 1, true>(k, r2, dR, out); break;
+    default: moments<2, 2, true>(k, r2, dR, out); break;
     }
 }
 /// f[e] = sum_k w[k] block[k][e]
@@ -176,7 +196,7 @@ void coulombRow(int n, const double* __restrict__ x, const double* __restrict__ 
 #else
 bool available() { return false; }
 void integrals(PairWork*, int, bool) {}
-void moments(const KindPair&, double, const double*, double (*)[9], bool) {}
+void moments(const KindPair&, double, const double*, double (*)[25], bool) {}
 void contract(int, const double*, const double*, double*) {}
 void sums(int, const double*, const double*, double*) {}
 void contractFar(int, const double*, const double*, double*) {}
@@ -230,12 +250,10 @@ void XTB::shellKinds(const std::vector<CGTO::Shell>& shells, shellpair::Kinds& o
     const int nsh = m_basis.nsh;
     out.of.assign(nsh, -1);
     out.pairs.clear();
-    out.all = true;
     std::vector<int> first;       // a shell of each kind
     std::vector<char> valence(nsh);
     for (int i = 0; i < nsh; ++i) valence[i] = isValenceShell(i);
     for (int i = 0; i < nsh; ++i) {
-        if (m_basis.ang_sh[i] >= 2) { out.all = false; continue; }
         const auto same = [&](int j) {
             return m_basis.z[m_basis.sh2at[i]] == m_basis.z[m_basis.sh2at[j]] && m_basis.ang_sh[i] == m_basis.ang_sh[j] && valence[i] == valence[j]
                 && m_basis.cgto[i].slater_exp == m_basis.cgto[j].slater_exp && shells[i].nprim == shells[j].nprim
@@ -253,12 +271,12 @@ void XTB::shellKinds(const std::vector<CGTO::Shell>& shells, shellpair::Kinds& o
                 m_basis.ang_sh[b], shells[b].alpha, shells[b].coeff, shells[b].nprim, h0ShellScale(a, b)));
 }
 
-/// S and H0 of a molecule with s and p shells only; false = d shells or no kernel. Every unordered atom pair once, exactly symmetric.
+/// S and H0 of a molecule; false = no kernel. Every unordered atom pair once, exactly symmetric.
 bool XTB::overlapH0Blocks(const Vector& se, Matrix& S, Matrix& H0) const
 {
     if (!shellpair::available() || m_fast_icut || m_pbc) return false;
     const int nsh = m_basis.nsh, nat = m_atomcount, nao = m_basis.nao;
-    if (std::any_of(m_basis.ang_sh.begin(), m_basis.ang_sh.end(), [](int l) { return l >= 2; })) return false;
+    if (std::any_of(m_basis.ang_sh.begin(), m_basis.ang_sh.end(), [](int l) { return l > 2; })) return false;
     std::vector<CGTO::Shell> shells(nsh);
     for (int s = 0; s < nsh; ++s) shells[s] = as_cgto_shell(m_basis.cgto[s]);
     shellpair::Kinds kinds;
@@ -275,7 +293,7 @@ bool XTB::overlapH0Blocks(const Vector& se, Matrix& S, Matrix& H0) const
     for (const shellpair::KindPair& k : kinds.pairs) smallest = std::min(smallest, k.eta[0]);
     const double reach2 = shellpair::kMaxExponent / smallest;   // no pair of shells reaches further
     parallelStripes(threads, [&](int tid, int nth) {
-        double out[10][9];
+        double out[10][25];
         for (int jat = tid; jat < nat; jat += nth)
             for (int iat = 0; iat <= jat; ++iat) {
                 const double dR[3] = { R(jat, 0) - R(iat, 0), R(jat, 1) - R(iat, 1), R(jat, 2) - R(iat, 2) };
@@ -293,7 +311,7 @@ bool XTB::overlapH0Blocks(const Vector& se, Matrix& S, Matrix& H0) const
                         for (int i = 0; i < na; ++i)
                             for (int j = 0; j < nb; ++j) {
                                 const int mu = m_basis.iao_sh[a] + i, nu = m_basis.iao_sh[b] + j;
-                                const double s = mu == nu ? 1.0 : out[0][(na == 1 ? 0 : ao_to_type(1, i) - 1) + na * (nb == 1 ? 0 : ao_to_type(1, j) - 1)];
+                                const double s = mu == nu ? 1.0 : out[0][shellpair::functionIndex(m_basis.ang_sh[a], i) + na * shellpair::functionIndex(m_basis.ang_sh[b], j)];
                                 S(mu, nu) = S(nu, mu) = s;
                                 H0(mu, nu) = H0(nu, mu) = h * s;
                             }
@@ -315,7 +333,7 @@ bool XTB::buildPairBlocks(const Vector& se, Matrix& S)
     m_pair_blocks.fock = nullptr;
     if (!shellpair::available() || m_fast_icut || m_pbc || m_gpu_scf || spinPolActive()) return false;
     const int nsh = m_basis.nsh, nat = m_atomcount;
-    if (std::any_of(m_basis.ang_sh.begin(), m_basis.ang_sh.end(), [](int l) { return l >= 2; })) return false;
+    if (std::any_of(m_basis.ang_sh.begin(), m_basis.ang_sh.end(), [](int l) { return l > 2; })) return false;
     std::vector<CGTO::Shell> shells(nsh);
     for (int s = 0; s < nsh; ++s) shells[s] = as_cgto_shell(m_basis.cgto[s]);
     PairBlocks& B = m_pair_blocks;
@@ -335,7 +353,7 @@ bool XTB::buildPairBlocks(const Vector& se, Matrix& S)
     std::atomic<bool> finite { true };
     const Matrix& R = B.geometry;
     parallelStripes(threads, [&](int tid, int nth) {
-        double out[10][9];
+        double out[10][25];
         for (int jat = tid; jat < nat; jat += nth) {
             PairBlocks::Column& col = B.columns[jat];
             const int nb = B.n_ao[jat];
@@ -373,7 +391,7 @@ bool XTB::buildPairBlocks(const Vector& se, Matrix& S)
                         const int i0 = m_basis.iao_sh[a] - B.first_ao[iat], j0 = m_basis.iao_sh[b] - B.first_ao[jat];
                         for (int i = 0; i < nsa; ++i)
                             for (int j = 0; j < nsb; ++j) {
-                                const int from = (nsa == 1 ? 0 : ao_to_type(1, i) - 1) + nsa * (nsb == 1 ? 0 : ao_to_type(1, j) - 1);
+                                const int from = shellpair::functionIndex(m_basis.ang_sh[a], i) + nsa * shellpair::functionIndex(m_basis.ang_sh[b], j);
                                 const int to = (i0 + i) * nb + j0 + j;
                                 block[to] = iat == jat && a == b && i == j ? 1.0 : out[0][from];
                                 h0[to] = h * block[to];
@@ -698,7 +716,7 @@ void XTB::addPairBlockGradient(const Vector& se, bool mp_grad, Vector& dEdcn)
                         for (int i = 0; i < na; ++i)
                             for (int j = 0; j < mb; ++j) {
                                 const int e = from + i * nb + j;
-                                const int at = (na == 1 ? 0 : ao_to_type(1, i) - 1) + na * (mb == 1 ? 0 : ao_to_type(1, j) - 1);
+                                const int at = shellpair::functionIndex(m_basis.ang_sh[sa], i) + na * shellpair::functionIndex(m_basis.ang_sh[sb], j);
                                 ps += p[e] * s[e];
                                 ph += p[e] * h[e];
                                 sw.w[at] = m_sval_h0_only ? 2.0 * p[e] * h_av : p[e] * (2.0 * h_av - v_ab) - 2.0 * w[e];

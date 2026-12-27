@@ -714,6 +714,11 @@ if(USE_CUDA)
     endforeach()
     set_tests_properties(gfnff_gpu_tuned_ab_large PROPERTIES LABELS "gfnff_gpu;gpu;pbc")
 endif()
+# Claude Generated (Dec 2026): gfn1/gfn2 with d shells, blocks of atom pairs against the former loops
+find_package(Python3 COMPONENTS Interpreter)
+add_test(NAME xtb_pair_blocks_d
+         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_xtb_pair_blocks.py $<TARGET_FILE:curcuma> ${CMAKE_CURRENT_SOURCE_DIR}/structures)
+set_tests_properties(xtb_pair_blocks_d PROPERTIES TIMEOUT 300 LABELS "gfn1;gfn2")
 # Claude Generated (Dec 2026): Intel GPUs, docs/GFNFF_SYCL.md. Separate from USE_CUDA/USE_ROCM: only the plugin is tested.
 if(USE_SYCL)
     find_package(Python3 COMPONENTS Interpreter)
