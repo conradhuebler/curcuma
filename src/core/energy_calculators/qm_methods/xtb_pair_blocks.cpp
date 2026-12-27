@@ -14,7 +14,9 @@
  *     F = H0 - 1/2 [ S (v_a + v_b + dR.v_dp(A) + dR u dR) + (v_dp(A) + v_dp(B) + 2 u dR).D + (v_qp(A) + v_qp(B)).Q ]
  * and the moments of A follow from the sums over P S, P D and P Q of the block (shift of the origin by dR).
  * GFN1 has no multipoles and uses the list of pairs only, with the dense S and H0: both are zero outside the pairs.
- * Not with cells, a device SCF: those use the dense matrices.
+ * With a cell every integral is a sum over the images of B within the cutoff of the integrals. A single shift dR does not exist then, so the
+ * moments relative to A are stored as well: F = H0 - 1/2 [ S (v_a + v_b) + v_dp(B).D_B + v_qp(B).Q_B + v_dp(A).D_A + v_qp(A).Q_A ].
+ * Not with a device SCF: that uses the dense matrices.
  */
 
 #include "xtb_native.h"
@@ -331,7 +333,7 @@ bool XTB::buildPairBlocks(const Vector& se, Matrix& S)
 {
     m_pair_blocks.valid = false;
     m_pair_blocks.fock = nullptr;
-    if (!shellpair::available() || m_fast_icut || m_pbc || m_gpu_scf || spinPolActive()) return false;
+    if (!shellpair::available() || m_fast_icut || m_gpu_scf || spinPolActive()) return false;
     const int nsh = m_basis.nsh, nat = m_atomcount;
     if (std::any_of(m_basis.ang_sh.begin(), m_basis.ang_sh.end(), [](int l) { return l > 2; })) return false;
     std::vector<CGTO::Shell> shells(nsh);
@@ -341,6 +343,8 @@ bool XTB::buildPairBlocks(const Vector& se, Matrix& S)
     shellpair::Kinds& kinds = *B.kinds;
     shellKinds(shells, kinds);
     B.integrals = m_method == MethodType::GFN2;
+    B.cell = m_pbc;
+    const PBCUtils::LatticeImageList images = B.cell ? PBCUtils::makeLatticeImageList(m_cell_bohr, pbcIntegralCutoffBohr()) : PBCUtils::LatticeImageList {};
     const int threads = effectiveIntraThreads(nsh);
     B.geometry = m_geometry * AA_TO_AU;
     B.first_ao.assign(nat, 0);
@@ -355,6 +359,10 @@ bool XTB::buildPairBlocks(const Vector& se, Matrix& S)
     parallelStripes(threads, [&](int tid, int nth) {
         double out[10][25];
         for (int jat = tid; jat < nat; jat += nth) {
+            if (B.cell) {
+                if (!pairBlockColumnCell(jat, se, images)) finite = false;
+                continue;
+            }
             PairBlocks::Column& col = B.columns[jat];
             const int nb = B.n_ao[jat];
             col.atom.clear();
@@ -431,6 +439,96 @@ bool XTB::buildPairBlocks(const Vector& se, Matrix& S)
     return true;
 }
 
+/// Column jat of the blocks with a cell: image sums as in getHamiltonianH0Periodic() and setupMultipolePeriodic() (same images, same
+/// cutoff), primitives below exp(-kMaxExponent) left out. false: not finite. Claude Generated (Dec 2026).
+bool XTB::pairBlockColumnCell(int jat, const Vector& se, const PBCUtils::LatticeImageList& images)
+{
+    PairBlocks& B = m_pair_blocks;
+    const Matrix& R = B.geometry;
+    const shellpair::Kinds& kinds = *B.kinds;
+    PairBlocks::Column& col = B.columns[jat];
+    const int nb = B.n_ao[jat];
+    col.atom.clear(); col.image.clear(); col.n_image.clear();
+    std::size_t len = 0;
+    const double xj[3] = { R(jat, 0), R(jat, 1), R(jat, 2) };
+    const auto shells_of = [&](int at, auto&& f) { for (int s = m_basis.ish_at[at]; s < m_basis.ish_at[at] + m_basis.nsh_at[at]; ++s) f(s); };
+    for (int iat = 0; iat <= jat; ++iat) {
+        double eta = 1.0e30;
+        shells_of(iat, [&](int a) { shells_of(jat, [&](int b) { eta = std::min(eta, kinds.at(a, b).eta[0]); }); });
+        const double xi[3] = { R(iat, 0), R(iat, 1), R(iat, 2) };
+        int n = 0;
+        PBCUtils::forEachImage(images, xi, xj, iat == jat, [&](double dx, double dy, double dz, double r2) {
+            if (eta * r2 > shellpair::kMaxExponent) return;
+            col.image.insert(col.image.end(), { -dx, -dy, -dz });
+            ++n;
+        });
+        if (n == 0 && iat != jat) continue;
+        col.atom.push_back(iat);
+        col.n_image.push_back(n);
+        len += static_cast<std::size_t>(B.n_ao[iat]) * nb;
+    }
+    for (auto* v : { &col.h, &col.f, &col.p, &col.w }) if (v->size() < len) v->resize(len + len / 8);
+    std::vector<double>& S = B.integrals ? col.data : col.s;
+    const std::size_t want = B.integrals ? 10 * len : len;
+    if (S.size() < want) S.resize(want + want / 8);
+    std::fill_n(S.data(), want, 0.0);
+    std::fill_n(col.h.data(), len, 0.0);
+    if (B.integrals) {
+        if (col.other.size() < PairBlocks::kPad + 9 * len) col.other.resize(PairBlocks::kPad + 9 * (len + len / 8));
+        std::fill_n(col.other.data(), PairBlocks::kPad + 9 * len, 0.0);
+    }
+    col.far.assign(col.atom.size(), 0);
+    double out[10][25];
+    double *block = S.data(), *other = B.integrals ? col.other.data() + PairBlocks::kPad : nullptr, *h0 = col.h.data();
+    const double* image = col.image.data();
+    for (std::size_t at = 0; at < col.atom.size(); ++at) {
+        const int iat = col.atom[at], ne = B.n_ao[iat] * nb;
+        const double rad = atomic_rad_au(m_basis.z[iat]) + atomic_rad_au(m_basis.z[jat]);
+        const auto add = [&](const double* dR, bool onsite) {
+            const double r2 = dR[0] * dR[0] + dR[1] * dR[1] + dR[2] * dR[2], rr = std::sqrt(std::sqrt(r2) / rad), x = dR[0], y = dR[1], z = dR[2];
+            shells_of(iat, [&](int a) { shells_of(jat, [&](int b) {
+                const shellpair::KindPair& kind = kinds.at(a, b);
+                if (kind.eta[0] * r2 > shellpair::kMaxExponent) return;
+                shellpair::moments(kind, r2, dR, out, B.integrals);
+                double h = 0.5 * (se(a) + se(b));
+                if (!onsite) h *= kind.hs * (1.0 + m_h0.shpoly[a] * rr) * (1.0 + m_h0.shpoly[b] * rr);
+                const int nsa = m_basis.nao_sh[a], nsb = m_basis.nao_sh[b];
+                const int i0 = m_basis.iao_sh[a] - B.first_ao[iat], j0 = m_basis.iao_sh[b] - B.first_ao[jat];
+                for (int i = 0; i < nsa; ++i)
+                    for (int j = 0; j < nsb; ++j) {
+                        const int from = shellpair::functionIndex(m_basis.ang_sh[a], i) + nsa * shellpair::functionIndex(m_basis.ang_sh[b], j);
+                        const int to = (i0 + i) * nb + j0 + j;
+                        const double s = onsite && a == b && i == j ? 1.0 : out[0][from];
+                        block[to] += s;
+                        h0[to] += h * s;
+                        if (!B.integrals) continue;
+                        const double n = out[0][from], dx = out[1][from], dy = out[2][from], dz = out[3][from];
+                        for (int k = 1; k < 10; ++k) block[k * ne + to] += out[k][from];
+                        const double shifted[9] = { dx + x * n, dy + y * n, dz + z * n,
+                            out[4][from] + 2.0 * x * dx + x * x * n, out[5][from] + x * dy + y * dx + x * y * n, out[6][from] + 2.0 * y * dy + y * y * n,
+                            out[7][from] + x * dz + z * dx + x * z * n, out[8][from] + y * dz + z * dy + y * z * n, out[9][from] + 2.0 * z * dz + z * z * n };
+                        for (int k = 0; k < 9; ++k) other[k * ne + to] += shifted[k];
+                    }
+            }); });
+        };
+        if (iat == jat) {
+            const double none[3] = { 0.0, 0.0, 0.0 };
+            add(none, true);
+        }
+        for (int n = 0; n < col.n_image[at]; ++n, image += 3) add(image, false);
+        if (B.integrals)
+            for (double* q : { block + 4 * ne, other + 3 * ne })   // traceless
+                for (int e = 0; e < ne; ++e) {
+                    const double tr = 0.5 * (q[e] + q[2 * ne + e] + q[5 * ne + e]);
+                    for (int k = 0; k < 6; ++k) q[k * ne + e] = 1.5 * q[k * ne + e] - (k == 0 || k == 2 || k == 5 ? tr : 0.0);
+                }
+        block += B.integrals ? 10 * ne : ne;
+        if (other) other += 9 * ne;
+        h0 += ne;
+    }
+    return Eigen::Map<const Eigen::VectorXd>(col.h.data(), len).allFinite();
+}
+
 namespace {
 /// 1.5 q - 0.5 tr(q) on the diagonal, order xx, xy, yy, xz, yz, zz
 inline void traceless(const double* q, double* u)
@@ -467,9 +565,21 @@ template <class Out> void XTB::potentialOfPairBlocks(const Eigen::VectorXd& v_ao
             const int nb = B.n_ao[jat], nu0 = B.first_ao[jat];
             std::size_t first = 0;
             const unsigned char* far = col.far.data();
+            const double* other = col.other.data() + (B.cell && B.integrals ? PairBlocks::kPad : 0);
             for (const int iat : col.atom) {
                 const int na = B.n_ao[iat], mu0 = B.first_ao[iat], ne = na * nb;
-                if (B.integrals) {
+                if (B.integrals && B.cell) {
+                    double w[10] = {}, g[256];   // w[0] = 0: the overlap comes with v_ao, and other has none
+                    for (int k = 0; k < 3; ++k) w[1 + k] = pot.v_dp(k, jat);
+                    for (int k = 0; k < 6; ++k) w[4 + k] = pot.v_qp(k, jat);
+                    shellpair::contract(ne, w, block, f);
+                    for (int k = 0; k < 3; ++k) w[1 + k] = pot.v_dp(k, iat);
+                    for (int k = 0; k < 6; ++k) w[4 + k] = pot.v_qp(k, iat);
+                    shellpair::contract(ne, w, other - ne, g);
+                    other += 9 * ne;
+                    for (int a = 0; a < na; ++a)
+                        for (int b = 0; b < nb; ++b) f[a * nb + b] = 0.5 * (f[a * nb + b] + g[a * nb + b] + block[a * nb + b] * (v_ao(mu0 + a) + v_ao(nu0 + b)));
+                } else if (B.integrals) {
                     const double *di = &pot.v_dp(0, iat), *qi = &pot.v_qp(0, iat), *dj = &pot.v_dp(0, jat), *qj = &pot.v_qp(0, jat);
                     const double x = R(jat, 0) - R(iat, 0), y = R(jat, 1) - R(iat, 1), z = R(jat, 2) - R(iat, 2);
                     double u[6], w[10];
@@ -620,7 +730,7 @@ void XTB::populationsFromPairBlocks(Vector& n_sh)
         double s[10];
         for (int jat = tid; jat < nat; jat += nth) {
             const PairBlocks::Column& col = B.columns[jat];
-            const double *block = col.data.data(), *p = col.p.data();
+            const double *block = col.data.data(), *p = col.p.data(), *other = col.other.data() + (B.cell ? PairBlocks::kPad : 0);
             const unsigned char* far = col.far.data();
             const int nb = B.n_ao[jat], nu0 = B.first_ao[jat];
             for (const int iat : col.atom) {
@@ -637,7 +747,14 @@ void XTB::populationsFromPairBlocks(Vector& n_sh)
                 if (*far) shellpair::sumsFar(ne, p, block, s); else shellpair::sums(ne, p, block, s);
                 for (int k = 0; k < 3; ++k) t.d(k, jat) -= s[1 + k];
                 for (int k = 0; k < 6; ++k) t.q(k, jat) -= s[4 + k];
-                if (iat != jat) {
+                if (B.cell) {
+                    if (iat != jat) {
+                        shellpair::sums(ne, p, other - ne, s);
+                        for (int k = 0; k < 3; ++k) t.d(k, iat) -= s[1 + k];
+                        for (int k = 0; k < 6; ++k) t.q(k, iat) -= s[4 + k];
+                    }
+                    other += 9 * ne;
+                } else if (iat != jat) {
                     const double x = R(jat, 0) - R(iat, 0), y = R(jat, 1) - R(iat, 1), z = R(jat, 2) - R(iat, 2);
                     const double dx = s[1], dy = s[2], dz = s[3], n = s[0];
                     const double raw[6] = { 2.0 * x * dx + x * x * n, x * dy + y * dx + x * y * n, 2.0 * y * dy + y * y * n,
@@ -740,6 +857,81 @@ void XTB::addPairBlockGradient(const Vector& se, bool mp_grad, Vector& dEdcn)
     for (int t = 0; t < threads; ++t) {
         m_gradient += grad_parts[t];
         dEdcn += dEdcn_parts[t];
+    }
+}
+
+/// addPairBlockGradient() with a cell, every image of a pair on its own; an image of the atom itself counts half, gives no force, but dE/dCN
+/// and the virial -G (x) (A - B). The on-site dE/dCN is not included. Claude Generated (Dec 2026).
+void XTB::addPairBlockGradientCell(const Vector& se, bool mp_grad, Vector& dEdcn, Eigen::Matrix3d* virial)
+{
+    const PairBlocks& B = m_pair_blocks;
+    const int nat = m_atomcount, threads = effectiveIntraThreads(nat);
+    struct Part { Matrix g; Vector dcn; Eigen::Matrix3d v = Eigen::Matrix3d::Zero(); };
+    std::vector<Part> parts(threads);
+    parallelStripes(threads, [&](int tid, int nth) {
+        Part t;
+        t.g = Matrix::Zero(nat, 3);
+        t.dcn = Vector::Zero(nat);
+        shellpair::PairWork work[16];
+        double sum_ps[16], shp[16], out[10][25];
+        for (int jat = tid; jat < nat; jat += nth) {
+            const PairBlocks::Column& col = B.columns[jat];
+            const int nb = B.n_ao[jat];
+            const double *p = col.p.data(), *w = col.w.data(), *dR = col.image.data();
+            for (std::size_t at = 0; at < col.atom.size(); ++at) {
+                const int iat = col.atom[at];
+                const double weight = iat == jat ? 0.5 : 1.0;
+                for (int image = 0; image < col.n_image[at]; ++image, dR += 3) {
+                    const double r2 = dR[0] * dR[0] + dR[1] * dR[1] + dR[2] * dR[2];
+                    const double rr = std::sqrt(std::sqrt(r2) / (atomic_rad_au(m_basis.z[iat]) + atomic_rad_au(m_basis.z[jat])));
+                    int n = 0;
+                    for (int sa = m_basis.ish_at[iat]; sa < m_basis.ish_at[iat] + m_basis.nsh_at[iat]; ++sa)
+                        for (int sb = m_basis.ish_at[jat]; sb < m_basis.ish_at[jat] + m_basis.nsh_at[jat]; ++sb) {
+                            const shellpair::KindPair& kp = B.kinds->at(sa, sb);
+                            if (kp.eta[0] * r2 > shellpair::kMaxExponent) continue;
+                            const int na = m_basis.nao_sh[sa], mb = m_basis.nao_sh[sb];
+                            const int from = (m_basis.iao_sh[sa] - B.first_ao[iat]) * nb + m_basis.iao_sh[sb] - B.first_ao[jat];
+                            const double pi_a = 1.0 + m_h0.shpoly[sa] * rr, pi_b = 1.0 + m_h0.shpoly[sb] * rr;
+                            const double h_factor = kp.hs * pi_a * pi_b, h_av = 0.5 * (se(sa) + se(sb)) * h_factor;
+                            const double v_ab = m_pot.v_sh(sa) + m_pot.v_at(iat) + m_pot.v_sh(sb) + m_pot.v_at(jat);
+                            shellpair::moments(kp, r2, dR, out, false);   // the overlap of this image, the blocks hold sums
+                            shellpair::PairWork& sw = work[n];
+                            double ps = 0.0;
+                            for (int i = 0; i < na; ++i)
+                                for (int j = 0; j < mb; ++j) {
+                                    const int e = from + i * nb + j;
+                                    const int k = shellpair::functionIndex(m_basis.ang_sh[sa], i) + na * shellpair::functionIndex(m_basis.ang_sh[sb], j);
+                                    ps += p[e] * out[0][k];
+                                    sw.w[k] = p[e] * (2.0 * h_av - v_ab) - 2.0 * w[e];
+                                    sw.p[k] = -p[e];
+                                }
+                            sw.k = &kp;
+                            sw.r2 = r2;
+                            std::copy(dR, dR + 3, sw.dR);
+                            sum_ps[n] = ps;
+                            shp[n++] = -2.0 * h_av * ps * (m_h0.shpoly[sa] / pi_a + m_h0.shpoly[sb] / pi_b) * rr / (2.0 * r2);
+                            t.dcn(iat) -= weight * m_h0.kcn[sa] * h_factor * ps;
+                            t.dcn(jat) -= weight * m_h0.kcn[sb] * h_factor * ps;
+                        }
+                    if (n == 0 || (iat == jat && !virial)) continue;
+                    double G[3];
+                    shellPairGradient(work, n, sum_ps, shp, iat, jat, mp_grad, G);
+                    if (iat != jat)
+                        for (int k = 0; k < 3; ++k) { t.g(iat, k) += G[k]; t.g(jat, k) -= G[k]; }
+                    if (virial)
+                        for (int k = 0; k < 3; ++k) for (int l = 0; l < 3; ++l) t.v(k, l) += weight * G[k] * dR[l];
+                }
+                p += B.n_ao[iat] * nb;
+                w += B.n_ao[iat] * nb;
+            }
+        }
+        parts[tid] = std::move(t);
+    });
+    for (const Part& t : parts) {
+        if (t.dcn.size() == 0) continue;
+        m_gradient += t.g;
+        dEdcn += t.dcn;
+        if (virial) *virial += t.v;
     }
 }
 

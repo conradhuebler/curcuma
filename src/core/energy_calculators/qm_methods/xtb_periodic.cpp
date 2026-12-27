@@ -50,6 +50,7 @@
 #include "src/core/energy_calculators/ff_methods/d3param_generator.h"
 #include "src/tools/pbc_gather.h"
 
+#include <stdexcept>
 #include <chrono>
 #include <cstdlib>
 #include <string>
@@ -1773,7 +1774,7 @@ void XTB::calculateGradientPeriodic()
         // G5b (Nov 2026): the GEMM on the CUDA device from its resident eigenvectors (same C as m_wfn.C) when the
         // periodic device SCF ran; host GEMM on any failure or with CURCUMA_PBC_GPU_HOST=wmat.
         bool w_device = false;
-        if (m_gpu_scf && m_pbc_device_scf && m_pbc_dev_wfn && ncol > 0 && !pbcGpuStageOnHost("wmat")) {
+        if (m_gpu_scf && m_pbc_device_scf && m_pbc_dev_wfn && ncol > 0 && (!pbcGpuStageOnHost("wmat") || !m_gpu_scf->orbitalsAreEigenvectors())) {
             Eigen::MatrixXd Wcm(nao, nao);
             w_device = !pbcGpuStageInjectFail("wmat") && m_gpu_scf->energyWeightedDensity(we.data(), ncol, nao, Wcm.data());
             if (!w_device) pbcGpuStageFallback("wmat", m_gpu_scf->lastError());
@@ -1781,6 +1782,8 @@ void XTB::calculateGradientPeriodic()
             if (CurcumaLogger::get_verbosity() >= 3)
                 CurcumaLogger::info_fmt("  periodic gradient: W on the {}", w_device ? "device" : "host (device call failed)");
         }
+        if (!w_device && m_gpu_scf && m_pbc_dev_wfn && !m_gpu_scf->orbitalsAreEigenvectors())
+            throw std::runtime_error("periodic gradient: the energy-weighted density of rotated orbitals could not be formed on the GPU");
         if (!w_device) {
             const auto Cocc = m_wfn.C.leftCols(ncol);
             // CPU stage 2 (Nov 2026): the GEMM in fixed row blocks (count from nao only), one serial BLAS call per
@@ -1803,7 +1806,13 @@ void XTB::calculateGradientPeriodic()
         W = (Cocc * w2.asDiagonal()) * Cocc.transpose();
     }
     };
-    if (!(h0_device_try && h0_ncol > 0)) buildW();
+    // P and W by atom pairs as in calculateGradient() (Claude Generated, Dec 2026)
+    const bool pairs = !h0_device_try && m_pair_blocks.valid && m_pair_blocks.cell && (m_mp_initialized || !m_pair_blocks.integrals)
+        && !(m_method == MethodType::GFN2 && m_mp_grad_off);
+    if (!pairs) completeDensity();
+    if (!(h0_device_try && h0_ncol > 0) && !(pairs && splitWeightedPairs())) buildW();
+    if (pairs && W.size() > 0) gatherPairBlocks(W, &PairBlocks::Column::w);
+    if (pairs && !m_density_pairs) gatherPairBlocks(m_wfn.P, &PairBlocks::Column::p);
     Vector se;
     getSelfEnergies(m_coordination_numbers, se);
     std::vector<bool> valence(nsh, false);
@@ -1894,11 +1903,17 @@ void XTB::calculateGradientPeriodic()
     const auto tg_rep = gclk::now();
     // 2a. on-site CN term
     Vector dEdcn = Vector::Zero(nat);
+    std::vector<const double*> on_atom(pairs ? nat : 0);   // block (i, i) of P, the last one of its column
+    for (int i = 0; pairs && i < nat; ++i) {
+        std::size_t first = 0;
+        for (const int a : m_pair_blocks.columns[i].atom) if (a != i) first += static_cast<std::size_t>(m_pair_blocks.n_ao[a]) * m_pair_blocks.n_ao[i];
+        on_atom[i] = m_pair_blocks.columns[i].p.data() + first;
+    }
     for (int ish = 0; ish < nsh; ++ish) {
         const int iat = m_basis.sh2at[ish];
         for (int ia = 0; ia < m_basis.nao_sh[ish]; ++ia) {
-            const int mu = m_basis.iao_sh[ish] + ia;
-            dEdcn(iat) += (-m_h0.kcn[ish]) * m_wfn.P(mu, mu);
+            const int mu = m_basis.iao_sh[ish] + ia, k = pairs ? mu - m_pair_blocks.first_ao[iat] : 0;
+            dEdcn(iat) += (-m_h0.kcn[ish]) * (pairs ? on_atom[iat][k * (m_pair_blocks.n_ao[iat] + 1)] : m_wfn.P(mu, mu));
         }
     }
 
@@ -1943,7 +1958,8 @@ void XTB::calculateGradientPeriodic()
             if (CurcumaLogger::get_verbosity() >= 3)
                 CurcumaLogger::info_fmt("  periodic H0/Pulay gradient on the {}", h0_device ? "device" : "host (device call failed)");
         }
-        if (!h0_device) {
+        if (pairs) addPairBlockGradientCell(se, do_mp, dEdcn, want_vir ? &Xi : nullptr);
+        else if (!h0_device) {
         const int grad_threads = effectiveIntraThreads(nat);
         std::vector<Matrix> grad_parts(grad_threads, Matrix::Zero(nat, 3));
         std::vector<Vector> dEdcn_parts(grad_threads, Vector::Zero(nat));

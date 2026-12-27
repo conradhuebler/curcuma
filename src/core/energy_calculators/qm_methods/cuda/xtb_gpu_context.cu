@@ -278,6 +278,7 @@ struct XtbGpuContext::Impl {
     CudaBuffer<float> dAtmV, dAtmC, dAtmSc6;
     CudaBuffer<double> dAtmPart;
     bool atmFP32(int nat, int total, double s9, double a1, double a2, double cut2);
+    bool atmFP32Periodic(int nat, int total, double s9, double a1, double a2, double cut2, bool virial);
     /// k_*_short, CURCUMA_GPU_PAIR_SHORT=0: off.
     bool pairShort() const { return pair_kernels && pairShortWanted(); }
     static bool pairShortWanted() { static const bool on = [] { const char* e = std::getenv("CURCUMA_GPU_PAIR_SHORT"); return !(e && *e == '0'); }(); return on; }
@@ -650,7 +651,6 @@ struct XtbGpuContext::Impl {
     // FP64 pseudo steps (-scf_pseudo_diag_fp64): the same step in FP64 (stage 3 of the cost plan,
     // and the whole SCF on GPUs whose FP64 is not throttled).
     bool   pseudo_fp64 = false;
-    bool   cell_scf = false;          // the SCF has a unit cell (setCellScf): no FP64 pseudo steps
     static int pseudoEarlyMinNao() { static const int v = [] { const char* e = std::getenv("CURCUMA_GPU_EARLY_MIN"); return e && *e ? std::atoi(e) : 250; }(); return v; }   // measured from about 300 basis functions on (docs/SQM_SYCL.md)
     double pseudo_early_max_dq = 0.0;  // FP32 pseudo steps up to this max|dq| under stricter gates (setPseudoEarlyMaxDq), 0 = off
     int    pseudo_fp64_min_nao = 0;   // FP64 pseudo steps from this many basis functions on (setPseudoFp64MinNao)
@@ -1297,6 +1297,13 @@ struct XtbGpuContext::Impl {
     std::vector<int> h_sh_ang, h_sh_iao, h_sh_nprim, h_at_sh0;
     void buildShellPairs(const std::vector<std::vector<int>>& nb, const std::vector<std::vector<int>>& nb_off,
                          const std::vector<int>& colptr, const double* xyz_bohr);   ///< empty nb_off: dense matrix
+    /// Claude Generated (Dec 2026): the same for a cell, all atom pairs whose minimum image is near enough; kept while the atoms and the cell
+    /// move by less than the skin (shellPairsCell).
+    CudaBuffer<int>  dShPairCell;
+    int              shcell_off[10] = {0};
+    std::vector<double> shcell_xyz;
+    double           shcell_L[3] = {0.0, 0.0, 0.0};
+    bool shellPairsCell(const double* xyz_bohr, const double* L);
     std::vector<double> h_at_amin, h_at_cmax;
     bool                h_ao_contiguous = false;
 
@@ -1670,7 +1677,7 @@ __global__ void k_multipole_ints(
 
 /* Claude Generated (Nov 2026, WP-PERIODIC-XTB G1b): periodic S and H0 as image sums, the statements of
  * XTB::getHamiltonianH0Periodic (xtb_periodic.cpp). One thread per AO pair (mu, nu); s/p shells only (a cell
- * refuses d shells). For iat == jat the T = 0 on-atom block (h_factor 1, exact 1 on the diagonal) comes first,
+ * refuses d shells). only_same: atom pairs iat == jat only, zero elsewhere (the rest by k_overlap_h0_shellpair). For iat == jat the T = 0 on-atom block (h_factor 1, exact 1 on the diagonal) comes first,
  * then every image d = d0 - T (d0 minimum image of x_i - x_j, T in list order, T = 0 skipped for iat == jat) with
  * r2 < cut2; the image of b sits at x_i - d and carries h_factor = hs * pi_ij(r). Each element is accumulated in
  * registers in the host order and written once (no atomics). r2 without FMA contraction (host cutoff decisions). */
@@ -1683,7 +1690,7 @@ __global__ void k_overlap_h0_pbc(
     const double* __restrict__ se, const int* __restrict__ z,
     const int* __restrict__ valence, const double* __restrict__ xyz,
     double Lx, double Ly, double Lz, int ntr, const double* __restrict__ trans, double cut2,
-    double* __restrict__ S, double* __restrict__ H0)
+    int only_same, double* __restrict__ S, double* __restrict__ H0)
 {
     const int mu = blockIdx.x * blockDim.x + threadIdx.x;
     const int nu = blockIdx.y * blockDim.y + threadIdx.y;
@@ -1694,7 +1701,7 @@ __global__ void k_overlap_h0_pbc(
     const int ta = d_ao_to_type(la, mu - iao_sh[a]);
     const int tb = d_ao_to_type(lb, nu - iao_sh[b]);
     const size_t idx = static_cast<size_t>(mu) + static_cast<size_t>(nu) * nao;
-    if (ta < 0 || tb < 0) { S[idx] = 0.0; H0[idx] = 0.0; return; }
+    if (ta < 0 || tb < 0 || (only_same && iat != jat)) { S[idx] = 0.0; H0[idx] = 0.0; return; }
     const double xa = xyz[3 * iat + 0], ya = xyz[3 * iat + 1], za = xyz[3 * iat + 2];
     const double avg_eps = 0.5 * (se[a] + se[b]);
     const int zi = z[iat], zj = z[jat];
@@ -2210,34 +2217,70 @@ __device__ __forceinline__ double d_h0_shell_scale(int is_gfn2, int zi, int zj, 
     return 2.85;
 }
 
+/// The next image of atom B within the cutoff of A in a cell (Claude Generated, Dec 2026): d0 = minimum image of x_A - x_B, images d0 - T in
+/// list order from t on; dR = x_B(image) - x_A. Every work item looks for its own next image, so that a sub-group computes integrals together.
+/// r2 without FMA for the cutoff decision, as in k_overlap_h0_pbc.
+__device__ __forceinline__ bool d_next_image(int& t, int ntr, const double* d0, const double* __restrict__ trans, double cut2, double* dR, double& r2)
+{
+    for (; t < ntr; ++t) {
+        const double dx = d0[0] - trans[3*t], dy = d0[1] - trans[3*t+1], dz = d0[2] - trans[3*t+2];
+        r2 = __dadd_rn(__dadd_rn(__dmul_rn(dx, dx), __dmul_rn(dy, dy)), __dmul_rn(dz, dz));
+        if (r2 >= cut2 || r2 < 1.0e-24) continue;
+        dR[0] = -dx; dR[1] = -dy; dR[2] = -dz;
+        ++t;
+        return true;
+    }
+    return false;
+}
+
+__device__ __forceinline__ void d_minimum_image(const double* __restrict__ xyz, int iat, int jat, double Lx, double Ly, double Lz, double* d0)
+{
+    const double L[3] = { Lx, Ly, Lz };
+    for (int k = 0; k < 3; ++k) {
+        double f = (xyz[3*iat+k] - xyz[3*jat+k]) * (1.0 / L[k]);
+        f -= rint(f);
+        d0[k] = L[k] * f;
+    }
+}
+
 /// S and H0 of the shell pairs between different atoms, both triangles of the dense matrices (Claude Generated, Dec 2026). Same
-/// integrals as k_overlap_h0, but one exponential per primitive pair for all functions of both shells, and each pair once.
-template <int LA, int LB>
+/// integrals as k_overlap_h0, but one exponential per primitive pair for all functions of both shells, and each pair once. PBC: summed over
+/// the images of B (d_next_image), s and p shells only.
+template <int LA, int LB, bool PBC>
 __global__ void k_overlap_h0_shellpair(
     int npair, int n, int sparse, const int* __restrict__ pair, const int* __restrict__ row, const int* __restrict__ col,
     int is_gfn2, const int* __restrict__ ao2sh, const int* __restrict__ ao2at, const int* __restrict__ sh_nprim,
     const int* __restrict__ sh_prim_off, const double* __restrict__ prim_alpha, const double* __restrict__ prim_coeff,
     const double* __restrict__ sh_zeta, const double* __restrict__ shpoly, const int* __restrict__ valence,
     const int* __restrict__ z, const double* __restrict__ se, const double* __restrict__ xyz,
-    double* __restrict__ S, double* __restrict__ H0)
+    double Lx, double Ly, double Lz, int ntr, const double* __restrict__ trans, double cut2, double* __restrict__ S, double* __restrict__ H0)
 {
     const int t = blockIdx.x * blockDim.x + threadIdx.x;
     if (t >= npair) return;
     const int e0 = pair[t], mu0 = sparse ? row[e0] : e0 % n, nu0 = sparse ? col[e0] : e0 / n;
     const int iat = ao2at[mu0], jat = ao2at[nu0], isha = ao2sh[mu0], ishb = ao2sh[nu0];
-    const double dR[3] = { xyz[3*jat] - xyz[3*iat], xyz[3*jat+1] - xyz[3*iat+1], xyz[3*jat+2] - xyz[3*iat+2] };
-    const double r2 = dR[0]*dR[0] + dR[1]*dR[1] + dR[2]*dR[2];
     const int zi = z[iat], zj = z[jat];
-    const double rr = sqrt(sqrt(r2) / (c_atomic_rad[zi-1] + c_atomic_rad[zj-1]));
-    const double h = 0.5 * (se[isha] + se[ishb]) * (1.0 + shpoly[isha] * rr) * (1.0 + shpoly[ishb] * rr)
+    const double h0 = 0.5 * (se[isha] + se[ishb])
         * d_h0_shell_scale(is_gfn2, zi, zj, LA, LB, valence[isha], valence[ishb], sh_zeta[isha], sh_zeta[ishb]);
 
     constexpr int CA = (LA + 1)*(LA + 2)/2, CB = (LB + 1)*(LB + 2)/2;
-    double sc[CA*CB];
+    double sc[CA*CB], hc[PBC ? CA*CB : 1];   // hc: H0, its factor differs between the images
     for (int k = 0; k < CA*CB; ++k) sc[k] = 0.0;
+    if constexpr (PBC) for (int k = 0; k < CA*CB; ++k) hc[k] = 0.0;
     const double *aa = prim_alpha + sh_prim_off[isha], *ca_ = prim_coeff + sh_prim_off[isha];
     const double *ab = prim_alpha + sh_prim_off[ishb], *cb_ = prim_coeff + sh_prim_off[ishb];
     const int npa = sh_nprim[isha], npb = sh_nprim[ishb];
+    double dR[3], r2, d0[3], h = 0.0;
+    if constexpr (PBC) d_minimum_image(xyz, iat, jat, Lx, Ly, Lz, d0);
+    for (int im = 0;;) {
+    if constexpr (PBC) {
+        if (!d_next_image(im, ntr, d0, trans, cut2, dR, r2)) break;
+    } else {
+        for (int k = 0; k < 3; ++k) dR[k] = xyz[3*jat+k] - xyz[3*iat+k];
+        r2 = dR[0]*dR[0] + dR[1]*dR[1] + dR[2]*dR[2];
+    }
+    const double rr = sqrt(sqrt(r2) / (c_atomic_rad[zi-1] + c_atomic_rad[zj-1]));
+    h = h0 * (1.0 + shpoly[isha] * rr) * (1.0 + shpoly[ishb] * rr);
     for (int ip = 0; ip < npa; ++ip)
         for (int jp = 0; jp < npb; ++jp) {
             const double ai = aa[ip], aj = ab[jp], ig = 1.0 / (ai + aj), hg = 0.5 * ig, ex = ai * aj * ig * r2;
@@ -2260,21 +2303,27 @@ __global__ void k_overlap_h0_shellpair(
                 for (int ca = 0; ca < CA; ++ca) {
                     int ax, ay, az;
                     d_cart_pow(LA, ca, ax, ay, az);
-                    sc[ca + CA*cb] += fac * o[0][ax][bx] * o[1][ay][by] * o[2][az][bz];
+                    const double v = fac * o[0][ax][bx] * o[1][ay][by] * o[2][az][bz];
+                    sc[ca + CA*cb] += v;
+                    if constexpr (PBC) hc[ca + CA*cb] += h * v;
                 }
             }
         }
+    if constexpr (!PBC) break;
+    }
     for (int j = 0; j < 2*LB + 1; ++j)
         for (int i = 0; i < 2*LA + 1; ++i) {
-            double v = 0.0;
+            double v = 0.0, hv = 0.0;
+            const int kc = LA < 2 && LB < 2 ? (LA == 1 ? (i + 1) % 3 : 0) + CA * (LB == 1 ? (j + 1) % 3 : 0) : 0;   // p order y, z, x
             if (LA < 2 && LB < 2)
-                v = sc[(LA == 1 ? (i + 1) % 3 : 0) + CA * (LB == 1 ? (j + 1) % 3 : 0)];   // p order y, z, x
+                v = sc[kc];
             else
                 for (int cb = 0; cb < CB; ++cb)
                     for (int ca = 0; ca < CA; ++ca) v += d_sph_cart_coeff(LA, i, ca) * d_sph_cart_coeff(LB, j, cb) * sc[ca + CA*cb];
+            if constexpr (PBC) hv = hc[kc]; else hv = h * v;
             const size_t mu = mu0 + i, nu = nu0 + j;
             S[mu + nu * n] = S[nu + mu * n] = v;
-            H0[mu + nu * n] = H0[nu + mu * n] = h * v;
+            H0[mu + nu * n] = H0[nu + mu * n] = hv;
         }
 }
 
@@ -2386,8 +2435,10 @@ __global__ void k_multipole_ints_shellpair(
  * pair[]: storage index of S and H0 of the first function pair of each shell pair. Function pair (i, j) is at
  * pair + i + j * stride with the column length as stride: n for a dense matrix, else the length of the pattern column (the
  * pattern consists of whole atom blocks). P and W are dense (pw_dense) or stored like S.
+ * CELL 1: sum over the images of B (d_next_image), dense P, lower triangle of W, sum P S of each image from the primitives, s and p
+ * shells only. CELL 2: also the virial G (x) dR in vir, nine numbers per atom.
  */
-template <int LA, int LB, int MP>
+template <int LA, int LB, int MP, int CELL>
 __global__ void k_grad_h0_shellpair(
     int npair, int n, int sparse, int pw_dense, const int* __restrict__ pair, const int* __restrict__ row, const int* __restrict__ col,
     const int* __restrict__ colptr, const double* __restrict__ Ssp, const double* __restrict__ H0sp,
@@ -2397,7 +2448,8 @@ __global__ void k_grad_h0_shellpair(
     const double* __restrict__ sh_zeta, const double* __restrict__ shpoly, const double* __restrict__ kcn,
     const int* __restrict__ valence, const int* __restrict__ z, const double* __restrict__ se,
     const double* __restrict__ xyz, const double* __restrict__ v_ao, const double* __restrict__ v_dp,
-    const double* __restrict__ v_qp, double* __restrict__ grad, double* __restrict__ dEdcn)
+    const double* __restrict__ v_qp, double Lx, double Ly, double Lz, int ntr, const double* __restrict__ trans, double cut2,
+    double* __restrict__ vir, double* __restrict__ grad, double* __restrict__ dEdcn)
 {
     const int t = blockIdx.x * blockDim.x + threadIdx.x;
     if (t >= npair) return;
@@ -2405,13 +2457,21 @@ __global__ void k_grad_h0_shellpair(
     const int len = sparse ? colptr[nu0 + 1] - colptr[nu0] : n;
     const int p0 = pw_dense ? mu0 + nu0 * n : e0, plen = pw_dense ? n : len;
     const int iat = ao2at[mu0], jat = ao2at[nu0], isha = ao2sh[mu0], ishb = ao2sh[nu0];
-    const double dR[3] = { xyz[3*jat] - xyz[3*iat], xyz[3*jat+1] - xyz[3*iat+1], xyz[3*jat+2] - xyz[3*iat+2] };
-    const double r2 = dR[0]*dR[0] + dR[1]*dR[1] + dR[2]*dR[2];
-    if (r2 < 1.0e-12) return;
     const int zi = z[iat], zj = z[jat];
+    const double hs = d_h0_shell_scale(is_gfn2, zi, zj, LA, LB, valence[isha], valence[ishb], sh_zeta[isha], sh_zeta[ishb]);
+    double dR[3], r2, d0[3], sumG[3] = {0.0, 0.0, 0.0}, cn = 0.0, V[CELL == 2 ? 9 : 1];
+    if constexpr (CELL) d_minimum_image(xyz, iat, jat, Lx, Ly, Lz, d0);
+    if constexpr (CELL == 2) for (int k = 0; k < 9; ++k) V[k] = 0.0;
+    for (int im = 0;;) {
+    if constexpr (CELL) {
+        if (!d_next_image(im, ntr, d0, trans, cut2, dR, r2)) break;
+    } else {
+        for (int k = 0; k < 3; ++k) dR[k] = xyz[3*jat+k] - xyz[3*iat+k];
+        r2 = dR[0]*dR[0] + dR[1]*dR[1] + dR[2]*dR[2];
+        if (r2 < 1.0e-12) return;
+    }
     const double rr = sqrt(sqrt(r2) / (c_atomic_rad[zi-1] + c_atomic_rad[zj-1]));
     const double pi_a = 1.0 + shpoly[isha] * rr, pi_b = 1.0 + shpoly[ishb] * rr;
-    const double hs = d_h0_shell_scale(is_gfn2, zi, zj, LA, LB, valence[isha], valence[ishb], sh_zeta[isha], sh_zeta[ishb]);
     const double h_factor = hs * pi_a * pi_b;
     const double h_av = 0.5 * (se[isha] + se[ishb]) * h_factor;
 
@@ -2442,9 +2502,11 @@ __global__ void k_grad_h0_shellpair(
         for (int i = 0; i < NA; ++i) {
             const int e = e0 + i + j*len, ep = p0 + i + j*plen;
             const double P = Psp[ep];
-            sumPS += P * Ssp[e];
-            sumPH += P * H0sp[e];
-            const double ws = P * (2.0*h_av - v_ao[mu0 + i] - v_ao[nu0 + j] - cS) - 2.0*Wsp[ep];
+            if constexpr (!CELL) {
+                sumPS += P * Ssp[e];
+                sumPH += P * H0sp[e];
+            }
+            const double ws = P * (2.0*h_av - v_ao[mu0 + i] - v_ao[nu0 + j] - cS) - 2.0*Wsp[CELL ? (nu0 + j) + (mu0 + i) * n : ep];
             if (LA < 2 && LB < 2) {
                 const int k = (LA == 1 ? (i + 1) % 3 : 0) + CA * (LB == 1 ? (j + 1) % 3 : 0);   // p order y, z, x
                 w[k] = ws;
@@ -2485,7 +2547,7 @@ __global__ void k_grad_h0_shellpair(
                 for (int i = 0; i <= LA; ++i)
                     for (int j = 0; j < TB; ++j) d[x][i][j] = 2.0*ai * o[x][i+1][j] - (i > 0 ? i * o[x][i > 0 ? i-1 : 0][j] : 0.0);
             }
-            double g0 = 0.0, g1 = 0.0, g2 = 0.0, d0 = 0.0, d1 = 0.0, d2 = 0.0;
+            double s0 = 0.0, g0 = 0.0, g1 = 0.0, g2 = 0.0, d0 = 0.0, d1 = 0.0, d2 = 0.0;
             for (int cb = 0; cb < CB; ++cb) {
                 int bx, by, bz;
                 d_cart_pow(LB, cb, bx, by, bz);
@@ -2495,6 +2557,7 @@ __global__ void k_grad_h0_shellpair(
                     const double W = w[ca + CA*cb], Q = p[ca + CA*cb];
                     const double *X = &o[0][ax][bx], *Y = &o[1][ay][by], *Z = &o[2][az][bz];
                     const double *dX = &d[0][ax][bx], *dY = &d[1][ay][by], *dZ = &d[2][az][bz];
+                    if constexpr (CELL) s0 -= Q * X[0] * Y[0] * Z[0];
                     if (!MP) {
                         g0 += W * dX[0] * Y[0] * Z[0];
                         g1 += W * X[0] * dY[0] * Z[0];
@@ -2517,11 +2580,13 @@ __global__ void k_grad_h0_shellpair(
                     }
                 }
             }
+            if constexpr (CELL) sumPS += fac * s0;
             G[0] += fac * g0; G[1] += fac * g1; G[2] += fac * g2;
             D[0] += fac * d0; D[1] += fac * d1; D[2] += fac * d2;
         }
 
     // terms without an integral derivative: the origin B moves against A, and the shell polynomials
+    if constexpr (CELL) sumPH = h_av * sumPS;
     const double shp = -2.0 * sumPH * (shpoly[isha] / pi_a + shpoly[ishb] / pi_b) * rr / (2.0 * r2);
     G[0] += shp * dR[0]; G[1] += shp * dR[1]; G[2] += shp * dR[2];
     if (MP) {
@@ -2531,12 +2596,20 @@ __global__ void k_grad_h0_shellpair(
         G[1] += sumPS * di[1] + u[1]*b0 + 2.0*u[2]*b1 + u[4]*b2;
         G[2] += sumPS * di[2] + u[3]*b0 + u[4]*b1 + 2.0*u[5]*b2;
     }
-    for (int k = 0; k < 3; ++k) {
-        gfix_add(&grad[3*iat + k], G[k]);
-        gfix_add(&grad[3*jat + k], -G[k]);
+    for (int k = 0; k < 3; ++k) sumG[k] += G[k];
+    cn += h_factor * sumPS;
+    if constexpr (CELL == 2)
+        for (int k = 0; k < 9; ++k) V[k] += G[k / 3] * dR[k % 3];
+    if constexpr (!CELL) break;
     }
-    gfix_add(&dEdcn[iat], -kcn[isha] * h_factor * sumPS);
-    gfix_add(&dEdcn[jat], -kcn[ishb] * h_factor * sumPS);
+    for (int k = 0; k < 3; ++k) {
+        gfix_add(&grad[3*iat + k], sumG[k]);
+        gfix_add(&grad[3*jat + k], -sumG[k]);
+    }
+    gfix_add(&dEdcn[iat], -kcn[isha] * cn);
+    gfix_add(&dEdcn[jat], -kcn[ishb] * cn);
+    if constexpr (CELL == 2)
+        for (int k = 0; k < 9; ++k) gfix_add(&vir[9*iat + k], V[k]);
 }
 
 // Section 3: isotropic Coulomb gradient. One thread per shell is, inner js<is.
@@ -4591,13 +4664,13 @@ __global__ void k_grad_h0_pulay_pbc(
     const double* __restrict__ se, const int* __restrict__ z, const int* __restrict__ valence,
     const double* __restrict__ xyz, const double* __restrict__ P, const double* __restrict__ W,
     const double* __restrict__ v_ao, const double* __restrict__ v_dp, const double* __restrict__ v_qp,
-    double Lx, double Ly, double Lz, int ntr, const double* __restrict__ trans, double cut2,
+    double Lx, double Ly, double Lz, int ntr, const double* __restrict__ trans, double cut2, int only_same,
     double* __restrict__ grad_fix, double* __restrict__ dEdcn_fix, double* __restrict__ vir_fix)
 {
     const int mu = blockIdx.x * blockDim.x + threadIdx.x;
     const int nu = blockIdx.y * blockDim.y + threadIdx.y;
     double v[3][3] = { { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 } };
-    bool active = (mu < nao && nu < nao) && ao2at[mu] <= ao2at[nu];
+    bool active = (mu < nao && nu < nao) && ao2at[mu] <= ao2at[nu] && (!only_same || ao2at[mu] == ao2at[nu]);   // only_same: rest by k_grad_h0_shellpair
     int a = 0, b = 0, iat = 0, jat = 0, la = 0, lb = 0, ta = -1, tb = -1;
     if (active) {
         a = ao2sh[mu]; b = ao2sh[nu]; iat = ao2at[mu]; jat = ao2at[nu];
@@ -8845,7 +8918,7 @@ void XtbGpuContext::setPseudoOccupiedOnly(bool on)
 }
 void XtbGpuContext::setPairKernels(bool on) { if (m_impl) { m_impl->pair_kernels = on; m_impl->pat_ready = false; m_impl->shpair_kind = -1; m_impl->d4_nslot = 0; } }
 bool XtbGpuContext::pairKernels() const { return m_impl && m_impl->pair_kernels; }
-void XtbGpuContext::setCellScf(bool on) { if (m_impl) m_impl->cell_scf = on; }
+bool XtbGpuContext::orbitalsAreEigenvectors() const { return !m_impl || m_impl->c_exact_eigenvectors; }
 void XtbGpuContext::setPseudoFp64MinNao(int n) { if (m_impl) m_impl->pseudo_fp64_min_nao = n; }
 
 // Claude Generated (Nov 2026, WP-PERIODIC-XTB G1c): the gates of the resident pseudo-diagonalisation for one step
@@ -8868,6 +8941,12 @@ void XtbGpuContext::setHostLoopPseudo(bool on, int n, double n_elec, int nocc_pa
 // Claude Generated (Nov 2026, WP-PERIODIC-XTB E1): closed-shell complement density in the host-driven periodic loop.
 void XtbGpuContext::setHostLoopDensityComplement(bool on)
 {
+#ifdef USE_SYCL
+    // Not on Intel GPUs (Claude Generated, Dec 2026): the density in parts (densitySplit) is faster than dpotri plus dsyrk, and the
+    // rotation steps of the occupied orbitals and the carried orbitals do not work with it.
+    static const bool wanted = std::getenv("CURCUMA_GPU_DENS_COMPL") != nullptr;
+    on = on && wanted;
+#endif
     if (m_impl) m_impl->dens_compl = on;
 }
 
@@ -8900,7 +8979,7 @@ bool XtbGpuContext::eigensolveResidentFock(double* eps_out, bool fp32, int n_eig
 #endif
 #ifdef USE_SYCL
     // open shell: no FP32 or FP64 pseudo step of the closed shell, but fractionalStep(), from max|dq| = 0.05 on
-    const bool open_step = I.loop_open && I.in_resident_step && I.loop_nao == n && I.pseudo_enabled && !partial && !I.cell_scf && n >= Impl::pseudoEarlyMinNao();
+    const bool open_step = I.loop_open && I.in_resident_step && I.loop_nao == n && I.pseudo_enabled && !partial && n >= Impl::pseudoEarlyMinNao();
 #endif
     const bool pseudo_ok = I.pseudo_enabled && step_ok && !partial && closed_shell
         && (I.last_dq < I.pseudo_max_dq || (fp32 && n >= Impl::pseudoEarlyMinNao() && I.last_dq < I.pseudo_early_max_dq));
@@ -8934,9 +9013,7 @@ bool XtbGpuContext::eigensolveResidentFock(double* eps_out, bool fp32, int n_eig
         ++I.pseudo_rejected;
         if (pstrace) fprintf(stderr, "PSTRACE rejected (gate failed): full solve follows\n");
         // dCprev32 may be half-rotated; the full solve below refreshes it.
-    // Not with a cell (Claude Generated, Dec 27, 2026): the periodic gradient (h0PulayGradientPeriodic) builds W from the orbital
-    // energies and needs eigenvectors; after such a step it was wrong by up to 2e-2 Eh/A (64 waters). The cell-free one uses G_oo.
-    } else if (pseudo_ok && !fp32 && I.pseudo_fp64 && !I.cell_scf && n >= I.pseudo_fp64_min_nao && (I.cprev64_valid || I.cprev_valid)
+    } else if (pseudo_ok && !fp32 && I.pseudo_fp64 && n >= I.pseudo_fp64_min_nao && (I.cprev64_valid || I.cprev_valid)
                && I.pseudo_consecutive64 < I.pseudo_max_steps) {
         const int rc = I.pseudoDiagStep64(n);
         if (rc < 0) {
@@ -8969,7 +9046,7 @@ bool XtbGpuContext::eigensolveResidentFock(double* eps_out, bool fp32, int n_eig
         I.cprev_valid = stored;
         I.pseudo_consecutive = 0;
         I.cprev64_valid = false;
-        if (I.pseudo_fp64 && !I.cell_scf && n >= I.pseudo_fp64_min_nao && !fp32) {   // an FP64 solve seeds the FP64 pseudo steps directly
+        if (I.pseudo_fp64 && n >= I.pseudo_fp64_min_nao && !fp32) {   // an FP64 solve seeds the FP64 pseudo steps directly
             try {
                 I.dCprev64.ensure(static_cast<int>(nn));
 #ifdef USE_SYCL
@@ -9885,14 +9962,18 @@ bool XtbGpuContext::residentEnergyWeightedDensity(const double* w, int ncol, int
         I.dPbcWocc.upload(w, ncol, stream);
         I.dPbcCw.ensure(n * ncol);
         I.dPbcWmat.ensure(static_cast<int>(nn));
-        const dim3 block(16, 16);
-        const dim3 grid((n + block.x - 1) / block.x, (ncol + block.y - 1) / block.y);
-        k_scale_cols<<<grid, block, 0, stream>>>(I.dPbcCw.ptr, I.dC.ptr, I.dPbcWocc.ptr, n, ncol);
-        if (cudaGetLastError() != cudaSuccess) okk = false;
-        const double one = 1.0, zero = 0.0;
-        if (okk && cublasDgemm(I.cublas, CUBLAS_OP_N, CUBLAS_OP_T, n, n, ncol, &one, I.dPbcCw.ptr, n, I.dC.ptr, n,
-                               &zero, I.dPbcWmat.ptr, n) != CUBLAS_STATUS_SUCCESS)
-            okk = false;
+        if (!I.c_exact_eigenvectors) {
+            okk = rotatedWeightedDensity(n, w, ncol, I.basis_is_gfn2 != 0);
+        } else {
+            const dim3 block(16, 16);
+            const dim3 grid((n + block.x - 1) / block.x, (ncol + block.y - 1) / block.y);
+            k_scale_cols<<<grid, block, 0, stream>>>(I.dPbcCw.ptr, I.dC.ptr, I.dPbcWocc.ptr, n, ncol);
+            if (cudaGetLastError() != cudaSuccess) okk = false;
+            const double one = 1.0, zero = 0.0;
+            if (okk && cublasDgemm(I.cublas, CUBLAS_OP_N, CUBLAS_OP_T, n, n, ncol, &one, I.dPbcCw.ptr, n, I.dC.ptr, n,
+                                   &zero, I.dPbcWmat.ptr, n) != CUBLAS_STATUS_SUCCESS)
+                okk = false;
+        }
         if (okk && cudaMemcpyAsync(W_colmajor, I.dPbcWmat.ptr, nn * sizeof(double), cudaMemcpyDeviceToHost, stream)
                        != cudaSuccess)
             okk = false;
@@ -10311,7 +10392,7 @@ std::string XtbGpuContext::lastError() const
 
 bool XtbGpuContext::beginBasis(const XtbGpuBasisData& b)
 {
-    if (m_impl) m_impl->pat_ready = false;
+    if (m_impl) { m_impl->pat_ready = false; m_impl->shcell_xyz.clear(); }
     if (!ok() || b.nat <= 0 || b.nsh <= 0 || b.nao <= 0 || b.nprim_total <= 0
         || !b.z || !b.sh2at || !b.ang_sh || !b.iao_sh || !b.nao_sh
         || !b.sh_nprim || !b.sh_prim_off || !b.prim_alpha || !b.prim_coeff
@@ -10685,6 +10766,52 @@ void XtbGpuContext::Impl::buildShellPairs(const std::vector<std::vector<int>>& n
     shpair_kind = dense ? 0 : 1;
 }
 
+bool XtbGpuContext::Impl::shellPairsCell(const double* xyz, const double* L)
+{
+    if (!pair_kernels || !h_ao_contiguous || h_at_sh0.empty()) return false;
+    for (int l : h_sh_ang) if (l > 1) return false;
+    const int nat = basis_nat;
+    constexpr double skin = 1.5;
+    const auto minimum = [&](const double* a, const double* b) {
+        double r2 = 0.0;
+        for (int k = 0; k < 3; ++k) { double d = (a[k] - b[k]) / L[k]; d = L[k] * (d - std::rint(d)); r2 += d * d; }
+        return r2;
+    };
+    if (shcell_xyz.size() == 3 * static_cast<size_t>(nat)) {
+        double far = 0.0, dl = 0.0;
+        for (int a = 0; a < nat; ++a) far = std::max(far, minimum(xyz + 3*a, shcell_xyz.data() + 3*a));
+        for (int k = 0; k < 3; ++k) dl += std::fabs(L[k] - shcell_L[k]);
+        if (2.0 * std::sqrt(far) + dl < skin) return true;
+    }
+    shcell_xyz.clear();
+    constexpr int NP = 8, ND = 16;   // as in buildShellPairs
+    std::vector<int> count(9 * NP * NP * ND + 1, 0), pairs;
+    const auto visit = [&](const auto& f) {
+        for (int b = 1; b < nat; ++b)
+            for (int a = 0; a < b; ++a) {
+                const double r = std::sqrt(minimum(xyz + 3*a, xyz + 3*b)), ea = h_at_amin[a], eb = h_at_amin[b], near = std::max(0.0, r - skin);
+                if (ea * eb / (ea + eb) * near * near > PRIM_EXP_MAX) continue;
+                const int dist = std::min(ND - 1, static_cast<int>(r / 1.5));
+                for (int sb = h_at_sh0[b]; sb < h_at_sh0[b + 1]; ++sb)
+                    for (int sa = h_at_sh0[a]; sa < h_at_sh0[a + 1]; ++sa)
+                        f((((3 * h_sh_ang[sa] + h_sh_ang[sb]) * NP + std::min(h_sh_nprim[sa], NP) - 1) * NP
+                           + std::min(h_sh_nprim[sb], NP) - 1) * ND + dist, h_sh_iao[sa] + h_sh_iao[sb] * basis_nao);
+            }
+    };
+    try {
+        visit([&](int key, int) { ++count[key + 1]; });
+        for (size_t k = 1; k < count.size(); ++k) count[k] += count[k - 1];
+        for (int c = 0; c <= 9; ++c) shcell_off[c] = count[c * NP * NP * ND];
+        pairs.resize(std::max(1, count.back()));
+        visit([&](int key, int e) { pairs[count[key]++] = e; });
+        dShPairCell.upload(pairs.data(), static_cast<int>(pairs.size()), stream);
+    } catch (const std::exception&) { return false; }
+    if (cudaStreamSynchronize(stream) != cudaSuccess) return false;
+    shcell_xyz.assign(xyz, xyz + 3 * static_cast<size_t>(nat));
+    std::copy(L, L + 3, shcell_L);
+    return true;
+}
+
 bool XtbGpuContext::computeCnSelfEnergy(const double* xyz_bohr)
 {
     if (!ok() || m_impl->basis_nat <= 0 || m_impl->basis_nsh <= 0 || !xyz_bohr)
@@ -10825,10 +10952,10 @@ bool XtbGpuContext::computeIntegrals(const double* xyz_bohr)
     if (shpair) {
         const int bs = 256;
 #define SHPAIR_RUN(LA, LB)                                                                                                    \
-    k_overlap_h0_shellpair<LA, LB><<<(np + bs - 1) / bs, bs, 0, stream>>>(                                                    \
+    k_overlap_h0_shellpair<LA, LB, false><<<(np + bs - 1) / bs, bs, 0, stream>>>(                                                    \
         np, nao, use_sparse ? 1 : 0, I.dShPair.ptr + o, I.dSpRow.ptr, I.dSpCol.ptr, I.basis_is_gfn2, I.dAo2sh.ptr,            \
         I.dAo2at.ptr, I.dShNprim.ptr, I.dShPrimOff.ptr, I.dPrimAlpha.ptr, I.dPrimCoeff.ptr, I.dShZeta.ptr, I.dShpoly.ptr,     \
-        I.dValence.ptr, I.dZ.ptr, I.dSE.ptr, I.dXyz.ptr, const_cast<double*>(S_dense_dst), const_cast<double*>(H_dense_dst))
+        I.dValence.ptr, I.dZ.ptr, I.dSE.ptr, I.dXyz.ptr, 0.0, 0.0, 0.0, 0, nullptr, 0.0, const_cast<double*>(S_dense_dst), const_cast<double*>(H_dense_dst))
 #define SHPAIR_CASE(LA, LB) case 3 * LA + LB: SHPAIR_RUN(LA, LB); break;
         for (int cl = 0; cl < 9; ++cl) {
             const int o = I.shpair_off[cl], np = I.shpair_off[cl + 1] - o;
@@ -10973,11 +11100,27 @@ bool XtbGpuContext::computeIntegralsPeriodic(const double* xyz_bohr, const doubl
     I.profStart();
     const dim3 block(16, 16);
     const dim3 grid((nao + block.x - 1) / block.x, (nao + block.y - 1) / block.y);
+    static const bool by_ao = std::getenv("CURCUMA_GPU_INTS_AO") != nullptr;
+    const bool by_pairs = !by_ao && I.shellPairsCell(xyz_bohr, cell_L);
     k_overlap_h0_pbc<<<grid, block, 0, stream>>>(
         nao, I.basis_is_gfn2, I.dAo2sh.ptr, I.dAo2at.ptr, I.dAng.ptr, I.dIaoSh.ptr,
         I.dShNprim.ptr, I.dShPrimOff.ptr, I.dPrimAlpha.ptr, I.dPrimCoeff.ptr, I.dShZeta.ptr, I.dShpoly.ptr,
         I.dSE.ptr, I.dZ.ptr, I.dValence.ptr, I.dXyz.ptr, cell_L[0], cell_L[1], cell_L[2], ntrans,
-        I.dPbcIntTrans.ptr, cut2, I.dS.ptr, I.dH0.ptr);
+        I.dPbcIntTrans.ptr, cut2, by_pairs ? 1 : 0, I.dS.ptr, I.dH0.ptr);
+#define SHPAIR_RUN(LA, LB)                                                                                                    \
+    k_overlap_h0_shellpair<LA, LB, true><<<(np + 255) / 256, 256, 0, stream>>>(                                               \
+        np, nao, 0, I.dShPairCell.ptr + o, nullptr, nullptr, I.basis_is_gfn2, I.dAo2sh.ptr, I.dAo2at.ptr, I.dShNprim.ptr,     \
+        I.dShPrimOff.ptr, I.dPrimAlpha.ptr, I.dPrimCoeff.ptr, I.dShZeta.ptr, I.dShpoly.ptr, I.dValence.ptr, I.dZ.ptr,         \
+        I.dSE.ptr, I.dXyz.ptr, cell_L[0], cell_L[1], cell_L[2], ntrans, I.dPbcIntTrans.ptr, cut2, I.dS.ptr, I.dH0.ptr)
+    for (int cl = 0; by_pairs && cl < 9; ++cl) {
+        const int o = I.shcell_off[cl], np = I.shcell_off[cl + 1] - o;
+        if (np <= 0) continue;
+        if (cl == 0) { SHPAIR_RUN(0, 0); }
+        else if (cl == 1) { SHPAIR_RUN(0, 1); }
+        else if (cl == 3) { SHPAIR_RUN(1, 0); }
+        else if (cl == 4) { SHPAIR_RUN(1, 1); }
+    }
+#undef SHPAIR_RUN
     if (cudaGetLastError() != cudaSuccess) { I.last_error = "periodic overlap/H0 kernel failed"; return false; }
     I.profMark("integrals PBC: overlap + H0");
     if (want_mp) {
@@ -10989,6 +11132,13 @@ bool XtbGpuContext::computeIntegralsPeriodic(const double* xyz_bohr, const doubl
         if (cudaGetLastError() != cudaSuccess) { I.last_error = "periodic multipole integral kernel failed"; return false; }
         I.profMark("integrals PBC: multipole");
     }
+#ifdef USE_SYCL
+    if (I.deferFactor(nao)) {   // probably not needed for this geometry, as in computeIntegrals
+        if (cudaMemcpyAsync(I.dL.ptr, I.dS.ptr, sizeof(double) * nn, cudaMemcpyDeviceToDevice, stream) != cudaSuccess) return false;
+        I.l_pending = true;
+        return cudaStreamSynchronize(stream) == cudaSuccess;
+    }
+#endif
     // L = chol(S), lower triangle in place (the convention of computeIntegrals and the host Eigen matrixL()),
     // probed like every device factor; a failed factor or probe fails the call (host build follows).
     if (cudaMemcpyAsync(I.dL.ptr, I.dS.ptr, sizeof(double) * nn, cudaMemcpyDeviceToDevice, stream) != cudaSuccess)
@@ -12026,6 +12176,65 @@ bool XtbGpuContext::d4CnFoldPeriodic(int nat, const double* xyz_bohr, const doub
     return true;
 }
 
+/// W in dPbcWmat after a pseudo-diagonalisation step (Claude Generated, Dec 2026): the occupied orbitals span the right space but do not
+/// diagonalise F, so W = C_o (2 G) C_o^T with G = C_o^T F C_o, F from the potentials in dVao, dVdp, dVqp; the same statement as in
+/// computeGradient. we: occupation times energy, used for the partly occupied orbitals of fractionalStep() only.
+bool XtbGpuContext::rotatedWeightedDensity(int n, const double* we, int ncol, bool multipole)
+{
+    Impl& I = *m_impl;
+    cudaStream_t stream = I.stream;
+    const size_t nn = static_cast<size_t>(n) * n;
+    const double one = 1.0, zero = 0.0;
+#ifdef USE_SYCL
+    const bool fractional = I.loop_open && I.fr_ready;
+    if (fractional && ncol > I.fr_m) return false;
+#else
+    const bool fractional = false;
+#endif
+    const int no = fractional ? ncol : std::min(ncol, I.loop_nocc_pairs);
+    if (no <= 0 || (I.loop_open && !fractional)) return false;
+    CudaBuffer<double> Cbak, Goo, Cw;
+    const double* Co = I.dC.ptr;
+    const double* T = nullptr;   // F C_o
+#ifdef USE_SYCL
+    if (!fractional) T = fockTimesC(n, no, multipole);
+    static const bool w64 = std::getenv("CURCUMA_GPU_W_FP64") != nullptr;   // the FP64 products, for comparison
+    if (T && !w64 && I.pseudo_occ64 && no == I.loop_nocc_pairs && I.dP.n >= static_cast<int>(nn)) {
+        double mean = 0.0;
+        for (int k = 0; k < no; ++k) mean += 0.5 * we[k] / no;
+        std::swap(I.dW, I.dPbcWmat);
+        const bool done = I.weightedDensityF(n, no, Co, T, 2.0 * mean, false);
+        std::swap(I.dW, I.dPbcWmat);
+        I.dFcT.free();
+        return done;
+    }
+#endif
+    Goo.ensure(no * no);
+    Cw.ensure(n * no);
+    if (!T) {
+        Cbak.ensure(static_cast<int>(nn));
+        if (cudaMemcpyAsync(Cbak.ptr, I.dC.ptr, sizeof(double) * nn, cudaMemcpyDeviceToDevice, stream) != cudaSuccess) return false;
+        const bool done = buildFockIntoC(n, multipole)
+            && cublasDgemm(I.cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, no, n, &one, I.dC.ptr, n, Cbak.ptr, n, &zero, Cw.ptr, n) == CUBLAS_STATUS_SUCCESS;
+        if (cudaMemcpyAsync(I.dC.ptr, Cbak.ptr, sizeof(double) * nn, cudaMemcpyDeviceToDevice, stream) != cudaSuccess || !done) return false;
+        T = Cw.ptr;
+    }
+    if (cublasDgemm(I.cublas, CUBLAS_OP_T, CUBLAS_OP_N, no, no, n, &one, Co, n, T, n, &zero, Goo.ptr, no) != CUBLAS_STATUS_SUCCESS) return false;
+    double scale = 2.0;
+#ifdef USE_SYCL
+    I.dFcT.free();
+    if (fractional) {
+        I.dOcc.upload(we, no, stream);
+        k_fractional_weight<<<256, 256, 0, stream>>>(Goo.ptr, I.dOcc.ptr, no, std::min(no, I.fr_full));
+        if (cudaGetLastError() != cudaSuccess) return false;
+        scale = 1.0;
+    }
+#endif
+    return cublasDgemm(I.cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, no, no, &scale, Co, n, Goo.ptr, no, &zero, Cw.ptr, n) == CUBLAS_STATUS_SUCCESS
+        && cublasDgemm(I.cublas, CUBLAS_OP_N, CUBLAS_OP_T, n, n, no, &one, Cw.ptr, n, Co, n, &zero, I.dPbcWmat.ptr, n) == CUBLAS_STATUS_SUCCESS
+        && cudaStreamSynchronize(stream) == cudaSuccess;
+}
+
 // Claude Generated (Nov 2026, WP-PERIODIC-XTB H1): periodic H0/Pulay gradient (kernel k_grad_h0_pulay_pbc). P is the
 // resident dP of this SCF (residentFinalize), W = C(:, 0:ncol) diag(we) C(:, 0:ncol)^T is built here from the resident
 // dC (the dgemm of residentEnergyWeightedDensity) and never downloaded. grad_out[3 nat], dEdcn_out[nat] and vir9_out
@@ -12070,23 +12279,34 @@ bool XtbGpuContext::h0PulayGradientPeriodic(int nat, const double* xyz_bohr, con
         I.dPbcWocc.upload(all_neg ? wabs.data() : we, ncol, stream);
         I.dPbcCw.ensure(n * ncol);
         I.dPbcWmat.ensure(static_cast<int>(nn));
+        const bool rotated = !I.c_exact_eigenvectors;
+        if (rotated) {   // the orbitals do not diagonalise F: W from C_o^T F C_o at the potentials of this call
+            if (I.dVao.n < n || (multipole && (I.dVdp.n < 3 * nat || I.dVqp.n < 6 * nat))) return false;
+            I.dVao.upload(v_ao, n, stream);
+            if (multipole) { I.dVdp.upload(v_dp, 3 * nat, stream); I.dVqp.upload(v_qp, 6 * nat, stream); }
+            okk = rotatedWeightedDensity(n, we, ncol, multipole);
+        }
         const dim3 wb(16, 16);
         const dim3 wg((n + wb.x - 1) / wb.x, (ncol + wb.y - 1) / wb.y);
-        if (all_neg) k_scale_cols_sqrt<<<wg, wb, 0, stream>>>(I.dPbcCw.ptr, I.dC.ptr, I.dPbcWocc.ptr, n, ncol);
+        if (rotated) {}
+        else if (all_neg) k_scale_cols_sqrt<<<wg, wb, 0, stream>>>(I.dPbcCw.ptr, I.dC.ptr, I.dPbcWocc.ptr, n, ncol);
         else k_scale_cols<<<wg, wb, 0, stream>>>(I.dPbcCw.ptr, I.dC.ptr, I.dPbcWocc.ptr, n, ncol);
         if (cudaGetLastError() != cudaSuccess) okk = false;
         const double one = 1.0, zero = 0.0, mone = -1.0;
-        if (okk && all_neg
+        if (okk && !rotated && all_neg
             && cublasDsyrk(I.cublas, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_N, n, ncol, &mone, I.dPbcCw.ptr, n, &zero,
                            I.dPbcWmat.ptr, n) != CUBLAS_STATUS_SUCCESS)
             okk = false;
-        if (okk && !all_neg
+        if (okk && !rotated && !all_neg
             && cublasDgemm(I.cublas, CUBLAS_OP_N, CUBLAS_OP_T, n, n, ncol, &one, I.dPbcCw.ptr, n, I.dC.ptr, n,
                            &zero, I.dPbcWmat.ptr, n) != CUBLAS_STATUS_SUCCESS)
             okk = false;
-        I.profMark(all_neg ? "grad PBC: W (dsyrk)" : "grad PBC: W (dgemm)");
-        I.dPbcH0Fix.ensure(4 * nat + 9);   // grad 3 nat | dEdcn nat | vir 9
-        if (okk && cudaMemsetAsync(I.dPbcH0Fix.ptr, 0, sizeof(double) * (4 * nat + 9), stream) != cudaSuccess)
+        I.profMark(rotated ? "grad PBC: W from G_oo" : all_neg ? "grad PBC: W (dsyrk)" : "grad PBC: W (dgemm)");
+        static const bool by_ao = [] { const char* e = std::getenv("CURCUMA_GPU_GRAD_AO"); return e && *e && *e != '0'; }();
+        const bool by_pairs = !by_ao && I.shellPairsCell(xyz_bohr, cell_L);
+        const int nfix = 4 * nat + 9 + (by_pairs && want_virial ? 9 * nat : 0);
+        I.dPbcH0Fix.ensure(nfix);   // grad 3 nat | dEdcn nat | vir 9 | virial of the shell pairs 9 nat
+        if (okk && cudaMemsetAsync(I.dPbcH0Fix.ptr, 0, sizeof(double) * nfix, stream) != cudaSuccess)
             okk = false;
         double* gfix = I.dPbcH0Fix.ptr;
         double* efix = gfix + 3 * nat;
@@ -12098,7 +12318,7 @@ bool XtbGpuContext::h0PulayGradientPeriodic(int nat, const double* xyz_bohr, con
 #define H0PBC_ARGS n, I.basis_is_gfn2, I.dAo2sh.ptr, I.dAo2at.ptr, I.dAng.ptr, I.dIaoSh.ptr, I.dShNprim.ptr,          \
         I.dShPrimOff.ptr, I.dPrimAlpha.ptr, I.dPrimCoeff.ptr, I.dShZeta.ptr, I.dShpoly.ptr, I.dKcn.ptr, I.dPbcH0Se.ptr, \
         I.dZ.ptr, I.dValence.ptr, I.dPbcXyz.ptr, I.dP.ptr, I.dPbcWmat.ptr, I.dPbcH0Vao.ptr, vdp, vqp, cell_L[0],      \
-        cell_L[1], cell_L[2], ntrans, I.dPbcH0Trans.ptr, cut2, gfix, efix, vfix
+        cell_L[1], cell_L[2], ntrans, I.dPbcH0Trans.ptr, cut2, by_pairs ? 1 : 0, gfix, efix, vfix
         if (okk) {
             if (want_virial && multipole) k_grad_h0_pulay_pbc<true, true><<<grd, blk, 0, stream>>>(H0PBC_ARGS);
             else if (want_virial)         k_grad_h0_pulay_pbc<true, false><<<grd, blk, 0, stream>>>(H0PBC_ARGS);
@@ -12106,9 +12326,27 @@ bool XtbGpuContext::h0PulayGradientPeriodic(int nat, const double* xyz_bohr, con
             else                          k_grad_h0_pulay_pbc<false, false><<<grd, blk, 0, stream>>>(H0PBC_ARGS);
             if (cudaGetLastError() != cudaSuccess) okk = false;
         }
-        I.profMark("grad PBC: H0/Pulay kernel");
 #undef H0PBC_ARGS
-        const int nfix = 4 * nat + 9;
+#define SHPAIR_RUN(LA, LB, MP, CELL)                                                                                          \
+    k_grad_h0_shellpair<LA, LB, MP, CELL><<<(np + 255) / 256, 256, 0, stream>>>(                                              \
+        np, n, 0, 1, I.dShPairCell.ptr + o, nullptr, nullptr, nullptr, nullptr, nullptr, I.dP.ptr, I.dPbcWmat.ptr,            \
+        I.basis_is_gfn2, I.dAo2sh.ptr, I.dAo2at.ptr, I.dShNprim.ptr, I.dShPrimOff.ptr, I.dPrimAlpha.ptr, I.dPrimCoeff.ptr,    \
+        I.dShZeta.ptr, I.dShpoly.ptr, I.dKcn.ptr, I.dValence.ptr, I.dZ.ptr, I.dPbcH0Se.ptr, I.dPbcXyz.ptr, I.dPbcH0Vao.ptr,   \
+        vdp, vqp, cell_L[0], cell_L[1], cell_L[2], ntrans, I.dPbcH0Trans.ptr, cut2, vfix + 9, gfix, efix)
+#define SHPAIR_CASE(LA, LB)                                                                                                   \
+    case 3 * LA + LB:                                                                                                         \
+        if (want_virial) { if (multipole) { SHPAIR_RUN(LA, LB, 1, 2); } else { SHPAIR_RUN(LA, LB, 0, 2); } }                  \
+        else if (multipole) { SHPAIR_RUN(LA, LB, 1, 1); } else { SHPAIR_RUN(LA, LB, 0, 1); }                                  \
+        break;
+        for (int cl = 0; okk && by_pairs && cl < 9; ++cl) {
+            const int o = I.shcell_off[cl], np = I.shcell_off[cl + 1] - o;
+            if (np <= 0) continue;
+            switch (cl) { SHPAIR_CASE(0, 0) SHPAIR_CASE(0, 1) SHPAIR_CASE(1, 0) SHPAIR_CASE(1, 1) }
+        }
+        if (cudaGetLastError() != cudaSuccess) okk = false;
+#undef SHPAIR_CASE
+#undef SHPAIR_RUN
+        I.profMark("grad PBC: H0/Pulay kernel");
         if (okk) {
             k_grad_fix_to_double<<<(nfix + 255) / 256, 256, 0, stream>>>(nfix, gfix);
             if (cudaGetLastError() != cudaSuccess) okk = false;
@@ -12120,6 +12358,12 @@ bool XtbGpuContext::h0PulayGradientPeriodic(int nat, const double* xyz_bohr, con
         if (okk && want_virial
             && cudaMemcpyAsync(vir9_out, vfix, sizeof(double) * 9, cudaMemcpyDeviceToHost, stream) != cudaSuccess)
             okk = false;
+        if (okk && want_virial && by_pairs) {
+            std::vector<double> va(9 * static_cast<size_t>(nat));
+            okk = cudaMemcpyAsync(va.data(), vfix + 9, sizeof(double) * va.size(), cudaMemcpyDeviceToHost, stream) == cudaSuccess
+                && cudaStreamSynchronize(stream) == cudaSuccess;
+            for (size_t k = 0; okk && k < va.size(); ++k) vir9_out[k % 9] += va[k];
+        }
     } catch (...) {
         okk = false;
     }
@@ -12553,6 +12797,11 @@ bool XtbGpuContext::dispersionATMPeriodic(int nat, const double* xyz_bohr, const
         // A1: per-class kernel (default) needs the dC6/dCN ratios before C6 becomes sqrt|C6|;
         // CURCUMA_PBC_GPU_HOST=triview keeps the per-member kernel k_d4_atm_pbc_w.
         static const bool triview = pbcHostTokenSet("triview");
+        static const bool atm64 = std::getenv("CURCUMA_GPU_ATM_FP64") != nullptr;   // the FP64 kernels, for comparison
+        const bool fp32 = I.pair_kernels && !atm64 && !triview && alp == 16.0 && I.atmFP32Periodic(nat, static_cast<int>(total), s9, a1, a2, cutoff2, want_virial);
+        if (fp32) {
+            I.profMark("ATM PBC: FP32 triples");
+        } else {
         if (!triview) {
             I.dPbcAtmRatio.ensure(static_cast<int>(nn));
             I.dPbcAtmRatioT.ensure(static_cast<int>(nn));
@@ -12588,6 +12837,7 @@ bool XtbGpuContext::dispersionATMPeriodic(int nat, const double* xyz_bohr, const
             if (cudaGetLastError() != cudaSuccess) return false;
         }
         I.profMark(triview ? "ATM PBC: triple kernel (per member)" : "ATM PBC: triple kernel (per class)");
+        }
         I.dPbcEat.download(e_atom_out, nat, stream);
         I.dPbcGrad.download(grad_out, 3 * nat, stream);
         I.dPbcDcn.download(dEdcn_out, nat, stream);
@@ -12786,6 +13036,8 @@ bool XtbGpuContext::d4CovalentCnDevice(int nat, const int* Z, const double* xyz_
  *  - v = r_x - r_a (formed in FP64), sqrt(C6_ax) and dln(C6_ax)/dCN_a are stored per list entry, and   *
  *    r0_xy = a1 s_x s_y + a2 with s = sqrt(sqrt(3) r4r2), C9 = -s9 sqrt(C6_ax) sqrt(C6_ay) sqrt(C6_xy); *
  *  - ATM_SPLIT sub-groups per atom, otherwise small systems do not fill the card.                     *
+ *  - with a cell the list holds the images (k_atm_pbc_nb, entries by k_atm32_entries_pbc); VIR: six      *
+ *    components of the virial per atom as well.                                                     *
  *  Only for alpha = 16, the D4 value.                                                               *
  * ---------------------------------------------------------------------------------------------- */
 constexpr int ATM_SPLIT = 8;
@@ -12813,6 +13065,20 @@ __global__ void k_atm32_entries(int nat, const double* __restrict__ xyz, const d
     }
 }
 
+// the same entries from the image list of k_atm_pbc_nb (layout there)
+__global__ void k_atm32_entries_pbc(size_t total, const double* __restrict__ r4r2, const int* __restrict__ nb, const double* __restrict__ nb_v,
+                                    float* __restrict__ ev, float* __restrict__ ec)
+{
+    const size_t e = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x;
+    if (e >= total) return;
+    const double* v = nb_v + kAtmNbStride * e;
+    for (int k = 0; k < 3; ++k) ev[4 * e + k] = static_cast<float>(v[k]);
+    ev[4 * e + 3] = static_cast<float>(sqrt(1.7320508075688772 * r4r2[nb[e]]));
+    ec[2 * e] = static_cast<float>(v[7]);
+    ec[2 * e + 1] = static_cast<float>(v[8]);
+}
+
+template <bool VIR>
 __global__ void k_atm32_triples(int nat, const double* __restrict__ r4r2, const int* __restrict__ nbptr,
                                 const int* __restrict__ nb, const float* __restrict__ ev, const float* __restrict__ ec,
                                 const float* __restrict__ sc6, float s9, float a1, float a2, float cut2,
@@ -12825,6 +13091,7 @@ __global__ void k_atm32_triples(int nat, const double* __restrict__ r4r2, const 
     const float sa = static_cast<float>(sqrt(1.7320508075688772 * r4r2[a]));
     const float eps = 1.0e-12f;
     double eacc = 0.0, gx = 0.0, gy = 0.0, gz = 0.0, cnacc = 0.0;
+    double vir[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
     for (int ix = i0 + static_cast<int>(w % ATM_SPLIT) * 32 + lane; ix < i1; ix += 32 * ATM_SPLIT) {
         const size_t ex = ix;
         const float xx = ev[4 * ex], xy = ev[4 * ex + 1], xz = ev[4 * ex + 2], sx = ev[4 * ex + 3];
@@ -12834,6 +13101,7 @@ __global__ void k_atm32_triples(int nat, const double* __restrict__ r4r2, const 
         const float* sc6x = sc6 + nb[ix] * static_cast<size_t>(nat);
         const float r0ax = a1 * sa * sx + a2, i2ax = 1.0f / r2ax;
         float e = 0.0f, fxx = 0.0f, fx = 0.0f, fy = 0.0f, fz = 0.0f, cn = 0.0f;
+        float t[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
         for (int iy = i0; iy < ix; ++iy) {
             const size_t ey = iy;
             const float yx = ev[4 * ey], yy = ev[4 * ey + 1], yz = ev[4 * ey + 2], sy = ev[4 * ey + 3];
@@ -12861,8 +13129,20 @@ __global__ void k_atm32_triples(int nat, const double* __restrict__ r4r2, const 
             const float gy_ = c9 * (-dang_ay * fdmp + dfd) / r2ay;
             fx += gy_ * yx; fy += gy_ * yy; fz += gy_ * yz;
             cn -= 0.5f * dE * (lx + ec[2 * ey + 1]);
+            if constexpr (VIR) {
+                const float o = r2ay - r2ax;
+                const float dang_xy = -0.375f * ir5 * (r2xy * r2xy * r2xy + r2xy * r2xy * (r2ay + r2ax)
+                    + r2xy * (3.0f * r2ay * r2ay + 2.0f * r2ay * r2ax + 3.0f * r2ax * r2ax) - 5.0f * o * o * (r2ay + r2ax));
+                const float gd = c9 * (-dang_xy * fdmp + dfd) / r2xy;
+                t[0] += gy_ * yx * yx + gd * dx * dx; t[1] += gy_ * yx * yy + gd * dx * dy; t[2] += gy_ * yx * yz + gd * dx * dz;
+                t[3] += gy_ * yy * yy + gd * dy * dy; t[4] += gy_ * yy * yz + gd * dy * dz; t[5] += gy_ * yz * yz + gd * dz * dz;
+            }
         }
         fxx *= i2ax;
+        if constexpr (VIR) {
+            t[0] += fxx * xx * xx; t[1] += fxx * xx * xy; t[2] += fxx * xx * xz; t[3] += fxx * xy * xy; t[4] += fxx * xy * xz; t[5] += fxx * xz * xz;
+            for (int k = 0; k < 6; ++k) vir[k] -= t[k];
+        }
         eacc += e; cnacc += cn;
         gx -= static_cast<double>(fxx) * xx + fx;
         gy -= static_cast<double>(fxx) * xy + fy;
@@ -12871,9 +13151,26 @@ __global__ void k_atm32_triples(int nat, const double* __restrict__ r4r2, const 
     eacc = d_warp_sum(eacc);
     gx = d_warp_sum(gx); gy = d_warp_sum(gy); gz = d_warp_sum(gz);
     cnacc = d_warp_sum(cnacc);
+    if constexpr (VIR) for (int k = 0; k < 6; ++k) vir[k] = d_warp_sum(vir[k]);
     if (lane != 0) return;
     double* p = part + 5 * static_cast<size_t>(w);
     p[0] = eacc; p[1] = gx; p[2] = gy; p[3] = gz; p[4] = cnacc;
+    if constexpr (VIR) {
+        double* q = part + 5 * static_cast<size_t>(ATM_SPLIT) * nat + 6 * static_cast<size_t>(w);
+        for (int k = 0; k < 6; ++k) q[k] = vir[k];
+    }
+}
+
+__global__ void k_atm32_collect_virial(int nat, const double* __restrict__ part, double* __restrict__ vir6)
+{
+    const int a = blockIdx.x * blockDim.x + threadIdx.x;
+    if (a >= nat) return;
+    const double* q = part + 5 * static_cast<size_t>(ATM_SPLIT) * nat + 6 * static_cast<size_t>(a) * ATM_SPLIT;
+    for (int k = 0; k < 6; ++k) {
+        double s = 0.0;
+        for (int j = 0; j < ATM_SPLIT; ++j) s += q[6 * j + k];
+        vir6[6 * a + k] = s;
+    }
 }
 
 __global__ void k_atm32_collect(int nat, const double* __restrict__ part, double* __restrict__ e_atom,
@@ -12902,10 +13199,36 @@ bool XtbGpuContext::Impl::atmFP32(int nat, int total, double s9, double a1, doub
     k_atm32_entries<<<nat, 64, 0, stream>>>(nat, dD4Xyz.ptr, dD4Sqrt.ptr, dD4AtmC6.ptr, dD4AtmDc6.ptr, dD4NbPtr.ptr, dD4Nb.ptr,
                                             dAtmV.ptr, dAtmC.ptr);
     const long long threads = 32LL * ATM_SPLIT * nat;
-    k_atm32_triples<<<static_cast<unsigned>((threads + bw - 1) / bw), bw, 0, stream>>>(
+    k_atm32_triples<false><<<static_cast<unsigned>((threads + bw - 1) / bw), bw, 0, stream>>>(
         nat, dD4Sqrt.ptr, dD4NbPtr.ptr, dD4Nb.ptr, dAtmV.ptr, dAtmC.ptr, dAtmSc6.ptr, static_cast<float>(s9),
         static_cast<float>(a1), static_cast<float>(a2), static_cast<float>(cut2), dAtmPart.ptr);
     k_atm32_collect<<<(nat + bw - 1) / bw, bw, 0, stream>>>(nat, dAtmPart.ptr, dAtmEat.ptr, dAtmGrad.ptr, dAtmDcn.ptr);
+    return cudaGetLastError() == cudaSuccess;
+}
+
+/// The three-body term with a cell from the image list dPbcNb*: results to dPbcEat, dPbcGrad, dPbcDcn, dPbcVir. Claude Generated (Dec 2026).
+bool XtbGpuContext::Impl::atmFP32Periodic(int nat, int total, double s9, double a1, double a2, double cut2, bool virial)
+{
+    const size_t nn = static_cast<size_t>(nat) * nat;
+    if (static_cast<size_t>(total) * 4 > static_cast<size_t>(INT_MAX) || nn > static_cast<size_t>(INT_MAX)) return false;
+    try {
+        dAtmV.ensure(4 * std::max(1, total)); dAtmC.ensure(2 * std::max(1, total));
+        dAtmSc6.ensure(static_cast<int>(nn)); dAtmPart.ensure(11 * ATM_SPLIT * nat);
+        dPbcEat.ensure(nat); dPbcGrad.ensure(3 * nat); dPbcDcn.ensure(nat); dPbcVir.ensure(6 * nat);
+    } catch (...) { return false; }
+    const int b = 256, bw = 128;
+    k_atm32_sqrt_c6<<<static_cast<int>((nn + b - 1) / b), b, 0, stream>>>(nn, dD4AtmC6.ptr, dAtmSc6.ptr);
+    k_atm32_entries_pbc<<<(total + b - 1) / b, b, 0, stream>>>(static_cast<size_t>(total), dPbcR4r2.ptr, dPbcNbIdx.ptr, dPbcNbV.ptr, dAtmV.ptr, dAtmC.ptr);
+    const unsigned groups = static_cast<unsigned>((32LL * ATM_SPLIT * nat + bw - 1) / bw);
+    const float c = static_cast<float>(cut2);
+    if (virial)
+        k_atm32_triples<true><<<groups, bw, 0, stream>>>(nat, dPbcR4r2.ptr, dPbcNbPtr.ptr, dPbcNbIdx.ptr, dAtmV.ptr, dAtmC.ptr, dAtmSc6.ptr,
+            static_cast<float>(s9), static_cast<float>(a1), static_cast<float>(a2), c, dAtmPart.ptr);
+    else
+        k_atm32_triples<false><<<groups, bw, 0, stream>>>(nat, dPbcR4r2.ptr, dPbcNbPtr.ptr, dPbcNbIdx.ptr, dAtmV.ptr, dAtmC.ptr, dAtmSc6.ptr,
+            static_cast<float>(s9), static_cast<float>(a1), static_cast<float>(a2), c, dAtmPart.ptr);
+    k_atm32_collect<<<(nat + bw - 1) / bw, bw, 0, stream>>>(nat, dAtmPart.ptr, dPbcEat.ptr, dPbcGrad.ptr, dPbcDcn.ptr);
+    if (virial) k_atm32_collect_virial<<<(nat + bw - 1) / bw, bw, 0, stream>>>(nat, dAtmPart.ptr, dPbcVir.ptr);
     return cudaGetLastError() == cudaSuccess;
 }
 
@@ -15496,11 +15819,12 @@ bool XtbGpuContext::computeGradient(const double* P, const double* C, const doub
         const double *Ps = use_pattern_pw ? I.dSpP.ptr : I.dP.ptr, *Ws = use_pattern_pw ? I.dSpW.ptr : I.dW.ptr;
         const int bs = 256;
 #define SHPAIR_RUN(LA, LB, MP)                                                                                                \
-    k_grad_h0_shellpair<LA, LB, MP><<<(np + bs - 1) / bs, bs, 0, stream>>>(                                                   \
+    k_grad_h0_shellpair<LA, LB, MP, 0><<<(np + bs - 1) / bs, bs, 0, stream>>>(                                                   \
         np, nao, I.sparse ? 1 : 0, use_pattern_pw ? 0 : 1, I.dShPair.ptr + o, I.dSpRow.ptr, I.dSpCol.ptr, I.dSpColPtr.ptr,    \
         Ss, Hs, Ps, Ws, I.basis_is_gfn2, I.dAo2sh.ptr, I.dAo2at.ptr, I.dShNprim.ptr, I.dShPrimOff.ptr, I.dPrimAlpha.ptr,      \
         I.dPrimCoeff.ptr, I.dShZeta.ptr, I.dShpoly.ptr, I.dKcn.ptr, I.dValence.ptr, I.dZ.ptr, I.dSE.ptr, I.dXyz.ptr,          \
-        I.dVao.ptr, with_mp ? I.dVdp.ptr : nullptr, with_mp ? I.dVqp.ptr : nullptr, I.dGrad.ptr, I.dEdcn.ptr)
+        I.dVao.ptr, with_mp ? I.dVdp.ptr : nullptr, with_mp ? I.dVqp.ptr : nullptr, 0.0, 0.0, 0.0, 0,      \
+        nullptr, 0.0, nullptr, I.dGrad.ptr, I.dEdcn.ptr)
 #define SHPAIR_CASE(LA, LB)                                                                                                   \
     case 3 * LA + LB:                                                                                                         \
         if (with_mp) { SHPAIR_RUN(LA, LB, 1); } else { SHPAIR_RUN(LA, LB, 0); }                                               \

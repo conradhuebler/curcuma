@@ -301,7 +301,7 @@ public:
     /// are solved faster on the host.
     void setPairKernels(bool on);   ///< shell-pair and atom-pair kernels of Dec 2026 (-gpu_pair_kernels), before the first geometry
     bool pairKernels() const;
-    void setCellScf(bool on);   ///< the SCF has a unit cell: no FP64 pseudo steps (its gradient needs eigenvectors)
+    bool orbitalsAreEigenvectors() const;   ///< see GpuScfBackend
     void setPseudoFp64MinNao(int n);
     /// Claude Generated (Dec 2026): allow the FP64 pseudo step for the occupied orbitals only (Intel GPUs; no effect elsewhere).
     /// Off for tight SCF thresholds, see pseudoDiagStepOcc64.
@@ -767,6 +767,7 @@ private:
     bool densityPatternDistributed(int n, int ncol, bool for_weighted_density = false);
     // Storage-independent building blocks (dense or screened). Claude Generated (Sep 2026).
     bool buildFockIntoC(int n, bool multipole);
+    bool rotatedWeightedDensity(int n, const double* we, int ncol, bool multipole);
 #ifdef USE_SYCL
     const double* fockTimesC(int n, int no, bool multipole);
 #endif

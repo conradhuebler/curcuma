@@ -143,7 +143,8 @@
 // 54 = Dec 26 2026: XTB gained m_refine_*, PairBlocks::Column::far; D4Evaluator gained m_atm_pairs.
 // 55 = Dec 27 2026: XTB gained m_refine_age, m_refine_converged, m_refine_prev.
 // 56 = Dec 27 2026: GpuScfBackend gained the virtuals preferOnTheFlyMultipole and setCellScf.
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 56
+// 57 = Dec 27 2026: GpuScfBackend::orbitalsAreEigenvectors in place of setCellScf.
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 57
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

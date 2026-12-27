@@ -463,8 +463,9 @@ struct GpuScfBackend {
     /// Claude Generated (Nov 2026, WP-PERIODIC-XTB E1): closed-shell density of the host-driven loop as
     /// P = 2 (S^-1 - C_v C_v^T) when every occupied orbital carries occ = 2 exactly (else the GEMM). Default: no-op.
     virtual void setHostLoopDensityComplement(bool on) { (void)on; }
-    /// The coming SCF has a unit cell (Claude Generated, Dec 27, 2026): the periodic gradient needs eigenvectors, not rotated orbitals.
-    virtual void setCellScf(bool on) { (void)on; }
+    /// false: the occupied orbitals of the last SCF were rotated and do not diagonalise F (Claude Generated, Dec 2026). C diag(f e) C^T is
+    /// then not the energy-weighted density; energyWeightedDensity and h0PulayGradientPeriodic know it, the host product does not.
+    virtual bool orbitalsAreEigenvectors() const { return true; }
     /// Claude Generated (Nov 2026, WP-PERIODIC-XTB A1r): full FP64 solves of the SCF as an FP32 solve plus FP64
     /// iterative refinement (emulated FP64 GEMMs); a refinement that misses the FP64 acceptance runs the full solve.
     /// Default: no-op.
@@ -1679,9 +1680,15 @@ private:
             std::vector<int> atom;
             std::vector<double> data;   // per pair: S, D (3), Q (6), each n_ao(A) x n_ao(B), row by row; D and Q in FP32 where far is set
             std::vector<unsigned char> far;   // per pair: all elements of D and Q are small, see kFarIntegral in xtb_pair_blocks.cpp
+            /// With a cell: D and Q sums over the images are relative to the image of B; other holds D (3) and Q (6) relative to A per pair, after
+            /// kPad unused numbers. image: B(image) - A of every image in reach, n_image: their number per pair.
+            std::vector<double> other, image;
+            std::vector<int> n_image;
             std::vector<double> s, h, f, p, w;   // S (GFN1 only), H0, F, P and W, each n_ao(A) x n_ao(B) per pair
         };
+        static constexpr int kPad = 256;
         bool valid = false;
+        bool cell = false;              // image sums, see Column::other
         bool integrals = false;         // Column::data is filled (GFN2); GFN1 needs the list of pairs only
         Matrix geometry;                // Bohr
         std::vector<int> first_ao, n_ao;
@@ -1763,6 +1770,8 @@ private:
     void completeFock();                                                 // m_F from Column::f
     void shellPairGradient(shellpair::PairWork* work, int nwork, const double* sum_ps, const double* shp, int iat, int jat, bool mp_grad, double* G) const;
     void addPairBlockGradient(const Vector& se, bool mp_grad, Vector& dEdcn);
+    bool pairBlockColumnCell(int jat, const Vector& se, const PBCUtils::LatticeImageList& images);
+    void addPairBlockGradientCell(const Vector& se, bool mp_grad, Vector& dEdcn, Eigen::Matrix3d* virial);
     double bandEnergyFromPairBlocks() const;                             // Tr(P H0), xtb_pair_blocks.cpp
     double energyMultipole() const;                                      // xtb_multipole.cpp
     void addMultipoleDirectGradient(Matrix& grad, Vector& dEdcn) const;   // xtb_multipole.cpp

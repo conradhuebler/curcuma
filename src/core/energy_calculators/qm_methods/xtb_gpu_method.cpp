@@ -308,7 +308,7 @@ public:
         if (m_ctx) m_ctx->setHostLoopPseudo(on, n, n_elec, nocc_pairs, Tele, last_dq);
     }
     // Claude Generated (Nov 2026, WP-PERIODIC-XTB E1): complement density in the host-driven loop.
-    void setCellScf(bool on) override { if (m_ctx) m_ctx->setCellScf(on); }
+    bool orbitalsAreEigenvectors() const override { return !m_ctx || m_ctx->orbitalsAreEigenvectors(); }
     void setHostLoopDensityComplement(bool on) override
     {
         if (m_ctx) m_ctx->setHostLoopDensityComplement(on);
