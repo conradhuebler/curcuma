@@ -765,6 +765,16 @@ struct XtbGpuContext::Impl {
     bool densityKeepBase(int n, int ncol);
     bool pseudoOccupied(int ncol) const { return !c_exact_eigenvectors && loop_nao == resident_n && !loop_open && ncol == loop_nocc_pairs; }
     CudaBuffer<double> dPsB64;
+    // fractionalStep(): the first fr_m columns of dCprev64 are its orbitals, the first fr_core of them doubly occupied, the others active
+    bool fr_ready = false;
+    int  fr_core = 0, fr_m = 0, fr_full = 0;   // fr_full: leading orbitals with two electrons in the last step
+    std::vector<double> fr_ev;                 // energies of the virtual orbitals, from the last eigensolve
+    CudaBuffer<double> dFrU;
+    CudaBuffer<float>  dFrUf, dFrTc;
+    bool fr_overlap64 = false;                 // S C_o in dPsGov64 comes from an FP64 product, not from FP32 ones only
+    int  fractionalStep(int n, bool fp32);
+    bool overlapF(int n, float* Sf);
+    float fr_rest = 0.0f;                      // sum of the squared largest angles: size of C_v^T S C_o left by the rotations
     /// Claude Generated (Dec 2026): F C_o of the last FP64 step for the energy-weighted density of the gradient. It is in dPsT64,
     /// after releasePseudoDiag in dFcT, and belongs to the potentials v stored in dFcV. The gradient uses the potentials of the
     /// converged charges; F is linear in them, so XtbGpuContext::fockTimesC adds F(v_new - v) C_o with an FP32 product.
@@ -7890,6 +7900,276 @@ int XtbGpuContext::Impl::pseudoDiagStepOcc64(int n)
     return 1;
 }
 
+// W for occupations between 0 and 2: G <- 2 G among the leading full orbitals, w on the diagonal of the others, else 0 (Claude Generated, Dec 2026).
+__global__ void k_fractional_weight(double* __restrict__ G, const double* __restrict__ w, int m, int full)
+{
+    const size_t total = static_cast<size_t>(m) * m;
+    for (size_t e = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x; e < total; e += static_cast<size_t>(gridDim.x) * blockDim.x) {
+        const int i = static_cast<int>(e % m), j = static_cast<int>(e / m);
+        if (i < full && j < full) G[e] = 2.0 * G[e];
+        else G[e] = i == j ? w[i] : 0.0;
+    }
+}
+
+namespace {
+/// Eigenvectors V (columns) and ascending eigenvalues d of the symmetric n x n matrix A by cyclic Jacobi rotations; A is nearly diagonal here.
+/// Claude Generated (Dec 2026).
+bool jacobiEigen(int n, std::vector<double>& A, std::vector<double>& V, std::vector<double>& d)
+{
+    V.assign(static_cast<size_t>(n) * n, 0.0);
+    for (int i = 0; i < n; ++i) V[i + static_cast<size_t>(i) * n] = 1.0;
+    double scale = 0.0;
+    for (const double x : A) scale = std::max(scale, std::fabs(x));
+    bool done = false;
+    for (int sweep = 0; sweep < 30 && !done; ++sweep) {
+        done = true;
+        for (int q = 1; q < n; ++q)
+            for (int p = 0; p < q; ++p) {
+                const double apq = A[p + static_cast<size_t>(q) * n];
+                if (!(std::fabs(apq) > 1.0e-13 * scale)) continue;
+                done = false;
+                const double h = (A[q + static_cast<size_t>(q) * n] - A[p + static_cast<size_t>(p) * n]) / (2.0 * apq);
+                const double t = (h >= 0.0 ? 1.0 : -1.0) / (std::fabs(h) + std::sqrt(h * h + 1.0)), c = 1.0 / std::sqrt(t * t + 1.0), sn = t * c;
+                const auto turn = [&](double* x, double* y) {
+                    for (int k = 0; k < n; ++k) { const double a = x[k], b = y[k]; x[k] = c * a - sn * b; y[k] = sn * a + c * b; }
+                };
+                turn(&A[static_cast<size_t>(p) * n], &A[static_cast<size_t>(q) * n]);
+                for (int k = 0; k < n; ++k) {
+                    double &x = A[p + static_cast<size_t>(k) * n], &y = A[q + static_cast<size_t>(k) * n];
+                    const double a = x, b = y;
+                    x = c * a - sn * b;
+                    y = sn * a + c * b;
+                }
+                turn(&V[static_cast<size_t>(p) * n], &V[static_cast<size_t>(q) * n]);
+            }
+    }
+    std::vector<int> order(n);
+    for (int i = 0; i < n; ++i) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](int a, int b) { return A[a + static_cast<size_t>(a) * n] < A[b + static_cast<size_t>(b) * n]; });
+    const std::vector<double> W = V;
+    d.resize(n);
+    for (int j = 0; j < n; ++j) {
+        d[j] = A[order[j] + static_cast<size_t>(order[j]) * n];
+        std::copy_n(&W[static_cast<size_t>(order[j]) * n], n, &V[static_cast<size_t>(j) * n]);
+        if (!std::isfinite(d[j])) return false;
+    }
+    return done;
+}
+}   // namespace
+
+/// S in FP32, n x n (Claude Generated, Dec 2026).
+bool XtbGpuContext::Impl::overlapF(int n, float* Sf)
+{
+    const int b = 256;
+    const size_t nn = static_cast<size_t>(n) * n;
+    CudaBuffer<double> diag;
+    if (sparse) {
+        if (sp_nnz <= 0 || dSpS.n < sp_nnz || cudaMemsetAsync(Sf, 0, sizeof(float) * nn, stream) != cudaSuccess) return false;
+        try { diag.ensure(n); } catch (...) { return false; }
+        k_sp_scatter_offdiag_f<<<(sp_nnz + b - 1) / b, b, 0, stream>>>(dSpS.ptr, dSpRow.ptr, dSpCol.ptr, sp_nnz, Sf, diag.ptr, n);
+        k_set_diag_f<<<(n + b - 1) / b, b, 0, stream>>>(diag.ptr, Sf, n);
+    } else {
+        if (dS.n < n * n) return false;
+        k_d2f<<<static_cast<int>((nn + b - 1) / b), b, 0, stream>>>(dS.ptr, Sf, nn);
+    }
+    return cudaGetLastError() == cudaSuccess && cudaStreamSynchronize(stream) == cudaSuccess;   // diag is released here
+}
+
+/**
+ * SCF step without an eigensolve for an open shell (Claude Generated, Dec 2026), the device form of XTB::refineSplitLevels, refineActive and
+ * refineStep of xtb_eigen_split.cpp (docs/SQM_THREADING.md, "Rotation steps with fractional occupations"). The orbitals with occupations between
+ * 0 and 2 and up to 24 on both sides are active: F among them is diagonalised (host, 20 to 70 orbitals), they are turned by angles against the
+ * doubly occupied and the virtual ones. Rotations between two full or two empty orbitals do not change the density and are left out.
+ * F C_o is FP64, in the FP32 phase of the SCF a split FP32 product; S C_o is formed once in each phase and follows the rotations (FP32, their error
+ * is relative to the rotation). The angles are FP32. 1 = done, 0 = refused (F in dC is intact, a full solve follows), -1 = failed.
+ */
+int XtbGpuContext::Impl::fractionalStep(int n, bool fp32)
+{
+    static const bool trace = std::getenv("CURCUMA_PSEUDO_TRACE") != nullptr;
+    const auto refuse = [&](const char* why) { fr_ready = false; if (trace) fprintf(stderr, "PSTRACE fractional step refused: %s\n", why); return 0; };
+    if (!cprev_valid || dCprev32.n < static_cast<int>(static_cast<size_t>(n) * n) || !ensureFactor(n)) return 0;
+    const int b = 256;
+    const auto blocks = [b](size_t len) { return static_cast<int>((len + b - 1) / b); };
+    const bool first = !fr_ready;
+    std::vector<double> eps(n), occ(n);
+    if (first) {
+        if (dOcc.n < n) return 0;
+        dEps.download(eps.data(), n, stream);
+        dOcc.download(occ.data(), n, stream);
+        if (cudaStreamSynchronize(stream) != cudaSuccess) return -1;
+        constexpr int margin = 24;
+        constexpr double wide = 0.03;   // Eh
+        int lo = n, hi = -1;
+        for (int i = 0; i < n; ++i) {
+            if (occ[i] < 2.0 - 1.0e-12) lo = std::min(lo, i);
+            if (occ[i] > 1.0e-12) hi = i;
+        }
+        const auto border = [&](int from, int to, int far) {   // before the widest gap, at `far` if that is not wide
+            int best = -1;
+            for (int i = std::max(1, from); i <= std::min(n - 1, to); ++i)
+                if (best < 0 || eps[i] - eps[i - 1] > eps[best] - eps[best - 1]) best = i;
+            return best > 0 && eps[best] - eps[best - 1] < wide ? std::max(1, std::min(n - 1, far)) : best;
+        };
+        const int below = std::min(lo, hi + 1), above = hi + 1;
+        fr_core = border(below - margin, below, below - margin);
+        fr_m = border(above, above + margin, above + margin);
+        if (fr_core <= 0 || fr_m <= fr_core || fr_m - fr_core > std::max(64, fr_core / 2)) return refuse("division of the levels");
+        fr_ev.assign(eps.begin() + fr_m, eps.end());
+    }
+    const int m = fr_m, mc = fr_core, na = m - mc, nv = n - m;
+    const size_t nm = static_cast<size_t>(n) * m, nma = static_cast<size_t>(n) * na, to = static_cast<size_t>(n) * mc, mm = static_cast<size_t>(m) * m;
+    try {
+        dCf.ensure(n * n); dLf.ensure(n * n);
+        dCprev64.ensure(static_cast<int>(nm)); dPsT64.ensure(static_cast<int>(nm)); dPsGov64.ensure(static_cast<int>(nm)); dPsB64.ensure(static_cast<int>(nm));
+        dPsT.ensure(static_cast<int>(nm)); dPsGov.ensure(nv * m); dPsG.ensure(n); dPsMax.ensure(1);
+        dFrU.ensure(na * na); dFrUf.ensure(na * na); dFrTc.ensure(mc * na);
+    } catch (...) { return refuse("memory"); }
+    double *Co = dCprev64.ptr, *T = dPsT64.ptr, *X = dPsGov64.ptr, *B = dPsB64.ptr;
+    float *Cof = dCprev32.ptr, *Cvf = Cof + nm, *D = dPsT.ptr, *theta = dPsGov.ptr;
+    const double one = 1.0, zero = 0.0;
+    const float onef = 1.0f, zerof = 0.0f, monef = -1.0f;
+    const auto ok = [](cublasStatus_t s) { return s == CUBLAS_STATUS_SUCCESS; };
+    const auto copy = [&](auto* out, const auto* in, size_t len) { return cudaMemcpyAsync(out, in, sizeof(*in) * len, cudaMemcpyDeviceToDevice, stream) == cudaSuccess; };
+    cprev64_valid = false;
+    if (first) {
+        k_f2d<<<blocks(nm), b, 0, stream>>>(Cof, Co, nm);
+        dPsG.upload(eps.data(), n, stream);
+        fr_ready = true;
+        fr_overlap64 = false;
+    }
+    // R = F C_o - S C_o e and its projections
+    CudaBuffer<double> diag;
+    if (fp32) {
+        const size_t nn = static_cast<size_t>(n) * n;
+        try { diag.ensure(n); } catch (...) { return refuse("memory"); }
+        k_split_diag_f<<<blocks(nn), b, 0, stream>>>(dC.ptr, dCf.ptr, diag.ptr, n, nn);
+        if (!splitProduct(n, m, dCf.ptr, diag.ptr, Co, Cof, D, T)) return refuse("F C");
+    } else if (!ok(cublasDgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, m, n, &one, dC.ptr, n, Co, n, &zero, T, n))) return refuse("F C");
+    profMark("eig fractional: F C_o");
+    if (first || (!fp32 && !fr_overlap64)) {
+        if (fp32) {
+            if (!overlapF(n, dLf.ptr)) return refuse("S");
+            std::fill(eps.begin(), eps.end(), 0.0);
+            diag.upload(eps.data(), n, stream);
+            if (!splitProduct(n, m, dLf.ptr, diag.ptr, Co, Cof, D, X)) return refuse("S C");
+        } else if (!sparse && dS.n >= n * n) {
+            if (!ok(cublasDgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, m, n, &one, dS.ptr, n, Co, n, &zero, X, n))) return refuse("S C");
+        } else if (!ok(cublasDtrmm(cublas, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_T, CUBLAS_DIAG_NON_UNIT, n, m, &one, dL.ptr, n, Co, n, B, n))
+            || !ok(cublasDtrmm(cublas, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_N, CUBLAS_DIAG_NON_UNIT, n, m, &one, dL.ptr, n, B, n, X, n))) return refuse("S C");
+        fr_overlap64 = !fp32;
+    }
+    profMark("eig fractional: S C_o");
+    if (first) fr_rest = 0.0f;
+    if (fr_rest > (fp32 ? 1.0e-3f : 1.0e-7f)) {
+        // R holds S C_o (e - G_oo), which an overlap of C_v and C_o would turn into angles: another fixed point. C_v <- C_v - C_o (C_v^T S C_o)^T
+        k_d2f<<<blocks(nm), b, 0, stream>>>(X, D, nm);
+        if (!ok(cublasSgemm(cublas, CUBLAS_OP_T, CUBLAS_OP_N, nv, m, n, &onef, Cvf, n, D, n, &zerof, theta, nv))
+            || !ok(cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_T, n, nv, m, &monef, Cof, n, theta, nv, &onef, Cvf, n))) return refuse("C_v");
+        fr_rest = 0.0f;
+        profMark("eig fractional: C_v orthogonal to C_o");
+    }
+    k_pseudo_coldot<double><<<m, b, b * sizeof(double), stream>>>(Co, T, n, dPsG.ptr);
+    k_pseudo_residual<<<blocks(nm), b, 0, stream>>>(T, X, dPsG.ptr, D, n, nm);
+    if (!ok(cublasSgemm(cublas, CUBLAS_OP_T, CUBLAS_OP_N, nv, m, n, &onef, Cvf, n, D, n, &zerof, theta, nv))
+        || !ok(cublasSgemm(cublas, CUBLAS_OP_T, CUBLAS_OP_N, m, na, n, &onef, Cof, n, D + to, n, &zerof, dLf.ptr, m))) return refuse("projections");
+    std::vector<float> W(static_cast<size_t>(m) * na);
+    std::vector<double> e(m);
+    dLf.download(W.data(), m * na, stream);
+    dPsG.download(e.data(), m, stream);
+    if (cudaGetLastError() != cudaSuccess || cudaStreamSynchronize(stream) != cudaSuccess) return -1;
+    profMark("eig fractional: residual");
+
+    // active orbitals: eigenvectors U of their block of F, occupations of the new energies
+    std::vector<double> G(static_cast<size_t>(na) * na), U, ea;
+    for (int j = 0; j < na; ++j)
+        for (int i = 0; i < na; ++i)
+            G[i + static_cast<size_t>(j) * na] = (i == j ? e[mc + i] : 0.0)
+                + 0.5 * (static_cast<double>(W[mc + i + static_cast<size_t>(j) * m]) + W[mc + j + static_cast<size_t>(i) * m]);
+    if (!jacobiEigen(na, G, U, ea)) return refuse("active block");
+    std::copy(ea.begin(), ea.end(), e.begin() + mc);
+    if (cudaMemcpyAsync(dPsG.ptr, e.data(), sizeof(double) * m, cudaMemcpyHostToDevice, stream) != cudaSuccess || !copy(dEps.ptr, dPsG.ptr, n)) return -1;
+    try { dOccA.ensure(n); dOccB.ensure(n); } catch (...) { return refuse("memory"); }
+    k_occupations_uhf<<<1, b, 2 * b * sizeof(double), stream>>>(dEps.ptr, dOcc.ptr, dOccA.ptr, dOccB.ptr, n,
+        loop_Tele * CurcumaUnit::Constants::BOLTZMANN_HARTREE_K_XTB, loop_nalpha, loop_nbeta, dOccNcol.ptr);
+    int ncol = 0;
+    dOcc.download(occ.data(), n, stream);
+    dOccNcol.download(&ncol, 1, stream);
+    if (cudaGetLastError() != cudaSuccess || cudaStreamSynchronize(stream) != cudaSuccess) return -1;
+    if (ncol > m || ncol <= mc || !(*std::min_element(occ.begin(), occ.begin() + mc) > 2.0 - 1.0e-12)
+        || !(*std::min_element(fr_ev.begin(), fr_ev.end()) > e[ncol - 1])) return refuse("occupations outside the division");
+    int full = mc;
+    while (full < m && occ[full] > 2.0 - 1.0e-12) ++full;
+    std::vector<float> Uf(U.begin(), U.end()), Tc(static_cast<size_t>(mc) * na, 0.0f);
+    float top = 0.0f;
+    for (int j = full - mc; j < na; ++j)
+        for (int k = 0; k < na; ++k) {
+            const float u = Uf[k + static_cast<size_t>(j) * na];
+            for (int i = 0; i < mc; ++i) Tc[i + static_cast<size_t>(j) * mc] += W[i + static_cast<size_t>(k) * m] * u;
+        }
+    for (int j = full - mc; j < na; ++j)
+        for (int i = 0; i < mc; ++i) {
+            float& x = Tc[i + static_cast<size_t>(j) * mc];
+            x = -x / static_cast<float>(e[i] - e[mc + j]);
+            top = std::max(top, std::fabs(x));
+        }
+    dFrU.upload(U.data(), na * na, stream);
+    dFrUf.upload(Uf.data(), na * na, stream);
+    dFrTc.upload(Tc.data(), mc * na, stream);
+    profMark("eig fractional: active orbitals (host)");
+    if (!ok(cublasDgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, na, na, &one, Co + to, n, dFrU.ptr, na, &zero, B, n)) || !copy(Co + to, B, nma)
+        || !ok(cublasDgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, na, na, &one, X + to, n, dFrU.ptr, na, &zero, B, n)) || !copy(X + to, B, nma)
+        || !ok(cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, nv, na, na, &onef, theta + static_cast<size_t>(nv) * mc, nv, dFrUf.ptr, na, &zerof, dLf.ptr, nv))
+        || !copy(theta + static_cast<size_t>(nv) * mc, dLf.ptr, static_cast<size_t>(nv) * na)) return refuse("rotation of the active orbitals");
+    k_d2f<<<blocks(nma), b, 0, stream>>>(Co + to, Cof + to, nma);
+    if (ncol < m && cudaMemsetAsync(theta + static_cast<size_t>(nv) * ncol, 0, sizeof(float) * nv * static_cast<size_t>(m - ncol), stream) != cudaSuccess) return -1;
+    dPsMax.zero(1, stream);
+    k_pseudo_theta<float><<<1024, b, 0, stream>>>(theta, dPsG.ptr, m, nv, dPsMax.ptr);
+    unsigned int maxbits = 0u;
+    dPsMax.download(&maxbits, 1, stream);
+    if (cudaGetLastError() != cudaSuccess || cudaStreamSynchronize(stream) != cudaSuccess) return -1;
+    float largest = 0.0f;
+    std::memcpy(&largest, &maxbits, sizeof(float));
+    largest = std::max(largest, top);
+    if (trace) fprintf(stderr, "PSTRACE fractional step: core %d m %d full %d ncol %d, largest angle %.3g\n", mc, m, full, ncol, static_cast<double>(largest));
+    if (!(largest <= 0.05f)) return refuse("angle");
+    fr_rest += largest * largest;
+
+    // D = C_v theta + C_o A, A = [0 Tc; -Tc^T 0]; K = C_o^T S C_o - 1 + theta^T theta + A^T A; C_o <- C_o + D - C_o (K/2 - 3/8 K^2)
+    float *Kf = dLf.ptr, *Q = dCf.ptr;
+    if (!ok(cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, m, nv, &onef, Cvf, n, theta, nv, &zerof, D, n))
+        || !ok(cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, na, mc, &onef, Cof, n, dFrTc.ptr, mc, &onef, D + to, n))
+        || !ok(cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_T, n, mc, na, &monef, Cof + to, n, dFrTc.ptr, mc, &onef, D, n))
+        || !ok(cublasSsyrk(cublas, CUBLAS_FILL_MODE_UPPER, CUBLAS_OP_T, m, nv, &onef, theta, nv, &zerof, Kf, m))
+        || !ok(cublasSsyrk(cublas, CUBLAS_FILL_MODE_UPPER, CUBLAS_OP_N, mc, na, &onef, dFrTc.ptr, mc, &onef, Kf, m))
+        || !ok(cublasSsyrk(cublas, CUBLAS_FILL_MODE_UPPER, CUBLAS_OP_T, na, mc, &onef, dFrTc.ptr, mc, &onef, Kf + mc + static_cast<size_t>(m) * mc, m))
+        || !ok(syclrtDgemmtUpper(cublas, m, n, Co, n, X, n, B, m))) return refuse("rotation");
+    k_add_f2d<<<blocks(mm), b, 0, stream>>>(Kf, B, mm);
+    dPsMax.zero(1, stream);
+    k_pseudo_gram_error<<<m, b, b * sizeof(double), stream>>>(B, Kf, m, dPsMax.ptr);
+    dPsMax.download(&maxbits, 1, stream);
+    if (cudaGetLastError() != cudaSuccess || cudaStreamSynchronize(stream) != cudaSuccess) return -1;
+    std::memcpy(&largest, &maxbits, sizeof(float));
+    if (!(largest < 0.1f)) return refuse("overlap");
+    const float c2 = -0.375f;
+    k_pseudo_half<<<blocks(mm), b, 0, stream>>>(Kf, Q, 0.5f, mm);
+    if (!ok(cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, m, m, m, &c2, Kf, m, Kf, m, &onef, Q, m))
+        || !ok(cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, m, m, &monef, Cof, n, Q, m, &onef, D, n))
+        || !ok(cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_T, n, nv, m, &monef, Cof, n, theta, nv, &onef, Cvf, n))) return refuse("orthonormalisation");
+    if (!overlapF(n, Q) || !ok(cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, m, n, &onef, Q, n, D, n, &zerof, Kf, n))) return refuse("S C after the rotation");
+    k_add_f2d<<<blocks(nm), b, 0, stream>>>(Kf, X, nm);
+    k_add_f2d<<<blocks(nm), b, 0, stream>>>(D, Co, nm);
+    k_d2f<<<blocks(nm), b, 0, stream>>>(Co, Cof, nm);
+    if (cudaGetLastError() != cudaSuccess) return refuse("kernel");
+    profMark("eig fractional: rotation");
+    // hand over: F is overwritten only here
+    if (!copy(dC.ptr, Co, nm)) return -1;
+    k_f2d<<<blocks(static_cast<size_t>(n) * nv), b, 0, stream>>>(Cvf, dC.ptr + nm, static_cast<size_t>(n) * nv);
+    if (cudaGetLastError() != cudaSuccess) return -1;
+    fr_full = full;
+    c_exact_eigenvectors = false;
+    return 1;
+}
+
 bool XtbGpuContext::Impl::storePotentials(int n)
 {
     const int nat = basis_is_gfn2 ? loop_nat : 0;
@@ -8618,6 +8898,10 @@ bool XtbGpuContext::eigensolveResidentFock(double* eps_out, bool fp32, int n_eig
         I.carry_rotations = rotations;   // one, with coupled angles (CURCUMA_GPU_CARRY_CORR=0: diagonals only, then two are needed)
     }
 #endif
+#ifdef USE_SYCL
+    // open shell: no FP32 or FP64 pseudo step of the closed shell, but fractionalStep(), from max|dq| = 0.05 on
+    const bool open_step = I.loop_open && I.in_resident_step && I.loop_nao == n && I.pseudo_enabled && !partial && !I.cell_scf && n >= Impl::pseudoEarlyMinNao();
+#endif
     const bool pseudo_ok = I.pseudo_enabled && step_ok && !partial && closed_shell
         && (I.last_dq < I.pseudo_max_dq || (fp32 && n >= Impl::pseudoEarlyMinNao() && I.last_dq < I.pseudo_early_max_dq));
     static const bool pstrace = std::getenv("CURCUMA_PSEUDO_TRACE") != nullptr;
@@ -8631,6 +8915,15 @@ bool XtbGpuContext::eigensolveResidentFock(double* eps_out, bool fp32, int n_eig
         if (download_eps && eps_out) I.dEps.download(eps_out, n, I.stream);
         return cudaStreamSynchronize(I.stream) == cudaSuccess;
     };
+#ifdef USE_SYCL
+    if (open_step && (I.last_dq <= 0.05 || I.fr_ready) && I.cprev_valid) {
+        const int rc = I.fractionalStep(n, fp32);
+        if (rc < 0) { I.last_error = "SCF step with fractional occupations failed"; return false; }
+        if (rc == 1) return finish_pseudo("eig fractional: hand-over to the density");
+        ++I.pseudo_rejected;
+    }
+    I.fr_ready = false;
+#endif
     if (pseudo_ok && fp32 && I.cprev_valid && I.pseudo_consecutive < I.pseudo_max_steps) {
         if (I.pseudoDiagStep(n)) {
             ++I.pseudo_consecutive;
@@ -15038,13 +15331,18 @@ bool XtbGpuContext::computeGradient(const double* P, const double* C, const doub
         // Claude Generated (Dec 2026): the occupied block of the pseudo step, not the caller's count of orbitals with
         // occupation > 1e-12. The step accepts gaps from 30 kT on, where the LUMO still holds up to 3e-7; counted here it would
         // enter W with the full weight 2 (CsI and Cl2, GFN1: gradient wrong by up to 0.27 Eh/A).
+#ifdef USE_SYCL
+        const bool fractional = m_impl->loop_open && m_impl->fr_ready;   // after fractionalStep(): all orbitals with electrons
+        if (fractional && nocc_orbs > m_impl->fr_m) return false;
+        if (!fractional)
+#endif
         nocc_orbs = std::min(nocc_orbs, m_impl->loop_nocc_pairs);
         const int no = nocc_orbs;
         CudaBuffer<double> Cbak, Goo;
         const double* Co = m_impl->dC.ptr;
         const double* T = nullptr;    // F C_o
 #ifdef USE_SYCL
-        if (pc_resident) T = fockTimesC(nao, no, with_mp);
+        if (pc_resident && !fractional) T = fockTimesC(nao, no, with_mp);
 #else
         const double two = 2.0;
 #endif
@@ -15063,6 +15361,19 @@ bool XtbGpuContext::computeGradient(const double* P, const double* C, const doub
             T = m_impl->dCw.ptr;
         }
 #ifdef USE_SYCL
+        if (fractional) {   // C_o G, G = 2 C^T F C among the full orbitals, f e on the diagonal of the partly occupied ones (eigenvectors)
+            std::vector<double> fe(no);
+            for (int k = 0; k < no; ++k) fe[k] = 2.0 * eps[k];
+            m_impl->dOcc.upload(fe.data(), no, stream);
+            CudaBuffer<double> CG;
+            try { CG.ensure(nao * no); } catch (...) { return false; }
+            if (cublasDgemm(m_impl->cublas, CUBLAS_OP_T, CUBLAS_OP_N, no, no, nao, &one, Co, nao, T, nao, &zero, Goo.ptr, no) != CUBLAS_STATUS_SUCCESS) return false;
+            k_fractional_weight<<<256, 256, 0, stream>>>(Goo.ptr, m_impl->dOcc.ptr, no, std::min(no, m_impl->fr_full));
+            if (cublasDgemm(m_impl->cublas, CUBLAS_OP_N, CUBLAS_OP_N, nao, no, no, &one, Co, nao, Goo.ptr, no, &zero, CG.ptr, nao) != CUBLAS_STATUS_SUCCESS
+                || cudaMemcpyAsync(m_impl->dCw.ptr, CG.ptr, sizeof(double) * static_cast<size_t>(nao) * no, cudaMemcpyDeviceToDevice, stream) != cudaSuccess
+                || cudaGetLastError() != cudaSuccess || cudaStreamSynchronize(stream) != cudaSuccess)
+                return false;
+        } else {
         static const bool w64 = std::getenv("CURCUMA_GPU_W_FP64") != nullptr;   // the FP64 products, for comparison
         if (!w64 && !Cbak.ptr && m_impl->pseudo_occ64 && no == m_impl->loop_nocc_pairs) {
             double mean = 0.0;
@@ -15076,6 +15387,7 @@ bool XtbGpuContext::computeGradient(const double* P, const double* C, const doub
                                                 T, nao, &zero, Goo.ptr, no)) != CUBLAS_STATUS_SUCCESS               // G_oo
             || !m_impl->scaleByGoo(Co, Goo.ptr, m_impl->dCw.ptr, nao, no))                                          // C_o 2G_oo
             return false;
+        }
 #else
         if (cublasDgemm(m_impl->cublas, CUBLAS_OP_T, CUBLAS_OP_N, no, no, nao, &one, Co, nao,
                         T, nao, &zero, Goo.ptr, no) != CUBLAS_STATUS_SUCCESS                                        // G_oo

@@ -1393,8 +1393,8 @@ double XTB::Calculation(bool gradient)
     auto note_fp32_progress = [&](double dq_now) {
         if (!m_eig_fp32) { note_fp64_reality_check(dq_now); return; }
         dq_fp32_last = dq_now;
-        // CPU: far above the FP32 floor a residual that does not fall is the SCF itself (open shells oscillate at 0.1 e), FP64 does not help
-        if (!m_gpu_scf && dq_now > 1.0e-2) return;
+        // CPU and open shell: far above the FP32 floor a residual that does not fall is the SCF itself (open shells oscillate at 0.1 e), FP64 does not help
+        if ((!m_gpu_scf || openShell()) && dq_now > 1.0e-2) return;
         if (dq_now < 0.7 * dq_best_fp32) {     // still making real progress
             dq_best_fp32 = dq_now;
             fp32_stall = 0;
@@ -2054,7 +2054,7 @@ double XTB::Calculation(bool gradient)
     const bool pair_fock = mode == ScfMode::Broyden && m_pair_blocks.valid && (m_mp_initialized || !m_pair_blocks.integrals) && m_x_pending
         && !m_external_eigensolver && !carryWanted() && !m_pseudo_cpu && !scf_jac_active && splitEigensolveAllowed() && !std::getenv("CURCUMA_DUMP_FS");
     if (!pair_fock) completeH0();
-    constexpr double kRefineSwitch = 1.0e-2;   // max|dq| from which on refineStep() is tried (docs/SQM_THREADING.md)
+    const double kRefineSwitch = openShell() ? 5.0e-2 : 1.0e-2;   // max|dq| from which on refineStep() is tried (docs/SQM_THREADING.md)
     m_refine_ok = pair_fock && m_refine_max_angle > 0.0;
     bool fock_is_last = false;   // m_F holds the Fock matrix of the last iteration (CPU loop)
     if (m_carry_cpu) {

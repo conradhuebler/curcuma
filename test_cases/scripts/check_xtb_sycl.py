@@ -5,6 +5,7 @@
 
 Modes:  sp        closed and open shells, d and heavy elements, charged systems, up to 231 atoms
         options   solvation, spin polarisation, FP64 only, SCF guess
+        open      cations, anions and triplets of 173 and 325 atoms (steps with fractional occupations), one of them against differences
         periodic  water box with a cell
         md        short MD, potential energy per step
         fd        gradient of the device against central differences of its own energy
@@ -76,6 +77,13 @@ def main():
             sp("216 waters (early pseudo-diagonalisation, n > 1000)", path("bulk/water216-box.sc-s1.xyz"), [])
             # fewer than four threads: the solver of syclrt_eig.h, with its split divide and conquer, from n = 512 on
             sp("216 waters, two threads (own eigensolver)", path("bulk/water216-box.sc-s1.xyz"), ["-threads", "2"])
+        elif mode == "open":
+            small, large = "clusters/jl22-bgal.conf6.xyz", "large/polystyrene20.gfnff-min.xyz"
+            cation, anion, triplet = ["-charge", "1", "-spin", "1"], ["-charge", "-1", "-spin", "1"], ["-spin", "2"]
+            for n, f, o in (("173 cation", small, cation), ("173 anion", small, anion), ("173 triplet", small, triplet),
+                            ("325 cation", large, cation), ("325 triplet", large, triplet)):
+                sp(n, path(f), o)
+            res.append(fd(f"{m} 173 cation", binary, path(small), cation, 3))
         elif mode == "options":
             f = path("medium/caffeine.xyz")
             for o in (["-solvent_model", "alpb", "-solvent", "water"], ["-solvent_model", "gbsa", "-solvent", "water"],

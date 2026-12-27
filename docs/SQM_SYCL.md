@@ -382,7 +382,33 @@ the CPU is as fast or faster.**
 Gradient against the CPU at `-scf_threshold 1e-9`: at most 4.7e-10 Eh/A (325 and 1410 atoms, both methods); at the default threshold 4.3e-7 (1410 atoms) and
 3.4e-6 (325 atoms, the same with the former thresholds). NVE over 0.5 ps (325 atoms, 0.5 fs, both methods) and 60 fs (1410 atoms, gfn2): drift and
 scatter of the total energy as without the skin and the new thresholds (n = 1). `CURCUMA_GPU_PAIR_SHORT=0` selects the former pair kernels where both exist,
-`CURCUMA_GPU_EARLY_MIN=<n>` the limit of the FP32 steps. Not measured: 2910 atoms, open shell, heavy elements in MD.
+`CURCUMA_GPU_EARLY_MIN=<n>` the limit of the FP32 steps. Not measured: 2910 atoms, heavy elements in MD.
+
+## Open shell
+
+AI-generated, machine-tested, Dec 27, 2026, two Arc Pro B70. The rotation steps knew only doubly occupied orbitals: with `-spin` > 0 every iteration was a full
+eigensolve, 8 of 13 in FP64, 80 % of the time. `fractionalStep()` is the device form of the CPU steps ([SQM_THREADING.md](SQM_THREADING.md), "Rotation steps with
+fractional occupations"): the orbitals next to the gap are solved exactly (host), the others turned. Used on the resident loop from 250 basis functions and
+max|dq| = 0.05 on, without a cell and without spin polarisation; once begun, every iteration is such a step.
+
+- In the FP32 phase F C_o is a split FP32 product; S C_o is formed once per phase and follows the rotations.
+- C_v is made orthogonal to C_o again when the squared angles add up to 1e-7 (FP64 phase). Without it the gradient was off by up to 2e-7 Eh/A at an SCF threshold of 1e-9.
+- The guard for a stalled FP32 phase counts below max|dq| = 1e-2 only (open shell, every GPU backend; before, it switched to FP64 at 0.3).
+
+| ms per MD step, 8 threads, n = 2 | before | now | closed shell | CPU |
+|---|---|---|---|---|
+| 173 atoms, cation, gfn2 / gfn1 | 87 / 77 | 27 / 20 | 20 / 18 | |
+| 173 atoms, triplet, gfn2 / gfn1 | 99 / 105 | 31 / 24 | | |
+| 325 atoms, cation, gfn2 / gfn1 | 268 / 326 | 63 / 58 | 35 / 26 | 62 / 69 |
+| 325 atoms, triplet, gfn2 / gfn1 | 170 / 177 | 65 / 54 | | 52 / 55 |
+| 1410 atoms, cation, gfn2 / gfn1 (n = 1) | | 1297 / 1485 | 264 / | 2776 / 3644 |
+
+At 1410 atoms the number of iterations and the FP32 eigensolves before the first step (16 of 34 iterations in a single point) are what is left.
+Gradient against the CPU without rotation steps, threshold 1e-9, cation, anion, triplet of 173 and 325 atoms and cation of 1410 atoms: at most 1.3e-9 Eh/A; default threshold: 4.1e-6.
+Compiled with nvcc 13.5, no error.
+NVE 0.5 ps, cation of 173 atoms: drift -2.0e-5 (gfn2) and -7e-7 Eh/ps (gfn1), CPU -3.3e-5 and -9.8e-6, n = 1. Test: ctest `xtb_sycl_open`.
+Not tested: more than two unpaired electrons, d elements, metals. The energies of the virtual orbitals are those of the last eigensolve of the SCF (as on the CPU): one
+that fell below the Fermi level from more than 0.03 Eh or 24 levels above it would not be noticed; not seen in these runs. CUDA and ROCm keep full eigensolves; the step uses helpers of the SYCL build.
 
 ## Pair kernels on CUDA
 

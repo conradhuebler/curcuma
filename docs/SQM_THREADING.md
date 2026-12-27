@@ -852,15 +852,16 @@ diagonalised exactly in every step (FP64, 20 to 70 orbitals), their occupations 
 occupied and the virtual orbitals (`refineActive`). Rotations between two full or two empty orbitals are left out: they do not change the density, and
 their energies lie as close as 0.005 Eh, which made the angles too large (63 refusals in 20 MD steps, none since). W takes F among all full orbitals.
 Second cause of the slow open shell: the guard for a stalled FP32 phase counted iterations at max|dq| = 0.3, where the SCF of a cation oscillates, and
-switched to FP64 eigensolves for the rest. On the CPU it counts below 1e-2 only (GPU loops: unchanged).
+switched to FP64 eigensolves for the rest. It counts below 1e-2 only.
+With an open shell the steps begin at max|dq| = 0.05 (closed shell 0.01); the rows of 173 atoms were measured with 0.01.
 
 | ms per MD step, 8 threads, n = 2 | eigensolves (`-scf_refine_max_angle 0`) | rotation steps | closed shell |
 |---|---|---|---|
 | 173 atoms, cation, gfn2 / gfn1 | 38 / 44 | 32 / 35 | 16 / 15 |
 | 173 atoms, triplet, gfn2 / gfn1 | 46 / 54 | 39 / 42 | |
-| 325 atoms, cation, gfn2 / gfn1 | 95 / 124 | 70 / 82 | 34 / 38 |
-| 325 atoms, triplet, gfn2 / gfn1 | 86 / 90 | 56 / 55 | |
-| 1410 atoms, cation, gfn2 (n = 1) | 3839 | 2884 | 820 |
+| 325 atoms, cation, gfn2 / gfn1 | 95 / 124 | 62 / 69 | 34 / 38 |
+| 325 atoms, triplet, gfn2 / gfn1 | 86 / 90 | 52 / 55 | |
+| 1410 atoms, cation, gfn2 (n = 1) | 3839 | 2776 | 820 |
 
 The rest of the distance to the closed shell is the number of iterations (325 atoms: 13 to 14 against 8). Checks: gradients against eigensolves at an SCF threshold of 1e-9,
 cation, anion and triplet of 173, 231 and 325 atoms, both methods: at most 1.4e-9 Eh/A; neutral molecules at 800 and 1200 K 3.9e-10 Eh/A; from 1800 K on the
