@@ -655,6 +655,7 @@ double XTB::calcD4DispersionPeriodic(bool need_gradient) const
         if (!atm_device) pbcGpuStageFallback("atm", m_gpu_scf->lastError());
     }
     if (!atm_device) {
+        m_d4_evaluator->setFastPow(m_fast_atm);   // -xtb.fast_cpu lever atm
         E += m_d4_evaluator->computeATMPeriodic(m_atoms, geom_bohr, atm_images, /*with_gradient=*/true,
             m_disp_gradient, m_disp_dEdcn, vir);
         t_atm_c6 = m_d4_evaluator->lastAtmSetupMs();   // profile only (C6 set-up inside the host ATM)
@@ -1763,6 +1764,7 @@ void XTB::calculateGradientPeriodic()
     auto buildW = [&]() {
     if (m_wfn.W_valid && m_wfn.W.rows() == nao && m_wfn.W.cols() == nao) {
         W = m_wfn.W;
+    } else if (splitWeightedDensity(W)) {   // xtb_eigen_split.cpp
     } else if (m_wfn.focc.size() == nao && m_wfn.C.cols() == nao) {
         int ncol = 0;
         for (int i = 0; i < nao; ++i)

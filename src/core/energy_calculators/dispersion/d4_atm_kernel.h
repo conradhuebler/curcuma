@@ -123,4 +123,75 @@ CURCUMA_ATM_CLONES inline double triples(int n, const Row& ik, const int* index,
     }
     return sum;
 }
+
+/// Values of the atom pairs (j, k) for all images k: sqrt|c6| times the weight of the triple, r0^(16/3), dC6/dCN / C6 of j and of k.
+struct Images { const float *s, *r0p, *own, *other; };
+
+/// The same with periodic images, alpha = 16: k runs over n images of atoms (arrays padded with zeros to a multiple of 16), ij is one image of j. The
+/// quantities that depend on r_jk are computed here, as there is no table for pairs of images. virial: - sum dE/dv_a v_b for xx, xy, xz, yy, yz, zz.
+CURCUMA_ATM_CLONES inline double imageTriples(int n, const Row& ik, const Images& jk, const Pair& ij, float s9, const float* d, float cutoff2,
+    float* const* g, double* gj, double* dcn_i, double* virial)
+{
+    typedef float V __attribute__((vector_size(64), aligned(4), may_alias));
+    typedef int I __attribute__((vector_size(64), aligned(4), may_alias));
+    const auto at = [](const float* p) -> const V& { return *reinterpret_cast<const V*>(p); };
+    const float A = d[3], iA = ij.inv * ij.inv, AA = A * A, sij = -s9 * ij.s;
+    V e {}, jx {}, jy {}, jz {}, jd {}, id {}, vir[6] {};
+    for (int k = 0; k < n; k += 16) {
+        const V dx = at(ik.x + k) - d[0], dy = at(ik.y + k) - d[1], dz = at(ik.z + k) - d[2];
+        const V B = at(ik.r2 + k), r2 = dx * dx + dy * dy + dz * dz;
+        const I in = (r2 <= cutoff2) & (r2 > 1.0e-4f);      // not the image itself
+        int any = 0;
+        for (int l = 0; l < 16; ++l) any |= in[l];
+        if (!any) continue;
+        const V C = in ? r2 : (V {} + 1.0f), y = 1.0f / C;
+        // t = y^(1/3): exponent divided by three, then Halley's iteration twice (error 5e-2, 1e-5, rounding)
+        V t = (V)(__builtin_convertvector(__builtin_convertvector((I)y, V) * (1.0f / 3.0f), I) + 709921077);
+        for (int q = 0; q < 2; ++q) { const V t3 = t * t * t; t = t * (t3 + 2.0f * y) / (2.0f * t3 + y); }
+        const V y2 = y * y, jpw = at(jk.r0p + k) * y2 * t * t;           // (r0 / r)^(16/3) = r0^(16/3) y^(8/3)
+        const V iB = at(ik.inv + k) * at(ik.inv + k), u2 = iA * iB * y;
+        V q = (V)(0x5f375a86 - ((I)C >> 1));                              // 1 / r_jk, Newton (error 2e-3, 5e-6, rounding)
+        for (int l = 0; l < 3; ++l) q *= 1.5f - 0.5f * C * q * q;
+        const V u = ij.inv * at(ik.inv + k) * q;
+        const V u3 = u2 * u, u5 = 0.375f * u3 * u2;
+        const V c9 = in ? sij * at(ik.s + k) * at(jk.s + k) : V {}, pw = ij.pw * at(ik.pw + k) * jpw;
+        const V f = 1.0f / (1.0f + 6.0f * pw);
+        const V ang = (A + C - B) * (A - C + B) * (C + B - A) * u5 + u3;
+        const V dE = ang * f * c9;
+        e += dE;
+        const V h = -32.0f * ang * pw * f * f, w = f * u5;
+        const V BB = B * B, CC = C * C;
+        const V gij = c9 * iA * (h + w * (A * AA + AA * (C + B) + A * (3.0f * CC + 2.0f * C * B + 3.0f * BB) - 5.0f * (C - B) * (C - B) * (C + B)));
+        const V gik = c9 * iB * (h + w * (B * BB + BB * (C + A) + B * (3.0f * CC + 2.0f * C * A + 3.0f * AA) - 5.0f * (C - A) * (C - A) * (C + A)));
+        const V gjk = c9 * y * (h + w * (C * CC + CC * (B + A) + C * (3.0f * BB + 2.0f * B * A + 3.0f * AA) - 5.0f * (B - A) * (B - A) * (B + A)));
+        const V jkx = gjk * dx, jky = gjk * dy, jkz = gjk * dz, ikx = gik * at(ik.x + k), iky = gik * at(ik.y + k), ikz = gik * at(ik.z + k);
+        jx += gij * d[0] - jkx;
+        jy += gij * d[1] - jky;
+        jz += gij * d[2] - jkz;
+        const auto add = [&](float* p, const V& v) { *reinterpret_cast<V*>(p) += v; };
+        add(g[0] + k, ikx + jkx);
+        add(g[1] + k, iky + jky);
+        add(g[2] + k, ikz + jkz);
+        const V half = 0.5f * dE;
+        id -= half * (ij.own + at(ik.own + k));
+        jd -= half * (ij.other + at(jk.own + k));
+        add(g[3] + k, -half * (at(ik.other + k) + at(jk.other + k)));
+        if (virial) {
+            vir[0] -= gij * d[0] * d[0] + ikx * at(ik.x + k) + jkx * dx;
+            vir[1] -= gij * d[0] * d[1] + ikx * at(ik.y + k) + jkx * dy;
+            vir[2] -= gij * d[0] * d[2] + ikx * at(ik.z + k) + jkx * dz;
+            vir[3] -= gij * d[1] * d[1] + iky * at(ik.y + k) + jky * dy;
+            vir[4] -= gij * d[1] * d[2] + iky * at(ik.z + k) + jky * dz;
+            vir[5] -= gij * d[2] * d[2] + ikz * at(ik.z + k) + jkz * dz;
+        }
+    }
+    double sum = 0.0;
+    for (int l = 0; l < 16; ++l) {
+        sum -= e[l];
+        gj[0] += jx[l]; gj[1] += jy[l]; gj[2] += jz[l]; gj[3] += jd[l];
+        *dcn_i += id[l];
+        if (virial) for (int q = 0; q < 6; ++q) virial[q] += vir[q][l];
+    }
+    return sum;
+}
 } // namespace curcuma::atm

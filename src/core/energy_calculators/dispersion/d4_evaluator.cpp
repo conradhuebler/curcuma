@@ -919,6 +919,106 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms_in,
     return E_atm;
 }
 
+double D4Evaluator::atmImages(const Matrix& c6, const Matrix& dc6dcn, const std::vector<double>& r4r2, const std::vector<double>& xyz,
+    const PBCUtils::LatticeImageList& images, Matrix& gradient_out, Vector& dEdCN_out, Eigen::Matrix3d* virial_out)
+{
+    const int nat = static_cast<int>(c6.rows()), NB = periodicBlockCount(nat);
+    const double a1 = m_params.a1, a2 = m_params.a2;
+    // tables of the pairs of atoms, row a: sqrt|c6|, r0^(16/3), dC6/dCN_a / C6 and dC6/dCN_b / C6
+    using Table = Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+    Table s(nat, nat), r0p(nat, nat), own(nat, nat), other(nat, nat);
+    runBlocks(NB, [&](int blk) {
+        for (int a = blk; a < nat; a += NB)
+            for (int b = 0; b < nat; ++b) {
+                s(a, b) = static_cast<float>(std::sqrt(std::abs(c6(a, b))));
+                r0p(a, b) = static_cast<float>(std::pow(a1 * std::sqrt(3.0 * r4r2[a] * r4r2[b]) + a2, 16.0 / 3.0));
+                own(a, b) = static_cast<float>(dc6dcn(a, b) / c6(a, b));
+                other(a, b) = static_cast<float>(dc6dcn(b, a) / c6(a, b));
+            }
+    });
+    std::vector<double> E_b(NB, 0.0);
+    std::vector<Matrix> g_b(NB);            // nat x 4: gradient and dE/dCN
+    std::vector<std::array<double, 6>> v_b(NB, std::array<double, 6> {});
+    runBlocks(NB, [&](int blk) {
+        double energy = 0.0;
+        std::array<double, 6> vir {};
+        Matrix out = Matrix::Zero(nat, 4);
+        std::vector<int> atom, partner, first;      // atom of every image; the atoms j <= i with images and where these start
+        std::vector<float> data;
+        std::vector<double> r;
+        for (int i = blk; i < nat; i += NB) {
+            atom.clear(); partner.clear(); first.clear(); r.clear();
+            for (int j = 0; j <= i; ++j) {
+                const std::size_t before = atom.size();
+                PBCUtils::forEachImage(images, &xyz[3 * i], &xyz[3 * j], i == j,
+                    [&](double dx, double dy, double dz, double r2) { atom.push_back(j); r.insert(r.end(), { -dx, -dy, -dz, r2 }); });
+                if (atom.size() != before) { partner.push_back(j); first.push_back(static_cast<int>(before)); }
+            }
+            const int n = static_cast<int>(atom.size()), N = (n + 15) / 16 * 16;
+            first.push_back(n);
+            data.assign(static_cast<std::size_t>(17) * N, 0.0f);
+            float* p[17];
+            for (int q = 0; q < 17; ++q) p[q] = data.data() + static_cast<std::size_t>(q) * N;
+            for (int k = 0; k < n; ++k) {
+                const double* v = &r[4 * static_cast<std::size_t>(k)];
+                const int b = atom[k];
+                for (int q = 0; q < 4; ++q) p[q][k] = static_cast<float>(v[q]);
+                p[4][k] = s(i, b);
+                p[5][k] = static_cast<float>(r0p(i, b) * std::pow(v[3], -8.0 / 3.0));
+                p[6][k] = static_cast<float>(1.0 / std::sqrt(v[3]));
+                p[7][k] = own(i, b);
+                p[8][k] = other(i, b);
+            }
+            const curcuma::atm::Row ik { p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8] };
+            const curcuma::atm::Images jk { p[9], p[10], p[11], p[12] };
+            float* const g[4] = { p[13], p[14], p[15], p[16] };
+            double sum[4] = {};                     // of the atoms j and k, atom i gets the negative
+            for (std::size_t a = 0; a < partner.size(); ++a) {
+                const int j = partner[a], m = first[a + 1];
+                for (int k = 0; k < m; ++k) {
+                    const int b = atom[k];
+                    p[9][k] = s(j, b) * static_cast<float>(atm_triple_scale(i, j, b));
+                    p[10][k] = r0p(j, b);
+                    p[11][k] = own(j, b);
+                    p[12][k] = other(j, b);
+                }
+                std::fill(p[9] + m, p[9] + (m + 15) / 16 * 16, 0.0f);
+                double gj[4] = {}, dcn_i = 0.0;
+                for (int q = first[a]; q < m; ++q) {
+                    curcuma::atm::Pair ij {};
+                    ij.s = p[4][q]; ij.pw = p[5][q]; ij.inv = p[6][q]; ij.own = p[7][q]; ij.other = p[8][q];
+                    const float d[4] = { p[0][q], p[1][q], p[2][q], p[3][q] };
+                    energy += curcuma::atm::imageTriples(m, ik, jk, ij, static_cast<float>(m_params.s9), d, static_cast<float>(images.cutoff2), g, gj, &dcn_i,
+                        virial_out ? vir.data() : nullptr);
+                }
+                for (int c = 0; c < 3; ++c) { out(j, c) += gj[c]; sum[c] += gj[c]; }
+                out(j, 3) += gj[3];
+                out(i, 3) += dcn_i;
+            }
+            for (int c = 0; c < 4; ++c)
+                for (int k = 0; k < n; ++k) { out(atom[k], c) += g[c][k]; sum[c] += g[c][k]; }
+            for (int c = 0; c < 3; ++c) out(i, c) -= sum[c];
+        }
+        E_b[blk] = energy;
+        g_b[blk] = std::move(out);
+        v_b[blk] = vir;
+    });
+    double E = 0.0;
+    for (int blk = 0; blk < NB; ++blk) {
+        E += E_b[blk];
+        gradient_out += g_b[blk].leftCols(3);
+        dEdCN_out += g_b[blk].col(3);
+        if (virial_out) {
+            static const int ia[6] = { 0, 0, 0, 1, 1, 2 }, ib[6] = { 0, 1, 2, 1, 2, 2 };
+            for (int q = 0; q < 6; ++q) {
+                (*virial_out)(ia[q], ib[q]) += v_b[blk][q];
+                if (ia[q] != ib[q]) (*virial_out)(ib[q], ia[q]) += v_b[blk][q];
+            }
+        }
+    }
+    return E;
+}
+
 // Claude Generated (Nov 2026, WP-PERIODIC-XTB P1): periodic ATM, dftd4 damping/atm.f90 with `trans`.
 double D4Evaluator::computeATMPeriodic(const std::vector<int>& atoms,
                                        const Matrix& geometry_bohr,
@@ -974,6 +1074,8 @@ double D4Evaluator::computeATMPeriodic(const std::vector<int>& atoms,
     std::vector<double> xyz(3 * nat);
     for (int i = 0; i < nat; ++i)
         for (int k = 0; k < 3; ++k) xyz[3 * i + k] = geometry_bohr(i, k);
+
+    if (m_fast_pow && with_gradient && alp == 16.0) return atmImages(c6, dc6dcn, r4r2, xyz, images, gradient_out, dEdCN_out, virial_out);
 
     // Images of j and k relative to i within the cutoff: vij = (x_j + T) - x_i = -(d of forEachImage).
     struct Img { double v[3]; double r2; };

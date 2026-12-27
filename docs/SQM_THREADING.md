@@ -874,6 +874,27 @@ AI-generated, machine-tested. Per MD step, 1410 atoms:
 
 At an SCF threshold of 1e-10 the last two change gradients by at most 9.4e-11 Eh/A (106 structures).
 
+### Periodic cells: eigensolve in parts and three-body term in FP32 (Dec 27, 2026)
+
+AI-generated, machine-tested. Gamma point, CPU. The eigensolve in parts (FP32 iterations, rotation steps, occupied orbitals only) had been limited to
+molecules. The three-body term of D4 runs over the images of the atoms k 16 at a time (`imageTriples`, `D4Evaluator::atmImages`); there is no table
+for r_jk, so its powers are computed in the kernel. `-xtb.fast_cpu_levers eig,ints,reduce` keeps the FP64 loop.
+
+216 waters, L = 18.63 A, 8 threads, single point with gradient at `-scf_threshold 1e-10`, one run each, ms:
+
+| | before | now |
+|---|---|---|
+| gfn2 total | 2182 | 1271 |
+| gfn2 three-body term | 242 | 68-71 |
+| gfn1 total | 2629 | 1418 |
+
+- Gradients before and after: at most 2.1e-10 Eh/A (216 waters, caffeine in 14 and 9 A, jl22-bgal in 24 A, gfn1 and gfn2).
+- Virial, water dimer in 8 and 12 A: FP32 against FP64 3.8e-10 Eh, energies of strained cells 2.7e-11 Eh (ctest `pbc_xtb_virial`). The energy is
+  rounded to a few 1e-12 Eh, so a finite difference with a step of 1e-5 has to use the FP64 loop; the test does so, with its old limit.
+- Equal runs are bitwise equal at a fixed thread count.
+- Not tested: MD and NPT runs beyond the existing ctests, open shell with a cell, cells of more than 648 atoms.
+- Native DFT-D4 keeps the FP64 loop: the DFT part takes 34 s for caffeine (`pbe-d4`, def2-SVP, 4 threads), three-body term of 24 atoms not timed.
+
 ## The eigensolve — was the wall, now threads (WP1, fixed)
 
 Originally the per-iteration eigensolve did **not** thread (dsyevd unchanged t1→t8 at

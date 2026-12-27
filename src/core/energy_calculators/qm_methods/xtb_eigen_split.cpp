@@ -158,7 +158,7 @@ bool XTB::splitEigensolveAllowed() const
 {
     // smallest basis with a gain, docs/SQM_THREADING.md; CURCUMA_SPLIT_MIN_NAO: diagnostic
     static const int min_nao = [] { const char* e = std::getenv("CURCUMA_SPLIT_MIN_NAO"); return e ? std::atoi(e) : 200; }();
-    return m_basis.nao >= std::max(2, min_nao) && avx512::available<double>() && !m_pbc && !spinPolActive() && !m_pseudo_cpu
+    return m_basis.nao >= std::max(2, min_nao) && avx512::available<double>() && !spinPolActive() && !m_pseudo_cpu
         && m_eigensolver != "native" && m_eigensolver != "dnc" && m_eigensolver != "lobpcg" && m_eigensolver != "purify";
 }
 

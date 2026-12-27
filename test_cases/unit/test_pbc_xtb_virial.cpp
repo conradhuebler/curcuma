@@ -52,9 +52,19 @@ static const double kTbliteSigmaGfn1L8[3][3] = {
     { -4.72827708604510e-17, -2.50152546246718e-16, 1.28454378124731e-02 },
 };
 
-static double strainedEnergy(const char* method, const Mol& mol0, const Eigen::Matrix3d& eps)
+// levers of -xtb.fast_cpu without "atm": three-body term in FP64. With "all" it is FP32 (d4_atm_kernel.h), its rounding of a few 1e-12 Eh is
+// too large for h = 1e-5, and with h = 1e-3 image triples cross the cutoff. So the default path is compared with the FP64 path, energy at the
+// strained cells and virial (Claude Generated, Dec 2026).
+static const char* const kLeversFp64 = "eig,ints,reduce";
+
+static json config(const char* levers)
 {
-    const json cfg = { { "verbosity", 0 }, { "threads", 1 }, { "xtb", { { "scf_threshold", 1.0e-9 } } } };
+    return { { "verbosity", 0 }, { "threads", 1 }, { "xtb", { { "scf_threshold", 1.0e-9 }, { "fast_cpu_levers", levers } } } };
+}
+
+static double strainedEnergy(const char* method, const Mol& mol0, const Eigen::Matrix3d& eps, const char* levers)
+{
+    const json cfg = config(levers);
     Mol mol = mol0;
     const Eigen::Matrix3d F = Eigen::Matrix3d::Identity() + eps;
     mol.m_unit_cell = F * mol0.m_unit_cell;   // diagonal strains keep the cell orthorhombic
@@ -67,9 +77,9 @@ static double strainedEnergy(const char* method, const Mol& mol0, const Eigen::M
     return e;
 }
 
-static void gate(const char* method, double L, bool compare_tblite)
+static Eigen::Matrix3d gate(const char* method, double L, bool compare_tblite)
 {
-    const json cfg = { { "verbosity", 0 }, { "threads", 1 }, { "xtb", { { "scf_threshold", 1.0e-9 } } } };
+    const json cfg = config(kLeversFp64);
     const Mol mol = dimerInCell(L);
     EnergyCalculator calc(method, cfg);
     calc.setMolecule(mol);
@@ -79,18 +89,19 @@ static void gate(const char* method, double L, bool compare_tblite)
     const Eigen::Matrix3d Xi = calc.virial();
 
     const double h = 1.0e-5;
+    const auto derivative = [&](const Eigen::Matrix3d& e) {   // -dE/d eps
+        return -(strainedEnergy(method, mol, e * h, kLeversFp64) - strainedEnergy(method, mol, e * -h, kLeversFp64)) / (2.0 * h);
+    };
     double max_err = 0.0;
     for (int a = 0; a < 3; ++a) {
-        Eigen::Matrix3d ep = Eigen::Matrix3d::Zero(), em = Eigen::Matrix3d::Zero();
-        ep(a, a) = h;
-        em(a, a) = -h;
-        const double fd = -(strainedEnergy(method, mol, ep) - strainedEnergy(method, mol, em)) / (2.0 * h);
+        Eigen::Matrix3d e = Eigen::Matrix3d::Zero();
+        e(a, a) = 1.0;
+        const double fd = derivative(e);
         max_err = std::max(max_err, std::abs(fd - Xi(a, a)));
         std::printf("%s L = %.0f A: Xi_%c%c analytic %.9e  FD %.9e  diff %.3e Eh\n", method, L, "xyz"[a], "xyz"[a], Xi(a, a), fd, fd - Xi(a, a));
     }
     {
-        const Eigen::Matrix3d ep = Eigen::Matrix3d::Identity() * h, em = Eigen::Matrix3d::Identity() * (-h);
-        const double fd = -(strainedEnergy(method, mol, ep) - strainedEnergy(method, mol, em)) / (2.0 * h);
+        const double fd = derivative(Eigen::Matrix3d::Identity());
         max_err = std::max(max_err, std::abs(fd - Xi.trace()));
         std::printf("%s L = %.0f A: tr Xi analytic %.9e  FD %.9e  diff %.3e Eh\n", method, L, Xi.trace(), fd, fd - Xi.trace());
     }
@@ -103,6 +114,29 @@ static void gate(const char* method, double L, bool compare_tblite)
         std::printf("%s L = %.0f A: max |Xi + sigma_tblite| %.3e Eh (tblite sigma = dE/d eps)\n", method, L, d);
         check(d < 1.0e-5, "gfn1 virial vs tblite sigma, L = 8");
     }
+    return Xi;
+}
+
+/// The default path (three-body term in FP32) against the FP64 path that gate() has checked: virial and energies of strained cells.
+static void compareFp32(double L, const Eigen::Matrix3d& Xi)
+{
+    const Mol mol = dimerInCell(L);
+    EnergyCalculator calc("gfn2", config("all"));
+    calc.setMolecule(mol);
+    calc.setWantVirial(true);
+    calc.CalculateEnergy(true);
+    check(!calc.Error() && calc.virialValid(), "gfn2 virial, FP32 three-body term");
+    const double d = (calc.virial() - Xi).cwiseAbs().maxCoeff();
+    double e = 0.0;
+    for (int a = 0; a < 3; ++a)
+        for (const double x : { -1.0e-2, -1.0e-3, 0.0, 1.0e-3, 1.0e-2 }) {
+            Eigen::Matrix3d eps = Eigen::Matrix3d::Zero();
+            eps(a, a) = x;
+            e = std::max(e, std::abs(strainedEnergy("gfn2", mol, eps, "all") - strainedEnergy("gfn2", mol, eps, kLeversFp64)));
+        }
+    std::printf("gfn2 L = %.0f A: three-body term FP32 against FP64: virial %.3e, energy of strained cells %.3e Eh\n", L, d, e);
+    check(d < 1.0e-9, "gfn2 virial, three-body term FP32 against FP64");
+    check(e < 1.0e-10, "gfn2 energy, three-body term FP32 against FP64");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -156,8 +190,8 @@ int main()
     CurcumaLogger::set_verbosity(0);
     if (std::getenv("PBC_VIRIAL_MP_ISO")) { multipoleIsolation(); return 0; }
     gate("gfn1", 8.0, true);
-    gate("gfn2", 8.0, false);
-    gate("gfn2", 12.0, false);
+    compareFp32(8.0, gate("gfn2", 8.0, false));
+    compareFp32(12.0, gate("gfn2", 12.0, false));
     if (g_failures == 0)
         std::printf("test_pbc_xtb_virial: all checks passed\n");
     else

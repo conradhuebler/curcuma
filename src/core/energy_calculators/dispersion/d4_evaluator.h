@@ -217,6 +217,9 @@ public:
                               Matrix& gradient_out,
                               Vector& dEdCN_out,
                               Eigen::Matrix3d* virial_out = nullptr);
+    /// The same in FP32 (d4_atm_kernel.h) with setFastPow and alpha = 16, from the C6 of the caller. Claude Generated (Dec 2026).
+    double atmImages(const Matrix& c6, const Matrix& dc6dcn, const std::vector<double>& r4r2, const std::vector<double>& xyz,
+        const PBCUtils::LatticeImageList& images, Matrix& gradient_out, Vector& dEdCN_out, Eigen::Matrix3d* virial_out);
     // virial_out (P4, both functions): Xi_ab -= sum (dE/dd_a) d_b over every image pair / triple edge incl. the
     // self images, i.e. -dE/d(eps_ab) at fixed fractional coordinates, added (+=) into the given 3x3 (Eh).
 
