@@ -665,6 +665,22 @@ Used from 8000 basis functions on and for at most 80 % (F C) or 42 % (density) o
 full product runs. `CURCUMA_GPU_PATTERN_PRODUCTS=0` switches it off, `=1` uses it at any size: so the `xtb_sycl_*` ctests ran, they do not reach the size by themselves.
 Not used in `splitProduct` (FP64 step, blocks of 1024 rows for the rounding), open shell and FP64 products. Not on CUDA/ROCm (candidate).
 
+### Norms instead of the series below the rounding (Dec 28, 2026)
+
+After the third iteration theta^T theta is 1e-8 to 1e-11, below the FP32 rounding of the orbitals (6e-8), and still the full series 1 - E/2 + 3/8 E^2 ran in each step because its limit
+falls with max|dq|. It knows the angles of the running step only and cannot remove an older rest. Below 3e-8 (`CURCUMA_GPU_ORTH_FLOOR`, 0 = as before) `normaliseOccF` now always
+restores the norms only.
+
+| 1 fs steps, 1410 / 2820 / 7320 atoms | before | now |
+|---|---|---|
+| SCF steps gfn2, 20 / 6 geometries | 190 / 70 | 190 / 70 |
+| SCF steps gfn1 | 160 / 56 | 159 / 57 |
+| of them with the series, gfn2 | 86 / 39 | 4 / 4 |
+| largest abs(C^T S C - 1) in the FP64 step, gfn2 | 1.0e-5 / 8.7e-6 | 9.0e-6 / 8.7e-6 |
+| MD step gfn2, 7320 atoms (n = 1) | 8.6 s | 7.5 s |
+
+Energies at the end of the runs equal within 1e-6 Eh (1410, 2820) and 2e-8 Eh (7320 atoms). Longer trajectories were not compared.
+
 ## Density
 
 - FP32 products while the eigenvectors are FP32 and the previous step had max|dq| > 3e-4 (`CURCUMA_GPU_DENSITY_FP32_DQ`). At 2910 atoms

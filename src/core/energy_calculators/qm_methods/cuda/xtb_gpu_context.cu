@@ -6919,13 +6919,16 @@ __global__ void k_shrink_cols(float* __restrict__ C, const float* __restrict__ t
  * C_i (1 - t_i/2) with t_i = (theta^T theta)_ii, so that the number of electrons stays right; the elements between different
  * orbitals, |theta^T theta|_ij <= max t, stay. Allowed while their sum over the steps is below 1e-4 max|dq|: at 1e-2
  * the first SCF of a series took three more iterations. The last step (FP64) measures C_o^T S C_o and removes the rest.
- * 1 = done, 0 = rest too large (C untouched), -1 = failed. CURCUMA_GPU_ORTH_NORMS = the 1e-4, 0 = off.
+ * 1 = done, 0 = rest too large (C untouched), -1 = failed. CURCUMA_GPU_ORTH_NORMS = the 1e-4, 0 = off;
+ * CURCUMA_GPU_ORTH_FLOOR = t below which the norms always do, 0 = no such limit.
  * Claude Generated (Dec 2026).
  */
 int XtbGpuContext::Impl::normaliseOccF(int n, int no, const float* theta, float* C, float* t, float max_theta)
 {
     static const double limit = [] { const char* e = std::getenv("CURCUMA_GPU_ORTH_NORMS"); return e && *e ? std::atof(e) : 1.0e-4; }();
-    if (!(limit > 0.0) || !(max_theta * max_theta < limit * last_dq)) return 0;
+    // A rest below the FP32 rounding of C (6e-8) is nothing the series could remove; it knows the angles of this step only.
+    static const double floor = [] { const char* e = std::getenv("CURCUMA_GPU_ORTH_FLOOR"); return e && *e ? std::atof(e) : 3.0e-8; }();
+    if (!(limit > 0.0) || !(max_theta * max_theta < std::max(limit * last_dq, floor))) return 0;
     const int b = 256;
     const size_t nocc = static_cast<size_t>(n) * no;
     dPsMax.zero(1, stream);
@@ -6935,7 +6938,7 @@ int XtbGpuContext::Impl::normaliseOccF(int n, int no, const float* theta, float*
     if (cudaGetLastError() != cudaSuccess || cudaStreamSynchronize(stream) != cudaSuccess) return -1;
     float tmax = 0.0f;
     std::memcpy(&tmax, &maxbits, sizeof(float));
-    const bool ok = ps_orth_rest + tmax < limit * last_dq;
+    const bool ok = tmax < floor || ps_orth_rest + tmax < limit * last_dq;
     static const bool trace = std::getenv("CURCUMA_PSEUDO_TRACE") != nullptr;
     if (trace) fprintf(stderr, "PSTRACE norms: max|dq| %.3g largest t %.3g rest %.3g %s\n", last_dq, static_cast<double>(tmax),
                        static_cast<double>(ps_orth_rest), ok ? "norms only" : "series");
