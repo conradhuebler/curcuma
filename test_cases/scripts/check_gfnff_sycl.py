@@ -25,6 +25,7 @@ import sys
 import tempfile
 
 METHOD = "gfnff"       # check_xtb_sycl.py sets gfn1 or gfn2
+BACKEND = os.environ.get("CURCUMA_CHECK_BACKEND", "sycl")   # the same checks with cuda or rocm (docs/SQM_PLATFORM_TASKS_2026-12.md)
 GRAD_LIMIT = 1e-9      # Eh/Angstrom
 MD_LIMIT = 1e-6        # Eh, printed with 6 decimals
 ENERGY_LIMIT = 2e-8    # Eh, the printed energy has 8 decimals
@@ -67,7 +68,7 @@ def run(binary, xyz, extra, sp=True):
 
 def compare(name, binary, xyz, gpu_extra, common=()):
     e0, g0 = run(binary, xyz, list(common))
-    e1, g1 = run(binary, xyz, ["-gpu", "sycl", "-gpu_strict", "true"] + list(common) + gpu_extra)
+    e1, g1 = run(binary, xyz, ["-gpu", BACKEND, "-gpu_strict", "true"] + list(common) + gpu_extra)
     if not g0 or len(g0) != len(g1):
         print(f"{name}: gradient sizes {len(g0)} / {len(g1)} FAIL")
         return False
@@ -105,7 +106,7 @@ def md(name, binary, xyz, gpu_extra, steps, common=()):
     args = ["-md.max_time", str(steps), "-md.time_step", "1", "-md.seed", "7", "-md.thermostat", "none",
             "-md.print_frequency", "1", "-md.dump_frequency", "100000"] + list(common)
     a, _ = run(binary, xyz, args, sp=False)
-    b, _ = run(binary, xyz, args + ["-gpu", "sycl", "-gpu_strict", "true"] + gpu_extra, sp=False)
+    b, _ = run(binary, xyz, args + ["-gpu", BACKEND, "-gpu_strict", "true"] + gpu_extra, sp=False)
     d = max((abs(x - y) for x, y in zip(a, b)), default=1.0)
     ok = len(a) == len(b) and len(a) >= steps and d <= MD_LIMIT
     print(f"MD {name}: {len(a)} / {len(b)} rows, max |dEpot| = {d:.1e} Eh {'ok' if ok else 'FAIL'}")
@@ -117,10 +118,10 @@ def main():
         print(__doc__)
         return 2
     binary, root, mode = os.path.abspath(sys.argv[1]), sys.argv[2], sys.argv[3]
-    if not os.path.exists(os.path.join(os.path.dirname(binary), "libcurcuma_sycl.so")):
+    if not os.path.exists(os.path.join(os.path.dirname(binary), f"libcurcuma_{BACKEND}.so")):
         print("SKIP: no SYCL plugin next to the binary")
         return 77
-    probe = subprocess.run([binary, "-sp", os.path.abspath(os.path.join(root, "small/water.xyz")), "-method", "gfnff", "-gpu", "sycl",
+    probe = subprocess.run([binary, "-sp", os.path.abspath(os.path.join(root, "small/water.xyz")), "-method", "gfnff", "-gpu", BACKEND,
                             "-gpu_strict", "true", "-no_bmt", "-gfnff.cache_topology", "false"], capture_output=True, text=True,
                            cwd=tempfile.gettempdir())
     if probe.returncode == 3:

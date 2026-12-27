@@ -46,7 +46,7 @@ def shift_atoms(path, width=0.05):
 
 def fd(name, binary, xyz, common, count=6, h=0.002):
     """Central differences of the assembled energy, `count` random components."""
-    args = ["-gpu", "sycl", "-gpu_strict", "true"] + TIGHT + common
+    args = ["-gpu", c.BACKEND, "-gpu_strict", "true"] + TIGHT + common
     _, g = c.run(binary, xyz, args)
     lines = open(xyz).read().splitlines()
     rng, worst = random.Random(3), 0.0
@@ -71,16 +71,16 @@ def main():
         print(__doc__)
         return 2
     binary, root, mode = os.path.abspath(sys.argv[1]), sys.argv[2], sys.argv[3]
-    if not os.path.exists(os.path.join(os.path.dirname(binary), "libcurcuma_sycl.so")):
+    if not os.path.exists(os.path.join(os.path.dirname(binary), f"libcurcuma_{c.BACKEND}.so")):
         print("SKIP: no SYCL plugin next to the binary")
         return 77
     path = lambda f: os.path.abspath(os.path.join(root, f))
-    if subprocess.run([binary, "-sp", path("small/water.xyz"), "-method", "gfn2", "-gpu", "sycl", "-gpu_strict", "true", "-no_bmt"],
+    if subprocess.run([binary, "-sp", path("small/water.xyz"), "-method", "gfn2", "-gpu", c.BACKEND, "-gpu_strict", "true", "-no_bmt"],
                       capture_output=True, cwd=tempfile.gettempdir()).returncode == 3:
         print("SKIP: no usable Intel GPU")
         return 77
     if mode in ("series_gfn2", "series_gfn1"):
-        return subprocess.run([os.path.abspath(sys.argv[4]), "sycl", path("bulk/peo201-chain.xyz"), "16", mode[7:]]).returncode
+        return subprocess.run([os.path.abspath(sys.argv[4]), c.BACKEND, path("bulk/peo201-chain.xyz"), "16", mode[7:]]).returncode
     res = []
     for m in ("gfn2", "gfn1"):
         c.METHOD = m
@@ -107,12 +107,12 @@ def main():
             res.append(fd(f"{m} 173 triplet, spin polarisation", binary, f, triplet, 3))
             _, g_cpu = c.run(binary, f, TIGHT + cation)
             os.environ["CURCUMA_GPU_HOST_GRADIENT"] = "1"     # needs P, Pm and the orbitals of both spins on the host
-            _, g_host = c.run(binary, f, ["-gpu", "sycl"] + TIGHT + cation)
+            _, g_host = c.run(binary, f, ["-gpu", c.BACKEND] + TIGHT + cation)
             del os.environ["CURCUMA_GPU_HOST_GRADIENT"]
             dev = max(abs(x - y) for a, b in zip(g_cpu, g_host) for x, y in zip(a, b))
             print(f"{m} gradient on the host from the orbitals of the card: max |dG| = {dev:.1e} Eh/A {'ok' if dev <= 1e-8 else 'FAIL'}")
             res.append(dev <= 1e-8)
-            out = subprocess.run([binary, "-sp", f, "-method", m, "-gpu", "sycl", "-no_bmt"] + triplet, capture_output=True, text=True,
+            out = subprocess.run([binary, "-sp", f, "-method", m, "-gpu", c.BACKEND, "-no_bmt"] + triplet, capture_output=True, text=True,
                                  cwd=tempfile.gettempdir(), env={**os.environ, "CURCUMA_PSEUDO_TRACE": "1"})
             steps = out.stderr.count("fractional step: core") + out.stderr.count("pseudo step taken")
             print(f"{m} rotation steps: {steps} {'ok' if steps > 0 else 'FAIL'}")
@@ -122,6 +122,11 @@ def main():
             for o in (["-solvent_model", "alpb", "-solvent", "water"], ["-solvent_model", "gbsa", "-solvent", "water"],
                       ["-xtb.solvent_model", "cosmo", "-solvent", "water"], ["-scf_mixed_precision", "false"], ["-scf_guess", "h0"]):
                 sp("caffeine " + " ".join(o), f, o)
+            # solvation above 250 basis functions: gfn1 with ALPB on the resident loop, else the gfn2 potential of the card plus terms of the host
+            f, cation = path("clusters/jl22-bgal.conf6.xyz"), ["-charge", "1", "-spin", "1"]
+            for n, o in (("ALPB", ["-solvent", "water"]), ("ALPB cation", ["-solvent", "water"] + cation), ("CPCM", ["-solvent", "water", "-solvent_model", "cpcm"]),
+                         ("ALPB cation, spin polarisation", ["-solvent", "water", "-xtb.spin_polarization", "true"] + cation)):
+                sp("173 " + n, f, o)
             for o in ("on", "off"):   # both kernel sets in the screened storage; off is the default on CUDA
                 sp(f"macrocycle, screened, pair kernels {o}", path("clusters/macrocycle-bgal.xyz"), ["-gpu_pair_kernels", o, "-gpu_sparse_integrals", "on"])
             # small gap: the LUMO occupation is above 1e-12, W must still take the occupied block of the pseudo step only
@@ -138,6 +143,7 @@ def main():
         elif mode == "md":
             res.append(c.md(f"{m} caffeine", binary, path("medium/caffeine.xyz"), [], 10, TIGHT))
             res.append(c.md(f"{m} jl22-bgal", binary, path("clusters/jl22-bgal.conf6.xyz"), [], 5, TIGHT))
+            res.append(c.md(f"{m} jl22-bgal, ALPB water", binary, path("clusters/jl22-bgal.conf6.xyz"), [], 5, TIGHT + ["-solvent", "water"]))
         elif mode == "fd":
             res.append(fd(f"{m} caffeine", binary, path("medium/caffeine.xyz"), []))
             res.append(fd(f"{m} iodomethane", binary, path("small/iodomethane.xyz"), []))

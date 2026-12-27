@@ -1624,13 +1624,16 @@ double XTB::Calculation(bool gradient)
     const bool solv_blocks_device =
         m_solvation && !(solv_born && m_gpu_scf && m_gpu_scf->supportsDeviceSolvation());
     bool use_device_potential = false;
+    // Claude Generated (Dec 2026): spin polarisation, COSMO and CPCM add host terms to the potential; the device then only delivers the GFN2 part.
+    const bool host_terms = solv_blocks_device || spin_pol;
+    bool potential_download = false;
     // Claude Generated (Sep 2026): whether the 18 nat^2 multipole interaction matrices sit on
     // the device (stored path) and how much that is - used to explain a device-memory failure
     // of the resident loop, which is where the shortage actually surfaces.
     bool   mp_stored_on_device = false;
     double mp_stored_bytes     = 0.0;
     if (use_gpu_resident && gpu_multipole && m_method == MethodType::GFN2 && m_mp_initialized
-        && !solv_blocks_device && !m_pbc && !spin_pol   // G1: the device potential (gamma, D4, multipoles) has no images; spin: not in the device potential
+        && !m_pbc && (!host_terms || m_gpu_scf->supportsPotentialDownload())   // G1: the device potential (gamma, D4, multipoles) has no images
         && m_gpu_scf->supportsDeviceDispersion() && m_gpu_scf->supportsDevicePotential()) {
         // Prime the D4 reference set + device beginDispersion (the m_d4_prepared
         // first-call path); the returned potential is discarded here.
@@ -1716,7 +1719,7 @@ double XTB::Calculation(bool gradient)
         }
         // WP4b: upload the Born matrix so the device build adds v_at += B·q_at in-SCF.
         // On failure, drop to the host-driven loop (which still applies solvation).
-        if (use_device_potential && solv_born) {
+        if (use_device_potential && solv_born && !host_terms) {
             if (!m_gpu_scf->beginSolvation(nat, solv_born)) {
                 use_device_potential = false;
                 if (verb >= 2)
@@ -1726,8 +1729,12 @@ double XTB::Calculation(bool gradient)
         if (verb >= 2)
             CurcumaLogger::info(use_device_potential
                 ? "SCF: GFN2 potential (Coulomb+third-order+multipole+D4"
-                  + std::string(solv_born ? "+solvation" : "") + ") built on the device"
+                  + std::string(solv_born && !host_terms ? "+solvation" : "") + ") built on the device"
                 : "SCF: device potential build unavailable; host potential build");
+        if (host_terms) {
+            potential_download = use_device_potential;
+            use_device_potential = false;
+        }
     }
 
     // WP-PERIODIC-XTB R2 (Claude Generated, Nov 2026): the GFN2 potential with a cell on the device (periodic gamma
@@ -2288,15 +2295,30 @@ double XTB::Calculation(bool gradient)
         // Multipole below). m_pot is rebuilt once post-SCF for the gradient.
         if (!use_device_potential) {
             m_pot.reset();
+            bool from_device = false;
+            if (potential_download) {   // the GFN2 part: Coulomb, third order, multipoles, D4
+                const auto t_disp0 = clock::now();
+                std::vector<double> W, dWq;
+                m_d4_generator->buildRefWFlat(m_atoms, m_wfn.q_at, W, dWq);
+                from_device = m_gpu_scf->potentialFromDevice(m_wfn.q_sh, m_wfn.dp_at, m_wfn.qp_at, W, dWq, m_pot.v_sh, m_pot.v_at, m_pot.v_dp, m_pot.v_qp);
+                acc_disp += ms(t_disp0, clock::now());
+                if (!from_device) {
+                    CurcumaLogger::warn("SCF: GFN2 potential on the device failed; host potential for the rest of this SCF");
+                    potential_download = false;
+                    m_pot.reset();
+                }
+            }
 
+            if (!from_device) {
             // Isotropic Coulomb: v_sh += γ * q_sh
             addCoulombShellPotential(m_pot);
 
             // Third-order: add to v_at/v_sh
             addThirdOrderPotential(m_pot);
+            }
 
             // GFN2 multipole
-            if (m_method == MethodType::GFN2) {
+            if (m_method == MethodType::GFN2 && !from_device) {
                 // -xtb.rocm_device_multipole: same assignments as addMultipolePotential
                 // (v_at replaced, v_dp/v_qp set), computed on the device. Claude Generated (Oct 2026).
                 bool mp_on_dev = false;

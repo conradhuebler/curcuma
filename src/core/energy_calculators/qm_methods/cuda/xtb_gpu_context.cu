@@ -305,6 +305,8 @@ struct XtbGpuContext::Impl {
     // + HB diagonal; symmetric, column-major). When solv_active, the device potential
     // build adds v_at += B·q_at (GFN2 Mulliken charges) so the SCF feels the solvent.
     CudaBuffer<double> dSolvB;      // Born matrix B, nat·nat
+    CudaBuffer<double> dSolvShift;  // GFN1: B cm5, nat
+    bool               solv_shift = false;
     bool               solv_active = false;
 
     // Stage 6 (S6.1): device occupation. k_occupations fills the resident dOcc
@@ -15613,17 +15615,20 @@ bool XtbGpuContext::beginPotentialPeriodic(int nat, int nsh, const double* dkern
 // the device potential build adds the in-SCF reaction field v_at += B·q_at. Call once
 // per geometry after beginPotential() (GFN2 Mulliken path only). born_mat is the
 // symmetric, keps-scaled m_born_mat (column-major == row-major for a symmetric matrix).
-bool XtbGpuContext::beginSolvation(int nat, const double* born_mat)
+bool XtbGpuContext::beginSolvation(int nat, const double* born_mat, const double* v_shift)
 {
     if (!ok() || nat <= 0 || !born_mat) return false;
     cudaStream_t stream = m_impl->stream;
     const size_t nn = static_cast<size_t>(nat) * static_cast<size_t>(nat);
     try {
         m_impl->dSolvB.ensure(static_cast<int>(nn));
+        if (v_shift) m_impl->dSolvShift.ensure(nat);
     } catch (...) {
         return false;
     }
     m_impl->dSolvB.upload(born_mat, static_cast<int>(nn), stream);
+    if (v_shift) m_impl->dSolvShift.upload(v_shift, nat, stream);
+    m_impl->solv_shift = v_shift != nullptr;
     m_impl->solv_active = true;
     return cudaStreamSynchronize(stream) == cudaSuccess;
 }
@@ -15649,6 +15654,26 @@ bool XtbGpuContext::residentSolvePotential(const double* q_sh, const double* dp_
     m_impl->dD4dWq.upload(dWq, nat * Impl::D4_MAX_REF, stream);
 
     return buildDevicePotentialAndSolve(n, fp32, n_eig, eps_out, /*download_eps=*/true);
+}
+
+bool XtbGpuContext::residentPotential(const double* q_sh, const double* dp_at, const double* qp_at, const double* W, const double* dWq, int n,
+                                      double* v_sh, double* v_at, double* v_dp, double* v_qp)
+{
+    Impl& I = *m_impl;
+    if (!ok() || n <= 0 || n != I.resident_n || I.resident_nat <= 0 || I.pot_nsh <= 0 || I.dD4C6Flat.empty() || I.dGamma.empty()) return false;
+    cudaStream_t stream = I.stream;
+    const int nat = I.resident_nat, nsh = I.pot_nsh;
+    I.dPotQsh.upload(q_sh, nsh, stream);
+    I.dInDpAt.upload(dp_at, 3 * nat, stream);
+    I.dInQpAt.upload(qp_at, 6 * nat, stream);
+    I.dD4W.upload(W, nat * Impl::D4_MAX_REF, stream);
+    I.dD4dWq.upload(dWq, nat * Impl::D4_MAX_REF, stream);
+    if (!buildDevicePotentialOnly(n)) return false;
+    I.dVsh.download(v_sh, nsh, stream);
+    I.dVat.download(v_at, nat, stream);
+    I.dVdp.download(v_dp, 3 * nat, stream);
+    I.dVqp.download(v_qp, 6 * nat, stream);
+    return cudaStreamSynchronize(stream) == cudaSuccess;
 }
 
 // Stage 6 core: build the full GFN2 potential from the RESIDENT mixed SCC inputs
@@ -15791,6 +15816,15 @@ bool XtbGpuContext::buildDevicePotentialOnlyGfn1(int n)
     k_vsh_third<<<(nat + b - 1) / b, b, 0, stream>>>(nat, m_impl->dQat.ptr, m_impl->dGamma3At.ptr,
                                                      m_impl->dVat.ptr);
     if (cudaGetLastError() != cudaSuccess) return false;
+    if (m_impl->solv_active) {   // reaction field of q + cm5: v_at += B q + B cm5 (Claude Generated, Dec 2026; as in the ROCm loop)
+        const double one = 1.0;
+        if (cublasDgemv(m_impl->cublas, CUBLAS_OP_N, nat, nat, &one, m_impl->dSolvB.ptr, nat, m_impl->dQat.ptr, 1, &one, m_impl->dVat.ptr, 1) != CUBLAS_STATUS_SUCCESS)
+            return false;
+        if (m_impl->solv_shift) {
+            k_vat_add_d4<<<(nat + b - 1) / b, b, 0, stream>>>(nat, m_impl->dSolvShift.ptr, m_impl->dVat.ptr);
+            if (cudaGetLastError() != cudaSuccess) return false;
+        }
+    }
     k_expand_vao<<<(n + b - 1) / b, b, 0, stream>>>(n, m_impl->dVsh.ptr, m_impl->dVat.ptr,
                                                     m_impl->dAo2sh.ptr, m_impl->dAo2at.ptr,
                                                     m_impl->dVao.ptr);

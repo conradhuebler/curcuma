@@ -617,7 +617,10 @@ public:
      * Upload the nat×nat Born interaction matrix B (keps-scaled, symmetric) once per
      * geometry, after beginPotential; the device build then adds v_at += B·q_at so the
      * GFN2 device/resident SCF feels the reaction field (GFN2 Mulliken charges). */
-    bool beginSolvation(int nat, const double* born_mat);
+    bool beginSolvation(int nat, const double* born_mat, const double* v_shift = nullptr);   ///< v_shift: GFN1, B cm5 (Dec 2026)
+    /// GFN2 potential of the given charges and moments, built on the device and downloaded (Claude Generated, Dec 2026).
+    bool residentPotential(const double* q_sh, const double* dp_at, const double* qp_at, const double* W, const double* dWq, int n,
+                           double* v_sh, double* v_at, double* v_dp, double* v_qp);
 
     /// Per SCF iteration: build v_sh (γ·q_sh + shell third-order) + the multipole
     /// v_dp/v_qp + v_at scalar shift + the resident D4 dE/dq, expand v_ao, fold into

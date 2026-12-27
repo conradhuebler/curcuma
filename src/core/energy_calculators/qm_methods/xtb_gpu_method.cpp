@@ -940,6 +940,34 @@ public:
         return m_ctx->beginSolvation(nat, born_mat);
     }
 
+    /// Claude Generated (Dec 2026): run on Intel GPUs only; CUDA keeps the host terms on the host. CURCUMA_GPU_HOST_POTENTIAL=1 as well.
+    static bool deviceHostTerms()
+    {
+#ifdef USE_SYCL
+        static const bool off = [] { const char* e = std::getenv("CURCUMA_GPU_HOST_POTENTIAL"); return e && *e == '1'; }();
+        return !off;
+#else
+        return false;
+#endif
+    }
+    bool supportsDeviceSolvationGfn1() const override { return deviceHostTerms(); }
+    bool beginSolvationGfn1(int nat, const double* born_mat, const double* v_shift) override
+    {
+        return m_ctx && m_ctx->beginSolvation(nat, born_mat, v_shift);
+    }
+    bool supportsPotentialDownload() const override { return deviceHostTerms(); }
+    bool potentialFromDevice(const Vector& q_sh, const Eigen::MatrixXd& dp_at, const Eigen::MatrixXd& qp_at, const std::vector<double>& W,
+                             const std::vector<double>& dWq, Vector& v_sh, Vector& v_at, Eigen::MatrixXd& v_dp, Eigen::MatrixXd& v_qp) override
+    {
+        if (!m_ctx || m_n <= 0 || m_nat <= 0) return false;
+        v_sh.resize(q_sh.size());
+        v_at.resize(m_nat);
+        v_dp.resize(3, m_nat);
+        v_qp.resize(6, m_nat);
+        return m_ctx->residentPotential(q_sh.data(), dp_at.data(), qp_at.data(), W.data(), dWq.data(), m_n,
+                                        v_sh.data(), v_at.data(), v_dp.data(), v_qp.data());
+    }
+
     bool solvePotential(const Vector& q_sh, const Eigen::MatrixXd& dp_at,
                         const Eigen::MatrixXd& qp_at, const std::vector<double>& W,
                         const std::vector<double>& dWq, Vector& eps,

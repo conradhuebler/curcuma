@@ -139,7 +139,7 @@ rotation step decide (gap above 0.05 Eh, angle below 0.05), otherwise the full s
 angles instead of two ([below](#coupled-angles-in-the-first-scf-step)). A full solve is forced after 200 geometries (20 until the true gap was tested in every geometry, see [below](#homo-lumo-and-gap-with-carried-orbitals-wrong-until-dec-25-2026)) and after an SCF with more than 4 extra steps.
 `CURCUMA_GPU_CARRY=<n>` sets the 20, 0 switches it off.
 
-Used from 250 basis functions on (1000 until Dec 27, 2026), closed shell, resident loop. Not used with a cell, spin polarisation or ALPB with gfn1 (other loop).
+Used from 250 basis functions on (1000 until Dec 27, 2026), closed shell, resident loop. Not used with a cell or spin polarisation (other loop).
 
 | MD, ms per step, before / after | 648 atoms | 1410 | 2910 |
 |---|---|---|---|
@@ -438,7 +438,7 @@ AI-generated, machine-tested, Dec 27, 2026, one Arc Pro B70. With `-xtb.spin_pol
 matrix (as on the CPU, [SQM_THREADING.md](SQM_THREADING.md)): `XtbGpuContext::spinChannelSolve` exchanges the orbitals, the density and the state of the rotation steps
 of that spin (`Impl::SpinChannel`) with those of the context and runs the SCF step of a molecule without polarisation. A spin with a gap above 0.04 Eh and 40 kT takes the
 steps for doubly occupied orbitals, else `fractionalStep()`. P, Pm and W are put together after the SCF; density and orbitals reach the host when something reads them
-(orbitals after rotation steps by one more eigensolve per spin). Potential and mixing stay on the host. From 250 basis functions on, at least one electron per spin;
+(orbitals after rotation steps by one more eigensolve per spin). Spin potential and mixing stay on the host, see also the next section. From 250 basis functions on, at least one electron per spin;
 `CURCUMA_GPU_SPIN_CHANNELS=0` selects the former path (two eigensolves per iteration), the one of CUDA and ROCm.
 
 | ms per MD step (steps 14 to 44), cation, 8 threads, gfn2 / gfn1 | before (n = 1) | now (n = 2) | without polarisation | CPU, with polarisation |
@@ -447,12 +447,28 @@ steps for doubly occupied orbitals, else `fractionalStep()`. P, Pm and W are put
 | 231 atoms | 260 / 324 | 100 / 72 | 45 / 43 | 107 / 133 |
 | 325 atoms | 455 / 584 | 140 / 103 | 64 / 55 | 107 / 133 |
 
-gfn2 is not faster than the CPU here. Left at 231 atoms: 3 FP32 eigensolves per spin and SCF (46 of about 100 ms), potential with D4 on the host (20 ms).
+gfn2 is not faster than the CPU at 173 and 325 atoms. Left at 231 atoms: 3 FP32 eigensolves per spin and SCF (46 of about 100 ms).
 Gradient against the CPU at a threshold of 1e-9, 173, 231 and 325 atoms, cation and triplet, both methods: at most 2.3e-9 Eh/A; screened and dense storage, FP64 only, ALPB: 2.4e-9; O2, OH
 (former path): 1.1e-10; default threshold 2.0e-5. Differences of the printed energy: 1.1e-6 at a resolution of 1.5e-6. The central
 differences of the ctest are off by 5.5e-6 at h = 0.002 A, growing with h^2 and the same on the CPU (error of the formula). ctest `xtb_sycl_spin` fails when no rotation step runs; it also compares the gradient made on the host
 from the density and orbitals of the card (`CURCUMA_GPU_HOST_GRADIENT=1`). nvcc 13.5: no error.
 Not tested: more than 325 atoms, more than two unpaired electrons, d elements, NVE, optimisations, two GPUs.
+
+### Potential of the card with terms of the host
+
+AI-generated, machine-tested, Dec 27, 2026, one Arc Pro B70. gfn2 with spin polarisation, COSMO or CPCM: the card builds Coulomb, third order, multipoles and D4
+(`residentPotential`), the host adds the spin or solvent part. gfn1 with ALPB or GBSA: resident loop with v_at += B q + B cm5 (`beginSolvationGfn1`, as on ROCm).
+`CURCUMA_GPU_HOST_POTENTIAL=1`: the former path. Not used on CUDA (`deviceHostTerms()`).
+
+| ms per MD step (14 to 34), 231 atoms, cation, n = 2 | before | now |
+|---|---|---|
+| gfn2, spin polarisation | 92 | 83 |
+| gfn1, ALPB water | 140 | 47 |
+
+COSMO and CPCM: the solver on the host dominates (above 450 ms per step), gain not measured reliably. Gradient against the CPU at 1e-9, 173 atoms: ALPB (water, CHCl3), GBSA, COSMO, CPCM,
+cation, spin polarisation, both methods: at most 3.4e-9 Eh/A. gfn2 with COSMO and an open shell does not converge at 1e-9 (cation: neither on the CPU; triplet with spin polarisation:
+only on the CPU, the former path of the card fails as well); at the default threshold 6.7e-6.
+MD of 12 steps, gfn1 in water, 231 atoms, neutral and cation: energies as on the CPU in every printed digit. ctest `xtb_sycl_options`, `xtb_sycl_md`.
 
 ## Pair kernels on CUDA
 

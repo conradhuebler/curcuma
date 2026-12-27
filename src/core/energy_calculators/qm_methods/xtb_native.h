@@ -1051,6 +1051,13 @@ struct GpuScfBackend {
     virtual bool beginSolvationGfn1(int nat, const double* born_mat, const double* v_shift)
     { (void)nat; (void)born_mat; (void)v_shift; return false; }
 
+    /// Claude Generated (Dec 2026): GFN2 potential (Coulomb, third order, multipoles, D4) of the given charges and moments, built on the device after
+    /// beginPotential*() and returned: the host-driven loop with spin polarisation, COSMO or CPCM adds its own terms to it.
+    virtual bool supportsPotentialDownload() const { return false; }
+    virtual bool potentialFromDevice(const Vector& q_sh, const Eigen::MatrixXd& dp_at, const Eigen::MatrixXd& qp_at, const std::vector<double>& W,
+                                     const std::vector<double>& dWq, Vector& v_sh, Vector& v_at, Eigen::MatrixXd& v_dp, Eigen::MatrixXd& v_qp)
+    { (void)q_sh; (void)dp_at; (void)qp_at; (void)W; (void)dWq; (void)v_sh; (void)v_at; (void)v_dp; (void)v_qp; return false; }
+
     /* ----- Spin polarisation on the host-driven device loop (Nov 2026) --------------------- *
      * Claude Generated (docs/SPIN_POLARISATION.md, section GPU). -xtb.spin_polarization with
      * -spin N > 0: the host builds the charge potential v_ao and the spin potential u_ao
