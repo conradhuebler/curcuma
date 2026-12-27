@@ -81,6 +81,8 @@ def main():
             for o in (["-solvent_model", "alpb", "-solvent", "water"], ["-solvent_model", "gbsa", "-solvent", "water"],
                       ["-xtb.solvent_model", "cosmo", "-solvent", "water"], ["-scf_mixed_precision", "false"], ["-scf_guess", "h0"]):
                 sp("caffeine " + " ".join(o), f, o)
+            for o in ("on", "off"):   # both kernel sets in the screened storage; off is the default on CUDA
+                sp(f"macrocycle, screened, pair kernels {o}", path("clusters/macrocycle-bgal.xyz"), ["-gpu_pair_kernels", o, "-gpu_sparse_integrals", "on"])
             # small gap: the LUMO occupation is above 1e-12, W must still take the occupied block of the pseudo step only
             for m in ("caesium-iodide", "caffeine"):
                 sp(m + ", FP64 pseudo-diagonalisation", path(("small/" if m != "caffeine" else "medium/") + m + ".xyz"), ["-scf_pseudo_diag_fp64", "true"])

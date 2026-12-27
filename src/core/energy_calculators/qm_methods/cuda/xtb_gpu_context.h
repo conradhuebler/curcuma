@@ -299,6 +299,8 @@ public:
     void setPseudoDiagonalisation(bool on, double max_dq, int max_steps, bool fp64 = false);
     /// Claude Generated (Dec 2026): FP64 pseudo steps only from n basis functions on (0 = always). SYCL default: smaller matrices
     /// are solved faster on the host.
+    void setPairKernels(bool on);   ///< shell-pair and atom-pair kernels of Dec 2026 (-gpu_pair_kernels), before the first geometry
+    bool pairKernels() const;
     void setCellScf(bool on);   ///< the SCF has a unit cell: no FP64 pseudo steps (its gradient needs eigenvectors)
     void setPseudoFp64MinNao(int n);
     /// Claude Generated (Dec 2026): allow the FP64 pseudo step for the occupied orbitals only (Intel GPUs; no effect elsewhere).

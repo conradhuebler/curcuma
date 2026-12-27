@@ -267,15 +267,25 @@ struct XtbGpuContext::Impl {
     int                mp_pbc_nat = 0;
     bool               pot_pbc = false;
     double             mp_dmp3 = 3.0, mp_dmp5 = 4.0;
+    /// Claude Generated (Dec 2026): integrals and gradient by shell pairs, atom-pair kernels with fewer operations (k_*_short), D4
+    /// three-body term in FP32, pair list kept over geometries (setPairKernels, -gpu_pair_kernels). Off: the former kernels.
 #ifdef USE_SYCL
-    /// Atom-pair kernels with fewer operations (k_*_short), CURCUMA_GPU_PAIR_SHORT=0: off.
-    static bool pairShort() { static const bool on = [] { const char* e = std::getenv("CURCUMA_GPU_PAIR_SHORT"); return !(e && *e == '0'); }(); return on; }
+    bool pair_kernels = true;
+#else
+    bool pair_kernels = false;   // not measured on NVIDIA cards
+#endif
+    /// Claude Generated (Dec 2026): D4 three-body term with FP32 triples into dAtmEat, dAtmGrad, dAtmDcn (see k_atm32_triples).
+    CudaBuffer<float> dAtmV, dAtmC, dAtmSc6;
+    CudaBuffer<double> dAtmPart;
+    bool atmFP32(int nat, int total, double s9, double a1, double a2, double cut2);
+    /// k_*_short, CURCUMA_GPU_PAIR_SHORT=0: off.
+    bool pairShort() const { return pair_kernels && pairShortWanted(); }
+    static bool pairShortWanted() { static const bool on = [] { const char* e = std::getenv("CURCUMA_GPU_PAIR_SHORT"); return !(e && *e == '0'); }(); return on; }
     bool mpShort() const { return pairShort() && mp_otf && mp_dmp3 == 3.0 && mp_dmp5 == 4.0; }
     int                d4_nslot = 0;           ///< elements present (0: more than D4_SLOTS or without references)
     CudaBuffer<int>    dD4Slot, dD4SlotZ;
     CudaBuffer<double> dD4SlotR;
     CudaBuffer<float>  dD4Tab;                 ///< tables of k_d4_dedq_tables
-#endif
     CudaBuffer<double> dMpXyz;      // geometry (Bohr), 3·nat
     CudaBuffer<double> dMpRad;      // CN-dependent damping radii, nat
     CudaBuffer<double> dMpDkernel;  // on-site dipole XC kernel, nat
@@ -780,10 +790,6 @@ struct XtbGpuContext::Impl {
             && !dens_compl && !std::getenv("CURCUMA_GPU_FAIL_LPROBE");
     }
     bool gramWithS(int n, int nc, const float* Sf, const float* C, float* T, float* M);
-    /// Claude Generated (Dec 2026): D4 three-body term with FP32 triples into dAtmEat, dAtmGrad, dAtmDcn (see k_atm32_triples).
-    CudaBuffer<float> dAtmV, dAtmC, dAtmSc6;
-    CudaBuffer<double> dAtmPart;
-    bool atmFP32(int nat, int total, double s9, double a1, double a2, double cut2);
     /// Start of an SCF: CURCUMA_GPU_CARRY = geometries without a full solve (default 200, 0 = off; the true gap is tested in every geometry). An SCF that took clearly more
     /// steps than the one with the last full solve forces a full solve for the next geometry.
     void beginCarry()
@@ -1268,7 +1274,6 @@ struct XtbGpuContext::Impl {
     std::vector<int>   h_sp_row, h_sp_col;       // host copy (dense downloads)
     // Per-atom screening data captured in beginBasis (geometry independent).
     std::vector<int>    h_z, h_at_ao0, h_at_nao;
-#ifdef USE_SYCL
     /// Claude Generated (Dec 2026): shell pairs (A < B) of the pattern for k_grad_h0_shellpair, grouped by (l_a, l_b) and by the
     /// number of primitives, so that neighbouring work items do the same work.
     CudaBuffer<int>  dShPair;
@@ -1282,7 +1287,6 @@ struct XtbGpuContext::Impl {
     std::vector<int> h_sh_ang, h_sh_iao, h_sh_nprim, h_at_sh0;
     void buildShellPairs(const std::vector<std::vector<int>>& nb, const std::vector<std::vector<int>>& nb_off,
                          const std::vector<int>& colptr, const double* xyz_bohr);   ///< empty nb_off: dense matrix
-#endif
     std::vector<double> h_at_amin, h_at_cmax;
     bool                h_ao_contiguous = false;
 
@@ -1291,9 +1295,7 @@ struct XtbGpuContext::Impl {
     /// rest of the process (the CPU fallback then runs with a clean device).
     void releaseLarge()
     {
-#ifdef USE_SYCL
         pat_ready = false;
-#endif
         for (CudaBuffer<double>* b : { &dH0, &dS, &dL, &dC, &dP, &dCw, &dCs, &dCa, &dPm, &dWork, &dDpInt, &dQpInt,
                                        &dSdR, &dPotrfWork, &dW, &dGamma, &dMpAmatSD, &dMpAmatDD,
                                        &dMpAmatSQ, &dSolvB, &dEeqM, &dEeqWork })
@@ -1585,9 +1587,7 @@ __global__ void k_multipole_ints(
     const double* __restrict__ prim_alpha, const double* __restrict__ prim_coeff,
     const double* __restrict__ xyz, const double* __restrict__ S,
     double* __restrict__ dp_int, double* __restrict__ qp_int
-#ifdef USE_SYCL
     , int onsite_only   // zero between different atoms (k_multipole_ints_shellpair follows)
-#endif
     )
 {
     const int mu = blockIdx.x * blockDim.x + threadIdx.x;
@@ -1598,13 +1598,11 @@ __global__ void k_multipole_ints(
 
     const int isha = ao2sh[mu], iat = ao2at[mu];
     const int ishb = ao2sh[nu], jat = ao2at[nu];
-#ifdef USE_SYCL
     if (onsite_only && iat != jat) {
         for (int c = 0; c < 3; ++c) dp_int[c * nn + mn] = 0.0;
         for (int c = 0; c < 6; ++c) qp_int[c * nn + mn] = 0.0;
         return;
     }
-#endif
     const int la = ang_sh[isha], lb = ang_sh[ishb];
     const int sa = mu - iao_sh[isha], sb = nu - iao_sh[ishb];
     const bool dpair = (la >= 2 || lb >= 2);   // X-I1
@@ -2187,7 +2185,6 @@ __global__ void k_grad_h0_pulay_spP(
                          valence, z, se, xyz, v_ao, v_dp, v_qp, grad, dEdcn);
 }
 
-#ifdef USE_SYCL
 /// Primitive pairs with a larger exponent are left out: exp(-52) = 3e-23, the pattern drops integrals below 1e-20. The pair list is
 /// sorted by distance, so that neighbouring work items leave out the same ones.
 constexpr double PRIM_EXP_MAX = 52.0;
@@ -2276,7 +2273,7 @@ __global__ void k_overlap_h0_shellpair(
  * k_multipole_ints / k_multipole_ints_sp. The moments are taken about atom B directly, where a power of r only raises the angular
  * momentum of b; the transposed element (origin A) follows with r_A = r_B + dR:
  *     D_A = D_B + dR S,  Q_A(ij) = Q_B(ij) + dR_i D_B(j) + dR_j D_B(i) + dR_i dR_j S.
- * stride: distance of two components in dp and qp (1 with the components of a pair side by side, d_mp_at; n^2 for dense matrices). One work item per pair and function of B: with
+ * stride: distance of two components in dp and qp (MP_STRIDE, 1 = the components of a pair side by side, see d_mp_at; n^2 for dense matrices). One work item per pair and function of B: with
  * all functions in one the ten sums of each function pair do not fit into the registers.
  */
 __device__ __forceinline__ void d_mp_store(double* __restrict__ dp, double* __restrict__ qp, size_t stride, size_t e, const double* d,
@@ -2531,7 +2528,6 @@ __global__ void k_grad_h0_shellpair(
     gfix_add(&dEdcn[iat], -kcn[isha] * h_factor * sumPS);
     gfix_add(&dEdcn[jat], -kcn[ishb] * h_factor * sumPS);
 }
-#endif
 
 // Section 3: isotropic Coulomb gradient. One thread per shell is, inner js<is.
 //
@@ -2788,9 +2784,14 @@ __global__ void k_sp_scatter(const double* __restrict__ values, const int* __res
 // overlap values of the same entry. dp/qp are 3*nnz / 6*nnz, component k at k*nnz + e.
 // Component k of w (3 or 6) of the stored pair e in the screened dipole and quadrupole integrals. Intel GPUs: the components of a pair
 // lie side by side (the shell pair kernel writes them scattered; one cache line instead of nine), else one array per component.
+#ifdef USE_SYCL
+#define MP_STRIDE(nnz) static_cast<size_t>(1)     // d_mp_store: components side by side
+#else
+#define MP_STRIDE(nnz) static_cast<size_t>(nnz)   // one array per component
+#endif
 __host__ __device__ __forceinline__ size_t d_mp_at(int k, size_t ne, size_t e, int w)
 {
-#ifdef USE_SYCL
+#ifdef USE_SYCL   // same choice as MP_STRIDE
     return e * w + k;
 #else
     return k * ne + e;
@@ -2805,16 +2806,12 @@ __global__ void k_multipole_ints_sp(
     const double* __restrict__ prim_alpha, const double* __restrict__ prim_coeff,
     const double* __restrict__ xyz, const double* __restrict__ Ssp,
     double* __restrict__ dp_sp, double* __restrict__ qp_sp
-#ifdef USE_SYCL
     , int onsite_only   // leave out pairs of different atoms (k_multipole_ints_shellpair)
-#endif
     )
 {
     const int e = blockIdx.x * blockDim.x + threadIdx.x;
     if (e >= nnz) return;
-#ifdef USE_SYCL
     if (onsite_only && ao2at[row[e]] != ao2at[col[e]]) return;
-#endif
     const size_t ne = static_cast<size_t>(nnz);
     const size_t ee = static_cast<size_t>(e);
     const int mu = row[e], nu = col[e];
@@ -3846,9 +3843,8 @@ __global__ void k_energy_multipole_otf_w(int nat, const double* __restrict__ xyz
     }
 }
 
-#ifdef USE_SYCL
 /* ------------------------------------------------------------------------------------------------------------------ *
- *  GFN2 atom-pair sums with fewer operations (Claude Generated, Dec 2026, Intel GPUs; docs/SQM_SYCL.md).               *
+ *  GFN2 atom-pair sums with fewer operations (Claude Generated, Dec 2026; docs/SQM_SYCL.md).                           *
  *  Same formulas in FP64 as k_multipole_potential_otf_w, k_energy_multipole_otf_w and k_d4_dedq:                       *
  *    - the damping exponents of GFN2 are 3 and 4: products instead of pow;                                             *
  *    - dd dp = dp g3 f5 - v (v dp) 3 g5 f5 and sq : qp = (v^T Q v) g5 f5, no stored tensors;                           *
@@ -4085,7 +4081,6 @@ __global__ void k_multipole_moments_short(const double* __restrict__ Psp, const 
         if (lane == 0) part[static_cast<size_t>(mu) * 9 + k] = v;
     }
 }
-#endif
 
 // Warp-per-atom twin of k_d4_atm_nl (see the note at k_multipole_potential_otf_w): lanes stride
 // over the neighbour index ix, each keeps the inner y < x loop of the original.
@@ -8568,6 +8563,8 @@ void XtbGpuContext::setPseudoOccupiedOnly(bool on)
     (void)on;
 #endif
 }
+void XtbGpuContext::setPairKernels(bool on) { if (m_impl) { m_impl->pair_kernels = on; m_impl->pat_ready = false; m_impl->shpair_kind = -1; m_impl->d4_nslot = 0; } }
+bool XtbGpuContext::pairKernels() const { return m_impl && m_impl->pair_kernels; }
 void XtbGpuContext::setCellScf(bool on) { if (m_impl) m_impl->cell_scf = on; }
 void XtbGpuContext::setPseudoFp64MinNao(int n) { if (m_impl) m_impl->pseudo_fp64_min_nao = n; }
 
@@ -10021,9 +10018,7 @@ std::string XtbGpuContext::lastError() const
 
 bool XtbGpuContext::beginBasis(const XtbGpuBasisData& b)
 {
-#ifdef USE_SYCL
     if (m_impl) m_impl->pat_ready = false;
-#endif
     if (!ok() || b.nat <= 0 || b.nsh <= 0 || b.nao <= 0 || b.nprim_total <= 0
         || !b.z || !b.sh2at || !b.ang_sh || !b.iao_sh || !b.nao_sh
         || !b.sh_nprim || !b.sh_prim_off || !b.prim_alpha || !b.prim_coeff
@@ -10039,14 +10034,12 @@ bool XtbGpuContext::beginBasis(const XtbGpuBasisData& b)
     ensureStage3Constants();
     try {
         // Molecule-constant uploads (synchronous memcpy inside CudaBuffer::upload).
-#ifdef USE_SYCL
         m_impl->h_sh_ang.assign(b.ang_sh, b.ang_sh + b.nsh);
         m_impl->h_sh_iao.assign(b.iao_sh, b.iao_sh + b.nsh);
         m_impl->h_sh_nprim.assign(b.sh_nprim, b.sh_nprim + b.nsh);
         m_impl->h_at_sh0.assign(b.nat + 1, 0);
         for (int is = 0; is < b.nsh; ++is) ++m_impl->h_at_sh0[b.sh2at[is] + 1];
         for (int a = 0; a < b.nat; ++a) m_impl->h_at_sh0[a + 1] += m_impl->h_at_sh0[a];
-#endif
         m_impl->dZ.upload(b.z, b.nat, m_impl->stream);
         m_impl->dSh2at.upload(b.sh2at, b.nsh, m_impl->stream);
         m_impl->dAng.upload(b.ang_sh, b.nsh, m_impl->stream);
@@ -10182,9 +10175,9 @@ bool XtbGpuContext::buildScreenedPairs(const double* xyz_bohr, bool& use_sparse)
     use_sparse = false;
     Impl& I = *m_impl;
     const int nat = I.basis_nat, nao = I.basis_nao;
-#ifdef USE_SYCL
     // The list holds pairs up to cutoff + skin and stays valid until an atom has moved by half the skin.
-    static const double skin = [] { const char* e = std::getenv("CURCUMA_GPU_PATTERN_SKIN"); return e && *e ? std::max(0.0, std::atof(e)) : 1.0; }();
+    static const double skin_wanted = [] { const char* e = std::getenv("CURCUMA_GPU_PATTERN_SKIN"); return e && *e ? std::max(0.0, std::atof(e)) : 1.0; }();
+    const double skin = I.pair_kernels ? skin_wanted : 0.0;
     if (I.pat_ready && I.pat_mode == I.sparse_mode && I.pat_eps == I.sparse_eps && I.pat_xyz.size() == 3 * static_cast<size_t>(nat)) {
         double far = 0.0;
         for (int a = 0; a < nat; ++a) {
@@ -10201,12 +10194,9 @@ bool XtbGpuContext::buildScreenedPairs(const double* xyz_bohr, bool& use_sparse)
         I.pat_xyz.assign(xyz_bohr, xyz_bohr + 3 * static_cast<size_t>(nat));
         I.pat_mode = I.sparse_mode; I.pat_eps = I.sparse_eps; I.pat_sparse = use_sparse; I.pat_ready = true;
     };
-#endif
     I.sp_fraction = 1.0;
     I.screen_nk = 0;
-#ifdef USE_SYCL
     I.shpair_kind = -1;
-#endif
     if (I.sparse_mode == 0 || !I.h_ao_contiguous || nat <= 0) return true;
 
     // Element-pair cutoffs (atoms of one element share amin/cmax).
@@ -10229,11 +10219,7 @@ bool XtbGpuContext::buildScreenedPairs(const double* xyz_bohr, bool& use_sparse)
     I.sp_rmax = 0.0;
     for (int i = 0; i < nk; ++i)
         for (int j = 0; j < nk; ++j) {
-#ifdef USE_SYCL
             const double r = skin + screenRadius(k_amin[i], k_cmax[i], k_amin[j], k_cmax[j], rabs, I.sparse_eps);
-#else
-            const double r = screenRadius(k_amin[i], k_cmax[i], k_amin[j], k_cmax[j], rabs, I.sparse_eps);
-#endif
             cut2[static_cast<size_t>(i) * nk + j] = r * r;
             I.sp_rmax = std::max(I.sp_rmax, r);
         }
@@ -10268,9 +10254,7 @@ bool XtbGpuContext::buildScreenedPairs(const double* xyz_bohr, bool& use_sparse)
     const bool want = (I.sparse_mode == 2) || (I.sparse_mode == 1 && I.sp_fraction < 0.5);
     // The device buffers are int-indexed; the quadrupole block is 6 * nnz.
     if (!want || nnz <= 0 || nnz > INT_MAX / 6) {
-#ifdef USE_SYCL
         try { I.buildShellPairs(nb, {}, {}, xyz_bohr); keep(); } catch (const std::exception&) { I.shpair_kind = -1; }
-#endif
         return true;
     }
 
@@ -10344,9 +10328,7 @@ bool XtbGpuContext::buildScreenedPairs(const double* xyz_bohr, bool& use_sparse)
             I.sp_nup = static_cast<int>(up.size());
             I.dSpUp.upload(up.data(), I.sp_nup, I.stream);
         }
-#ifdef USE_SYCL
         I.buildShellPairs(nb, nb_off, colptr, xyz_bohr);
-#endif
         I.dSpColPtr.upload(colptr.data(), nao + 1, I.stream);
         I.dSpDiagIdx.upload(diag_idx.data(), nao, I.stream);
     } catch (const std::exception& ex) {
@@ -10375,16 +10357,14 @@ bool XtbGpuContext::buildScreenedPairs(const double* xyz_bohr, bool& use_sparse)
             I.screen_nk = 0;   // unscreened dense build, same result
         }
     }
-#ifdef USE_SYCL
     keep();
-#endif
     return true;
 }
 
-#ifdef USE_SYCL
 void XtbGpuContext::Impl::buildShellPairs(const std::vector<std::vector<int>>& nb, const std::vector<std::vector<int>>& nb_off,
                                           const std::vector<int>& colptr, const double* xyz_bohr)
 {
+    if (!pair_kernels) return;   // shpair_kind stays -1
     const bool dense = nb_off.empty();
     constexpr int NP = 8;   // primitives per shell, more share the last group
     constexpr int ND = 16;  // distance groups of 1.5 Bohr: neighbouring work items leave out the same primitive pairs
@@ -10411,7 +10391,6 @@ void XtbGpuContext::Impl::buildShellPairs(const std::vector<std::vector<int>>& n
     dShPair.upload(pairs.data(), static_cast<int>(pairs.size()), stream);
     shpair_kind = dense ? 0 : 1;
 }
-#endif
 
 bool XtbGpuContext::computeCnSelfEnergy(const double* xyz_bohr)
 {
@@ -10526,7 +10505,6 @@ bool XtbGpuContext::computeIntegrals(const double* xyz_bohr)
     const dim3 block(16, 16);
     const dim3 grid((nsh + block.x - 1) / block.x, (nsh + block.y - 1) / block.y);
     int screen_nk = use_sparse ? I.screen_nk : 0;
-#ifdef USE_SYCL
     // pairs of different atoms by shell pairs; k_overlap_h0 with a cutoff of zero is left with the pairs on one atom
     static const bool ints_by_ao = [] { const char* e = std::getenv("CURCUMA_GPU_INTS_AO"); return e && *e && *e != '0'; }();
     const bool shpair = !ints_by_ao && I.shpair_kind == (use_sparse ? 1 : 0);
@@ -10537,7 +10515,6 @@ bool XtbGpuContext::computeIntegrals(const double* xyz_bohr)
         zero_cut.ensure(1); zero_cut.zero(1, stream);
         one_kind.ensure(nat); one_kind.zero(nat, stream);
     }
-#endif
     if (screen_nk > 0
         && (cudaMemsetAsync(const_cast<double*>(S_dense_dst), 0, sizeof(double) * nn, stream) != cudaSuccess
             || cudaMemsetAsync(const_cast<double*>(H_dense_dst), 0, sizeof(double) * nn, stream) != cudaSuccess))
@@ -10549,14 +10526,9 @@ bool XtbGpuContext::computeIntegrals(const double* xyz_bohr)
         I.dPrimCoeff.ptr, I.dShZeta.ptr, I.dShpoly.ptr,
         I.dSE.ptr, I.dZ.ptr, I.dValence.ptr, I.dXyz.ptr,
         const_cast<double*>(S_dense_dst), const_cast<double*>(H_dense_dst),
-#ifdef USE_SYCL
         shpair ? one_kind.ptr : screen_nk > 0 ? I.dAtKind.ptr : nullptr, shpair ? zero_cut.ptr : screen_nk > 0 ? I.dScreenCut2.ptr : nullptr,
         screen_nk);
-#else
-        screen_nk > 0 ? I.dAtKind.ptr : nullptr, screen_nk > 0 ? I.dScreenCut2.ptr : nullptr, screen_nk);
-#endif
     if (cudaGetLastError() != cudaSuccess) return false;
-#ifdef USE_SYCL
     if (shpair) {
         const int bs = 256;
 #define SHPAIR_RUN(LA, LB)                                                                                                    \
@@ -10578,7 +10550,6 @@ bool XtbGpuContext::computeIntegrals(const double* xyz_bohr)
 #undef SHPAIR_RUN
         if (cudaGetLastError() != cudaSuccess) return false;
     }
-#endif
     if (use_sparse) {
         const int b1 = 256;
         const int g1 = (I.sp_nnz + b1 - 1) / b1;
@@ -10600,18 +10571,13 @@ bool XtbGpuContext::computeIntegrals(const double* xyz_bohr)
     I.profMark("integrals: gamma");
 
     // GFN2 multipole integrals (dp_int/qp_int); need S for the origin shift.
-#ifdef USE_SYCL
-#define MP_ONSITE , shpair ? 1 : 0
-#else
-#define MP_ONSITE
-#endif
     if (I.basis_is_gfn2) {
         if (use_sparse) {
             const int b1 = 256;
             k_multipole_ints_sp<<<(I.sp_nnz + b1 - 1) / b1, b1, 0, stream>>>(
                 I.sp_nnz, I.dSpRow.ptr, I.dSpCol.ptr, I.dAo2sh.ptr, I.dAo2at.ptr, I.dIaoSh.ptr, I.dAng.ptr,
                 I.dShNprim.ptr, I.dShPrimOff.ptr, I.dPrimAlpha.ptr, I.dPrimCoeff.ptr, I.dXyz.ptr,
-                I.dSpS.ptr, I.dSpDp.ptr, I.dSpQp.ptr MP_ONSITE);
+                I.dSpS.ptr, I.dSpDp.ptr, I.dSpQp.ptr, shpair ? 1 : 0);
             if (cudaGetLastError() != cudaSuccess) return false;
         } else if (!I.dDpInt.empty()) {
             const dim3 mblock(16, 16);
@@ -10620,14 +10586,13 @@ bool XtbGpuContext::computeIntegrals(const double* xyz_bohr)
                 nao, I.dAo2sh.ptr, I.dAo2at.ptr, I.dIaoSh.ptr, I.dAng.ptr,
                 I.dShNprim.ptr, I.dShPrimOff.ptr, I.dPrimAlpha.ptr,
                 I.dPrimCoeff.ptr, I.dXyz.ptr, I.dS.ptr,
-                I.dDpInt.ptr, I.dQpInt.ptr MP_ONSITE);
+                I.dDpInt.ptr, I.dQpInt.ptr, shpair ? 1 : 0);
             if (cudaGetLastError() != cudaSuccess) return false;
         }
-#ifdef USE_SYCL
         I.profMark("integrals: multipole, one centre");
         if (shpair && (use_sparse || !I.dDpInt.empty())) {
             const int bs = 256;
-            const size_t stride = use_sparse ? static_cast<size_t>(1) : static_cast<size_t>(nao) * nao;
+            const size_t stride = use_sparse ? MP_STRIDE(I.sp_nnz) : static_cast<size_t>(nao) * nao;
 #define SHPAIR_RUN(LA, LB)                                                                                                    \
     k_multipole_ints_shellpair<LA, LB><<<(np * (2 * LB + 1) + bs - 1) / bs, bs, 0, stream>>>(                                 \
         np, nao, use_sparse ? 1 : 0, stride, I.dShPair.ptr + o, I.dSpRow.ptr, I.dSpCol.ptr, I.dSpColPtr.ptr,                  \
@@ -10647,9 +10612,7 @@ bool XtbGpuContext::computeIntegrals(const double* xyz_bohr)
 #undef SHPAIR_CASE
             if (cudaGetLastError() != cudaSuccess) return false;
         }
-#endif
     }
-#undef MP_ONSITE
     I.profMark("integrals: multipole");
 
     (void)nat;
@@ -10864,7 +10827,6 @@ bool XtbGpuContext::multipoleMomentsResident(int n, int nat)
         if (cudaMemsetAsync(I.dQpAt.ptr, 0, sizeof(double) * 6 * nat, stream) != cudaSuccess) return false;
     }
     const int b1 = 128;
-#ifdef USE_SYCL
     if (I.pairShort() && part && !I.sparse) {
         k_multipole_moments_dense_short<<<static_cast<unsigned>((32LL * n + b1 - 1) / b1), b1, 0, stream>>>(
             I.dP.ptr, I.dDpInt.ptr, I.dQpInt.ptr, n, part);
@@ -10872,7 +10834,6 @@ bool XtbGpuContext::multipoleMomentsResident(int n, int nat)
         k_multipole_moments_short<<<static_cast<unsigned>((32LL * n + b1 - 1) / b1), b1, 0, stream>>>(
             I.dSpP.ptr, I.dSpDp.ptr, I.dSpQp.ptr, I.dSpColPtr.ptr, n, I.sp_nnz, part);
     } else
-#endif
     if (I.sparse && !I.p_dense_valid) {
         k_multipole_moments_spP<<<(n + b1 - 1) / b1, b1, 0, stream>>>(
             I.dDpAt.ptr, I.dQpAt.ptr, I.dSpP.ptr, I.dSpDp.ptr, I.dSpQp.ptr,
@@ -11256,8 +11217,7 @@ bool XtbGpuContext::beginDispersion(int nat, const int* Z, const double* sqrtZr4
     m_impl->dD4Sqrt.upload(sqrtZr4r2, nat, stream);
     m_impl->dD4Xyz.upload(xyz_bohr, 3 * nat, stream);
     m_impl->h_d4_xyz.assign(xyz_bohr, xyz_bohr + 3 * nat);
-#ifdef USE_SYCL
-    {
+    if (m_impl->pair_kernels) {
         std::vector<int> number(119, -1), slot(nat), slotz;
         std::vector<double> slotr;
         bool usable = true;
@@ -11276,7 +11236,6 @@ bool XtbGpuContext::beginDispersion(int nat, const int* Z, const double* sqrtZr4
             if (cudaStreamSynchronize(stream) != cudaSuccess) return false;   // the host vectors end here
         }
     }
-#endif
     // The reference C6 block is element data (geometry- AND molecule-independent):
     // upload it only once per process. ensure() keeps the allocation across steps.
     if (!m_impl->d4_c6_uploaded) {
@@ -12526,9 +12485,8 @@ bool XtbGpuContext::d4CovalentCnDevice(int nat, const int* Z, const double* xyz_
     return cudaStreamSynchronize(stream) == cudaSuccess;
 }
 
-#ifdef USE_SYCL
 /* ---------------------------------------------------------------------------------------------- *
- *  D4 three-body term for Intel GPUs (Claude Generated, Dec 2026). Same sum as k_d4_atm_nl_w: every  *
+ *  D4 three-body term in FP32 (Claude Generated, Dec 2026). Same sum       as k_d4_atm_nl_w: every  *
  *  atom a gathers over the pairs {x, y} of its neighbour list with r_xy in the cutoff. Differences:   *
  *  - the triple term is FP32, the sums over y FP32, all sums over x FP64 (Arc Pro B70: FP64 is 16     *
  *    times slower); against the FP64 kernel <= 4.5e-10 Eh/A and 2e-8 Eh in total (2910 atoms);        *
@@ -12657,7 +12615,6 @@ bool XtbGpuContext::Impl::atmFP32(int nat, int total, double s9, double a1, doub
     k_atm32_collect<<<(nat + bw - 1) / bw, bw, 0, stream>>>(nat, dAtmPart.ptr, dAtmEat.ptr, dAtmGrad.ptr, dAtmDcn.ptr);
     return cudaGetLastError() == cudaSuccess;
 }
-#endif
 
 bool XtbGpuContext::d4PostScfDevice(int nat, const double* q_at, bool with_atm, double s9, double a1, double a2,
                                     double alp, double atm_cutoff, double cn_cutoff,
@@ -12728,11 +12685,9 @@ bool XtbGpuContext::d4PostScfDevice(int nat, const double* q_at, bool with_atm, 
         if (cudaStreamSynchronize(stream) != cudaSuccess) return false;
         try { I.dD4Nb.ensure(std::max(1, total)); } catch (...) { return false; }
         k_d4_nb_fill<<<g, b, 0, stream>>>(nat, I.dD4Xyz.ptr, atm_cut2, I.dD4NbPtr.ptr, I.dD4Nb.ptr);
-#ifdef USE_SYCL
         static const bool atm64 = std::getenv("CURCUMA_GPU_ATM_FP64") != nullptr;   // the FP64 kernel, for comparison
-        if (!atm64 && alp == 16.0 && I.atmFP32(nat, total, s9, a1, a2, atm_cut2)) {
+        if (I.pair_kernels && !atm64 && alp == 16.0 && I.atmFP32(nat, total, s9, a1, a2, atm_cut2)) {
         } else
-#endif
         if (I.thread_per_atom) {
             const int bt = 64;
             k_d4_atm_nl<<<(nat + bt - 1) / bt, bt, 0, stream>>>(
@@ -12779,9 +12734,7 @@ bool XtbGpuContext::d4PostScfDevice(int nat, const double* q_at, bool with_atm, 
     *energy_out = E;
     I.dD4AtmC6.free();
     I.dD4AtmDc6.free();
-#ifdef USE_SYCL
     if (nat > 4000) { I.dAtmSc6.free(); I.dAtmV.free(); I.dAtmC.free(); }   // about 300 MB at 7320 atoms
-#endif
     return true;
 }
 
@@ -13796,7 +13749,6 @@ bool XtbGpuContext::sccEnergy(int nat, int nsh, double* e_coulomb, double* e_thi
     }
     if (m_impl->loop_gfn1) {
         // no multipole terms in GFN1
-#ifdef USE_SYCL
     } else if (m_impl->mpShort() && e_multipole) {
         try { m_impl->dEPartM.ensure(nat); } catch (...) { return false; }
         em_blocks = nat;
@@ -13804,7 +13756,6 @@ bool XtbGpuContext::sccEnergy(int nat, int nsh, double* e_coulomb, double* e_thi
             nat, m_impl->dMpXyz.ptr, m_impl->dMpRad.ptr, m_impl->dMpDkernel.ptr, m_impl->dMpQkernel.ptr,
             m_impl->dDpAt.ptr, m_impl->dQpAt.ptr, m_impl->dQat.ptr, m_impl->dEPartM.ptr);
         if (cudaGetLastError() != cudaSuccess) return false;
-#endif
     } else if (m_impl->mp_otf && e_multipole) {
         if (m_impl->thread_per_atom) {
             const int grid = (nat + block - 1) / block;
@@ -14749,7 +14700,6 @@ bool XtbGpuContext::buildDevicePotentialOnly(int n)
                                                  m_impl->dD4C6Flat.ptr, m_impl->dD4W.ptr, m_impl->dD4dWq.ptr,
                                                  m_impl->dPbcD4D.ptr, m_impl->dD4Dedq.ptr);
         if (cudaGetLastError() != cudaSuccess) return false;
-#ifdef USE_SYCL
     } else if (m_impl->pairShort() && m_impl->d4_nslot > 0) {
         const int nu = nat * (m_impl->d4_nslot * 16 + 8);
         try { m_impl->dD4Tab.ensure(nu); } catch (...) { return false; }
@@ -14759,7 +14709,6 @@ bool XtbGpuContext::buildDevicePotentialOnly(int n)
         k_d4_dedq_short<<<static_cast<unsigned>((32LL * nat + b - 1) / b), b, 0, stream>>>(
             nat, m_impl->d4_nslot, m_impl->dD4Xyz.ptr, m_impl->dD4Tab.ptr, m_impl->d4_s6, m_impl->d4_cut * m_impl->d4_cut, m_impl->dD4Dedq.ptr);
         if (cudaGetLastError() != cudaSuccess) return false;
-#endif
     } else {
         const double cut2 = m_impl->d4_cut * m_impl->d4_cut;
         k_d4_dedq<<<(nat + b - 1) / b, b, 0, stream>>>(
@@ -14786,13 +14735,11 @@ bool XtbGpuContext::buildDevicePotentialOnly(int n)
     }
     m_impl->profMark("scf: potential, gamma q");
     // Multipole potential v_dp/v_qp + v_at scalar shift, then v_at += D4.
-#ifdef USE_SYCL
     if (m_impl->mpShort()) {
         k_multipole_potential_short<<<static_cast<unsigned>((32LL * nat + b - 1) / b), b, 0, stream>>>(
             nat, m_impl->dMpXyz.ptr, m_impl->dMpRad.ptr, m_impl->dMpDkernel.ptr, m_impl->dMpQkernel.ptr, m_impl->dQat.ptr,
             m_impl->dInDpAt.ptr, m_impl->dInQpAt.ptr, m_impl->dVdp.ptr, m_impl->dVqp.ptr, m_impl->dVat.ptr);
     } else
-#endif
     if (m_impl->mp_otf && m_impl->thread_per_atom) {
         k_multipole_potential_otf<<<(nat + b - 1) / b, b, 0, stream>>>(
             nat, m_impl->dMpXyz.ptr, m_impl->dMpRad.ptr, m_impl->mp_dmp3, m_impl->mp_dmp5,
@@ -15205,12 +15152,10 @@ bool XtbGpuContext::computeGradient(const double* P, const double* C, const doub
     const double kexp_light = m_impl->basis_is_gfn2 ? 1.0 : 1.5;
 
     const int b1 = 128;
-#ifdef USE_SYCL
     if (m_impl->pairShort())
         k_grad_repulsion_short<<<static_cast<unsigned>((32LL * nat + b1 - 1) / b1), b1, 0, stream>>>(
             nat, m_impl->basis_is_gfn2, m_impl->dZ.ptr, m_impl->dXyz.ptr, m_impl->dRepAlpha.ptr, m_impl->dRepZeff.ptr, m_impl->dGrad.ptr);
     else
-#endif
     k_grad_repulsion<<<(nat + b1 - 1) / b1, b1, 0, stream>>>(
         nat, m_impl->basis_is_gfn2, m_impl->dZ.ptr, m_impl->dXyz.ptr,
         m_impl->dRepAlpha.ptr, m_impl->dRepZeff.ptr, kexp, rexp, kexp_light, m_impl->dGrad.ptr);
@@ -15232,7 +15177,6 @@ bool XtbGpuContext::computeGradient(const double* P, const double* C, const doub
 
     const dim3 block(16, 16);
     const dim3 grid((nao + block.x - 1) / block.x, (nao + block.y - 1) / block.y);
-#ifdef USE_SYCL
     static const bool by_ao = [] { const char* e = std::getenv("CURCUMA_GPU_GRAD_AO"); return e && *e && *e != '0'; }();
     if (!by_ao && m_impl->shpair_kind == (m_impl->sparse ? 1 : 0)) {
         Impl& I = *m_impl;
@@ -15261,7 +15205,6 @@ bool XtbGpuContext::computeGradient(const double* P, const double* C, const doub
 #undef SHPAIR_CASE
 #undef SHPAIR_RUN
     } else
-#endif
     if (use_pattern_pw) {
         const int bs = 256;
         k_grad_h0_pulay_spP<<<(m_impl->sp_nnz + bs - 1) / bs, bs, 0, stream>>>(
@@ -15300,12 +15243,10 @@ bool XtbGpuContext::computeGradient(const double* P, const double* C, const doub
                       : m_impl->sparse ? "grad: H0 Pulay (screened pair kernel)"
                                        : "grad: H0 Pulay (dense)");
 
-#ifdef USE_SYCL
     if (m_impl->pairShort())
         k_grad_coulomb_short<<<static_cast<unsigned>((32LL * nsh + b1 - 1) / b1), b1, 0, stream>>>(
             nsh, m_impl->basis_is_gfn2, m_impl->dSh2at.ptr, m_impl->dHardness.ptr, m_impl->dQsh.ptr, m_impl->dXyz.ptr, m_impl->dGrad.ptr);
     else
-#endif
     k_grad_coulomb<<<(nsh + b1 - 1) / b1, b1, 0, stream>>>(
         nsh, m_impl->basis_is_gfn2, m_impl->dSh2at.ptr, m_impl->dHardness.ptr,
         m_impl->dQsh.ptr, m_impl->dXyz.ptr, 2.0, m_impl->dGrad.ptr);

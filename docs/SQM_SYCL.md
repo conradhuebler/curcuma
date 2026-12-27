@@ -337,7 +337,7 @@ reference C6 contracted with the weights of atom i once per element (up to 8 ele
 | multipole energy | 5.7 | 2.0 |
 
 MD step gfn2: 600 to 501 ms (1410 atoms), 1925 to 1615 ms (2910), one run each, same number of iterations. Gradient against the CPU at 1410 atoms: 4.6e-10
-Eh/A at `-scf_threshold 1e-9`, 4.3e-7 at the default, both as before. Kernels are plain CUDA source behind `USE_SYCL`; not tried on CUDA or ROCm.
+Eh/A at `-scf_threshold 1e-9`, 4.3e-7 at the default, both as before. Also compiled for CUDA, see [the switch](#pair-kernels-on-cuda).
 
 ## Wrong gradient with a cell and FP64 rotation steps (until Dec 27, 2026)
 
@@ -350,7 +350,7 @@ refused with a cell (`setCellScf`), and `xtb_sycl_periodic` asks for it explicit
 
 ## Integrals, pair sums and dispersion, second round
 
-Dec 27, 2026, molecules without a cell; dense or screened storage. All of it is CUDA source behind `USE_SYCL`, not tried on CUDA or ROCm.
+Dec 27, 2026, molecules without a cell; dense or screened storage.
 
 - **Multipole integrals by shell pairs** (`k_multipole_ints_shellpair`): moments about atom B, the transposed element by the shift of the origin.
   The nine components of a pair lie side by side in the screened storage (`d_mp_at`); written to nine separate arrays, the two stores took 20 of 33 ms.
@@ -383,6 +383,14 @@ Gradient against the CPU at `-scf_threshold 1e-9`: at most 4.7e-10 Eh/A (325 and
 3.4e-6 (325 atoms, the same with the former thresholds). NVE over 0.5 ps (325 atoms, 0.5 fs, both methods) and 60 fs (1410 atoms, gfn2): drift and
 scatter of the total energy as without the skin and the new thresholds (n = 1). `CURCUMA_GPU_PAIR_SHORT=0` selects the former pair kernels where both exist,
 `CURCUMA_GPU_EARLY_MIN=<n>` the limit of the FP32 steps. Not measured: 2910 atoms, open shell, heavy elements in MD.
+
+## Pair kernels on CUDA
+
+`-gpu_pair_kernels auto|on|off` (Dec 27, 2026) selects the integrals and the H0 gradient by shell pairs, the atom-pair sums `k_*_short`, the FP32 D4
+three-body term, the pair list kept over geometries and the multipole matrices computed on the fly. `auto`: on on Intel GPUs, **off on CUDA**, where the kernels are compiled
+(nvcc 13.5, sm_86) but have never run. To compare there: `-sp` with `-gpu cuda -scf_threshold 1e-9 -gpu_pair_kernels on|off` against the CPU, then the time per MD step.
+Checked on the Intel card: both settings within 4.7e-10 Eh/A of the CPU (1410 and 325 atoms, a molecule with d shells), also in a build with the CUDA storage layout and
+one thread per atom. Not carried over: rotation steps for occupied orbitals only, split products, carried orbitals. No effect on ROCm.
 
 ## Split products in the FP64 step and in W
 

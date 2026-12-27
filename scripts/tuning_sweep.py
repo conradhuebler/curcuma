@@ -103,6 +103,7 @@ def gpu_knobs():
         "gpu_eigensolver_verify": ("-gpu_eigensolver_verify", ["true", "false"]),
         "gpu_density_devices": ("-gpu_density_devices", ["all", "none"]),
         "gpu_multipole_otf": ("-gpu_multipole_otf", ["auto", "on", "off"]),
+        "gpu_pair_kernels": ("-gpu_pair_kernels", ["auto", "on", "off"]),
         "gpu_sparse_integrals": ("-gpu_sparse_integrals", ["auto", "on", "off"]),
     }
 
@@ -155,7 +156,7 @@ SCF_ONLY = {
     "scf_fp32_threshold", "eigensolver", "scf_guess",
     "gpu_eigensolver_devices", "gpu_eigensolver_backend", "gpu_eigensolver_block",
     "gpu_eigensolver_fp32", "gpu_eigensolver_verify", "gpu_density_devices",
-    "gpu_multipole_otf", "gpu_sparse_integrals",
+    "gpu_multipole_otf", "gpu_sparse_integrals", "gpu_pair_kernels",
 }
 
 

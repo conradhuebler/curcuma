@@ -869,9 +869,7 @@ public:
     }
 
     bool supportsOnTheFlyMultipole() const override { return true; }
-#ifdef USE_SYCL
-    bool preferOnTheFlyMultipole() const override { return true; }
-#endif
+    bool preferOnTheFlyMultipole() const override { return m_ctx && m_ctx->pairKernels(); }
     bool supportsStoredMultipoleOnDevice() const override { return true; }
     bool beginPotentialStored(int nat, int nsh, const double* xyz_bohr, const double* mrad, double dmp3,
                               double dmp5, const double* dkernel, const double* qkernel,
@@ -1113,6 +1111,18 @@ XtbGpuComputationalMethod::XtbGpuComputationalMethod(MethodType method, const js
                          : (x->is_string() && (x->get<std::string>() == "true" || x->get<std::string>() == "1"));
             ctx->setPseudoDiagonalisation(pseudo, scfnum("scf_pseudo_diag_max_dq", 0.3),
                                           static_cast<int>(scfnum("scf_pseudo_diag_max_steps", 12)), pseudo64);
+        }
+
+        // Claude Generated (Dec 27, 2026): `-gpu_pair_kernels auto|on|off`, auto = on on Intel GPUs, off on CUDA (not measured there).
+        {
+            const json* x = (config.contains("xtb") && config["xtb"].is_object() && config["xtb"].contains("gpu_pair_kernels"))
+                ? &config["xtb"]["gpu_pair_kernels"]
+                : (config.contains("gpu_pair_kernels") ? &config["gpu_pair_kernels"] : nullptr);
+            const std::string v = !x ? "auto" : x->is_boolean() ? (x->get<bool>() ? "on" : "off") : x->is_string() ? x->get<std::string>() : "?";
+            if (v == "on" || v == "true") ctx->setPairKernels(true);
+            else if (v == "off" || v == "false") ctx->setPairKernels(false);
+            else if (v != "auto")
+                CurcumaLogger::warn(fmt::format("{}: unknown gpu_pair_kernels '{}' (auto|on|off), using auto", getMethodName(), v));
         }
 
         // Claude Generated (Nov 2026, WP-PERIODIC-XTB A1r): strategy of the full FP64 eigensolves of the periodic SCF
