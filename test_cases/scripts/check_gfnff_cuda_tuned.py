@@ -19,7 +19,7 @@ Modes:
              pairs): 12 components, h = 1e-4 A, against the analytic gradient and the residuals of the default kernels
 
 A/B means: the default (all switches on) against each switch off (dev_cuda_row_lists 0, dev_cuda_soa_forces 0,
-dev_cuda_hb_shared 0, dev_cuda_eeq_loads 0). Compared bit for bit: the -sp gradient and energy (-dump_gradient, 17 digits),
+dev_cuda_hb_shared 0, dev_cuda_eeq_loads 0, dev_hb_alpha_device 0). Compared bit for bit: the -sp gradient and energy (-dump_gradient, 17 digits),
 the list hashes (-gfnff.dev_listhash 1, stderr lines LISTHASH), and for 12 MD steps md.csv (without the wall-clock column)
 and .diag.jsonl (energy terms, charges, gradient norms each step), which covers the device EEQ after each move.
 Structures are generated here (water lattices with a fixed random jitter) or read from test_cases/structures.
@@ -43,7 +43,8 @@ NH3 = [("N", 0.0, 0.0, 0.0), ("H", 1.012, 0.0, 0.0), ("H", -0.337, 0.954, 0.0), 
 CH4 = [("C", 0.0, 0.0, 0.0), ("H", 0.629, 0.629, 0.629), ("H", -0.629, -0.629, 0.629), ("H", -0.629, 0.629, -0.629),
        ("H", 0.629, -0.629, -0.629)]
 OFF = {"row_lists": ["-gfnff.dev_cuda_row_lists", "0"], "soa_forces": ["-gfnff.dev_cuda_soa_forces", "0"],
-       "hb_shared": ["-gfnff.dev_cuda_hb_shared", "0"], "eeq_loads": ["-gfnff.dev_cuda_eeq_loads", "0"]}
+       "hb_shared": ["-gfnff.dev_cuda_hb_shared", "0"], "eeq_loads": ["-gfnff.dev_cuda_eeq_loads", "0"],
+       "hb_alpha": ["-gfnff.dev_hb_alpha_device", "0"]}
 MATRIX_FREE = ["-gfnff.cuda_eeq_fp32", "true", "-gfnff.dev_eeq_gpu_free", "1", "-gfnff.dev_eeq_f32_acc", "1"]
 
 
@@ -188,6 +189,15 @@ def run_md(binary, xyz, wd, extra, steps=12, gpu=True):
     return csv_txt, recs, sorted(l.strip() for l in err.splitlines() if l.startswith("LISTHASH"))
 
 
+def hb_alpha_route(binary, xyz, wd, extra):
+    """The step phases named by dev_stepphase after an H-bond refresh: which route built the (H, B) list."""
+    os.makedirs(wd, exist_ok=True)
+    shutil.copy(xyz, os.path.join(wd, "sys.xyz"))
+    _, err = run(binary, ["-md", "sys.xyz"] + common(True) + ["-md.max_time", "2", "-md.time_step", "0.5", "-md.seed", "7",
+                 "-gfnff.hb_update_force_every", "1", "-gfnff.dev_stepphase", "1"] + extra, wd)
+    return {w for w in ("updateHBAlphaOnDevice", "rebuildBondHBData") if f"HBXBSUB {w} " in err}
+
+
 def first_diff(a, b):
     la, lb = a.splitlines(), b.splitlines()
     for i, (x, y) in enumerate(zip(la, lb)):
@@ -227,6 +237,11 @@ def mode_ab(binary, sdir, tmp, names, md_extra_sets):
                           ("diag.jsonl", da == db, lambda: "first differing step " + str(next(
                               (i for i, (x, y) in enumerate(zip(da, db)) if x != y), min(len(da), len(db))))),
                           ("list hashes md", hma == hmb, lambda: f"{len(hma)} vs {len(hmb)} lines")]
+                if sw == "hb_alpha" and not periodic(xyz):   # equal bits do not show that the device kernels ran
+                    ron = hb_alpha_route(binary, xyz, os.path.join(tmp, label, "route_on"), base)
+                    roff = hb_alpha_route(binary, xyz, os.path.join(tmp, label, "route_off"), base + args)
+                    checks.append(("(H, B) list route", ron == {"updateHBAlphaOnDevice"} and roff == {"rebuildBondHBData"},
+                                   lambda: f"default {ron}, off {roff}"))
                 bad = [(n, why()) for n, flag, why in checks if not flag]
                 ok = ok and not bad
                 print(f"  {sw} 0 vs default: " + ("bitwise equal" if not bad else "DIFFERENT " + "; ".join(

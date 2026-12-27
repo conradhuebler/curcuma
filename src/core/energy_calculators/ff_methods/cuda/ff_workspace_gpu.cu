@@ -718,7 +718,7 @@ struct FFWorkspaceGPUImpl {
     int own_device = -1;
     bool pbc_active = false;
     double pbc_L[3] = { 0, 0, 0 };   ///< orthorhombic edge lengths in Bohr, 0: no cell or not orthorhombic (cell lists off)
-    // SYCL: short (H, B) list built on the device (updateHBAlphaOnDevice), Claude Generated (Dec 2026)
+    // short (H, B) list built on the device (updateHBAlphaOnDevice), Claude Generated (Dec 2026)
     CudaBuffer<int> hba_off, hba_A, hba_slot, hba_H, hba_has, hba_counter;
     int  hba_keys = -1;                    ///< -1 not prepared, 0 not usable for this topology, 1 ready
     long hba_cn_build = -1;                ///< cnPairListBuilds() the list belongs to; -1: the list came from the host
@@ -2413,7 +2413,6 @@ void FFWorkspaceGPU::updateHBAlphaPairs(const std::vector<BondHBEntry>& bond_hb_
 /// Prepare the device build of the (H, B) list: slots per hydrogen for the X-H bonds with X = N or O. False: use the host path.
 bool FFWorkspaceGPU::hbAlphaDeviceReady(const std::vector<Bond>& bonds, const std::vector<int>& atom_types)
 {
-#ifdef USE_SYCL
     static const bool off = [] { const char* e = curcuma::gfnff::devopt("dev_hb_alpha_device"); return e && std::string(e) == "0"; }();
     if (!m_impl || off || m_impl->pbc_active || m_impl->cn_ref_coords.empty() || !m_cn_pairs_on_gpu) return false;
     auto& I = *m_impl;
@@ -2448,17 +2447,16 @@ bool FFWorkspaceGPU::hbAlphaDeviceReady(const std::vector<Bond>& bonds, const st
     I.hba_counter.alloc(1);
     I.hba_keys = 1;
     return true;
-#else
-    (void)bonds; (void)atom_types;
-    return false;
-#endif
 }
 
+#ifndef USE_SYCL   // plain names: scripts/cuda2sycl.py rewrites the launches below
+#define k_hb_alpha_select_sycl k_hb_alpha_select_cu
+#define k_hb_alpha_bonds_sycl k_hb_alpha_bonds_cu
+#endif
 /// (H, B) list, nr_hb and hb_H_atom from the triples on the device; valid until the CN pair list is rebuilt (max_disp_bohr is
 /// its displacement limit). Claude Generated (Dec 2026).
 void FFWorkspaceGPU::updateHBAlphaOnDevice(double max_disp_bohr)
 {
-#ifdef USE_SYCL
     auto& I = *m_impl;
     auto& P = I.hb_alpha;
     const int n = I.hbonds.n, nb = I.bonds.n;
@@ -2480,9 +2478,7 @@ void FFWorkspaceGPU::updateHBAlphaOnDevice(double max_disp_bohr)
     k_hb_alpha_bonds_sycl<<<(nb + 255) / 256, 256, 0, I.stream>>>(nb, I.hba_slot.ptr, I.hba_H.ptr, I.hba_has.ptr, I.bonds.nr_hb.ptr, I.bonds.hb_H_atom.ptr);
     checkCuda(cudaGetLastError(), "k_hb_alpha_bonds launch");
     I.hba_cn_build = m_cn_pair_builds;
-#else
-    (void)max_disp_bohr;
-#endif
+    invalidateGraph();   // a captured graph (CUDA) holds the length and the pointers of the former list
 }
 
 bool FFWorkspaceGPU::hbAlphaOnDevice() const { return m_impl && m_impl->hba_cn_build >= 0; }

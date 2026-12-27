@@ -172,6 +172,18 @@ The fixed-point range flag (`d_gfnff_fix_bad`) is a symbol per device and was re
 contribution on a helper (Coulomb tiles before, the compact D4 list and the list split new) was added as 0 instead of
 giving a NaN step. It is now read after the kernels of every helper. Not exercised with an injected fault.
 
+## (H, B) list of the hydrogen-bond coordination number on the device (Dec 26, 2026, not run yet)
+
+Port of the SYCL kernels (`k_hb_alpha_select_cu`, `k_hb_alpha_bonds_cu`), on by default without a cell, one or more devices.
+After a re-detection the triples stay on the device; it replaces their download, `rebuildBondHBData` and `updateHBAlphaPairs`
+(8 + 7 + 8 ms at 41472 atoms on the A4500, see above). SYCL: 1.3 ms instead of about 17 ms. The list holds only pairs that can
+contribute until the CN pair list is rebuilt, the others round to zero in the fixed-point sums: the bits should not change.
+`-gfnff.dev_hb_alpha_device 0` = host.
+
+**State: compiled with nvcc 13.5 for one architecture on a machine without an NVIDIA GPU, never run, no time measured.** To check:
+- `ctest -R gfnff_gpu_tuned_ab` (switch `hb_alpha`: bitwise A/B and the route really taken), then `ctest -L gfnff_gpu`;
+- time: `-gfnff.dev_stepphase 1`, lines `HBXBSUB updateHBAlphaOnDevice` against `rebuildBondHBData` + `updateHBAlphaPairs`.
+
 ## Not done, not tested
 
 - The neighbour search of the local-inverse build stays in FP64 on the first device (1.4 ms at 20736 atoms).

@@ -3,6 +3,9 @@
 The rounds of December were made on one machine: Ryzen 9 9950X3D, two Arc Pro B70. This list says what the other machines have to run or port.
 Background and measurements: [SQM_SYCL.md](SQM_SYCL.md), [SQM_THREADING.md](SQM_THREADING.md). Work from top to bottom within a platform.
 
+> **Open on CUDA, to be done first (C3): GFN-FF.** `devel/methods` contains the (H, B) list of the hydrogen-bond coordination number on the device. It is **on by default** without a cell,
+> compiled with nvcc 13.5, and has **never run on an NVIDIA card**. Until the tests have passed there: `-gfnff.dev_hb_alpha_device 0` uses the former path on the host.
+
 ## Rules for every task
 
 - Record commit, `git status`, card, driver, compiler, number of runs. Results go into the document of the topic, one line into `AIChangelog.md`; strike the item in `TODO.md`.
@@ -14,13 +17,13 @@ Background and measurements: [SQM_SYCL.md](SQM_SYCL.md), [SQM_THREADING.md](SQM_
 
 ## NVIDIA (CUDA)
 
-`xtb_gpu_context.cu` is compiled with nvcc 13.5 (sm_86), nothing of these rounds was linked or run.
+`xtb_gpu_context.cu` is compiled with nvcc 13.5 (sm_86), nothing of these rounds was linked or run. Start with C3.
 
 | | Task | Decision |
 |---|---|---|
 | C1 | Modes `sp`, `open`, `options`, `periodic`, `md`, `fd` with the defaults; then ctest `xtb_gpu` | no regression by the shared changes |
 | C2 | The same modes for `-gpu_pair_kernels on` (change `auto` locally or add the option to `TIGHT`), then ms per MD step on/off at 231, 1410, 2910 atoms and 216 waters with a cell | default for CUDA |
-| C3 | Branch `feature/gfnff-cuda-hb-alpha`: ctest `gfnff_gpu_tuned_ab_*`, MD step at 20736 and 41472 atoms, `-gfnff.dev_hb_alpha_device 0` against the default | merge or not (its default is on) |
+| C3 | **GFN-FF, open**: ctest `gfnff_gpu_tuned_ab` and `ctest -L gfnff_gpu`, then the MD step at 20736 and 41472 atoms with `-gfnff.dev_hb_alpha_device 0` against the default | keep the default on, or off |
 | C4 | Port what is behind `USE_SYCL`, in this order, each behind a switch that is off: `pseudoDiagStepOcc64` with W from `fockTimesC`; `fractionalStep` (open shell) and `spinChannelSolve`; `densitySplit`/`densityDelta`; `carryOrbitals`; `deviceHostTerms()` in `xtb_gpu_method.cpp` | keep what shortens the MD step |
 
 C4 needs replacements for the helpers of the SYCL runtime: `syclrtDgemmtUpper`, `syclrtDgemmtLowerNT`, `syclrtSgemmtLowerNT`, `syclrtSgemmtUpperTN` (GEMM of one triangle),

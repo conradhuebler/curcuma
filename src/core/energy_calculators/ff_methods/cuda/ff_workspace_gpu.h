@@ -282,7 +282,7 @@ public:
      * @param hb_case,hb_parent  optional host copies of case type and acceptor parent (verification)
      * @return number of triples
      */
-    /// SYCL (Dec 2026, Claude Generated): the (H, B) list of the hydrogen-bond coordination number built on the device from the
+    /// Dec 2026, Claude Generated (SYCL, CUDA since Dec 26): the (H, B) list of the hydrogen-bond coordination number built on the device from the
     /// triples, short (only pairs that can contribute until the CN pair list is rebuilt). hbAlphaDeviceReady() false: host path.
     bool hbAlphaDeviceReady(const std::vector<Bond>& bonds, const std::vector<int>& atom_types);
     void updateHBAlphaOnDevice(double max_disp_bohr);

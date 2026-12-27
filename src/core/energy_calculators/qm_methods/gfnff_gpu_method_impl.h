@@ -1639,7 +1639,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
     bool hbxb_updated = false;
     bool hb_on_device = false;                       // the H-bond list of this refresh was built on the device
     std::vector<int> dev_hb_i, dev_hb_j, dev_hb_k;   // its (A, H, B) triples on the host
-    bool hb_alpha_device = false;                    // SYCL: (H, B) list from the triples on the device
+    bool hb_alpha_device = false;                    // (H, B) list from the triples on the device
     if constexpr (Backend::has_device_hb_detect) {
         if (m_hb_detect_on_device) {
             hb_on_device = true;
@@ -1649,7 +1649,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
                 const auto in = m_gfnff->prepareHBDetectInputs(topo_q);
                 hb_lap("prepare_inputs");
                 std::vector<int> dev_case, dev_parent;
-                if constexpr (Backend::has_fp32_tile_split) {   // SYCL: the triples stay on the device when nothing here reads them
+                if constexpr (Backend::has_fp32_tile_split) {   // the triples stay on the device when nothing here reads them
                     hb_alpha_device = cn_pair_skin_mode && m_cn_pair_regen && m_cn_pairs_generated && !m_hb_detect_verify && m_gpu_params
                         && m_gpu_workspace->hbAlphaDeviceReady(m_gpu_params->bonds, m_atom_types);
                     m_gpu_workspace->setHBTriplesOnHost(!hb_alpha_device);
