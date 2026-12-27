@@ -24,6 +24,7 @@
  */
 #pragma once
 
+#include "src/core/energy_calculators/vector_select.h"
 #include "xtb_ao_utils.hpp"
 
 #include <algorithm>
@@ -140,7 +141,7 @@ template <int LA, int LB, bool MP> CURCUMA_SHELLPAIR_INLINE void integrals(PairW
         std::memcpy(&eta, &k.eta[first], 64); std::memcpy(&ai, &k.ai[first], 64); std::memcpy(&aj, &k.aj[first], 64);
         std::memcpy(&ig, &k.ig[first], 64); std::memcpy(&pre, &k.pre[first], 64);
         V8 x = -s.r2 * eta;
-        x = x < -600.0 ? none - 600.0 : x;   // no denormal numbers
+        x = vec::pick<I8, V8>(vec::below<I8, V8>(x, none - 600.0), none - 600.0, x);   // no denormal numbers
         exp8(x, ex);
         const V8 fac = pre * ex, h = 0.5 * ig;
         V8 o[3][LA + 2][TB], d[3][LA + 1][TB];   // 1-D overlaps and their derivatives with respect to A
@@ -212,7 +213,7 @@ template <int LA, int LB, bool MP> CURCUMA_SHELLPAIR_INLINE void moments(const K
         std::memcpy(&eta, &k.eta[first], 64); std::memcpy(&ai, &k.ai[first], 64); std::memcpy(&aj, &k.aj[first], 64);
         std::memcpy(&ig, &k.ig[first], 64); std::memcpy(&pre, &k.pre[first], 64);
         V8 x = -r2 * eta;
-        x = x < -600.0 ? none - 600.0 : x;
+        x = vec::pick<I8, V8>(vec::below<I8, V8>(x, none - 600.0), none - 600.0, x);
         exp8(x, ex);
         const V8 fac = pre * ex, h = 0.5 * ig;
         V8 o[3][LA + 1][TB];

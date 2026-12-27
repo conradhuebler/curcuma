@@ -27,6 +27,7 @@
 
 #pragma once
 
+#include "src/core/energy_calculators/cell_sums.h"
 #include "d4param_generator.h"
 #include "src/core/energy_calculators/ff_methods/gfnff_parameters.h"  // GFNFFDispersion
 #include "src/core/global.h"
@@ -163,7 +164,8 @@ public:
     ///   dE/dq_i = - sum_a dW(i, a)/dq_i sum_types t sum_b C6ref(i, t, a, b) sum_{j in t} D(i, j) W(j, b).
     /// The generator must hold CN and weights of this geometry (GenerateParameters). Independent of the thread count.
     /// Claude Generated (Dec 2026).
-    void chargePotential(const std::vector<int>& atoms, const Matrix& geometry_bohr, const Vector& q, Vector& dEdq_out);
+    void chargePotential(const std::vector<int>& atoms, const Matrix& geometry_bohr, const Vector& q, Vector& dEdq_out,
+        const PBCUtils::LatticeImageList* images = nullptr);   // images: sums over a cell, its cutoff wins
 
     // ---------- ATM three-body term (GFN2) ----------
     //
@@ -245,7 +247,9 @@ private:
     // the same for every thread count (and run to run). Serial when m_threads <= 1.
     void runBlocks(int nblocks, const std::function<void(int)>& f);
     /// Two-body energy of computeEnergyAndGradient() for per_reference_charge; adds to the given arrays (dEdq may be nullptr).
-    double perReferenceEnergy(const std::vector<int>& atoms, const Matrix& geometry_bohr, bool with_gradient, Matrix& gradient, Vector& dEdCN, Vector* dEdq);
+    double perReferenceEnergy(const std::vector<int>& atoms, const Matrix& geometry_bohr, bool with_gradient, Matrix& gradient, Vector& dEdCN, Vector* dEdq,
+        const PBCUtils::LatticeImageList* images = nullptr, Eigen::Matrix3d* virial = nullptr);
+    std::vector<curcuma::cellsum::Rows> elementRows(const PBCUtils::LatticeImageList& images) const;   // the places of every element
     static int periodicBlockCount(int nat) { return nat < 32 ? nat : 32; }
 
     D4ParameterGenerator* m_data;  // non-owning

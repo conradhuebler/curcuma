@@ -304,7 +304,26 @@ curcuma::d4pair::Kind D4Evaluator::kind(const Element& a, const Element& b) cons
     return { m_params.s6, m_params.s8 * r4r2, r02 * r02 * r02, r02 * r02 * r02 * r02, cutoff * cutoff };
 }
 
-double D4Evaluator::perReferenceEnergy(const std::vector<int>& atoms, const Matrix& geometry_bohr, bool with_gradient, Matrix& gradient, Vector& dEdCN, Vector* dEdq)
+std::vector<curcuma::cellsum::Rows> D4Evaluator::elementRows(const PBCUtils::LatticeImageList& images) const
+{
+    std::vector<curcuma::cellsum::Rows> rows(m_elements.size());
+    const std::size_t n = m_atom_at.size();
+    const double* const x = m_xyz_at.data();
+    for (std::size_t e = 0; e < rows.size(); ++e) {
+        const Element& t = m_elements[e];
+        curcuma::cellsum::Rows& R = rows[e];
+        R.setCell(images.cell);
+        R.setCutoff(images.cutoff);
+        R.n = t.count;
+        R.x.assign(x + t.first, x + t.first + t.count);
+        R.y.assign(x + n + t.first, x + n + t.first + t.count);
+        R.z.assign(x + 2 * n + t.first, x + 2 * n + t.first + t.count);
+    }
+    return rows;
+}
+
+double D4Evaluator::perReferenceEnergy(const std::vector<int>& atoms, const Matrix& geometry_bohr, bool with_gradient, Matrix& gradient, Vector& dEdCN, Vector* dEdq,
+    const PBCUtils::LatticeImageList* images, Eigen::Matrix3d* virial)
 {
     constexpr int R = D4ParameterGenerator::MAX_REF, N = D4ParameterGenerator::MAX_ELEM;
     setPlaces(atoms, geometry_bohr);
@@ -323,6 +342,8 @@ double D4Evaluator::perReferenceEnergy(const std::vector<int>& atoms, const Matr
     const std::vector<double>& c6 = m_data->getC6FlatCache();
     const double *const x = m_xyz_at.data(), *const y = x + n, *const z = y + n;
     std::vector<double> e(n, 0.0);
+    const std::vector<curcuma::cellsum::Rows> rows = images ? elementRows(*images) : std::vector<curcuma::cellsum::Rows> {};
+    std::vector<double> w(images ? 9 * static_cast<std::size_t>(n) : 0, 0.0);   // virial per place
     runBlocks(blocks, [&](int b) {   // every atom collects its own values over all partners: the same bits for any number of threads
         for (const Element& ei : m_elements)
             for (const Element& ej : m_elements) {
@@ -338,7 +359,10 @@ double D4Evaluator::perReferenceEnergy(const std::vector<int>& atoms, const Matr
                             if (with_gradient) { uq[j] += dWq(i, s) * ref[i * R + j]; uc[j] += dWc(i, s) * ref[i * R + j]; }
                         }
                     const double p[3] = { x[s], y[s], z[s] };
-                    curcuma::d4pair::gradient(ej.count, ej.refs, x + ej.first, y + ej.first, z + ej.first, p, k, W.data() + ej.first, n, u, sum, g);
+                    if (images)
+                        curcuma::cellsum::references(rows[&ej - m_elements.data()], p, k.s6, k.s8r4r2, k.r06, k.r08, ej.refs, W.data() + ej.first, n, u, sum, g, &w[9 * static_cast<std::size_t>(s)]);
+                    else
+                        curcuma::d4pair::gradient(ej.count, ej.refs, x + ej.first, y + ej.first, z + ej.first, p, k, W.data() + ej.first, n, u, sum, g);
                     for (int j = 0; j < ej.refs; ++j) e[s] -= 0.5 * u[j] * sum[j];
                     if (!with_gradient) continue;
                     for (int c = 0; c < 3; ++c) gradient(a, c) += g[c];
@@ -349,10 +373,13 @@ double D4Evaluator::perReferenceEnergy(const std::vector<int>& atoms, const Matr
                 }
             }
     });
+    if (virial)
+        for (std::size_t s = 0; s < w.size(); ++s) (*virial)(s % 9 / 3, s % 3) += w[s];
     return std::accumulate(e.begin(), e.end(), 0.0);
 }
 
-void D4Evaluator::chargePotential(const std::vector<int>& atoms, const Matrix& geometry_bohr, const Vector& q, Vector& dEdq_out)
+void D4Evaluator::chargePotential(const std::vector<int>& atoms, const Matrix& geometry_bohr, const Vector& q, Vector& dEdq_out,
+    const PBCUtils::LatticeImageList* images)
 {
     assert(m_data != nullptr && m_params.per_reference_charge && q.size() == static_cast<Eigen::Index>(atoms.size()));
     constexpr int R = D4ParameterGenerator::MAX_REF, N = D4ParameterGenerator::MAX_ELEM;
@@ -363,10 +390,18 @@ void D4Evaluator::chargePotential(const std::vector<int>& atoms, const Matrix& g
     if (!m_damping_cached) {
         m_damping.resize(n, n);
         const double *const x = m_xyz_at.data(), *const y = x + n, *const z = y + n;
+        const std::vector<curcuma::cellsum::Rows> places = images ? elementRows(*images) : std::vector<curcuma::cellsum::Rows> {};
         runBlocks(blocks, [&](int b) {
             for (const Element& ei : m_elements)
                 for (const Element& ej : m_elements) {
                     const curcuma::d4pair::Kind k = kind(ei, ej);
+                    if (images) {
+                        for (int s = ei.first + (b - ei.first % blocks + blocks) % blocks; s < ei.first + ei.count; s += blocks) {
+                            const double p[3] = { x[s], y[s], z[s] };
+                            curcuma::cellsum::damping(places[&ej - m_elements.data()], p, k.s6, k.s8r4r2, k.r06, k.r08, &m_damping(ej.first, s));
+                        }
+                        continue;
+                    }
                     for (int s = ei.first + (b - ei.first % blocks + blocks) % blocks; s < ei.first + ei.count; s += blocks) {
                         const double p[3] = { x[s], y[s], z[s] };
                         curcuma::d4pair::damping(ej.count, x + ej.first, y + ej.first, z + ej.first, p, k, &m_damping(ej.first, s));
@@ -453,111 +488,13 @@ double D4Evaluator::computeEnergyAndGradientPeriodic(const std::vector<int>& ato
                              "charge path and charges of the right length");
         return 0.0;
     }
-    const bool do_dEdq = with_gradient && with_dEdq;
     if (with_gradient) {
         gradient_out = Matrix::Zero(natoms, 3);
         dEdCN_out = Vector::Zero(natoms);
         dEdq_out = Vector::Zero(natoms);
     }
-
-    const Vector& q = m_data->getZetaCharges();
-    std::vector<D4ParameterGenerator::RefW> refw(natoms);
-    for (int a = 0; a < natoms; ++a)
-        refw[a] = m_data->buildAtomRefW(atoms[a], static_cast<size_t>(a), q(a), with_gradient, false);
-    std::vector<double> sq_r4r2(natoms);
-    for (int a = 0; a < natoms; ++a) sq_r4r2[a] = m_data->getSqrtZr4r2(atoms[a]);
-
-    std::vector<double> xyz(3 * natoms);
-    for (int i = 0; i < natoms; ++i)
-        for (int k = 0; k < 3; ++k) xyz[3 * i + k] = geometry_bohr(i, k);
-
-    const double s6 = m_params.s6, s8 = m_params.s8;
-    // Stage T (Claude Generated, Nov 2026): fixed blocks of rows (i % NB == b), one accumulator set per block,
-    // reduced in block order -> the same numbers for every thread count (docs/WP-PERIODIC-XTB.md T).
-    const int NB = periodicBlockCount(natoms);
-    std::vector<double> E_b(NB, 0.0);
-    std::vector<Matrix> g_b;
-    std::vector<Vector> dcn_b, dq_b;
-    if (with_gradient) {
-        g_b.assign(NB, Matrix::Zero(natoms, 3));
-        dcn_b.assign(NB, Vector::Zero(natoms));
-        dq_b.assign(NB, Vector::Zero(natoms));
-    }
-    // P4 (virial): Xi_ab -= sum over every image pair (incl. self images) of dE/dd_a d_b, d = x_i - x_j - T
-    const bool want_vir = with_gradient && virial_out != nullptr;
-    std::vector<Eigen::Matrix3d> v_b(want_vir ? NB : 0, Eigen::Matrix3d::Zero());
-    Matrix g_dummy;
-    Vector v_dummy;
-    runBlocks(NB, [&](int blk) {
-        // Stage 1 (Nov 2026): energy and virial accumulate in locals and are stored once per block. As elements
-        // of E_b / v_b they shared cache lines between the blocks (false sharing: every block ran 2x slower at 8
-        // threads). Same operations in the same order, so the same bits.
-        double Eb = 0.0;
-        Eigen::Matrix3d v_loc = Eigen::Matrix3d::Zero();
-        Matrix& gb = with_gradient ? g_b[blk] : g_dummy;
-        Vector& dcnb = with_gradient ? dcn_b[blk] : v_dummy;
-        Vector& dqb = with_gradient ? dq_b[blk] : v_dummy;
-        Eigen::Matrix3d* vb = want_vir ? &v_loc : nullptr;
-        for (int i = blk; i < natoms; i += NB) {
-        for (int j = 0; j <= i; ++j) {
-            const double rrij = 3.0 * sq_r4r2[i] * sq_r4r2[j];   // dftd4 rrij = 3 r4r2_i r4r2_j
-            const double r0 = m_params.a1 * std::sqrt(rrij) + m_params.a2;
-            const double r0_2 = r0 * r0;
-            const double r0_6 = r0_2 * r0_2 * r0_2;
-            const double r0_8 = r0_6 * r0_2;
-            const D4ParameterGenerator::C6Gfn2 c6g = m_data->contractC6Gfn2(refw[i], refw[j], atoms[i], atoms[j],
-                                                                             with_gradient, false);
-            const bool same = (i == j);
-            PBCUtils::forEachImage(images, &xyz[3 * i], &xyz[3 * j], same,
-                [&](double dx, double dy, double dz, double r2) {
-                    const double r6 = r2 * r2 * r2;
-                    const double r8 = r6 * r2;
-                    const double t6 = 1.0 / (r6 + r0_6);
-                    const double t8 = 1.0 / (r8 + r0_8);
-                    const double edisp = s6 * t6 + s8 * rrij * t8;
-                    // dE = -c6 edisp / 2 to i and (i != j) to j
-                    Eb += -c6g.c6 * edisp * (same ? 0.5 : 1.0);
-                    if (!with_gradient) return;
-                    const double d6 = -6.0 * r2 * r2 * t6 * t6;
-                    const double d8 = -8.0 * r2 * r2 * r2 * t8 * t8;
-                    const double gdisp = s6 * d6 + s8 * rrij * d8;
-                    // d = x_i - (x_j + T); dftd4 dG = -c6 gdisp vec, gradient(iat) += dG, gradient(jat) -= dG
-                    const double g = -c6g.c6 * gdisp;
-                    if (!same) {
-                        gb(i, 0) += g * dx; gb(j, 0) -= g * dx;
-                        gb(i, 1) += g * dy; gb(j, 1) -= g * dy;
-                        gb(i, 2) += g * dz; gb(j, 2) -= g * dz;
-                    }
-                    if (vb) {
-                        const double gw = g * (same ? 0.5 : 1.0);
-                        const double d[3] = { dx, dy, dz };
-                        for (int a = 0; a < 3; ++a)
-                            for (int b2 = 0; b2 < 3; ++b2) (*vb)(a, b2) -= gw * d[a] * d[b2];
-                    }
-                    // dftd4: dEdcn(iat) -= dc6dcn(iat,jat) edisp; (iat /= jat) dEdcn(jat) -= dc6dcn(jat,iat) edisp
-                    dcnb(i) -= c6g.dc6dcni * edisp;
-                    if (!same) dcnb(j) -= c6g.dc6dcnj * edisp;
-                    if (do_dEdq) {
-                        dqb(i) -= c6g.dc6dqi * edisp;
-                        if (!same) dqb(j) -= c6g.dc6dqj * edisp;
-                    }
-                });
-        }
-        }
-        E_b[blk] = Eb;
-        if (want_vir) v_b[blk] = v_loc;
-    });
-    double E_total = 0.0;
-    for (int blk = 0; blk < NB; ++blk) {
-        E_total += E_b[blk];
-        if (with_gradient) {
-            gradient_out += g_b[blk];
-            dEdCN_out += dcn_b[blk];
-            dEdq_out += dq_b[blk];
-        }
-        if (want_vir) *virial_out += v_b[blk];
-    }
-    return E_total;
+    return perReferenceEnergy(atoms, geometry_bohr, with_gradient, gradient_out, dEdCN_out, with_gradient && with_dEdq ? &dEdq_out : nullptr, &images,
+        with_gradient ? virial_out : nullptr);
 }
 
 // triple_scale: distribute a triple energy to atomwise energies (dftd4 atm.f90).
@@ -924,16 +861,13 @@ double D4Evaluator::atmImages(const Matrix& c6, const Matrix& dc6dcn, const std:
 {
     const int nat = static_cast<int>(c6.rows()), NB = periodicBlockCount(nat);
     const double a1 = m_params.a1, a2 = m_params.a2;
-    // tables of the pairs of atoms, row a: sqrt|c6|, r0^(16/3), dC6/dCN_a / C6 and dC6/dCN_b / C6
-    using Table = Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
-    Table s(nat, nat), r0p(nat, nat), own(nat, nat), other(nat, nat);
+    std::vector<curcuma::atm::AtomPair> table(static_cast<std::size_t>(nat) * nat);   // row a, atom b
     runBlocks(NB, [&](int blk) {
         for (int a = blk; a < nat; a += NB)
             for (int b = 0; b < nat; ++b) {
-                s(a, b) = static_cast<float>(std::sqrt(std::abs(c6(a, b))));
-                r0p(a, b) = static_cast<float>(std::pow(a1 * std::sqrt(3.0 * r4r2[a] * r4r2[b]) + a2, 16.0 / 3.0));
-                own(a, b) = static_cast<float>(dc6dcn(a, b) / c6(a, b));
-                other(a, b) = static_cast<float>(dc6dcn(b, a) / c6(a, b));
+                const double r0 = a1 * std::sqrt(3.0 * r4r2[a] * r4r2[b]) + a2, r2 = r0 * r0;
+                table[static_cast<std::size_t>(a) * nat + b] = { static_cast<float>(std::sqrt(std::abs(c6(a, b)))), static_cast<float>(r2 * r2 * r0 * std::cbrt(r0)),
+                    static_cast<float>(dc6dcn(a, b) / c6(a, b)), static_cast<float>(dc6dcn(b, a) / c6(a, b)) };
             }
     });
     std::vector<double> E_b(NB, 0.0);
@@ -956,32 +890,31 @@ double D4Evaluator::atmImages(const Matrix& c6, const Matrix& dc6dcn, const std:
             }
             const int n = static_cast<int>(atom.size()), N = (n + 15) / 16 * 16;
             first.push_back(n);
-            data.assign(static_cast<std::size_t>(17) * N, 0.0f);
-            float* p[17];
-            for (int q = 0; q < 17; ++q) p[q] = data.data() + static_cast<std::size_t>(q) * N;
+            data.assign(static_cast<std::size_t>(14) * N, 0.0f);
+            float* p[14];   // see ik, jk, g below
+            for (int q = 0; q < 14; ++q) p[q] = data.data() + static_cast<std::size_t>(q) * N;
             for (int k = 0; k < n; ++k) {
                 const double* v = &r[4 * static_cast<std::size_t>(k)];
                 const int b = atom[k];
                 for (int q = 0; q < 4; ++q) p[q][k] = static_cast<float>(v[q]);
-                p[4][k] = s(i, b);
-                p[5][k] = static_cast<float>(r0p(i, b) * std::pow(v[3], -8.0 / 3.0));
-                p[6][k] = static_cast<float>(1.0 / std::sqrt(v[3]));
-                p[7][k] = own(i, b);
-                p[8][k] = other(i, b);
+                const curcuma::atm::AtomPair& ib = table[static_cast<std::size_t>(i) * nat + b];
+                p[4][k] = ib.s;
+                p[5][k] = ib.r0p;
+                p[7][k] = ib.own;
+                p[8][k] = ib.other;
             }
+            curcuma::atm::imageDistances(N, p[3], p[5], p[5], p[6]);
+            atom.resize(N, 0);   // the padding of the last sixteen has weight 0
             const curcuma::atm::Row ik { p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8] };
-            const curcuma::atm::Images jk { p[9], p[10], p[11], p[12] };
-            float* const g[4] = { p[13], p[14], p[15], p[16] };
+            float* const g[4] = { p[10], p[11], p[12], p[13] };
             double sum[4] = {};                     // of the atoms j and k, atom i gets the negative
             for (std::size_t a = 0; a < partner.size(); ++a) {
                 const int j = partner[a], m = first[a + 1];
-                for (int k = 0; k < m; ++k) {
-                    const int b = atom[k];
-                    p[9][k] = s(j, b) * static_cast<float>(atm_triple_scale(i, j, b));
-                    p[10][k] = r0p(j, b);
-                    p[11][k] = own(j, b);
-                    p[12][k] = other(j, b);
-                }
+                // the weight differs for the images of the atoms i and j only
+                const float weight = static_cast<float>(atm_triple_scale(i, j, -1));
+                std::fill(p[9], p[9] + m, weight);
+                for (int k = first[a]; k < m; ++k) p[9][k] = static_cast<float>(atm_triple_scale(i, j, j));
+                const curcuma::atm::Images jk { atom.data(), &table[static_cast<std::size_t>(j) * nat], p[9] };
                 std::fill(p[9] + m, p[9] + (m + 15) / 16 * 16, 0.0f);
                 double gj[4] = {}, dcn_i = 0.0;
                 for (int q = first[a]; q < m; ++q) {

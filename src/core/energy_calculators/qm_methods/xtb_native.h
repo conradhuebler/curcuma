@@ -1217,7 +1217,7 @@ public:
         m_pbc_ewald_tolerance = eps;
     }
     void setPbcEwaldRCut(double bohr) {
-        if (!(bohr >= 0.0)) throw std::invalid_argument("pbc_ewald_r_cut_bohr must be >= 0 (0 = L_min/2), got " + std::to_string(bohr));
+        if (!(bohr >= 0.0)) throw std::invalid_argument("pbc_ewald_r_cut_bohr must be >= 0 (0 = automatic), got " + std::to_string(bohr));
         m_pbc_ewald_r_cut = bohr;
     }
     void setPbcCoulombSwitch(double bohr) {
@@ -1987,7 +1987,7 @@ private:
     double pbcIntegralCutoffBohr() const;                                            // xtb_periodic.cpp
     double m_pbc_integral_cutoff = 0.0;    ///< -xtb.pbc_integral_cutoff_bohr (0 = tblite rule)
     double m_pbc_ewald_tolerance = 1.0e-10; ///< -xtb.pbc_ewald_tolerance (chooseEwaldParameters eps)
-    double m_pbc_ewald_r_cut = 0.0;        ///< -xtb.pbc_ewald_r_cut_bohr (0 = L_min/2)
+    double m_pbc_ewald_r_cut = 0.0;        ///< -xtb.pbc_ewald_r_cut_bohr (0 = L_min on the CPU, L_min/2 on a device)
     double m_pbc_coulomb_switch = 10.0;    ///< -xtb.pbc_coulomb_switch_bohr (tblite rcut, fsmooth over the last Bohr)
     bool m_pbc_mp_tblite_factors = false;  ///< -xtb.pbc_multipole_tblite_factors: reciprocal sd 2 / sq +1 (tblite 0.4.0) instead of 1 / -1/3
     mutable double m_pbc_ewald_alpha_used = 0.0;   ///< reporting: alpha of the last gamma build

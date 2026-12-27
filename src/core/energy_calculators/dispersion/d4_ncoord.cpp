@@ -13,6 +13,8 @@
 #include "d4_ncoord.h"
 #include "src/core/math_compat.h"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace curcuma::dispersion {
@@ -139,6 +141,22 @@ std::vector<double> computeD4CovalentCN(const std::vector<int>& atoms,
     return cn;
 }
 
+// The images that can count: from r = 2 rcov_ij on erf_count() is exactly 0 and its derivative below 1e-24. Claude Generated (Dec 2026)
+static PBCUtils::LatticeImageList countingImages(const std::vector<int>& atoms, const PBCUtils::LatticeImageList& images)
+{
+    double largest = 0.0;
+    for (const int z : atoms) if (z >= 1 && z <= MAX_Z) largest = std::max(largest, rad[z]);
+    if (!images.active() || 4.0 * largest >= images.cutoff) return images;
+    PBCUtils::LatticeImageList list = PBCUtils::makeLatticeImageList(images.cell, 4.0 * largest);
+    const auto reaches = [&](const std::array<double, 3>& t) {
+        double gap2 = 0.0;
+        for (int k = 0; k < 3; ++k) { const double g = std::max(0.0, std::abs(t[k]) - 0.5 * list.cell.L[k]); gap2 += g * g; }
+        return gap2 <= list.cutoff2;
+    };
+    list.trans.erase(std::remove_if(list.trans.begin(), list.trans.end(), [&](const std::array<double, 3>& t) { return !reaches(t); }), list.trans.end());
+    return list;
+}
+
 D4CovalentCNTables d4CovalentCNTables()
 {
     return D4CovalentCNTables{ rad, en, kn, k4, k5, k6 };
@@ -150,9 +168,10 @@ D4CovalentCNTables d4CovalentCNTables()
 // of `run`; every cn[a] is summed in the order of the serial loop, so the result is bitwise the serial one.
 std::vector<double> computeD4CovalentCNPeriodic(const std::vector<int>& atoms,
                                                 const Matrix& geom_bohr,
-                                                const PBCUtils::LatticeImageList& images,
+                                                const PBCUtils::LatticeImageList& all_images,
                                                 const PBCGather::StripeRunner* run)
 {
+    const PBCUtils::LatticeImageList images = countingImages(atoms, all_images);
     const int N = static_cast<int>(atoms.size());
     std::vector<double> cn(N, 0.0);
     std::vector<double> xyz(3 * N);
@@ -190,10 +209,11 @@ void addD4CovalentCNGradientPeriodic(const std::vector<int>& atoms,
                                      const Matrix& geom_bohr,
                                      const Vector& dEdcn,
                                      Matrix& grad_out,
-                                     const PBCUtils::LatticeImageList& images,
+                                     const PBCUtils::LatticeImageList& all_images,
                                      Eigen::Matrix3d* virial,
                                      const PBCGather::StripeRunner* run)
 {
+    const PBCUtils::LatticeImageList images = countingImages(atoms, all_images);
     const int N = static_cast<int>(atoms.size());
     if (dEdcn.size() != N) return;
     std::vector<double> xyz(3 * N);

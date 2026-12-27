@@ -1319,6 +1319,17 @@ Regression after the CPU pass (2026-11-22, `release/`, test selection of the reg
 rebuilt, `ctest -R pbc_xtb` 5/5 (incl. `pbc_xtb_gpu_parity`). Not tested: other CPUs (core-count detection only on
 Linux sysfs), charged or open-shell cells, cells with Br/I (XB), ROCm/Vulkan builds.
 
+## CPU sums eight at a time (2026-12-27, Claude Generated; 🤖 AI-generated, ⚙️ machine-tested)
+
+The loops of `pbc_gather.h` described above are replaced on the CPU by the kernels of `cell_sums.h`, except the D4 covalent CN and halogen bonds. The
+results are no longer the bits of the serial loops (2e-10 Eh/A). The Ewald real-space sum includes images; its cutoff is the shortest edge by default.
+Times and checks: [SQM_THREADING.md](SQM_THREADING.md), section "Periodic cells: pair blocks and vectorised image sums".
+
+**Kink of the gfn2 multipole sum at half an edge** (found 2026-12-27, not new): the direct sum of the multipole matrices runs over a fixed list of
+translations around the nearest image, without a spherical cutoff. For a pair exactly half an edge apart the energy is continuous, the gradient is
+not, and rounding decides between its two values: 2e-5 Eh/A for 64 waters on a perfect grid (12.4 A), CPU and GPU on different sides, central differences
+in between. 1e-4 A off the grid they agree to 6e-10. Not changed, crystals in an ideal geometry are affected. gfn1 has no such term.
+
 ## Regression run (2026-11-14, `release/`, `ctest -R 'gfn|xtb|sqm|gfnff|pbc|ewald|simplemd|restart|md_|gpu|plugin|molecule|xyz|parser|curcumaopt|structinv' -j1`)
 
 369 tests selected, 2 failed before the fix below: `pbc_md_nonperiodic_cell` (its check (a) assumed gfn2 + cell to be

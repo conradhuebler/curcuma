@@ -30,6 +30,19 @@ SP = [("small/water.xyz", []), ("small/iodomethane.xyz", []), ("small/methylene-
       ("clusters/macrocycle-bgal.xyz", [])]
 
 
+def shift_atoms(path, width=0.05):
+    """Moves every atom off the grid. On the grid many pairs are exactly half an edge apart; there the multipole sum of gfn2, whose images are
+    counted from the nearest one, has a kink and rounding decides which of two gradients (2e-5 Eh/Angstrom apart) comes out."""
+    rng = random.Random(11)
+    with open(path) as fh:
+        lines = fh.read().split("\n")
+    for i in range(2, 2 + int(lines[0])):
+        e, *x = lines[i].split()
+        lines[i] = " ".join([e] + [f"{float(v) + rng.uniform(-width, width):.8f}" for v in x])
+    with open(path, "w") as fh:
+        fh.write("\n".join(lines))
+
+
 def fd(name, binary, xyz, common, count=6, h=0.002):
     """Central differences of the assembled energy, `count` random components."""
     args = ["-gpu", "sycl", "-gpu_strict", "true"] + TIGHT + common
@@ -98,6 +111,7 @@ def main():
                ["-spin", "2", "-xtb.spin_polarization", "true"])
         elif mode == "periodic":
             cell, tmp = c.water_box(4)
+            shift_atoms(cell)
             sp("64 waters with a cell", cell, [])
             sp("64 waters with a cell, FP64 rotation steps asked for", cell, ["-scf_pseudo_diag_fp64", "true"])
             shutil.rmtree(tmp, ignore_errors=True)

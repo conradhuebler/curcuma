@@ -4818,10 +4818,14 @@ bool XTB::computeD4PotentialDedq(const Vector& q_at, Vector& dEdq) const
     if (use_device_disp_pbc && !device_ok)   // A4 (Nov 23, 2026): counted, -gpu_strict
         pbcGpuStageFallback("d4dedq", m_pbc_d4_dev_ready ? m_gpu_scf->lastError() : std::string("periodic D4 images not on the device"));
     if (!device_ok && m_pbc) {
-        // WP-PERIODIC-XTB P1 (Claude Generated, Nov 2026): dE_D4/dq with lattice images (serial).
-        Matrix scratch_grad; Vector scratch_dEdcn;
+        // WP-PERIODIC-XTB P1 (Claude Generated, Nov 2026): dE_D4/dq with lattice images.
         const PBCUtils::LatticeImageList images = PBCUtils::makeLatticeImageList(m_cell_bohr, kPbcD4PairCutoffBohr);
         m_d4_evaluator->setThreads(effectiveIntraThreads(m_atomcount));   // Stage T: fixed-block threading
+        if (m_atomcount <= 8000) {   // the sums over the images once per geometry, as without a cell
+            m_d4_evaluator->chargePotential(m_atoms, geom_bohr, q_at, dEdq, &images);
+            return true;
+        }
+        Matrix scratch_grad; Vector scratch_dEdcn;
         m_d4_evaluator->computeEnergyAndGradientPeriodic(
             m_atoms, geom_bohr, images, /*with_gradient=*/true,
             scratch_grad, scratch_dEdcn, dEdq, /*with_dEdq=*/true);

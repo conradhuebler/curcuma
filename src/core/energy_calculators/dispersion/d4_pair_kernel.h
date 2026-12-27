@@ -14,6 +14,8 @@
  */
 #pragma once
 
+#include "src/core/energy_calculators/vector_select.h"
+
 // Dec 2026: no clones in a build that targets AVX-512 anyway (-march=native): there GCC 16.2.1 stops with an internal
 // compiler error (expand_fn_using_insn) in the "default" clone of gradient().
 #if defined(__x86_64__) && defined(__GNUC__) && !defined(__clang__) && defined(__linux__) && !defined(__AVX512F__)
@@ -40,7 +42,7 @@ CURCUMA_D4_CLONES inline void damping(int n, const double* x, const double* y, c
         const V r2 = dx * dx + dy * dy + dz * dz, r6 = r2 * r2 * r2;
         const V a = r6 + k.r06, b = r6 * r2 + k.r08;
         const V d = (k.s6 * b + k.s8r4r2 * a) / (a * b);
-        const L use = (L)(r2 <= k.cutoff2) & (L)(r2 >= 1.0e-20);
+        const L use = ~vec::below<L>(V {} + k.cutoff2, r2) & ~vec::below<L>(r2, V {} + 1.0e-20);
         *reinterpret_cast<V*>(A + j) = (V)((L)d & use);
     }
 }
@@ -70,7 +72,7 @@ CURCUMA_D4_CLONES inline void gradient(int n, int refs, const double* x, const d
         const V dx = *reinterpret_cast<const V*>(x + j) - p[0], dy = *reinterpret_cast<const V*>(y + j) - p[1], dz = *reinterpret_cast<const V*>(z + j) - p[2];
         const V r2 = dx * dx + dy * dy + dz * dz, r4 = r2 * r2, r6 = r4 * r2;
         const V a = r6 + k.r06, b8 = r6 * r2 + k.r08, inv = 1.0 / (a * b8);
-        const L use = (L)(r2 <= k.cutoff2) & (L)(r2 >= 1.0e-20);
+        const L use = ~vec::below<L>(V {} + k.cutoff2, r2) & ~vec::below<L>(r2, V {} + 1.0e-20);
         const V t6 = b8 * inv, t8 = a * inv;
         const V A = (V)((L)(k.s6 * t6 + k.s8r4r2 * t8) & use);
         V c6 = {};

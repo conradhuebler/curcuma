@@ -15,7 +15,10 @@
  */
 #pragma once
 
-#if defined(__x86_64__) && defined(__GNUC__) && !defined(__clang__) && defined(__linux__)
+#include "src/core/energy_calculators/vector_select.h"
+
+// no clones in a build that targets AVX-512 anyway: internal compiler error of GCC 16.2.1, see d4_pair_kernel.h
+#if defined(__x86_64__) && defined(__GNUC__) && !defined(__clang__) && defined(__linux__) && !defined(__AVX512F__)
 #define CURCUMA_ATM_CLONES __attribute__((target_clones("arch=x86-64-v4", "arch=x86-64-v3", "default")))
 #else
 #define CURCUMA_ATM_CLONES
@@ -124,8 +127,26 @@ CURCUMA_ATM_CLONES inline double triples(int n, const Row& ik, const int* index,
     return sum;
 }
 
-/// Values of the atom pairs (j, k) for all images k: sqrt|c6| times the weight of the triple, r0^(16/3), dC6/dCN / C6 of j and of k.
-struct Images { const float *s, *r0p, *own, *other; };
+/// Values of a pair of atoms (a, b) that do not depend on their images: sqrt|c6|, r0^(16/3), dC6/dCN_a / C6, dC6/dCN_b / C6.
+struct alignas(16) AtomPair { float s, r0p, own, other; };
+/// The atom of every image k, the row j of the table of pairs, the weight of the triple per image.
+struct Images { const int* atom; const AtomPair* row; const float* weight; };
+
+/// (r0 / r)^(16/3) from r0^(16/3), and 1 / r, for n images
+CURCUMA_ATM_CLONES inline void imageDistances(int n, const float* r2, const float* r0p, float* pw, float* inv)
+{
+    typedef float V __attribute__((vector_size(64), aligned(4), may_alias));
+    typedef int I __attribute__((vector_size(64), aligned(4), may_alias));
+    for (int k = 0; k < n; k += 16) {
+        const V r = *reinterpret_cast<const V*>(r2 + k), C = vec::pick<I, V>(vec::below<I>(V {} + 1.0e-4f, r), r, V {} + 1.0f), y = 1.0f / C;   // padding: 0
+        V t = (V)(__builtin_convertvector(__builtin_convertvector((I)y, V) * (1.0f / 3.0f), I) + 709921077);   // y^(1/3), see imageTriples()
+        for (int q = 0; q < 2; ++q) { const V t3 = t * t * t; t = t * (t3 + 2.0f * y) / (2.0f * t3 + y); }
+        V q = (V)(0x5f375a86 - ((I)C >> 1));
+        for (int l = 0; l < 3; ++l) q *= 1.5f - 0.5f * C * q * q;
+        *reinterpret_cast<V*>(pw + k) = *reinterpret_cast<const V*>(r0p + k) * y * y * t * t;
+        *reinterpret_cast<V*>(inv + k) = q;
+    }
+}
 
 /// The same with periodic images, alpha = 16: k runs over n images of atoms (arrays padded with zeros to a multiple of 16), ij is one image of j. The
 /// quantities that depend on r_jk are computed here, as there is no table for pairs of images. virial: - sum dE/dv_a v_b for xx, xy, xz, yy, yz, zz.
@@ -140,21 +161,41 @@ CURCUMA_ATM_CLONES inline double imageTriples(int n, const Row& ik, const Images
     for (int k = 0; k < n; k += 16) {
         const V dx = at(ik.x + k) - d[0], dy = at(ik.y + k) - d[1], dz = at(ik.z + k) - d[2];
         const V B = at(ik.r2 + k), r2 = dx * dx + dy * dy + dz * dz;
-        const I in = (r2 <= cutoff2) & (r2 > 1.0e-4f);      // not the image itself
-        int any = 0;
-        for (int l = 0; l < 16; ++l) any |= in[l];
-        if (!any) continue;
-        const V C = in ? r2 : (V {} + 1.0f), y = 1.0f / C;
+        const I in = ~vec::below<I>(V {} + cutoff2, r2) & vec::below<I>(V {} + 1.0e-4f, r2);      // not the image itself
+        if (!vec::any(in)) continue;
+        const V C = vec::pick<I, V>(in, r2, V {} + 1.0f), y = 1.0f / C;
         // t = y^(1/3): exponent divided by three, then Halley's iteration twice (error 5e-2, 1e-5, rounding)
         V t = (V)(__builtin_convertvector(__builtin_convertvector((I)y, V) * (1.0f / 3.0f), I) + 709921077);
         for (int q = 0; q < 2; ++q) { const V t3 = t * t * t; t = t * (t3 + 2.0f * y) / (2.0f * t3 + y); }
-        const V y2 = y * y, jpw = at(jk.r0p + k) * y2 * t * t;           // (r0 / r)^(16/3) = r0^(16/3) y^(8/3)
+        V js, jr0p, jown, jother;
+        {
+#if CURCUMA_ATM_SHUFFLE
+            typedef float X __attribute__((vector_size(16)));   // z[m]: the images m, m + 4, m + 8, m + 12
+            V z[4];
+            for (int m = 0; m < 4; ++m) {
+                const auto load = [&](int l) __attribute__((always_inline)) { return *reinterpret_cast<const X*>(jk.row + jk.atom[k + l]); };
+                const auto lo = __builtin_shufflevector(load(m), load(m + 4), 0, 1, 2, 3, 4, 5, 6, 7), hi = __builtin_shufflevector(load(m + 8), load(m + 12), 0, 1, 2, 3, 4, 5, 6, 7);
+                z[m] = __builtin_shufflevector(lo, hi, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+            }
+            const V a0 = __builtin_shufflevector(z[0], z[1], 0, 16, 1, 17, 4, 20, 5, 21, 8, 24, 9, 25, 12, 28, 13, 29);
+            const V a1 = __builtin_shufflevector(z[0], z[1], 2, 18, 3, 19, 6, 22, 7, 23, 10, 26, 11, 27, 14, 30, 15, 31);
+            const V b0 = __builtin_shufflevector(z[2], z[3], 0, 16, 1, 17, 4, 20, 5, 21, 8, 24, 9, 25, 12, 28, 13, 29);
+            const V b1 = __builtin_shufflevector(z[2], z[3], 2, 18, 3, 19, 6, 22, 7, 23, 10, 26, 11, 27, 14, 30, 15, 31);
+            js = __builtin_shufflevector(a0, b0, 0, 1, 16, 17, 4, 5, 20, 21, 8, 9, 24, 25, 12, 13, 28, 29);
+            jr0p = __builtin_shufflevector(a0, b0, 2, 3, 18, 19, 6, 7, 22, 23, 10, 11, 26, 27, 14, 15, 30, 31);
+            jown = __builtin_shufflevector(a1, b1, 0, 1, 16, 17, 4, 5, 20, 21, 8, 9, 24, 25, 12, 13, 28, 29);
+            jother = __builtin_shufflevector(a1, b1, 2, 3, 18, 19, 6, 7, 22, 23, 10, 11, 26, 27, 14, 15, 30, 31);
+#else
+            for (int l = 0; l < 16; ++l) { const AtomPair& q = jk.row[jk.atom[k + l]]; js[l] = q.s; jr0p[l] = q.r0p; jown[l] = q.own; jother[l] = q.other; }
+#endif
+        }
+        const V y2 = y * y, jpw = jr0p * y2 * t * t;           // (r0 / r)^(16/3) = r0^(16/3) y^(8/3)
         const V iB = at(ik.inv + k) * at(ik.inv + k), u2 = iA * iB * y;
         V q = (V)(0x5f375a86 - ((I)C >> 1));                              // 1 / r_jk, Newton (error 2e-3, 5e-6, rounding)
         for (int l = 0; l < 3; ++l) q *= 1.5f - 0.5f * C * q * q;
         const V u = ij.inv * at(ik.inv + k) * q;
         const V u3 = u2 * u, u5 = 0.375f * u3 * u2;
-        const V c9 = in ? sij * at(ik.s + k) * at(jk.s + k) : V {}, pw = ij.pw * at(ik.pw + k) * jpw;
+        const V c9 = (V)((I)(sij * at(ik.s + k) * js * at(jk.weight + k)) & in), pw = ij.pw * at(ik.pw + k) * jpw;
         const V f = 1.0f / (1.0f + 6.0f * pw);
         const V ang = (A + C - B) * (A - C + B) * (C + B - A) * u5 + u3;
         const V dE = ang * f * c9;
@@ -174,8 +215,8 @@ CURCUMA_ATM_CLONES inline double imageTriples(int n, const Row& ik, const Images
         add(g[2] + k, ikz + jkz);
         const V half = 0.5f * dE;
         id -= half * (ij.own + at(ik.own + k));
-        jd -= half * (ij.other + at(jk.own + k));
-        add(g[3] + k, -half * (at(ik.other + k) + at(jk.other + k)));
+        jd -= half * (ij.other + jown);
+        add(g[3] + k, -half * (at(ik.other + k) + jother));
         if (virial) {
             vir[0] -= gij * d[0] * d[0] + ikx * at(ik.x + k) + jkx * dx;
             vir[1] -= gij * d[0] * d[1] + ikx * at(ik.y + k) + jkx * dy;

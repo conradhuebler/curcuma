@@ -921,6 +921,31 @@ for r_jk, so its powers are computed in the kernel. `-xtb.fast_cpu_levers eig,in
 - Not tested: MD and NPT runs beyond the existing ctests, open shell with a cell, cells of more than 648 atoms.
 - Native DFT-D4 keeps the FP64 loop: the DFT part takes 34 s for caffeine (`pbe-d4`, def2-SVP, 4 threads), three-body term of 24 atoms not timed.
 
+### Periodic cells: pair blocks and vectorised image sums (Dec 27, 2026)
+
+AI-generated, machine-tested. 216 waters, 18.65 A box, 8 threads, Ryzen 9 9950X3D, ms per MD step (n = 1 to 2):
+
+| | gfn2 | gfn1 |
+|---|---|---|
+| before | 804 | 675 |
+| S, H0, F, W and gradient by atom pairs with images | 610 | 359 |
+| all sums over images eight at a time | 190 | 184 |
+
+- **Image sums** (`cell_sums.h`): one atom against all atoms and their images, eight at a time: CN, repulsion, D3, D4 pairs, Klopman-Ohno
+  remainder, Ewald real space, multipole matrices and gradient. Every row is summed on its own.
+- **Ewald split**: the real-space sum runs over the images up to the shortest edge, not to half of it. An eighth of the k vectors is left at the
+  same tolerance. `-xtb.pbc_ewald_r_cut_bohr` still wins. The devices keep the nearest image and half the edge.
+- **C6 of D3 and D4** by element: the weights of atom i are contracted with the reference table once per partner element. D3 pairs 154 to 1.9 ms.
+- **D4 potential in the SCF**: the sums over the images once per geometry, as without a cell (up to 8000 atoms).
+- **Comparisons of vectors** (`vector_select.h`): GCC 16 takes `a < b` on 64-byte vectors apart into single comparisons inside functions with
+  `target_clones`, also in the AVX-512 clone. With the sign bit of a - b the three-body kernel needs 19 instead of 88 ns per 16 triples. The kernels
+  without a cell use it too; their MD step at 1410 atoms did not get measurably shorter (854 / 1161 ms, n = 1).
+
+Checked: gradient against the old loops 2.2e-10 Eh/A (gfn2), 1.8e-10 (gfn1), energies equal to 1e-8 Eh; 8 against 3 threads 2.0e-10 Eh/A; virial against
+the GPU path 3e-8 Eh; central differences of the total energy, extrapolated to step 0, three components per method, within 5e-7 Eh/A. One gfn2 component is off by 2e-5:
+the atom moves across the hard 25 Bohr cutoff of the D4 three-body term, a step of 3e-7 Eh that the reference model has as well (gone with another
+cutoff, the same on the GPU). Not tested: other cell shapes with this many atoms, more than 648 atoms, processors without AVX-512, spin polarisation with a cell.
+
 ### Waiting threads (Dec 27, 2026)
 
 AI-generated, machine-tested, Linux with glibc and libgomp only. Idle OpenMP threads wait actively before they sleep, in libgomp 300000 turns. On cores that

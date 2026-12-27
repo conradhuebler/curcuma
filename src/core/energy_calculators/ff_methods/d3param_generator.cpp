@@ -18,6 +18,7 @@
  * Claude Generated 2025 - Native D3 parameter generation from GFN-FF Fortran reference
  */
 
+#include "src/core/energy_calculators/cell_sums.h"
 #include "src/core/units.h"
 #include "src/core/element_tables.h"
 #include "d3param_generator.h"
@@ -252,7 +253,6 @@ double D3ParameterGenerator::getEnergyAndGradientPeriodic(bool need_gradient,
     const double s8 = m_config.get<double>("d3_s8", 1.0);
 
     if (need_gradient) {
-        computeDC6DCN();
         if (gradient_out.rows() != static_cast<int>(n) || gradient_out.cols() != 3)
             gradient_out = Eigen::MatrixXd::Zero(n, 3);
         if (dEdcn_out.size() != static_cast<int>(n))
@@ -264,69 +264,83 @@ double D3ParameterGenerator::getEnergyAndGradientPeriodic(bool need_gradient,
         for (int k = 0; k < 3; ++k)
             xyz_bohr[3 * i + k] = m_geometry(static_cast<Eigen::Index>(i), k) * au;
 
-    // CPU stage 2 (Claude Generated, Nov 2026): gather form (src/tools/pbc_gather.h), see the header.
+    // Claude Generated (Dec 2026): every atom against all images of all atoms, eight at a time (cell_sums.h)
     const int N = static_cast<int>(n);
-    PBCGather::RowRecords<2> erec(N);                          // (w, term): energy += w * term
-    PBCGather::RowRecords<4> vrec(N, virial_out != nullptr);   // (gw, dx, dy, dz)
-    PBCGather::gatherSymmetricPairs(run, N, true, [&](int, int ii, int jj, PBCGather::Side side) {
-            const size_t i = static_cast<size_t>(ii), j = static_cast<size_t>(jj);
-            const int elem_i = m_atoms[i];
-            if (elem_i < 1 || elem_i > MAX_ELEM) return;
-            const int elem_j = m_atoms[j];
-            if (elem_j < 1 || elem_j > MAX_ELEM) return;
-            const double c6 = interpolateC6(elem_i, elem_j, i, j);
-            if (c6 <= 0.0) return;
-            const double r6_ratio = getR6(elem_i, elem_j);
-            const double c8 = c6 * r6_ratio;
-            const double r0 = a1 * std::sqrt(r6_ratio) + a2;
-            const double r6_0 = std::pow(r0, 6);
-            const double r8_0 = std::pow(r0, 8);
-            const bool same = (i == j);
-            const double w = same ? 0.5 : 1.0;   // self image: half per translation (T and -T both visited)
-
-            PBCUtils::forEachImage(images, &xyz_bohr[3 * i], &xyz_bohr[3 * j], same,
-                [&](double dx, double dy, double dz, double r2) {
-                    const double r = std::sqrt(r2);
-                    const double t6 = 1.0 / (std::pow(r, 6) + r6_0);
-                    const double t8 = 1.0 / (std::pow(r, 8) + r8_0);
-                    if (side != PBCGather::Side::Column) erec.push(ii, { w, -s6 * c6 * t6 - s8 * c8 * t8 });
-                    if (!need_gradient) return;
-                    const double d6 = -6.0 * r2 * r2 * t6 * t6;
-                    const double d8 = -8.0 * r2 * r2 * r2 * t8 * t8;
-                    const double gdisp = s6 * d6 + s8 * r6_ratio * d8;
-                    // d = x_i - (x_j + T); dE/dx_i = -c6 * gdisp * d (Eh/Bohr), the image of j gets the negative
-                    if (!same) {
-                        // the statements of the serial loop verbatim, the row that is not atom a goes to a scratch
-                        // row: the same expressions give the compiler the same FMA choices (bitwise; a branch per
-                        // update changed them by 1e-19)
-                        double scratch[3] = { 0.0, 0.0, 0.0 };
-                        double* gi = side != PBCGather::Side::Column ? &gradient_out(i, 0) : scratch;
-                        double* gj = side != PBCGather::Side::Row ? &gradient_out(j, 0) : scratch;
-                        const double gx = -c6 * gdisp * dx, gy = -c6 * gdisp * dy, gz = -c6 * gdisp * dz;
-                        gi[0] += gx; gj[0] -= gx;
-                        gi[1] += gy; gj[1] -= gy;
-                        gi[2] += gz; gj[2] -= gz;
+    curcuma::cellsum::Rows rows;
+    rows.setCell(images.cell);
+    rows.setAtoms(N, xyz_bohr.data());
+    rows.setCutoff(images.cutoff);
+    const int len = rows.padded();
+    const auto known = [&](int i) { return m_atoms[i] >= 1 && m_atoms[i] <= MAX_ELEM && !m_gaussian_weights[i].empty(); };
+    std::vector<int> elements, kind(n, -1);   // the elements of the cell, element of each atom
+    for (int i = 0; i < N; ++i) {
+        if (!known(i)) continue;
+        const auto it = std::find(elements.begin(), elements.end(), m_atoms[i]);
+        kind[i] = static_cast<int>(it - elements.begin());
+        if (it == elements.end()) elements.push_back(m_atoms[i]);
+    }
+    const std::vector<std::vector<double>> derivatives = need_gradient ? weightDerivatives() : std::vector<std::vector<double>> {};
+    std::vector<double> e(n, 0.0), g(3 * n, 0.0), w(9 * n, 0.0), dcn(n, 0.0);
+    PBCGather::runStripes(run, [&](int tid, int nth) {
+        std::vector<double> v(5 * static_cast<std::size_t>(len), 0.0);
+        struct PerElement { double q = 0.0, r06 = 1.0, r08 = 1.0, A[MAX_REF] = {}, dA[MAX_REF] = {}; };
+        std::vector<PerElement> partner(elements.size());
+        double *c6 = v.data(), *q = c6 + len, *r06 = q + len, *r08 = r06 + len, *dc6 = r08 + len;
+        for (int j = N; j < len; ++j) r06[j] = r08[j] = 1.0;
+        for (int i = tid; i < N; i += nth) {
+            if (!known(i)) continue;
+            // C6_ij = sum_b A_b w_j(b) with A_b = sum_a w_i(a) C6ref(a, b), dC6_ij/dCN_i the same with dw_i/dCN
+            const std::vector<double>& wi_ref = m_gaussian_weights[i];
+            for (std::size_t z = 0; z < elements.size(); ++z) {
+                PerElement& t = partner[z];
+                t = PerElement {};
+                bool swap_refs = false;
+                const auto* block = refC6Block(m_atoms[i], elements[z], swap_refs);
+                if (!block) continue;
+                t.q = getR6(m_atoms[i], elements[z]);
+                const double r0 = a1 * std::sqrt(t.q) + a2, r2 = r0 * r0;
+                t.r06 = r2 * r2 * r2;
+                t.r08 = t.r06 * r2;
+                for (int b = 0; b < MAX_REF; ++b)
+                    for (std::size_t a = 0; a < wi_ref.size(); ++a) {
+                        const int ra = std::min<int>(static_cast<int>(a), MAX_REF - 1);
+                        const double ref = swap_refs ? (*block)[b][ra] : (*block)[ra][b];
+                        t.A[b] += wi_ref[a] * ref;
+                        if (need_gradient) t.dA[b] += derivatives[i][a] * ref;
                     }
-                    if (virial_out && side != PBCGather::Side::Column)   // P4: Xi_ab -= w (dE/dd_a) d_b, self images 1/2
-                        vrec.push(ii, { -c6 * gdisp * w, dx, dy, dz });
-                    // (i, i, T): the two ends move together, so the direct gradient of a self image is zero
-                    const double edisp = s6 * t6 + s8 * r6_ratio * t8;
-                    double dscr = 0.0;
-                    double* di = side != PBCGather::Side::Column ? &dEdcn_out(i) : &dscr;
-                    double* dj = (side == PBCGather::Side::Row && !same) ? &dscr : &dEdcn_out(j);
-                    *di -= w * m_dc6dcn(i, j) * edisp;
-                    *dj -= w * m_dc6dcn(j, i) * edisp;
-                });
+            }
+            for (int j = 0; j < N; ++j) {
+                r06[j] = r08[j] = 1.0;
+                q[j] = c6[j] = dc6[j] = 0.0;
+                if (kind[j] < 0) continue;
+                const PerElement& t = partner[kind[j]];
+                const std::vector<double>& wj = m_gaussian_weights[j];
+                double c = 0.0, d = 0.0;
+                for (std::size_t b = 0; b < wj.size(); ++b) {
+                    const int rb = std::min<int>(static_cast<int>(b), MAX_REF - 1);
+                    c += t.A[rb] * wj[b];
+                    d += t.dA[rb] * wj[b];
+                }
+                if (c <= 0.0) continue;
+                c6[j] = c; dc6[j] = d; q[j] = t.q; r06[j] = t.r06; r08[j] = t.r08;
+            }
+            double gi[3] = {}, wi[9] = {}, di = 0.0;
+            e[i] = curcuma::cellsum::dispersion(rows, &xyz_bohr[3 * i], s6, s8, c6, q, r06, r08, dc6, gi, wi, &di);
+            std::copy(gi, gi + 3, &g[3 * i]);
+            std::copy(wi, wi + 9, &w[9 * i]);
+            dcn[i] = di;
+        }
     });
     double energy = 0.0;
-    erec.replay([&](const std::array<double, 2>& r) { energy += r[0] * r[1]; });
-    if (virial_out)
-        vrec.replay([&](const std::array<double, 4>& r) {
-            const double gw = r[0];
-            const double d[3] = { r[1], r[2], r[3] };
-            for (int p = 0; p < 3; ++p)
-                for (int q = 0; q < 3; ++q) (*virial_out)(p, q) -= gw * d[p] * d[q];
-        });
+    for (int i = 0; i < N; ++i) {
+        energy += e[i];
+        if (!need_gradient) continue;
+        for (int k = 0; k < 3; ++k) gradient_out(i, k) += g[3 * i + k];
+        dEdcn_out(i) += dcn[i];
+        if (virial_out)
+            for (int a = 0; a < 3; ++a)
+                for (int b = 0; b < 3; ++b) (*virial_out)(a, b) += w[9 * i + 3 * a + b];
+    }
     return energy;
 }
 

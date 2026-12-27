@@ -345,8 +345,16 @@ The periodic gradient (`h0PulayGradientPeriodic`) builds W from the orbital ener
 orbitals are mixed; the cell-free gradient takes that into account (W from C_o^T F C_o), the periodic one does not: 1.6e-2 (gfn2) and 2.0e-2 Eh/A
 (gfn1) for 64 waters, energies right. Affected, from commit `4ded3678` (Dec 24, 2026) on: gfn1/gfn2 with `-gpu sycl`, **a cell and at least 2000 basis
 functions** (gradient, MD, optimisation, virial), below that only with `-scf_pseudo_diag_fp64 true`. On CUDA by the same code only with that option
-(not run). The limit of 2000 follows from the code; a cell of that size was not run with the old build. Such results have to be repeated. The test box had 384 basis functions and could not show it; it did when the limit fell to 250. The step is now
-refused with a cell (`setCellScf`), and `xtb_sycl_periodic` asks for it explicitly. ROCm rotates the occupied block back to eigenvectors and was not affected.
+(not run). The limit of 2000 follows from the code; a cell of that size was not run with the old build. Such results have to be repeated. The test box had
+384 basis functions and could not show it. **Fixed**: W now comes from the rotated orbitals (`rotatedWeightedDensity`), as without a cell, and the step
+is used with a cell. ROCm rotates the occupied block back to eigenvectors and was not affected.
+
+## With a cell
+
+Dec 27, 2026. The shell pair kernels of S/H0 and of the gradient run over the images too (`k_overlap_h0_shellpair<..., PBC>`, `k_grad_h0_shellpair<..., CELL>`),
+the D4 three-body term is FP32 as without a cell. 216 waters, 18.65 A box, one Arc Pro B70, ms per MD step (n = 1 to 2): gfn2 399 to 137, gfn1 353 to 107.
+Gradient against the CPU for seven kernel combinations: within 5.7e-10 Eh/A (gfn2) and 8.1e-11 (gfn1); virial within 3e-8 Eh. Compiled with
+nvcc 13.5, not run on CUDA. A cation of 64 waters with a cell: CPU and card within 6.1e-10 Eh/A.
 
 ## Integrals, pair sums and dispersion, second round
 

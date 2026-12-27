@@ -29,6 +29,7 @@
  * follows in P2.
  */
 
+#include "src/core/energy_calculators/cell_sums.h"
 #include "xtb_native.h"
 
 #include "parameters/gfn1_params.hpp"
@@ -183,6 +184,69 @@ bool XTB::setPeriodicCell(const Eigen::Matrix3d& cell_angstrom, std::string& err
  *  Coordination number of the self-energies (tblite ncoord with trans) *
  *  GFN1: exp counting (kcn 16), GFN2: double exp (ka 10, kb 20, +2 Bohr) *
  * ------------------------------------------------------------------ */
+namespace {
+/// Results of a loop over the rows of cell_sums.h, one row per atom or shell; the sums run in the order of the rows, whatever thread made
+/// them. Claude Generated (Dec 2026).
+struct RowResults {
+    int n;
+    std::vector<double> e, g, w;
+    explicit RowResults(int rows) : n(rows), e(rows, 0.0), g(3 * static_cast<std::size_t>(rows), 0.0), w(9 * static_cast<std::size_t>(rows), 0.0) {}
+    double energy() const { double s = 0.0; for (const double v : e) s += v; return s; }
+    void addGradient(Matrix& to, const std::vector<int>* atom = nullptr) const
+    {
+        for (int i = 0; i < n; ++i)
+            for (int k = 0; k < 3; ++k) to(atom ? (*atom)[i] : i, k) += g[3 * i + k];
+    }
+    void addVirial(Eigen::Matrix3d& to) const
+    {
+        for (int i = 0; i < n; ++i)
+            for (int a = 0; a < 3; ++a)
+                for (int b = 0; b < 3; ++b) to(a, b) += w[9 * i + 3 * a + b];
+    }
+};
+/// f(i, g, w) -> energy for every row, on the stripes of run(threads, worker)
+template <class Run, class F>
+void forRows(const Run& run, RowResults& r, F&& f)
+{
+    run([&](int tid, int nth) {
+        for (int i = tid; i < r.n; i += nth) {
+            double g[3] = {}, w[9] = {};
+            r.e[i] = f(i, g, w);
+            std::copy(g, g + 3, &r.g[3 * i]);
+            std::copy(w, w + 9, &r.w[9 * i]);
+        }
+    });
+}
+cellsum::Rows cellRows(const PBCUtils::OrthoCell& cell, int n, const std::vector<double>& xyz, double cutoff, const int* atom = nullptr)
+{
+    cellsum::Rows R;
+    R.setCell(cell);
+    R.setAtoms(n, xyz.data(), atom);
+    R.setCutoff(cutoff);
+    return R;
+}
+/// Values per atom, padded with zeros for the kernels of cell_sums.h
+template <class F>
+std::vector<double> paddedValues(int n, F&& f)
+{
+    std::vector<double> v((n + 7) / 8 * 8, 0.0);
+    for (int i = 0; i < n; ++i) v[i] = f(i);
+    return v;
+}
+/// Ewald split of the CPU: real space up to the shortest edge of the box with images, not only to half of it with the nearest one. That
+/// leaves an eighth of the k vectors at the same tolerance. An explicit r_cut (-xtb.pbc_ewald_r_cut_bohr) wins.
+curcuma::ewald::EwaldParameters hostEwaldParameters(const PBCUtils::OrthoCell& cell, double tolerance, double r_cut)
+{
+    curcuma::ewald::EwaldParameters p = curcuma::ewald::chooseEwaldParameters(cell, tolerance, r_cut > 0.0 ? r_cut : cell.minLength());
+    return p;
+}
+/// The k vectors of that split; EwaldSum itself knows the nearest image only, so its real-space part is not used
+curcuma::ewald::EwaldSum reciprocalEwald(const PBCUtils::OrthoCell& cell, const curcuma::ewald::EwaldParameters& p)
+{
+    return curcuma::ewald::EwaldSum(cell, p.alpha, std::min(p.r_cut, 0.5 * cell.minLength()), p.k_max);
+}
+} // namespace
+
 Vector XTB::computeCoordinationNumbersPeriodic() const
 {
     const int nat = m_atomcount;
@@ -208,29 +272,10 @@ Vector XTB::computeCoordinationNumbersPeriodic() const
             return cn;
         }
     }
-    // CPU stage 2 (Nov 2026): gather form, every cn(a) in the serial order (bitwise for any thread count)
-    const PBCGather::StripeRunner run = PBCGather::StripeRunner([this, nthr_ = effectiveIntraThreads(nat)](const std::function<void(int, int)>& w) { parallelStripes(nthr_, w); });
-    PBCGather::gatherSymmetricPairs(&run, nat, true, [&](int, int i, int j, PBCGather::Side side) {
-            const double rc = rcov[i] + rcov[j];
-            const bool same = (i == j);
-            PBCUtils::forEachImage(images, &xyz[3 * i], &xyz[3 * j], same,
-                [&](double, double, double, double r2) {
-                    const double r = std::sqrt(r2);
-                    double c;
-                    if (gfn1) {
-                        c = 1.0 / (1.0 + std::exp(-16.0 * (rc / r - 1.0)));
-                    } else {
-                        constexpr double ka = 10.0, kb = 20.0, r_shift = 2.0;
-                        c = (1.0 / (1.0 + std::exp(-ka * (rc / r - 1.0))))
-                          * (1.0 / (1.0 + std::exp(-kb * ((rc + r_shift) / r - 1.0))));
-                    }
-                    // serial statements verbatim, the other end to a scratch value (same FMA choices)
-                    double scr = 0.0;
-                    double* ci = side != PBCGather::Side::Column ? &cn(i) : &scr;
-                    double* cj = side != PBCGather::Side::Row ? &cn(j) : &scr;
-                    *ci += c;
-                    if (!same) *cj += c;
-                });
+    const cellsum::Rows R = cellRows(m_cell_bohr, nat, xyz, kPbcCnCutoffBohr);
+    const std::vector<double> rc = paddedValues(nat, [&](int i) { return rcov[i]; }), on = paddedValues(nat, [](int) { return 1.0; });
+    parallelStripes(effectiveIntraThreads(nat), [&](int tid, int nth) {
+        for (int i = tid; i < nat; i += nth) cn(i) = cellsum::coordination(!gfn1, R, &xyz[3 * i], rcov[i], rc.data(), on.data());
     });
     return cn;
 }
@@ -261,35 +306,17 @@ double XTB::calcRepulsionEnergyPeriodic() const
         if (ok_dev) return e_dev;
     }
 
-    // CPU stage 2 (Nov 2026): rows on the stripe pool record the two factors of every term, replayed afterwards in
-    // the serial order on one thread (src/tools/pbc_gather.h): bitwise the serial sum for any thread count
-    PBCGather::RowRecords<2> erec(nat);
-    parallelStripes(effectiveIntraThreads(nat), [&](int tid, int nth) {
-    for (int i = tid; i < nat; i += nth) {
-        const int zi = m_atoms[i];
-        const double alfi = g1 ? gfn1_params::rep_alpha[zi - 1] : gfn2_params::rep_alpha[zi - 1];
-        const double zeffi = g1 ? gfn1_params::rep_zeff[zi - 1] : gfn2_params::rep_zeff[zi - 1];
-        for (int j = 0; j <= i; ++j) {
-            const int zj = m_atoms[j];
-            const double alfj = g1 ? gfn1_params::rep_alpha[zj - 1] : gfn2_params::rep_alpha[zj - 1];
-            const double zeffj = g1 ? gfn1_params::rep_zeff[zj - 1] : gfn2_params::rep_zeff[zj - 1];
-            const double alpha_pair = std::sqrt(alfi * alfj);
-            double kexp_pair = kexp;
-            if (!g1 && zi <= 2 && zj <= 2) kexp_pair = gfn2_params::rep_kexp_light;
-            const bool same = (i == j);
-            const double w = same ? 0.5 : 1.0;   // tblite: 0.5 dE to iat, (iat /= jat) 0.5 dE to jat
-            PBCUtils::forEachImage(images, &xyz[3 * i], &xyz[3 * j], same,
-                [&](double, double, double, double r2) {
-                    const double r = std::sqrt(r2);
-                    const double r_kexp = std::pow(r, kexp_pair);
-                    erec.push(i, { w * (zeffi * zeffj / std::pow(r, rexp)), std::exp(-alpha_pair * r_kexp) });
-                });
-        }
-    }
+    const cellsum::Rows R = cellRows(m_cell_bohr, nat, xyz, kPbcRepulsionCutoffBohr);
+    static_assert(gfn1_params::rep_rexp == 1.0 && gfn2_params::rep_rexp == 1.0 && gfn1_params::rep_kexp == 1.5 && gfn2_params::rep_kexp == 1.5
+        && gfn1_params::rep_kexp_light == 1.5 && gfn2_params::rep_kexp_light == 1.0, "exponents of cellsum::repulsion()");
+    const std::vector<double> zeff = paddedValues(nat, [&](int i) { return g1 ? gfn1_params::rep_zeff[m_atoms[i] - 1] : gfn2_params::rep_zeff[m_atoms[i] - 1]; });
+    const std::vector<double> root = paddedValues(nat, [&](int i) { return std::sqrt(g1 ? gfn1_params::rep_alpha[m_atoms[i] - 1] : gfn2_params::rep_alpha[m_atoms[i] - 1]); });
+    const std::vector<double> light = paddedValues(nat, [&](int i) { return !g1 && m_atoms[i] <= 2 ? 1.0 : 0.0; });
+    RowResults rows(nat);
+    forRows([&](const std::function<void(int, int)>& w) { parallelStripes(effectiveIntraThreads(nat), w); }, rows, [&](int i, double* g, double* w) {
+        return cellsum::repulsion(R, &xyz[3 * i], zeff[i], root[i], light[i], zeff.data(), root.data(), light.data(), g, w);
     });
-    double erep = 0.0;
-    erec.replay([&](const std::array<double, 2>& r) { erep += r[0] * r[1]; });
-    return erep;
+    return rows.energy();
 }
 
 /* ------------------------------------------------------------------ *
@@ -411,22 +438,13 @@ double XTB::calcD3DispersionPeriodic(bool need_gradient) const
     const auto td3_0 = d3clk::now();
     const PBCGather::StripeRunner run = PBCGather::StripeRunner([this, nthr_ = effectiveIntraThreads(nat)](const std::function<void(int, int)>& w) { parallelStripes(nthr_, w); });
     std::vector<double> cn(nat, 0.0);
-    PBCGather::gatherSymmetricPairs(&run, nat, true, [&](int, int i, int j, PBCGather::Side side) {
-            const int ei = m_atoms[i] - 1;
-            if (ei < 0 || ei >= static_cast<int>(rcov_A.size())) return;
-            const int ej = m_atoms[j] - 1;
-            if (ej < 0 || ej >= static_cast<int>(rcov_A.size())) return;
-            const double rc_bohr = (4.0 / 3.0) * (rcov_A[ei] + rcov_A[ej]) * AA_TO_AU;
-            const bool same = (i == j);
-            PBCUtils::forEachImage(cn_images, &xyz[3 * i], &xyz[3 * j], same,
-                [&](double, double, double, double r2) {
-                    const double c = 1.0 / (1.0 + std::exp(-16.0 * (rc_bohr / std::sqrt(r2) - 1.0)));
-                    double scr = 0.0;   // serial statements verbatim, the other end to a scratch value
-                    double* ci = side != PBCGather::Side::Column ? &cn[i] : &scr;
-                    double* cj = side != PBCGather::Side::Row ? &cn[j] : &scr;
-                    *ci += c;
-                    if (!same) *cj += c;
-                });
+    const cellsum::Rows cn_rows = cellRows(m_cell_bohr, nat, xyz, kPbcD3CnCutoffBohr);
+    const auto known = [&](int i) { return m_atoms[i] >= 1 && m_atoms[i] <= static_cast<int>(rcov_A.size()); };
+    const std::vector<double> rc = paddedValues(nat, [&](int i) { return known(i) ? (4.0 / 3.0) * rcov_A[m_atoms[i] - 1] * AA_TO_AU : 0.0; });
+    const std::vector<double> on = paddedValues(nat, [&](int i) { return known(i) ? 1.0 : 0.0; });
+    parallelStripes(effectiveIntraThreads(nat), [&](int tid, int nth) {
+        for (int i = tid; i < nat; i += nth)
+            if (known(i)) cn[i] = cellsum::coordination(false, cn_rows, &xyz[3 * i], rc[i], rc.data(), on.data());
     });
     const auto td3_1 = d3clk::now();
     d3.prepareForEnergyGradientWithCN(m_atoms, m_geometry, cn);
@@ -454,40 +472,14 @@ double XTB::calcD3DispersionPeriodic(bool need_gradient) const
     }
     // CN chain rule with the same image sum (P3 gate): dE/dCN_k * dCN_k/dx over images (j, T) of each pair
     if (m_disp_dEdcn.size() == nat) {
-        PBCGather::RowRecords<4> vrec(nat, vir != nullptr);   // (f, dx, dy, dz), replayed in the serial order
-        // self images: no Cartesian derivative, virial only (P4)
-        PBCGather::gatherSymmetricPairs(&run, nat, vir != nullptr, [&](int, int i, int j, PBCGather::Side side) {
-                const int ei = m_atoms[i] - 1;
-                if (ei < 0 || ei >= static_cast<int>(rcov_A.size())) return;
-                const int ej = m_atoms[j] - 1;
-                if (ej < 0 || ej >= static_cast<int>(rcov_A.size())) return;
-                const bool same = (i == j);
-                const double rc_bohr = (4.0 / 3.0) * (rcov_A[ei] + rcov_A[ej]) * AA_TO_AU;
-                PBCUtils::forEachImage(cn_images, &xyz[3 * i], &xyz[3 * j], same,
-                    [&](double dx, double dy, double dz, double r2) {
-                        const double r = std::sqrt(r2);
-                        const double ef = std::exp(-16.0 * (rc_bohr / r - 1.0));
-                        const double c = 1.0 / (1.0 + ef);
-                        const double dcdr = -c * (1.0 - c) * 16.0 * rc_bohr / r2;
-                        const double f = (same ? m_disp_dEdcn(i) : m_disp_dEdcn(i) + m_disp_dEdcn(j)) * dcdr / r;
-                        if (!same) {   // serial statements verbatim, the other end to a scratch row
-                            double scratch[3] = { 0.0, 0.0, 0.0 };
-                            double* gi = side != PBCGather::Side::Column ? &m_disp_gradient(i, 0) : scratch;
-                            double* gj = side != PBCGather::Side::Row ? &m_disp_gradient(j, 0) : scratch;
-                            gi[0] += f * dx; gj[0] -= f * dx;
-                            gi[1] += f * dy; gj[1] -= f * dy;
-                            gi[2] += f * dz; gj[2] -= f * dz;
-                        }
-                        if (vir && side != PBCGather::Side::Column) vrec.push(i, { f, dx, dy, dz });
-                    });
+        const std::vector<double> dE = paddedValues(nat, [&](int i) { return m_disp_dEdcn(i); });
+        RowResults rows(nat);
+        forRows(run, rows, [&](int i, double* g, double* w) {
+            if (known(i)) cellsum::coordinationGradient(false, cn_rows, &xyz[3 * i], rc[i], rc.data(), on.data(), dE[i], dE.data(), g, w);
+            return 0.0;
         });
-        if (vir)
-            vrec.replay([&](const std::array<double, 4>& r) {
-                const double f = r[0];
-                const double d[3] = { r[1], r[2], r[3] };
-                for (int p = 0; p < 3; ++p)
-                    for (int q = 0; q < 3; ++q) (*vir)(p, q) -= f * d[p] * d[q];
-            });
+        rows.addGradient(m_disp_gradient);
+        if (vir) rows.addVirial(*vir);
         m_disp_dEdcn = Vector();
     }
     m_disp_gradient_valid = true;
@@ -928,46 +920,84 @@ void XTB::buildGammaMatrixPeriodic()
             CurcumaLogger::info("  periodic gamma: device call failed, host loop");
     }
 
-    // CPU stage 2 (Nov 2026): pair kernels and phase blocks on the stripe pool (bitwise), the rank-k updates as
-    // threaded BLAS on the same budget
-    const int gm_threads = effectiveIntraThreads(nat);
-    const PBCGather::StripeRunner gm_run = PBCGather::StripeRunner([this, nthr_ = gm_threads](const std::function<void(int, int)>& w) { parallelStripes(nthr_, w); });
-    Eigen::MatrixXd A;
+    const curcuma::ewald::EwaldParameters split = hostEwaldParameters(m_cell_bohr, m_pbc_ewald_tolerance, m_pbc_ewald_r_cut);
+    const curcuma::ewald::EwaldSum reciprocal = reciprocalEwald(m_cell_bohr, split);
+    const int threads = effectiveIntraThreads(nat), nk = reciprocal.numberOfKVectors();
+    // reciprocal part: 2 w cos(k (x_i - x_j)) = C C^T + S S^T with C = sqrt(2 w) cos(k x), S = sqrt(2 w) sin(k x)
+    Eigen::MatrixXd A = Eigen::MatrixXd::Zero(nat, nat);
     {
+        const curcuma::ewald::EwaldPhaseTable tab = reciprocal.phaseTable(pos);
+        const std::vector<double> k_table = reciprocal.kVectorTable();
+        const std::vector<int> index = reciprocal.kVectorIndices();
+        const int block = std::max(1, std::min(nk, (16 << 20) / (16 * nat)));
+        Eigen::MatrixXd C(nat, 2 * block);
         // CURCUMA_PBC_SERIAL_BLAS=1 (diagnostic): serial BLAS here and in the overlap Cholesky, for thread-count tests
         static const bool serial_blas = std::getenv("CURCUMA_PBC_SERIAL_BLAS") != nullptr;
-        MklThreadScope gm_blas(serial_blas ? 1 : gm_threads);
-        A = ewald.matrix(pos, nullptr, &gm_run);
-    }
-    m_pbc_ewald_alpha_used = par.alpha;
-    m_pbc_ewald_nk_used = ewald.numberOfKVectors();
-    const auto tgm1 = gmclk::now();
-
-    // 2. shell matrix: Ewald part per atom pair plus the short-range Klopman-Ohno remainder over images
-    m_gamma = Eigen::MatrixXd::Zero(nsh, nsh);
-    // CPU stage 2 (Nov 2026): shell rows on the stripe pool (strided: the row cost grows with is); every element
-    // is written once, so the matrix is bitwise the serial one
-    parallelStripes(effectiveIntraThreads(nat), [&](int tid, int nth) {
-    for (int is = tid; is < nsh; is += nth) {
-        const int iat = m_basis.sh2at[is];
-        for (int js = 0; js <= is; ++js) {
-            const int jat = m_basis.sh2at[js];
-            const double gam = (is == js) ? g[is] : coulomb::average(meth, g[is], g[js]);
-            const double gam_pow = std::pow(gam, -gexp);
-            double ko = 0.0;
-            PBCUtils::forEachImage(images, &xyz_bohr[3 * iat], &xyz_bohr[3 * jat], iat == jat,
-                [&](double, double, double, double r2) {
-                    const double r1 = std::sqrt(r2);
-                    const double f = koSwitch(r1, rcut);
-                    if (f == 0.0) return;
-                    ko += f * (std::pow(std::pow(r1, gexp) + gam_pow, -inv_gexp) - 1.0 / r1);
-                });
-            double val = A(iat, jat) + ko;
-            if (iat == jat) val += gam;   // on-atom: raw hardness (is == js) or the pair average
-            m_gamma(is, js) = val;
-            m_gamma(js, is) = val;
+        for (int first = 0; first < nk; first += block) {
+            const int nb = std::min(block, nk - first);
+            parallelStripes(threads, [&](int tid, int nth) {
+                for (int kk = tid; kk < nb; kk += nth) {
+                    const double sw = std::sqrt(2.0 * k_table[4 * (first + kk) + 3]);
+                    const double *re[3], *im[3];
+                    double sign[3];
+                    for (int a = 0; a < 3; ++a) {
+                        const int n = index[3 * (first + kk) + a];
+                        re[a] = tab.re[a].data() + static_cast<std::size_t>(std::abs(n)) * nat;
+                        im[a] = tab.im[a].data() + static_cast<std::size_t>(std::abs(n)) * nat;
+                        sign[a] = n < 0 ? -1.0 : 1.0;
+                    }
+                    double *c = &C(0, kk), *d = &C(0, nb + kk);
+                    for (int i = 0; i < nat; ++i) {
+                        const double yi = sign[1] * im[1][i], zi = sign[2] * im[2][i], xi = sign[0] * im[0][i];
+                        const double r = re[0][i] * re[1][i] - xi * yi, t = re[0][i] * yi + xi * re[1][i];
+                        c[i] = sw * (r * re[2][i] - t * zi);
+                        d[i] = sw * (r * zi + t * re[2][i]);
+                    }
+                }
+            });
+            MklThreadScope blas(serial_blas ? 1 : threads);
+            A.selfadjointView<Eigen::Lower>().rankUpdate(C.leftCols(2 * nb));
         }
     }
+    // real space with images, self and background
+    {
+        const cellsum::Rows R = cellRows(m_cell_bohr, nat, xyz_bohr, split.r_cut);
+        const double background = M_PI / (split.alpha * split.alpha * reciprocal.volume());
+        parallelStripes(threads, [&](int tid, int nth) {
+            std::vector<double> K(R.padded());
+            for (int j = tid; j < nat; j += nth) {
+                std::fill(K.begin(), K.end(), 0.0);
+                cellsum::ewald(R, &xyz_bohr[3 * j], split.alpha, cellsum::ErfcSeries::get().c, K.data());
+                for (int i = j; i < nat; ++i) A(i, j) += K[i] - background;
+                A(j, j) -= 2.0 * split.alpha / std::sqrt(M_PI);
+            }
+        });
+    }
+    m_pbc_ewald_alpha_used = split.alpha;
+    m_pbc_ewald_nk_used = nk;
+    const auto tgm1 = gmclk::now();
+
+    // 2. shell matrix: Ewald part per atom pair plus the short-range Klopman-Ohno remainder over the images
+    static_assert(gfn1_params::gexp == 2.0 && gfn2_params::gexp == 2.0, "exponent of cellsum::klopmanOhno()");
+    m_gamma.resize(nsh, nsh);
+    const cellsum::Rows R = cellRows(m_cell_bohr, nsh, xyz_bohr, rcut, m_basis.sh2at.data());
+    parallelStripes(threads, [&](int tid, int nth) {
+        std::vector<double> K(R.padded()), a(R.padded(), 1.0), gam(nsh);
+        for (int is = tid; is < nsh; is += nth) {
+            const int iat = m_basis.sh2at[is];
+            for (int js = is; js < nsh; ++js) {
+                gam[js] = is == js ? g[is] : coulomb::average(meth, g[is], g[js]);
+                a[js] = 1.0 / (gam[js] * gam[js]);
+            }
+            std::fill(K.begin(), K.end(), 0.0);
+            cellsum::klopmanOhno(R, &xyz_bohr[3 * iat], rcut, a.data(), K.data());
+            for (int js = is; js < nsh; ++js) {
+                const int jat = m_basis.sh2at[js];
+                const double val = A(std::max(iat, jat), std::min(iat, jat)) + K[js] + (iat == jat ? gam[js] : 0.0);   // on-atom: raw hardness or the pair average
+                m_gamma(is, js) = val;
+                m_gamma(js, is) = val;
+            }
+        }
     });
     if (CurcumaLogger::get_verbosity() >= 3) {
         auto ms = [](gmclk::time_point a, gmclk::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
@@ -1076,13 +1106,13 @@ void XTB::buildMultipoleInteractionMatricesPeriodic(bool host_copy) const
     // any device failure falls back to the host build with a copy.
     const bool device_only = !host_copy && m_gpu_scf && m_pbc_device_scf && !pbcGpuStageOnHost("mpmat")
                              && !std::getenv("CURCUMA_PBC_MP_DEBUG");
-    auto zero_host = [&]() {
-        for (int k = 0; k < 3; ++k) m_mp_amat_sd[k] = Eigen::MatrixXd::Zero(nat, nat);
+    auto size_host = [&]() {
+        for (int k = 0; k < 3; ++k) m_mp_amat_sd[k].resize(nat, nat);   // every element is written below
         for (int a = 0; a < 3; ++a)
-            for (int b = 0; b < 3; ++b) m_mp_amat_dd[a][b] = Eigen::MatrixXd::Zero(nat, nat);
-        for (int k = 0; k < 6; ++k) m_mp_amat_sq[k] = Eigen::MatrixXd::Zero(nat, nat);
+            for (int b = 0; b < 3; ++b) m_mp_amat_dd[a][b].resize(nat, nat);
+        for (int k = 0; k < 6; ++k) m_mp_amat_sq[k].resize(nat, nat);
     };
-    if (!device_only) zero_host();
+    if (!device_only) size_host();
     bool built_device_only = false;
 
     const double vol = m_cell_bohr.L[0] * m_cell_bohr.L[1] * m_cell_bohr.L[2];
@@ -1146,86 +1176,82 @@ void XTB::buildMultipoleInteractionMatricesPeriodic(bool host_copy) const
             static_cast<int>(dtrans.size()), dt.data(), static_cast<int>(rtrans.size()), rt.data(), kexp.data(),
             alpha, mp_dmp3, mp_dmp5, sd_rec_factor, sq_rec_factor, fac, device_only ? nullptr : outs);
         if (!mp_device) pbcGpuStageFallback("mpmat", m_gpu_scf->lastError());
-        if (device_only && !mp_device) zero_host();   // host loop below
+        if (device_only && !mp_device) size_host();   // host loop below
         built_device_only = device_only && mp_device;
         if (CurcumaLogger::get_verbosity() >= 3)
             CurcumaLogger::info_fmt("  periodic multipole matrices on the {}", !mp_device ? "host (device call failed)"
                                     : (built_device_only ? "device (no host copy)" : "device"));
     }
-    const int mp_threads = mp_device ? 1 : effectiveIntraThreads(nat);
-    if (!mp_device)
-    parallelStripes(mp_threads, [&](int tid, int nth) {
-    for (int iat = tid; iat < nat; iat += nth) {
-        for (int jat = 0; jat <= iat; ++jat) {
-            // minimum image of x_i - x_j (tblite: Wigner-Seitz image; identical for non-degenerate positions)
-            double v0x = xyz[3 * iat] - xyz[3 * jat], v0y = xyz[3 * iat + 1] - xyz[3 * jat + 1], v0z = xyz[3 * iat + 2] - xyz[3 * jat + 2];
-            PBCUtils::applyMinimumImageOrtho(m_cell_bohr, v0x, v0y, v0z);
-            const double rr = 0.5 * (m_mp_mrad[jat] + m_mp_mrad[iat]);
-
-            double sd[3] = { 0, 0, 0 }, dd[3][3] = { { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 } }, sq[6] = { 0, 0, 0, 0, 0, 0 };
-            // reciprocal part (tblite get_amat_sdq_rec_3d), k.T = 2 pi n: the image choice does not matter
-            dd[0][0] += fac / 6.0; dd[1][1] += fac / 6.0; dd[2][2] += fac / 6.0;
-            sq[0] -= fac / 9.0; sq[2] -= fac / 9.0; sq[5] -= fac / 9.0;
-            for (size_t t = 0; t < rtrans.size(); ++t) {
-                if (kexp[t] == 0.0) continue;
-                const double kx = rtrans[t][0], ky = rtrans[t][1], kz = rtrans[t][2];
-                const double gv = v0x * kx + v0y * ky + v0z * kz;
-                const double sink = std::sin(gv) * kexp[t];
-                const double cosk = std::cos(gv) * kexp[t];
-                sd[0] += sd_rec_factor * kx * sink; sd[1] += sd_rec_factor * ky * sink; sd[2] += sd_rec_factor * kz * sink;
-                const double kv[3] = { kx, ky, kz };
-                for (int a = 0; a < 3; ++a)
-                    for (int b = 0; b < 3; ++b) dd[a][b] += kv[a] * kv[b] * cosk;
-                // charge-quadrupole: the vacuum kernel v_a v_b / r^5 is (1/3) d_a d_b (1/r) for a traceless
-                // quadrupole, so its reciprocal part is (1/3) d_a d_b sum_k w_k cos(k.r) = -(1/3) w_k k_a k_b cos(k.r)
-                // (the direct part of tblite is exactly (1/3) d_a d_b erfc(a r)/r, see the derivation in
-                // docs/WP-PERIODIC-XTB.md P2b). tblite's get_amat_sdq_rec_3d adds + k_a k_b cos (factor -3 off),
-                // which made the block alpha dependent (probe CURCUMA_PBC_MP_DEBUG: 6.6e-3 of 3.3e-2 at L = 12).
-                const double cq = sq_rec_factor * cosk;
-                sq[0] += kx * kx * cq; sq[1] += 2.0 * kx * ky * cq; sq[2] += ky * ky * cq;
-                sq[3] += 2.0 * kx * kz * cq; sq[4] += 2.0 * ky * kz * cq; sq[5] += kz * kz * cq;
-            }
-            // direct part (tblite get_amat_sdq_dir_3d): every translation of the box, damped kernel minus the
-            // Ewald-screened bare kernel
-            for (const auto& T : dtrans) {
-                const double vx = v0x + T[0], vy = v0y + T[1], vz = v0z + T[2];
-                const double r1 = std::sqrt(vx * vx + vy * vy + vz * vz);
-                if (r1 < eps_r) continue;
-                const double g1 = 1.0 / r1, g3 = g1 * g1 * g1, g5 = g3 * g1 * g1;
-                const double fdmp3 = 1.0 / (1.0 + 6.0 * std::pow(rr / r1, mp_dmp3));
-                const double fdmp5 = 1.0 / (1.0 + 6.0 * std::pow(rr / r1, mp_dmp5));
-                const double arg = r1 * alpha, arg2 = arg * arg;
-                const double expt = std::exp(-arg2) / kSqrtPi;
-                const double erft = -std::erf(arg) * g1;
-                const double e1 = g1 * g1 * (erft + 2.0 * expt * alpha);
-                const double e2 = g1 * g1 * (e1 + 4.0 * expt * alp2 * alpha / 3.0);
-                const double tmp3 = fdmp3 * g3 + e1;
-                const double t5 = g5 * fdmp5 + e2;
-                const double t3 = fdmp5 * g3 + e1;
-                sd[0] += vx * tmp3; sd[1] += vy * tmp3; sd[2] += vz * tmp3;
-                const double vv[3] = { vx, vy, vz };
-                for (int a = 0; a < 3; ++a)
-                    for (int b = 0; b < 3; ++b) dd[a][b] += ((a == b) ? t3 : 0.0) - vv[a] * vv[b] * 3.0 * t5;
-                sq[0] += vx * vx * t5 - t3 / 3.0; sq[1] += 2.0 * vx * vy * t5; sq[2] += vy * vy * t5 - t3 / 3.0;
-                sq[3] += 2.0 * vx * vz * t5; sq[4] += 2.0 * vy * vz * t5; sq[5] += vz * vz * t5 - t3 / 3.0;
-            }
-            // amat(:, jat, iat) with vec = x_i - x_j (target j, source i); the mirrored element by (anti)symmetry
-            for (int k = 0; k < 3; ++k) {
-                m_mp_amat_sd[k](jat, iat) = (iat == jat) ? 0.0 : sd[k];
-                m_mp_amat_sd[k](iat, jat) = (iat == jat) ? 0.0 : -sd[k];
-            }
-            for (int a = 0; a < 3; ++a)
-                for (int b = 0; b < 3; ++b) {
-                    m_mp_amat_dd[a][b](jat, iat) = dd[a][b];
-                    m_mp_amat_dd[a][b](iat, jat) = dd[a][b];
-                }
-            for (int k = 0; k < 6; ++k) {
-                m_mp_amat_sq[k](jat, iat) = sq[k];
-                m_mp_amat_sq[k](iat, jat) = sq[k];
-            }
+    if (!mp_device) {
+        // Claude Generated (Dec 2026). v = x_i - x_j, target j (row), source i (column). Reciprocal part (tblite get_amat_sdq_rec_3d):
+        //   SD_a = f_sd sum_k w k_a sin(k v),  DD_ab = sum_k w k_a k_b cos(k v) + fac/6 delta_ab,
+        //   SQ_ab = f_sq (2 - delta_ab) sum_k w k_a k_b cos(k v) - fac/9 delta_ab
+        // as products of matrices cos(k x), sin(k x); of k and -k one with twice the weight. The charge-quadrupole kernel v_a v_b / r^5 is
+        // 1/3 d_a d_b (1/r) for a traceless quadrupole, hence f_sq = -1/3 (tblite has +1, docs/WP-PERIODIC-XTB.md P2b).
+        // Direct part (get_amat_sdq_dir_3d): every translation of the box, damped kernel minus the screened bare one, cell_sums.h.
+        std::vector<int> half;
+        for (size_t t = 0; t < rtrans.size(); ++t) {
+            const auto& k = rtrans[t];
+            const double lead = k[0] != 0.0 ? k[0] : (k[1] != 0.0 ? k[1] : k[2]);
+            if (kexp[t] != 0.0 && lead > 0.0) half.push_back(static_cast<int>(t));
         }
+        const int nk = static_cast<int>(half.size()), threads = effectiveIntraThreads(nat);
+        Eigen::MatrixXd X(nat, 2 * nk);
+        parallelStripes(threads, [&](int tid, int nth) {
+            for (int k = tid; k < nk; k += nth) {
+                const auto& kv = rtrans[half[k]];
+                for (int i = 0; i < nat; ++i) {
+                    const double phase = kv[0] * xyz[3 * i] + kv[1] * xyz[3 * i + 1] + kv[2] * xyz[3 * i + 2];
+                    X(i, k) = std::cos(phase);
+                    X(i, nk + k) = std::sin(phase);
+                }
+            }
+        });
+        cellsum::Rows R = cellRows(m_cell_bohr, nat, xyz, 1.0);
+        R.trans = dtrans;
+        R.cutoff2 = std::numeric_limits<double>::max();
+        const std::vector<double> radius = paddedValues(nat, [&](int i) { return m_mp_mrad[i]; });
+        static_assert(mp_dmp3 == 3.0 && mp_dmp5 == 4.0, "damping exponents of cellsum::multipoleRadial()");
+        static const int qa[6] = { 0, 0, 1, 0, 1, 2 }, qb[6] = { 0, 1, 1, 2, 2, 2 };
+        const int len = R.padded(), width = 48, blocks = (nat + width - 1) / width;   // the width does not depend on the threads
+        parallelStripes(std::min(threads, blocks), [&](int tid, int nth) {
+            MklThreadScope serial_blas(1);
+            Eigen::MatrixXd rec[9], Y(2 * nk, width), direct(len, 15);
+            for (int b = tid; b < blocks; b += nth) {
+                const int first = b * width, nb = std::min(width, nat - first);
+                for (int m = 0; m < 9; ++m) {
+                    for (int i = 0; i < nb; ++i)
+                        for (int k = 0; k < nk; ++k) {
+                            const auto& kv = rtrans[half[k]];
+                            const double w = 2.0 * kexp[half[k]] * (m < 3 ? sd_rec_factor * kv[m] : kv[qa[m - 3]] * kv[qb[m - 3]]);
+                            // sin(k x_i - k x_j) = cos_j sin_i - sin_j cos_i;  cos = cos_j cos_i + sin_j sin_i
+                            Y(k, i) = w * (m < 3 ? X(first + i, nk + k) : X(first + i, k));
+                            Y(nk + k, i) = w * (m < 3 ? -X(first + i, k) : X(first + i, nk + k));
+                        }
+                    rec[m].noalias() = X * Y.leftCols(nb);
+                }
+                for (int i = 0; i < nb; ++i) {
+                    const int iat = first + i;
+                    direct.setZero();
+                    double *sd[3], *dd[6], *sq[6];
+                    for (int k = 0; k < 3; ++k) sd[k] = &direct(0, k);
+                    for (int k = 0; k < 6; ++k) { dd[k] = &direct(0, 3 + k); sq[k] = &direct(0, 9 + k); }
+                    cellsum::multipoleMatrices(R, &xyz[3 * iat], alpha, cellsum::ErfcSeries::get().c, m_mp_mrad[iat], radius.data(), sd, dd, sq);
+                    for (int k = 0; k < 3; ++k) {
+                        m_mp_amat_sd[k].col(iat) = direct.col(k).head(nat) + rec[k].col(i);
+                        m_mp_amat_sd[k](iat, iat) = 0.0;
+                    }
+                    for (int k = 0; k < 6; ++k) {
+                        const bool diagonal = qa[k] == qb[k];
+                        const auto r = rec[3 + k].col(i).array();
+                        m_mp_amat_dd[qa[k]][qb[k]].col(iat) = direct.col(3 + k).head(nat).array() + r + (diagonal ? fac / 6.0 : 0.0);
+                        if (!diagonal) m_mp_amat_dd[qb[k]][qa[k]].col(iat) = m_mp_amat_dd[qa[k]][qb[k]].col(iat);
+                        m_mp_amat_sq[k].col(iat) = direct.col(9 + k).head(nat).array() + ((diagonal ? 1.0 : 2.0) * sq_rec_factor) * r - (diagonal ? fac / 9.0 : 0.0);
+                    }
+                }
+            }
+        });
     }
-    });
     // self terms (tblite): dipole -2/3 alpha^3/sqrt(pi) (x2 on the diagonal), quadrupole trace 4/9 alpha^3/sqrt(pi)
     // (the device copy adds them itself, k_mp_pbc_self)
     const double a3 = alpha * alpha * alpha / kSqrtPi;
@@ -1495,156 +1521,6 @@ void XTB::addMultipoleGradientPeriodic(Matrix& gradient, Vector& dEdcn, Eigen::M
     }
 
     Vector dEdr_mp = Vector::Zero(nat);
-    // pair (iat, jat): direct images and reciprocal part; iat == jat only for dE/d(mrad)
-    // P4: dEde[a][b] = dE/d(eps_ab) of the pair at fixed fractional coordinates (direct images: dE/dvec (x) vec with
-    // vec = x_j + T - x_i, i.e. -dG (x) vec; reciprocal: k_a -> k_a - eps_ba k_b, w_k -> w_k [1 - tr eps +
-    // k_a k_b eps_ab (2/k^2 + 1/(2 alpha^2))], k.r invariant; the 1/V constants scale with -tr eps). The self pair
-    // (iat == jat) carries the single-ordering weights (1/2 for dipole-dipole and the direct part).
-    auto pairTerms = [&](int iat, int jat, double dG[3], double& dE, double dEde[3][3]) {
-        dG[0] = dG[1] = dG[2] = 0.0;
-        dE = 0.0;
-        const bool want_v = (dEde != nullptr);
-        if (want_v) for (int a = 0; a < 3; ++a) for (int b = 0; b < 3; ++b) dEde[a][b] = 0.0;
-        const double wself = (iat == jat) ? 0.5 : 1.0;
-        double v0x = xyz[3 * jat] - xyz[3 * iat], v0y = xyz[3 * jat + 1] - xyz[3 * iat + 1], v0z = xyz[3 * jat + 2] - xyz[3 * iat + 2];
-        PBCUtils::applyMinimumImageOrtho(m_cell_bohr, v0x, v0y, v0z);
-        const double rr = 0.5 * (m_mp_mrad[jat] + m_mp_mrad[iat]);
-        const double qi = q(iat), qj = q(jat);
-        const double mi[3] = { dp(0, iat), dp(1, iat), dp(2, iat) };
-        const double mj[3] = { dp(0, jat), dp(1, jat), dp(2, jat) };
-        double ti[6], tj[6];
-        for (int k = 0; k < 6; ++k) { ti[k] = qp(k, iat); tj[k] = qp(k, jat); }
-        const double dpidpj = mi[0] * mj[0] + mi[1] * mj[1] + mi[2] * mj[2];
-
-        // reciprocal (gradient for iat != jat; virial for every pair incl. iat == jat)
-        if (iat != jat || want_v) {
-            for (size_t t = 0; t < m_mp_pbc_rtrans.size(); ++t) {
-                if (kexp[t] == 0.0) continue;
-                const double* kv = m_mp_pbc_rtrans[t].data();
-                const double gv = v0x * kv[0] + v0y * kv[1] + v0z * kv[2];
-                const double cosk = std::cos(gv) * kexp[t];
-                const double sink = std::sin(gv) * kexp[t];
-                const double dpiv = kv[0] * mi[0] + kv[1] * mi[1] + kv[2] * mi[2];
-                const double dpjv = kv[0] * mj[0] + kv[1] * mj[1] + kv[2] * mj[2];
-                const double dpiqj = dpiv * qj, qidpj = dpjv * qi;
-                const double qiqpj = qi * (tj[0]*kv[0]*kv[0] + tj[2]*kv[1]*kv[1] + tj[5]*kv[2]*kv[2]
-                                          + 2*tj[1]*kv[0]*kv[1] + 2*tj[3]*kv[0]*kv[2] + 2*tj[4]*kv[1]*kv[2]);
-                const double qpiqj = qj * (ti[0]*kv[0]*kv[0] + ti[2]*kv[1]*kv[1] + ti[5]*kv[2]*kv[2]
-                                          + 2*ti[1]*kv[0]*kv[1] + 2*ti[3]*kv[0]*kv[2] + 2*ti[4]*kv[1]*kv[2]);
-                if (iat != jat)
-                    for (int c = 0; c < 3; ++c) {
-                        dG[c] -= sd_f * kv[c] * cosk * (dpiqj - qidpj);        // tblite: 2 * ...
-                        dG[c] += kv[c] * sink * dpiv * dpjv;
-                        dG[c] += sq_f * kv[c] * sink * (qiqpj + qpiqj);        // tblite: +1 * ...
-                    }
-                if (want_v) {
-                    const double g2 = kv[0] * kv[0] + kv[1] * kv[1] + kv[2] * kv[2];
-                    const double X = 2.0 / g2 + 0.5 / alp2;
-                    const double w = kexp[t];
-                    const double cg = cosk / w, sg = sink / w;   // cos(gv), sin(gv)
-                    // theta.k vectors
-                    const double tjk[3] = { tj[0]*kv[0] + tj[1]*kv[1] + tj[3]*kv[2], tj[1]*kv[0] + tj[2]*kv[1] + tj[4]*kv[2], tj[3]*kv[0] + tj[4]*kv[1] + tj[5]*kv[2] };
-                    const double tik[3] = { ti[0]*kv[0] + ti[1]*kv[1] + ti[3]*kv[2], ti[1]*kv[0] + ti[2]*kv[1] + ti[4]*kv[2], ti[3]*kv[0] + ti[4]*kv[1] + ti[5]*kv[2] };
-                    const double A = dpiqj - qidpj;              // charge-dipole scalar (odd in k)
-                    const double B = (iat != jat) ? (qiqpj + qpiqj) : qpiqj;   // charge-quadrupole scalar
-                    const double DDw = (iat != jat) ? 1.0 : 0.5;  // dipole-dipole single-ordering weight for the self pair
-                    for (int a = 0; a < 3; ++a)
-                        for (int b = 0; b < 3; ++b) {
-                            const double wprime = w * (-(a == b ? 1.0 : 0.0) + kv[a] * kv[b] * X);
-                            double dE_ab = 0.0;
-                            // charge-dipole: with v0 = x_j - x_i the pair energy is E = +sd_f sin(gv) w A (the matrix
-                            // uses x_i - x_j and the energy -mu_i.SD(j,i) q_j; sin is odd), consistent with the
-                            // gradient dG -= sd_f k cos A above
-                            if (iat != jat)
-                                dE_ab += sd_f * sg * (wprime * A + w * (-(mi[a] * qj - mj[a] * qi) * kv[b]));
-                            // dipole-dipole: E = DDw cos(gv) w (k.mu_i)(k.mu_j)
-                            dE_ab += DDw * cg * (wprime * dpiv * dpjv + w * (-mi[a] * kv[b] * dpjv - dpiv * mj[a] * kv[b]));
-                            // charge-quadrupole: E = sq_f cos(gv) w B
-                            const double Bprime = (iat != jat) ? -2.0 * (qi * tjk[a] + qj * tik[a]) * kv[b]
-                                                                : -2.0 * qi * tik[a] * kv[b];
-                            dE_ab += sq_f * cg * (wprime * B + w * Bprime);
-                            dEde[a][b] += dE_ab;
-                        }
-                }
-            }
-            if (want_v) {   // dipole-dipole constant (fac/6) delta_ab, fac ~ 1/V: dE/d(eps_ab) = -(fac/6) mu_i.mu_j delta_ab
-                const double cdd = (iat != jat) ? (fac / 6.0) * dpidpj : 0.5 * (fac / 6.0) * dpidpj;
-                for (int a = 0; a < 3; ++a) dEde[a][a] -= cdd;
-            }
-        }
-        // direct
-        for (const auto& T : m_mp_pbc_dtrans) {
-            const double vec[3] = { v0x + T[0], v0y + T[1], v0z + T[2] };
-            const double r1 = std::sqrt(vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2]);
-            if (r1 < eps_r) continue;
-            const double r2 = r1 * r1, g1 = 1.0 / r1, g3 = g1 * g1 * g1, g5 = g3 * g1 * g1, g7 = g5 * g1 * g1;
-            const double arg = r1 * alp, arg2 = arg * arg;
-            const double erft = -std::erf(arg) * g1;
-            const double expt = std::exp(-arg2) / kSqrtPi;
-            const double e1 = g1 * g1 * (erft + expt * (2 * alp2) / alp);
-            const double e2 = g1 * g1 * (e1 + expt * (2 * alp2) * (2 * alp2) / (3 * alp));
-            const double e3 = g1 * g1 * (e2 + expt * (2 * alp2) * (2 * alp2) * (2 * alp2) / (15 * alp));
-            const double fdmp3 = 1.0 / (1.0 + 6.0 * std::pow(rr * g1, mp_dmp3));
-            const double ddmp3 = -3 * fdmp3 - mp_dmp3 * fdmp3 * (fdmp3 - 1.0);
-            const double fdmp5 = 1.0 / (1.0 + 6.0 * std::pow(rr * g1, mp_dmp5));
-            const double ddmp5 = -5 * fdmp5 - mp_dmp5 * (fdmp5 * fdmp5 - fdmp5);
-            const double dpiv = vec[0] * mi[0] + vec[1] * mi[1] + vec[2] * mi[2];
-            const double dpjv = vec[0] * mj[0] + vec[1] * mj[1] + vec[2] * mj[2];
-            const double dpiqj = dpiv * qj, qidpj = dpjv * qi;
-            const double edd = dpidpj * r2 - 3 * dpjv * dpiv;
-            // charge - dipole
-            double g_sd[3], tab[3][3];
-            for (int c = 0; c < 3; ++c)
-                g_sd[c] = -(ddmp3 * g5) * vec[c] * (dpiqj - qidpj) + fdmp3 * g3 * (qi * mj[c] - qj * mi[c]);
-            for (int bb = 0; bb < 3; ++bb) {
-                for (int a = 0; a < 3; ++a) tab[a][bb] = 3 * vec[a] * vec[bb] * e2;
-                tab[bb][bb] -= e1;
-            }
-            for (int k = 0; k < 3; ++k)
-                g_sd[k] += qj * (tab[0][k] * mi[0] + tab[1][k] * mi[1] + tab[2][k] * mi[2])
-                         - qi * (tab[0][k] * mj[0] + tab[1][k] * mj[1] + tab[2][k] * mj[2]);
-            dE += 3.0 * (dpiqj - qidpj) * mp_dmp3 * fdmp3 * g3 * (fdmp3 / rr) * std::pow(rr * g1, mp_dmp3);
-            // dipole - dipole
-            double g_dd[3], tabc[3][3][3];
-            for (int c = 0; c < 3; ++c)
-                g_dd[c] = -2.0 * fdmp5 * g5 * dpidpj * vec[c] + 3.0 * fdmp5 * g5 * (dpiv * mj[c] + dpjv * mi[c])
-                        - edd * ddmp5 * g7 * vec[c];
-            for (int c = 0; c < 3; ++c) {
-                for (int bb = 0; bb < 3; ++bb)
-                    for (int a = 0; a < 3; ++a) tabc[a][bb][c] = -15 * vec[a] * vec[bb] * vec[c] * e3;
-                for (int a = 0; a < 3; ++a) {
-                    tabc[a][a][c] += 3 * e2 * vec[c];
-                    tabc[c][a][c] += 3 * e2 * vec[a];
-                    tabc[a][c][c] += 3 * e2 * vec[a];
-                }
-            }
-            for (int k = 0; k < 3; ++k)
-                for (int a = 0; a < 3; ++a)
-                    g_dd[k] += mi[a] * (tabc[0][a][k] * mj[0] + tabc[1][a][k] * mj[1] + tabc[2][a][k] * mj[2]);
-            dE += 3.0 * edd * mp_dmp5 * fdmp5 * g5 * (fdmp5 / rr) * std::pow(rr * g1, mp_dmp5);
-            // charge - quadrupole
-            const double eq = 2 * (qj * ti[1] + tj[1] * qi) * vec[0] * vec[1] + 2 * (qj * ti[3] + tj[3] * qi) * vec[0] * vec[2]
-                            + 2 * (qj * ti[4] + tj[4] * qi) * vec[1] * vec[2] + (qj * ti[0] + tj[0] * qi) * vec[0] * vec[0]
-                            + (qj * ti[2] + tj[2] * qi) * vec[1] * vec[1] + (qj * ti[5] + tj[5] * qi) * vec[2] * vec[2];
-            const double tjv[3] = { vec[0]*tj[0] + vec[1]*tj[1] + vec[2]*tj[3], vec[0]*tj[1] + vec[1]*tj[2] + vec[2]*tj[4], vec[0]*tj[3] + vec[1]*tj[4] + vec[2]*tj[5] };
-            const double tiv[3] = { vec[0]*ti[0] + vec[1]*ti[1] + vec[2]*ti[3], vec[0]*ti[1] + vec[1]*ti[2] + vec[2]*ti[4], vec[0]*ti[3] + vec[1]*ti[4] + vec[2]*ti[5] };
-            double g_sq[3];
-            for (int c = 0; c < 3; ++c)
-                g_sq[c] = -eq * ddmp5 * g7 * vec[c] - 2.0 * fdmp5 * g5 * qi * tjv[c] - 2.0 * fdmp5 * g5 * qj * tiv[c];
-            for (int k = 0; k < 3; ++k)
-                g_sq[k] += (-qi * (tabc[0][0][k] * tj[0] + 2 * tabc[1][0][k] * tj[1] + 2 * tabc[2][0][k] * tj[3]
-                                   + tabc[1][1][k] * tj[2] + 2 * tabc[2][1][k] * tj[4] + tabc[2][2][k] * tj[5])
-                            - qj * (tabc[0][0][k] * ti[0] + 2 * tabc[1][0][k] * ti[1] + 2 * tabc[2][0][k] * ti[3]
-                                   + tabc[1][1][k] * ti[2] + 2 * tabc[2][1][k] * ti[4] + tabc[2][2][k] * ti[5])) / 3.0;
-            dE += eq * 3.0 * mp_dmp5 * fdmp5 * g5 * fdmp5 / rr * std::pow(rr * g1, mp_dmp5);
-            if (iat != jat)
-                for (int c = 0; c < 3; ++c) dG[c] += g_sd[c] + g_dd[c] + g_sq[c];
-            if (want_v)   // dE/d(eps_ab) = (dE/dvec_a) vec_b = -(g_a) vec_b (g = dE/dx_i of this image)
-                for (int a = 0; a < 3; ++a)
-                    for (int b = 0; b < 3; ++b) dEde[a][b] -= wself * (g_sd[a] + g_dd[a] + g_sq[a]) * vec[b];
-        }
-    };
-
     // G5a (Nov 2026): the pair loop on the CUDA device when the periodic device SCF is on (fixed-point sums,
     // order independent); on any failure the host blocks below run.
     bool mpg_device = false;
@@ -1676,41 +1552,82 @@ void XTB::addMultipoleGradientPeriodic(Matrix& gradient, Vector& dEdcn, Eigen::M
                     for (int b = 0; b < 3; ++b) (*virial)(a, b) += vir9[3 * a + b];
         }
     }
-    // Stage T: fixed row blocks (iat % NB == blk) with per-block accumulators reduced in block order, so the
-    // result does not depend on the thread count; the same (iat, jat) order within a block as the plain loop.
-    const int NB = mpg_device ? 0 : (nat < 32 ? nat : 32);
-    std::vector<Matrix> g_b(NB, Matrix::Zero(nat, 3));
-    std::vector<Vector> dEdr_b(NB, Vector::Zero(nat));
-    std::vector<Eigen::Matrix3d> v_b(virial ? NB : 0, Eigen::Matrix3d::Zero());
-    if (!mpg_device)
-    parallelStripes(effectiveIntraThreads(nat), [&](int tid, int nth) {
-        for (int blk = tid; blk < NB; blk += nth) {
-            Matrix& gb = g_b[blk];
-            Vector& eb = dEdr_b[blk];
-            double dEde[3][3];
-            // Stage 1 (Nov 2026): block-local virial, stored once (v_b elements shared cache lines between blocks)
-            Eigen::Matrix3d v_loc = Eigen::Matrix3d::Zero();
-            for (int iat = blk; iat < nat; iat += NB) {
-                for (int jat = 0; jat <= iat; ++jat) {
-                    double dG[3], dE;
-                    pairTerms(iat, jat, dG, dE, virial ? dEde : nullptr);
-                    eb(iat) += dE;
-                    if (jat != iat) {
-                        eb(jat) += dE;
-                        for (int c = 0; c < 3; ++c) { gb(iat, c) += dG[c]; gb(jat, c) -= dG[c]; }
-                    }
-                    if (virial)
-                        for (int a = 0; a < 3; ++a)
-                            for (int b = 0; b < 3; ++b) v_loc(a, b) -= dEde[a][b];   // Xi = -dE/d(eps)
-                }
-            }
-            if (virial) v_b[blk] = v_loc;
+    if (!mpg_device) {
+        // Claude Generated (Dec 2026). Direct part: cell_sums.h. Reciprocal part, with v = x_j - x_i, a = k.mu, t = k.theta.k:
+        //   E = 1/2 sum_ij sum_k w [ f_sd sin(k v) (a_i q_j - q_i a_j) + cos(k v) a_i a_j + f_sq cos(k v) (q_i t_j + t_i q_j) ]
+        // which the sums over the atoms Q = sum q exp(i k x), D = sum a exp(i k x), T = sum t exp(i k x) take apart. The terms i = j are the
+        // self terms with their weight 1/2. Strain: k_a -> k_a - eps_ba k_b, w -> w [1 - tr eps + k_a k_b eps_ab (2/k^2 + 1/(2 alpha^2))],
+        // k.x fixed; the constant fac/6 of the dipoles goes with 1/V.
+        const int threads = effectiveIntraThreads(nat);
+        std::vector<int> half;
+        for (size_t t = 0; t < m_mp_pbc_rtrans.size(); ++t) {
+            const auto& k = m_mp_pbc_rtrans[t];
+            const double lead = k[0] != 0.0 ? k[0] : (k[1] != 0.0 ? k[1] : k[2]);
+            if (kexp[t] != 0.0 && lead > 0.0) half.push_back(static_cast<int>(t));
         }
-    });
-    for (int blk = 0; blk < NB; ++blk) {
-        gradient += g_b[blk];
-        dEdr_mp += dEdr_b[blk];
-        if (virial) *virial += v_b[blk];
+        const int nk = static_cast<int>(half.size());
+        Matrix cosine(nk, nat), sine(nk, nat);
+        std::vector<std::array<double, 6>> factor(nk);   // Q, D, T, real and imaginary part
+        std::vector<Eigen::Matrix3d> strain(virial ? nk : 0);
+        parallelStripes(threads, [&](int tid, int nth) {
+            for (int n = tid; n < nk; n += nth) {
+                const auto& kv = m_mp_pbc_rtrans[half[n]];
+                std::array<double, 6> F {};
+                double M[3][2] = {}, H[3][2] = {};   // sums of mu and of theta.k
+                for (int i = 0; i < nat; ++i) {
+                    const double phase = kv[0] * xyz[3 * i] + kv[1] * xyz[3 * i + 1] + kv[2] * xyz[3 * i + 2];
+                    const double c = std::cos(phase), s = std::sin(phase);
+                    cosine(n, i) = c;
+                    sine(n, i) = s;
+                    const double tk[3] = { qp(0, i) * kv[0] + qp(1, i) * kv[1] + qp(3, i) * kv[2], qp(1, i) * kv[0] + qp(2, i) * kv[1] + qp(4, i) * kv[2],
+                        qp(3, i) * kv[0] + qp(4, i) * kv[1] + qp(5, i) * kv[2] };
+                    const double a = kv[0] * dp(0, i) + kv[1] * dp(1, i) + kv[2] * dp(2, i), t = kv[0] * tk[0] + kv[1] * tk[1] + kv[2] * tk[2];
+                    F[0] += q(i) * c; F[1] += q(i) * s; F[2] += a * c; F[3] += a * s; F[4] += t * c; F[5] += t * s;
+                    for (int x = 0; x < 3; ++x) { M[x][0] += dp(x, i) * c; M[x][1] += dp(x, i) * s; H[x][0] += tk[x] * c; H[x][1] += tk[x] * s; }
+                }
+                factor[n] = F;
+                if (!virial) continue;
+                const double w = 2.0 * kexp[half[n]], g2 = kv[0] * kv[0] + kv[1] * kv[1] + kv[2] * kv[2], X = 2.0 / g2 + 0.5 / alp2;
+                const double sdk = sd_f * (F[2] * F[1] - F[3] * F[0]), ddk = 0.5 * (F[2] * F[2] + F[3] * F[3]), sqk = sq_f * (F[0] * F[4] + F[1] * F[5]);
+                for (int a = 0; a < 3; ++a)
+                    for (int b = 0; b < 3; ++b)
+                        strain[n](a, b) = w * ((kv[a] * kv[b] * X - (a == b ? 1.0 : 0.0)) * (sdk + ddk + sqk)
+                            - kv[b] * (sd_f * (M[a][0] * F[1] - M[a][1] * F[0]) + M[a][0] * F[2] + M[a][1] * F[3] + 2.0 * sq_f * (F[0] * H[a][0] + F[1] * H[a][1])));
+            }
+        });
+        cellsum::Rows R = cellRows(m_cell_bohr, nat, xyz, 1.0);
+        R.trans = m_mp_pbc_dtrans;
+        R.cutoff2 = std::numeric_limits<double>::max();
+        const std::vector<double> radius = paddedValues(nat, [&](int i) { return m_mp_mrad[i]; }), charge = paddedValues(nat, [&](int i) { return q(i); });
+        std::vector<double> moment[9];
+        cellsum::Moments M { charge.data(), {}, {} };
+        for (int k = 0; k < 9; ++k) moment[k] = paddedValues(nat, [&](int i) { return k < 3 ? dp(k, i) : qp(k - 3, i); });
+        for (int k = 0; k < 3; ++k) M.d[k] = moment[k].data();
+        for (int k = 0; k < 6; ++k) M.t[k] = moment[3 + k].data();
+        RowResults rows(nat);
+        forRows([&](const std::function<void(int, int)>& w) { parallelStripes(threads, w); }, rows, [&](int i, double* g, double* w) {
+            for (int n = 0; n < nk; ++n) {
+                const auto& kv = m_mp_pbc_rtrans[half[n]];
+                const auto& F = factor[n];
+                const double c = cosine(n, i), s = sine(n, i);
+                const double a = kv[0] * dp(0, i) + kv[1] * dp(1, i) + kv[2] * dp(2, i);
+                const double t = kv[0] * kv[0] * qp(0, i) + kv[1] * kv[1] * qp(2, i) + kv[2] * kv[2] * qp(5, i)
+                    + 2.0 * (kv[0] * kv[1] * qp(1, i) + kv[0] * kv[2] * qp(3, i) + kv[1] * kv[2] * qp(4, i));
+                const double f = 2.0 * kexp[half[n]] * (sd_f * (q(i) * (F[2] * c + F[3] * s) - a * (F[0] * c + F[1] * s)) + a * (F[3] * c - F[2] * s)
+                    + sq_f * (q(i) * (F[5] * c - F[4] * s) + t * (F[1] * c - F[0] * s)));
+                for (int x = 0; x < 3; ++x) g[x] += f * kv[x];
+            }
+            return cellsum::multipoleGradient(R, &xyz[3 * i], i, alp, cellsum::ErfcSeries::get().c, radius.data(), M, g, w);
+        });
+        rows.addGradient(gradient);
+        for (int i = 0; i < nat; ++i) dEdr_mp(i) += rows.e[i];
+        if (virial) {
+            rows.addVirial(*virial);
+            for (const Eigen::Matrix3d& e : strain) *virial -= e;
+            Eigen::Vector3d dipole = Eigen::Vector3d::Zero();
+            for (int i = 0; i < nat; ++i) dipole += Eigen::Vector3d(dp(0, i), dp(1, i), dp(2, i));
+            virial->diagonal().array() += 0.5 * (fac / 6.0) * dipole.squaredNorm();
+        }
     }
     const Vector cn = computeCoordinationNumbers();
     for (int i = 0; i < nat; ++i) {
@@ -1857,44 +1774,18 @@ void XTB::calculateGradientPeriodic()
             }
         }
         if (!rep_device) {
-        // CPU stage 2 (Nov 2026): gather form (src/tools/pbc_gather.h): every gradient row in the serial order, the
-        // virial terms recorded per row and replayed in the serial order (both bitwise for any thread count)
-        PBCGather::RowRecords<6> vrec(nat, want_vir);
-        const PBCGather::StripeRunner run = PBCGather::StripeRunner([this, nthr_ = effectiveIntraThreads(nat)](const std::function<void(int, int)>& w) { parallelStripes(nthr_, w); });
-        PBCGather::gatherSymmetricPairs(&run, nat, want_vir, [&](int, int i, int j, PBCGather::Side side) {
-                const int zi = m_atoms[i];
-                const double alfi = g1m ? gfn1_params::rep_alpha[zi - 1] : gfn2_params::rep_alpha[zi - 1];
-                const double zeffi = g1m ? gfn1_params::rep_zeff[zi - 1] : gfn2_params::rep_zeff[zi - 1];
-                const int zj = m_atoms[j];
-                const double alfj = g1m ? gfn1_params::rep_alpha[zj - 1] : gfn2_params::rep_alpha[zj - 1];
-                const double zeffj = g1m ? gfn1_params::rep_zeff[zj - 1] : gfn2_params::rep_zeff[zj - 1];
-                const double alpha_pair = std::sqrt(alfi * alfj);
-                double kexp_pair = kexp;
-                if (!g1m && zi <= 2 && zj <= 2) kexp_pair = gfn2_params::rep_kexp_light;
-                const bool same = (i == j);
-                PBCUtils::forEachImage(images, &xyz[3 * i], &xyz[3 * j], same,
-                    [&](double dx, double dy, double dz, double r2) {
-                        const double r = std::sqrt(r2);
-                        const double r_kexp = std::pow(r, kexp_pair);
-                        const double E_pair = zeffi * zeffj / std::pow(r, rexp) * std::exp(-alpha_pair * r_kexp);
-                        const double dEdr = -(rexp / r + alpha_pair * kexp_pair * std::pow(r, kexp_pair - 1.0)) * E_pair;
-                        const double fx = dEdr * dx / r, fy = dEdr * dy / r, fz = dEdr * dz / r;
-                        if (!same) {   // serial statements verbatim, the other end to a scratch row
-                            double scratch[3] = { 0.0, 0.0, 0.0 };
-                            double* gi = side != PBCGather::Side::Column ? &m_gradient(i, 0) : scratch;
-                            double* gj = side != PBCGather::Side::Row ? &m_gradient(j, 0) : scratch;
-                            gi[0] += fx; gj[0] -= fx;
-                            gi[1] += fy; gj[1] -= fy;
-                            gi[2] += fz; gj[2] -= fz;
-                        }
-                        if (want_vir && side != PBCGather::Side::Column) {
-                            const double w = same ? 0.5 : 1.0;
-                            vrec.push(i, { w * fx, w * fy, w * fz, dx, dy, dz });
-                        }
-                    });
-        });
-        if (want_vir)
-            vrec.replay([&](const std::array<double, 6>& r) { virPair(Xi, r[0], r[1], r[2], r[3], r[4], r[5]); });
+    const cellsum::Rows R = cellRows(m_cell_bohr, nat, xyz, kPbcRepulsionCutoffBohr);
+    static_assert(gfn1_params::rep_rexp == 1.0 && gfn2_params::rep_rexp == 1.0 && gfn1_params::rep_kexp == 1.5 && gfn2_params::rep_kexp == 1.5
+        && gfn1_params::rep_kexp_light == 1.5 && gfn2_params::rep_kexp_light == 1.0, "exponents of cellsum::repulsion()");
+    const std::vector<double> zeff = paddedValues(nat, [&](int i) { return g1m ? gfn1_params::rep_zeff[m_atoms[i] - 1] : gfn2_params::rep_zeff[m_atoms[i] - 1]; });
+    const std::vector<double> root = paddedValues(nat, [&](int i) { return std::sqrt(g1m ? gfn1_params::rep_alpha[m_atoms[i] - 1] : gfn2_params::rep_alpha[m_atoms[i] - 1]); });
+    const std::vector<double> light = paddedValues(nat, [&](int i) { return !g1m && m_atoms[i] <= 2 ? 1.0 : 0.0; });
+    RowResults rows(nat);
+    forRows([&](const std::function<void(int, int)>& w) { parallelStripes(effectiveIntraThreads(nat), w); }, rows, [&](int i, double* g, double* w) {
+        return cellsum::repulsion(R, &xyz[3 * i], zeff[i], root[i], light[i], zeff.data(), root.data(), light.data(), g, w);
+    });
+        rows.addGradient(m_gradient);
+        if (want_vir) rows.addVirial(Xi);
         }
     }
     // 1b. halogen bond
@@ -2143,14 +2034,31 @@ void XTB::calculateGradientPeriodic()
             if (CurcumaLogger::get_verbosity() >= 3)
                 CurcumaLogger::info_fmt("  periodic Ewald gradient on the {}", ew_device ? "device" : "host (device call failed)");
         }
-        if (!ew_device) m_gradient += ewald.gradient(pos, m_wfn.q_at);
-        if (want_vir) {   // P4: real, reciprocal and background strain derivatives of the point-charge Ewald sum (N1)
-            if (!ew_device) {
-                curcuma::ewald::EwaldGeometryCache cache;
-                ewald.buildGeometryCache(pos, nullptr, cache, static_cast<size_t>(1) << 30);
-                ewald.realSpaceVirialRange(cache, m_wfn.q_at, 0, static_cast<int>(cache.pairs.size()), Xi);
-                ewald.reciprocalVirialRange(cache.table, m_wfn.q_at, 0, ewald.numberOfKVectors(), Xi);
+        if (!ew_device) {
+            const curcuma::ewald::EwaldParameters split = hostEwaldParameters(m_cell_bohr, m_pbc_ewald_tolerance, m_pbc_ewald_r_cut);
+            const curcuma::ewald::EwaldSum reciprocal = reciprocalEwald(m_cell_bohr, split);
+            const curcuma::ewald::EwaldPhaseTable table = reciprocal.phaseTable(pos);
+            curcuma::ewald::EwaldResult part;
+            part.gradient = Eigen::MatrixXd::Zero(nat, 3);
+            reciprocal.reciprocalRange(table, m_wfn.q_at, 0, reciprocal.numberOfKVectors(), true, false, part);
+            m_gradient += part.gradient;
+            const cellsum::Rows R = cellRows(m_cell_bohr, nat, xyz, split.r_cut);
+            const std::vector<double> charge = paddedValues(nat, [&](int i) { return m_wfn.q_at(i); });
+            RowResults rows(nat);
+            forRows([&](const std::function<void(int, int)>& w) { parallelStripes(effectiveIntraThreads(nat), w); }, rows, [&](int i, double* g, double* w) {
+                cellsum::ewaldGradient(R, &xyz[3 * i], split.alpha, cellsum::ErfcSeries::get().c, charge[i], charge.data(), g, w);
+                return 0.0;
+            });
+            rows.addGradient(m_gradient);
+            if (want_vir) {
+                rows.addVirial(Xi);
+                reciprocal.reciprocalVirialRange(table, m_wfn.q_at, 0, reciprocal.numberOfKVectors(), Xi);
+                curcuma::ewald::EwaldResult bg;
+                reciprocal.selfAndBackground(m_wfn.q_at, nullptr, false, bg);
+                Xi += curcuma::ewald::EwaldSum::backgroundVirial(bg.terms);
             }
+        }
+        else if (want_vir) {
             curcuma::ewald::EwaldResult bg;
             ewald.selfAndBackground(m_wfn.q_at, nullptr, false, bg);
             Xi += curcuma::ewald::EwaldSum::backgroundVirial(bg.terms);
@@ -2184,42 +2092,22 @@ void XTB::calculateGradientPeriodic()
             if (CurcumaLogger::get_verbosity() >= 3)
                 CurcumaLogger::info_fmt("  periodic KO gradient on the {}", ko_device ? "device" : "host (device call failed)");
         }
-        if (!ko_device)
-        for (int is = 0; is < nsh; ++is) {
-            const int iat = m_basis.sh2at[is];
-            for (int js = 0; js <= is; ++js) {
-                const int jat = m_basis.sh2at[js];
-                const bool same_atom = (iat == jat);
-                if (same_atom && !want_vir) continue;   // on-site and self images: no Cartesian derivative
-                // self images of an on-site shell pair: energy 1/2 q q sum_T (is == js) or q q sum_T (is != js, both
-                // orderings) -> weights for the virial
-                const double wgt = same_atom ? ((is == js) ? 0.5 : 1.0) : 1.0;
-                const double gam_bar = (is == js) ? g_sh[is] : coulomb::average(cm, g_sh[is], g_sh[js]);
-                const double gam_pow = std::pow(gam_bar, -gexp);
-                const double qq = m_wfn.q_sh(is) * m_wfn.q_sh(js);
-                PBCUtils::forEachImage(images, &xyz[3 * iat], &xyz[3 * jat], same_atom,
-                    [&](double dx, double dy, double dz, double r2) {
-                        const double r1 = std::sqrt(r2);
-                        const double f = koSwitch(r1, rcut);
-                        if (f == 0.0) return;
-                        const double gamma = std::pow(std::pow(r1, gexp) + gam_pow, -1.0 / gexp);
-                        const double dgamma_dr = -std::pow(r1, gexp - 2.0) * std::pow(gamma, gexp + 1.0) * r1;
-                        // d/dr [ f (gamma - 1/r) ] = f' (gamma - 1/r) + f (gamma' + 1/r^2)
-                        double df = 0.0;
-                        if (r1 > rcut - 1.0 && r1 < rcut) {
-                            const double x = r1 - (rcut - 1.0);
-                            df = -30.0 * x * x * x * x + 60.0 * x * x * x - 30.0 * x * x;
-                        }
-                        const double dko = df * (gamma - 1.0 / r1) + f * (dgamma_dr + 1.0 / r2);
-                        const double force = qq * dko / r1;
-                        if (!same_atom) {
-                            m_gradient(iat, 0) += force * dx; m_gradient(jat, 0) -= force * dx;
-                            m_gradient(iat, 1) += force * dy; m_gradient(jat, 1) -= force * dy;
-                            m_gradient(iat, 2) += force * dz; m_gradient(jat, 2) -= force * dz;
-                        }
-                        if (want_vir) virPair(Xi, wgt * force * dx, wgt * force * dy, wgt * force * dz, dx, dy, dz);
-                    });
-            }
+        if (!ko_device) {
+            const cellsum::Rows R = cellRows(m_cell_bohr, nsh, xyz, rcut, m_basis.sh2at.data());
+            const std::vector<double> charge = paddedValues(nsh, [&](int is) { return m_wfn.q_sh(is); });
+            RowResults rows(nsh);
+            forRows([&](const std::function<void(int, int)>& w) { parallelStripes(effectiveIntraThreads(nat), w); }, rows, [&](int is, double* g, double* w) {
+                std::vector<double> a = paddedValues(nsh, [&](int js) {
+                    const double gam = is == js ? g_sh[is] : coulomb::average(cm, g_sh[is], g_sh[js]);
+                    return 1.0 / (gam * gam);
+                });
+                a.resize(R.padded());
+                for (int k = nsh; k < R.padded(); ++k) a[k] = 1.0;
+                cellsum::klopmanOhnoGradient(R, &xyz[3 * m_basis.sh2at[is]], rcut, a.data(), charge[is], charge.data(), g, w);
+                return 0.0;
+            });
+            rows.addGradient(m_gradient, &m_basis.sh2at);
+            if (want_vir) rows.addVirial(Xi);
         }
     }
 
@@ -2262,45 +2150,18 @@ void XTB::calculateGradientPeriodic()
             if (CurcumaLogger::get_verbosity() >= 3)
                 CurcumaLogger::info_fmt("  periodic CN chain on the {}", cn_device ? "device" : "host (device call failed)");
         }
-        // CPU stage 2 (Nov 2026): gather form, gradient rows and the replayed virial bitwise for any thread count
-        PBCGather::RowRecords<6> vrec(nat, want_vir && !cn_device);
-        const PBCGather::StripeRunner run = PBCGather::StripeRunner([this, nthr_ = effectiveIntraThreads(nat)](const std::function<void(int, int)>& w) { parallelStripes(nthr_, w); });
-        if (!cn_device)
-        PBCGather::gatherSymmetricPairs(&run, nat, want_vir, [&](int, int i, int j, PBCGather::Side side) {   // self: virial only
-                const double rc = rcov[i] + rcov[j];
-                const bool same = (i == j);
-                PBCUtils::forEachImage(images, &xyz[3 * i], &xyz[3 * j], same,
-                    [&](double dx, double dy, double dz, double r2) {
-                        const double r = std::sqrt(r2);
-                        double dcndr;
-                        if (m_method == MethodType::GFN1) {
-                            constexpr double k = 16.0;
-                            const double ef = std::exp(-k * (rc / r - 1.0));
-                            const double c = 1.0 / (1.0 + ef);
-                            dcndr = -c * (1.0 - c) * k * rc / r2;
-                        } else {
-                            constexpr double ka = 10.0, kb = 20.0, rs = 2.0;
-                            const double ef1 = std::exp(-ka * (rc / r - 1.0));
-                            const double ef2 = std::exp(-kb * ((rc + rs) / r - 1.0));
-                            const double c1 = 1.0 / (1.0 + ef1), c2 = 1.0 / (1.0 + ef2);
-                            const double dc1dr = -c1 * (1.0 - c1) * ka * rc / r2;
-                            const double dc2dr = -c2 * (1.0 - c2) * kb * (rc + rs) / r2;
-                            dcndr = dc1dr * c2 + c1 * dc2dr;
-                        }
-                        const double factor = (same ? dEdcn(i) : dEdcn(i) + dEdcn(j)) * dcndr / r;
-                        if (!same) {   // serial statements verbatim, the other end to a scratch row
-                            double scratch[3] = { 0.0, 0.0, 0.0 };
-                            double* gi = side != PBCGather::Side::Column ? &m_gradient(i, 0) : scratch;
-                            double* gj = side != PBCGather::Side::Row ? &m_gradient(j, 0) : scratch;
-                            gi[0] += factor * dx; gj[0] -= factor * dx;
-                            gi[1] += factor * dy; gj[1] -= factor * dy;
-                            gi[2] += factor * dz; gj[2] -= factor * dz;
-                        }
-                        if (want_vir && side != PBCGather::Side::Column) vrec.push(i, { factor * dx, factor * dy, factor * dz, dx, dy, dz });
-                    });
-        });
-        if (!cn_device && want_vir)
-            vrec.replay([&](const std::array<double, 6>& r) { virPair(Xi, r[0], r[1], r[2], r[3], r[4], r[5]); });
+        if (!cn_device) {
+            const cellsum::Rows R = cellRows(m_cell_bohr, nat, xyz, kPbcCnCutoffBohr);
+            const std::vector<double> rc = paddedValues(nat, [&](int i) { return rcov[i]; }), on = paddedValues(nat, [](int) { return 1.0; });
+            const std::vector<double> dE = paddedValues(nat, [&](int i) { return dEdcn(i); });
+            RowResults rows(nat);
+            forRows([&](const std::function<void(int, int)>& w) { parallelStripes(effectiveIntraThreads(nat), w); }, rows, [&](int i, double* g, double* w) {
+                cellsum::coordinationGradient(m_method != MethodType::GFN1, R, &xyz[3 * i], rcov[i], rc.data(), on.data(), dE[i], dE.data(), g, w);
+                return 0.0;
+            });
+            rows.addGradient(m_gradient);
+            if (want_vir) rows.addVirial(Xi);
+        }
     }
     if (want_vir) {
         m_virial = 0.5 * (Xi + Xi.transpose());

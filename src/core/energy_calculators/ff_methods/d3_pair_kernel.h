@@ -14,6 +14,8 @@
  */
 #pragma once
 
+#include "src/core/energy_calculators/vector_select.h"
+
 #if defined(__x86_64__) && defined(__GNUC__) && !defined(__clang__) && defined(__linux__)
 #define CURCUMA_D3_CLONES __attribute__((target_clones("arch=x86-64-v4", "arch=x86-64-v3", "default")))
 #else
@@ -36,6 +38,7 @@ struct Damping { double s6, s8q, r06, r08; };
 CURCUMA_D3_CLONES inline void pairs(const ElementAtoms& t, const double* A, const double* dA, const Damping& p, const double* xi, double* out)
 {
     typedef double V __attribute__((vector_size(64), aligned(8), may_alias));
+    typedef long long L __attribute__((vector_size(64), aligned(8), may_alias));
     const auto at = [](const double* q) -> const V& { return *reinterpret_cast<const V*>(q); };
     const V zero {};
     V e {}, gx {}, gy {}, gz {}, cn {};
@@ -48,9 +51,9 @@ CURCUMA_D3_CLONES inline void pairs(const ElementAtoms& t, const double* A, cons
             c6 += A[b] * w;
             dc6 += dA[b] * w;
         }
-        const auto use = (r2 > 3.5e-12) & (c6 > 0.0);   // 1e-6 Angstrom
-        c6 = use ? c6 : zero;
-        dc6 = use ? dc6 : zero;
+        const L use = vec::below<L>(zero + 3.5e-12, r2) & vec::below<L>(zero, c6);   // 1e-6 Angstrom
+        c6 = (V)((L)c6 & use);
+        dc6 = (V)((L)dc6 & use);
         const V r4 = r2 * r2, r6 = r4 * r2, t6 = 1.0 / (r6 + p.r06), t8 = 1.0 / (r4 * r4 + p.r08);
         const V edisp = p.s6 * t6 + p.s8q * t8;
         const V g = c6 * (6.0 * p.s6 * r4 * t6 * t6 + 8.0 * p.s8q * r6 * t8 * t8);
