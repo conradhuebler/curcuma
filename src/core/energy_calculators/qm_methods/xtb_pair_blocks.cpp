@@ -313,7 +313,7 @@ bool XTB::buildPairBlocks(const Vector& se, Matrix& S)
 {
     m_pair_blocks.valid = false;
     m_pair_blocks.fock = nullptr;
-    if (!shellpair::available() || m_fast_icut || m_pbc || m_gpu_scf || openShell() || spinPolActive()) return false;
+    if (!shellpair::available() || m_fast_icut || m_pbc || m_gpu_scf || spinPolActive()) return false;
     const int nsh = m_basis.nsh, nat = m_atomcount;
     if (std::any_of(m_basis.ang_sh.begin(), m_basis.ang_sh.end(), [](int l) { return l >= 2; })) return false;
     std::vector<CGTO::Shell> shells(nsh);

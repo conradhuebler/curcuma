@@ -1788,6 +1788,7 @@ private:
     // one each SCF iteration. (xtb_scf.cpp)
     void buildOrthonormalizer();
     // Orbitals of the previous geometry instead of eigensolves (xtb_orbital_carry.cpp)
+    bool carryBySplit() const;     // -scf_carry_orbitals by refineCarry() and refineStep() of xtb_eigen_split.cpp
     bool carryWanted() const;
     bool carryBegin();
     bool carryStep(const Matrix& F, const Matrix& S);
@@ -1808,7 +1809,12 @@ private:
     bool splitWeightedPairs();   // the same to PairBlocks::Column::w
     bool refineStep();           // FP64 iteration by a rotation of the FP32 orbitals
     bool refineEigenvectors(bool orbitals);   // the eigenvectors and energies after it, on demand; false: the last step was none
+    template <typename Real, class M, class Done> void pairProducts(const M& C, Done&& done) const;
     template <typename Real> void refineResidual(Eigen::MatrixXd* SC);
+    bool refineTurn(EigenSplit& s) const;
+    bool refineAngles(EigenSplit& s, const Eigen::MatrixXf& T) const;
+    void refineDensity(bool single);
+    bool refineCarry();   // first iteration from the orbitals of the previous geometry
     void completeOrbitals();
     template <typename T> bool splitPairDensityT(int m, const Eigen::VectorXd& occ, std::vector<double> PairBlocks::Column::*to);   // xtb_eigen_split.cpp
     void completeDensity();   // m_wfn.P of the last split eigensolve outside the pairs of m_pair_blocks as well
@@ -2291,6 +2297,8 @@ private:
     bool        m_carry_cpu = false;             // -scf_carry_orbitals
     double      m_refine_max_angle = 0.02;       // -scf_refine_max_angle, 0 = off
     int         m_refine_steps = 0;              // of this SCF
+    int         m_refine_age = 0;                // geometries since the last eigensolve (refineCarry)
+    bool        m_refine_converged = false;      // m_split belongs to a converged SCF of this molecule
     bool        m_refine_ok = false;             // this SCF may use refineStep(): F as pair blocks, no refusal for want of a gap
     bool        m_refine_early = false;          // this iteration would be FP32 without refineStep(): its replacement if refused
     int         m_carry_min_nao = 400;             // -scf_carry_min_nao
@@ -2303,6 +2311,7 @@ private:
     int         m_carry_steps = 0;               // rotation steps of this SCF
     bool        m_carry_active = false;          // inside an SCF that uses them
     std::shared_ptr<EigenSplit> m_split;         // state of splitEigensolve()
+    std::shared_ptr<EigenSplit> m_refine_prev;   // orbitals of the previous geometry for refineCarry()
     bool        m_density_pairs = false;         // P is in PairBlocks::Column::p only, m_wfn.P is not made
     bool        m_h0_pairs = false;              // H0 is in PairBlocks::Column::h only, m_H0 is empty
     Matrix      m_S_space;                       // storage of the former overlap matrix: new pages cost more than writing it

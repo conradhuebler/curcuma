@@ -31,6 +31,7 @@
 
 #include "src/core/units.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -117,8 +118,16 @@ double XTB::carryEdge(const Mat& G, int sign, int blocks) const
     return sign > 0 ? e(e.size() - 1) : e(0);
 }
 
+/// The same with the blocks of atom pairs, cheaper steps: only where splitEigensolve() can run and every shell is s or p.
+bool XTB::carryBySplit() const
+{
+    return m_carry_cpu && m_refine_max_angle > 0.0 && !openShell() && !m_gpu_scf && !m_external_eigensolver && m_scf_mode == ScfMode::Broyden && splitEigensolveAllowed()
+        && std::all_of(m_basis.ang_sh.begin(), m_basis.ang_sh.end(), [](int l) { return l <= 1; });
+}
+
 bool XTB::carryWanted() const
 {
+    if (carryBySplit()) return false;
     const int n = m_basis.nao, no = static_cast<int>(m_carry_co.cols());
     return m_carry_cpu && m_carry_state != 0 && m_carry_age < m_carry_max_age && n >= m_carry_min_nao && !openShell() && !spinPolActive()
         && !m_pbc && !m_gpu_scf && !m_external_eigensolver && m_eigensolver == "mkl" && m_scf_mode == ScfMode::Broyden && !m_force_h0_guess
@@ -384,6 +393,7 @@ bool XTB::carryStep(const Matrix& F, const Matrix& S)
 void XTB::carryEnd(bool converged)
 {
     if (!m_carry_cpu) return;
+    if (carryBySplit()) { m_carry_state = 0; m_carry_steps = m_refine_age > 0 ? m_refine_steps : 0; return; }
     const int n = m_basis.nao;
     const long nel = std::lround(m_wfn.nocc);
     const bool used = m_carry_used;

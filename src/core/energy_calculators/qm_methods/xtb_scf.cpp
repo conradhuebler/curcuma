@@ -646,6 +646,9 @@ bool XTB::solveEigen(const Matrix& F, const Matrix& S)
         if (m_x_pending && m_fast_eig) pinEigensolveIfFits(pin_all);     // else the caller has done it
         if (m_x_pending && m_fast_place && !pin_all) pinEigensolveAllCpus(pin_all);
 #endif
+        if (m_refine_prev && refineCarry()) { m_pseudo_c_valid = false; return true; }
+        if (!m_eig_fp32 && refineStep()) { m_pseudo_c_valid = false; return true; }
+        if (m_refine_early) m_eig_fp32 = true;   // the SCF loop reads this flag again: no convergence on such a step
         if (m_x_pending) {
             const auto t0 = std::chrono::steady_clock::now();
             if (!splitFactorOverlap()) return false;
@@ -659,9 +662,8 @@ bool XTB::solveEigen(const Matrix& F, const Matrix& S)
 #endif
             f();
         };
-        if (!m_eig_fp32 && refineStep()) { m_pseudo_c_valid = false; return true; }
-        if (m_refine_early) m_eig_fp32 = true;   // the SCF loop reads this flag again: no convergence on such a step
         if (!splitEigensolve(F, placed)) return false;
+        m_refine_age = 0;
         ++(m_eig_fp32 ? m_eig_calls_fp32 : m_eig_calls_lapack);
         m_pseudo_c_valid = false;
         return true;

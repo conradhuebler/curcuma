@@ -193,6 +193,7 @@ void XTB::parallelStripes(int n_threads,
 
 bool XTB::InitialiseMolecule()
 {
+    m_refine_converged = false;   // no orbitals of another molecule
     // Reset hard-error state for the new molecule (Claude Generated): the B0
     // d-shell guard below sets it, so a stale flag must not leak from a previous
     // (rejected) system into a later valid one.
@@ -2579,7 +2580,7 @@ double XTB::Calculation(bool gradient)
             // reverting to FP64 near convergence so the converged energy is FP64. Claude Generated.
             m_eig_fp32 = fp32_wanted(dq_prev);
             // FP64 iterations by rotation (refineStep) cost less than an FP32 eigensolve: earlier, unless the user has set the switch point
-            m_refine_early = m_eig_fp32 && m_refine_ok && m_scf_fp32_threshold_cpu > 0.0 && dq_prev <= kRefineSwitch;
+            m_refine_early = m_eig_fp32 && m_refine_ok && m_scf_fp32_threshold_cpu > 0.0 && dq_prev <= (m_refine_age > 0 ? 1.0 : kRefineSwitch);
             if (m_refine_early) m_eig_fp32 = false;
             m_carry_dq = std::max(dq_prev, 0.0);
             // Oct 2026 (opt-in -scf_pseudo_diag_cpu): a pseudo-diagonalisation step may replace the
@@ -2881,6 +2882,7 @@ double XTB::Calculation(bool gradient)
     // scf_criterion xtb: like xtb (`converged` stays set), a run that satisfied the test once but ran out of
     // iterations during the extra pass counts as converged.
     if (m_scf_criterion_xtb && xtb_converged_once && !m_scf_converged) m_scf_converged = true;
+    m_refine_converged = m_scf_converged;
     m_scf_iterations = iter + 1;
     // With m_density_pairs P is known on near atom pairs only: enough for the band energy and the gradient, getDensity() makes the rest.
     const auto t_scf_end = clock::now();

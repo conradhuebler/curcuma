@@ -46,6 +46,8 @@ struct EigenSplit {
         Mat<float> Cv, Cf, R, T, theta, D, K;   // virtual orbitals; d.C; F C - S C e; Cv^T R; angles; workspace
         std::vector<double> e, ev;      // orbital energies, occupied and virtual
         avx512::Packed<float> a, b;
+        Mat<float> Gv, Go;              // off-diagonal parts of C^T F C, virtual and occupied, after refineCarry(); else empty
+        avx512::Packed<float> gv;       // Gv
     } r;
     Eigen::MatrixXd inv;                // L^-1
     int ncol = 0;                       // columns of C that are orbitals

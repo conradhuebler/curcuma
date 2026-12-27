@@ -836,6 +836,32 @@ Caffeine with the path forced, 18 coordinates, 4-point differences of energies p
 Tests: ctest `xtb_fp64_refine_gfn1`, `_gfn2`.
 Not tested: long NVE runs, more than 1410 atoms, more than 8 threads, optimisations with a gap that closes on the way.
 
+### Open shell (Dec 27, 2026)
+
+AI-generated, machine-tested. Without `-xtb.spin_polarization` an open shell has one Fock matrix and only other occupations. It now takes the blocks of atom
+pairs and the eigensolve in parts as well, but no rotation steps (fractional occupations): the FP64 iterations are eigensolves.
+MD step, cations with one unpaired electron, 8 threads, ms, n = 1: 173 atoms gfn2 65 -> 36, gfn1 75 -> 45; 325 atoms gfn2 291 -> 96, gfn1 357 -> 138.
+At an SCF threshold of 1e-9 gradients agree within 1.7e-9 Eh/A (cations with one and neutral molecules with two unpaired electrons, 103 to 107 structures each).
+Not tested: MD runs, more than 325 atoms. d elements and spin polarisation keep the former path.
+
+### Orbitals of the previous geometry with the rotation steps (Dec 27, 2026)
+
+AI-generated, machine-tested, only with `-scf_carry_orbitals true` (default off). `XTB::refineCarry`: H = C^T F C and M = C^T S C of all orbitals of the last
+geometry, one step of iterative eigenvector refinement, then `refineStep`; no eigensolve and no Cholesky factor. It replaces the code in `xtb_orbital_carry.cpp`
+where the blocks of atom pairs exist.
+
+| ms per MD step, two runs | 1410 atoms | 648 (water) | 325 | 173 |
+|---|---|---|---|---|
+| gfn2, eigensolve at every geometry (default) | 854, 833 | 92, 94 | 27, 35 | 16, 14 |
+| gfn2, carried | 756, 829 | 97, 93 | 29, 31 | 14, 15 |
+| gfn1, default | 1141, 1176 | 139, 141 | 35, 36 | 14, 13 |
+| gfn1, carried | 1265, 1238 | 158, 162 | 36, 31 | 13, 14 |
+
+The former carried code took about 1900 (gfn2) and 2500 ms (gfn1) per step (profile at verbosity 3, 1410 atoms). No gain over the default: the start costs 140 ms against 240 ms for the
+eigensolve with the virtual orbitals, and one more iteration is needed. On a GPU, where eigensolves are dearer, the same scheme may pay.
+A trap: C_v^T S C_o left at second order shifts the fixed point, as the residual contains S C_o (e - G_oo). NVE of a urea cluster drifted by -1.1 mEh/ps, which
+no single-point test showed; with C_v made orthogonal once per geometry all eight runs are below 0.07 mEh/ps.
+
 ### Finer tiles, FP32 for small integrals and for the three-body term (Dec 27, 2026)
 
 AI-generated, machine-tested. Per MD step, 1410 atoms:

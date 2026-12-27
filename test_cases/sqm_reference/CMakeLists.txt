@@ -185,6 +185,11 @@ foreach(_carry_mol medium/caffeine clusters/jl22-bgal.xtb-gfn2-opt)
         set_tests_properties(xtb_carry_orbitals_${_carry_name}_${_carry_method} PROPERTIES TIMEOUT 300 LABELS "scf_extrapolation;${_carry_method}")
     endforeach()
 endforeach()
+foreach(_carry_method gfn1 gfn2)   # the code without blocks of atom pairs, which the processor with AVX-512 products does not take by itself
+    add_test(NAME xtb_carry_orbitals_dense_${_carry_method}
+        COMMAND test_xtb_carry_orbitals ${_carry_method} ${CMAKE_SOURCE_DIR}/test_cases/structures/clusters/jl22-bgal.xtb-gfn2-opt.xyz 5 dense)
+    set_tests_properties(xtb_carry_orbitals_dense_${_carry_method} PROPERTIES PROCESSORS 4 TIMEOUT 300 LABELS "scf_extrapolation;${_carry_method}")
+endforeach()
 
 # Per-molecule ctest entries — track the GFN2 D4 SCF potential vs tblite. Each
 # tolerance is set just above the current state so the suite is green now, and

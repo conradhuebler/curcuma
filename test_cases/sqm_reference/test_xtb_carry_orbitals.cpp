@@ -6,7 +6,7 @@
  * eigenvalue problem in every iteration. Tight SCF threshold, so both must reach the same fixed point: energy, gradient and the
  * occupied orbital energies plus the LUMO, C^T S C = 1. The rotation steps must really have been taken.
  *
- *   test_xtb_carry_orbitals <gfn1|gfn2> <file.xyz> [geometries]
+ *   test_xtb_carry_orbitals <gfn1|gfn2> <file.xyz> [geometries] [dense]
  *
  * Claude Generated (Dec 2026). GPL-3.0.
  */
@@ -46,9 +46,11 @@ int main(int argc, char** argv)
     XTB carry(mt), full(mt);
     carry.setCarryOrbitals(true);
     carry.setCarryMinNao(1);
+    if (argc > 4 && std::string(argv[4]) == "dense") carry.setRefineMaxAngle(0.0);   // xtb_orbital_carry.cpp also where xtb_eigen_split.cpp could do it
     for (XTB* m : { &carry, &full }) {
         m->setScfThreshold(1.0e-9);
         m->setWarmStart(true);
+        m->setFp32ThresholdCpu(1.0e-4);   // as NativeXtbMethod does; refineCarry() goes on from an SCF that ended on a rotation step
         if (!m->InitialiseMolecule(Z.data(), x.data(), nat, 0.0, 0)) return 1;
     }
     bool ok = true;
