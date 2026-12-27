@@ -314,6 +314,9 @@ the same values with 5 blocks decide whether carried orbitals may be used. Since
 (`CURCUMA_GPU_CARRY`): 1410 atoms, 90 MD steps gfn2 386 to 370 ms per step (7.3 to 6.9 iterations), gfn1 288 to 276 ms, last energies within 9e-7 Eh. The other orbital energies are still quotients, so a list of all orbitals from
 such a run is not a list of eigenvalues.
 
+Tried and dropped (Dec 27, 2026): starting the search from the vectors of the last call. LUMO: up to 2.8e-3 Eh wrong, the start can miss the lowest orbital and the last block does not show it.
+HOMO alone: within 1e-5 Eh, 2 of 260 ms per MD step at 1410 atoms (n = 2); not worth the same risk.
+
 ## Charge prediction per atom
 
 `-scf_extrapolation local` ([SQM_SCF_EXTRAPOLATION.md](SQM_SCF_EXTRAPOLATION.md)), opt-in, last column above. Largest gradient deviation per
@@ -476,7 +479,7 @@ AI-generated, machine-tested, Dec 27, 2026, one Arc Pro B70. Three changes of th
 Left: one full solve per spin at the start of an SCF. **Tried and dropped:** carrying the orbitals of the previous geometry over, as for closed shells. The orbitals mix among
 themselves, `fractionalStep()` takes its angles from the diagonals and then converges slowly (up to 150 iterations); for the spin with a gap alone one SCF in 40 took more than 50
 iterations, coupled angles in every step doubled its time, a limit of 5 geometries gained nothing.
-gfn1, triplet of 231 atoms with spin polarisation at 1e-8: the CPU run ends with an error (exit 1, cause not looked at), so this case is not compared.
+gfn1, triplet of 231 atoms with spin polarisation: the SCF of the sixth geometry failed on the CPU too, solved by [cooling](SCF_MODES.md#failure-handling-sep-27-2026).
 
 ### Potential of the card with terms of the host
 
@@ -597,6 +600,13 @@ FP32 steps with rotations below 1e-2 orthonormalise only the occupied orbitals, 
 5.7 to 5.2 s, gfn2 4.2 to 4.0 s; sum of the iterations over the 112 structures unchanged within 0.5 %.
 
 ## Two cards
+
+**Wrong default until Dec 27, 2026:** with two visible cards and at least 4000 basis functions the density was spread over both (`-gpu_density_devices`, made for CUDA). That path uses the
+FP64 pattern kernel, about 130 ms per density at 2820 atoms, the block products of one card take 11 to 14. Now only on request. MD step, 2820 atoms (two 1410-atom molecules), 10 steps, 8 threads:
+gfn2 1556 to 956 ms, gfn1 2117 to 1141. The large systems of this document may have been measured with it; not repeated. The setting of the eigensolver makes no difference.
+
+Largest parts of a geometry there (gfn2 / gfn1, profile with synchronisation, 792 / 1165 ms): carried orbitals made orthonormal 173 / 298, W 126 / 161, F C of the rotation step 81 / 111. MD hardly
+runs full eigensolves any more, so the estimate below only holds for the first geometry.
 
 Measured, not built: one column of the reduction with half of the product on each card, exchange 17 to 40 us, pays from about 3000 rows on.
 Estimate for gfn1 at 2910 atoms with full solves: 1.3 to 1.7 s of 13.9 s. A shared SYCL context of the two cards fails (out of device memory).

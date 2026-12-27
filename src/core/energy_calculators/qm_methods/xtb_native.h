@@ -2307,6 +2307,9 @@ private:
     // of xtb itself, Si = -5.55 e); H0 as the only start fails elsewhere (ALKBDE10/lio, GFN2).
     bool m_force_h0_guess = false;   ///< set by the retry; suppresses the EEQ guess
     bool m_in_scf_retry   = false;   ///< guards against recursing more than once
+    bool m_scf_unconverged = false;  ///< the last Calculation() ran out of iterations
+    bool m_scf_rescue     = false;   ///< an unconverged SCF is reported to scfFromHigherTemperature() without a message
+    double scfFromHigherTemperature(bool gradient);
     std::string m_eigensolver   = "mkl"; // eigensolve backend: "mkl" (dsyevd) | "native"/"dnc"
     // FP32 early-iteration eigensolve (MKL path), ON by default since Jul 2026.
     // The eigensolve is ~58% of native-GFN runtime after the shell-pair-blocked

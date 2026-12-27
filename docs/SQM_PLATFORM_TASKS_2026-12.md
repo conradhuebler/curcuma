@@ -13,7 +13,7 @@ Background and measurements: [SQM_SYCL.md](SQM_SYCL.md), [SQM_THREADING.md](SQM_
 - Time per MD step, not the number of iterations. Use steps 14 to 44 or more: the start of the program varies by some 100 ms and hides the step below 20 steps.
 - `CURCUMA_CHECK_BACKEND=cuda|rocm python3 test_cases/scripts/check_xtb_sycl.py release/curcuma test_cases/structures <mode>` runs the checks made for Intel
   (modes `sp`, `open`, `options`, `periodic`, `md`, `fd`; `check_gfnff_sycl.py` alike). Mode `spin` fails there until the rotation steps are ported. Tried with `sycl` only.
-- Full build: plugin ABI 60. A plugin of another ABI is refused.
+- Full build: plugin ABI 61. A plugin of another ABI is refused.
 
 ## NVIDIA (CUDA)
 
@@ -32,7 +32,7 @@ The gain differs from Intel: FP64 is slow on both consumer lines, but the 16-bit
 
 ## AMD (ROCm)
 
-Separate source (`rocm/xtb_hip_context.hip`); no function named like those of the December rounds exists there. Not compiled with the changes of this branch (ABI 54 to 60).
+Separate source (`rocm/xtb_hip_context.hip`); no function named like those of the December rounds exists there. Not compiled with the changes of this branch (ABI 54 to 61).
 
 | | Task | Decision |
 |---|---|---|
@@ -54,4 +54,4 @@ The eigensolve in parts, the rotation steps, the atom pair blocks and the fast s
 
 ## Intel (this machine), left
 
-Two cards for one molecule (estimate 10 %, large systems), HOMO/LUMO search from the previous vectors, COSMO/CPCM solver on the host.
+Orthonormalisation of the carried orbitals (173 / 298 ms of a geometry at 2820 atoms, gfn2 / gfn1), COSMO/CPCM solver on the host. Two cards for one molecule: not built, see [SQM_SYCL.md](SQM_SYCL.md#two-cards).

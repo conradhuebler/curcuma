@@ -620,11 +620,58 @@ void XTB::setHardError(const std::string& msg)
     CurcumaLogger::error("XTB engine: " + msg);
 }
 
+/**
+ * @brief Third start of an SCF that converged neither from its guess nor from bare H0.
+ *
+ * At a higher electronic temperature the occupations follow the orbital energies less abruptly and such an SCF can converge; its charges
+ * start the SCF at the next lower temperature. The result belongs to the last stage, the temperature that was asked for. A failure of that stage is the hard error it was before.
+ * Claude Generated (Dec 2026).
+ */
+double XTB::scfFromHigherTemperature(bool gradient)
+{
+    const double T0 = m_electronic_temp;
+    const bool warm = m_warmstart;
+    CurcumaLogger::warn_fmt("SCF did not converge from the bare-H0 guess either; starting at {:.0f} K and cooling to {:.0f} K", 5.0 * T0, T0);
+    m_in_scf_retry = true;
+    m_warmstart = true;
+    m_scf_history.clear();
+    m_warmstart_q_sh.resize(0);
+    const double damping = m_scf_damping;
+    const bool mixed = m_scf_mixed_precision;
+    double energy = 0.0;
+    const auto stage = [&](double factor, bool last) {
+        m_electronic_temp = factor * T0;
+        m_scf_rescue = !last;
+        energy = Calculation(last && gradient);
+        if (last || !m_scf_converged || m_has_error) return;   // a failed stage is skipped, the next starts from the last converged one
+        m_warmstart_q_sh = m_wfn.q_sh;
+        if (m_method == MethodType::GFN2) {
+            m_warmstart_dp_at = m_wfn.dp_at;
+            m_warmstart_qp_at = m_wfn.qp_at;
+        }
+        if (spinPolActive()) m_warmstart_m_sh = m_wfn.m_sh;
+    };
+    for (const double factor : { 5.0, 3.0, 2.0, 1.5, 1.25, 1.1 }) stage(factor, false);
+    m_scf_mixed_precision = false;   // near the solution already
+    m_scf_damping = 0.25 * damping;
+    stage(1.0, true);
+    m_scf_damping = damping;
+    m_scf_mixed_precision = mixed;
+    m_electronic_temp = T0;
+    m_scf_rescue = m_in_scf_retry = false;
+    m_warmstart = warm;
+    const double q_bound = 4.0 + std::abs(static_cast<double>(m_charge));   // as at the end of Calculation()
+    if (!hasError() && m_wfn.q_at.size() == m_atomcount && !(m_wfn.q_at.cwiseAbs().maxCoeff() <= q_bound))
+        setHardError("native SCF converged to an implausible charge distribution after cooling");
+    return energy;
+}
+
 double XTB::Calculation(bool gradient)
 {
     // Reset the hard-error state for this evaluation (Claude Generated): genuine
     // solve breakdowns below set it so the wrapper refuses to return E=0 silently.
     m_has_error = false;
+    m_scf_unconverged = false;
     m_error_message.clear();
     m_virial_valid = false;   // P4: set again by calculateGradientPeriodic() when requested
 
@@ -2994,10 +3041,18 @@ double XTB::Calculation(bool gradient)
             m_force_h0_guess = true;
             m_warmstart_q_sh.resize(0);
             m_scf_history.clear();
+            m_scf_rescue = m_electronic_temp > 0.0;   // a failure here is not final yet
             const double e_retry = Calculation(gradient);
             m_in_scf_retry = false;
             m_force_h0_guess = false;
-            return e_retry;
+            const bool cool = m_scf_rescue && !m_scf_converged && m_has_error && m_scf_unconverged;
+            m_scf_rescue = false;
+            return cool ? scfFromHigherTemperature(gradient) : e_retry;
+        }
+        m_scf_unconverged = true;
+        if (m_scf_rescue) {   // the caller goes on
+            m_has_error = true;
+            return m_E_total;
         }
         setHardError(fmt::format("native SCF did not converge within {} iterations (last max|dq| = {:.2e}); "
                                  "-scf_allow_unconverged true accepts the unconverged energy",
