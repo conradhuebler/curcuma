@@ -411,7 +411,7 @@ scatter of the total energy as without the skin and the new thresholds (n = 1). 
 AI-generated, machine-tested, Dec 27, 2026, two Arc Pro B70. The rotation steps knew only doubly occupied orbitals: with `-spin` > 0 every iteration was a full
 eigensolve, 8 of 13 in FP64, 80 % of the time. `fractionalStep()` is the device form of the CPU steps ([SQM_THREADING.md](SQM_THREADING.md), "Rotation steps with
 fractional occupations"): the orbitals next to the gap are solved exactly (host), the others turned. Used on the resident loop from 250 basis functions and
-max|dq| = 0.05 on, without a cell and without spin polarisation; once begun, every iteration is such a step.
+max|dq| = 0.05 on (0.5 since the [fewer full solves](#fewer-full-solves-with-an-open-shell)), without a cell and without spin polarisation; once begun, every iteration is such a step.
 
 - In the FP32 phase F C_o is a split FP32 product; S C_o is formed once per phase and follows the rotations.
 - C_v is made orthogonal to C_o again when the squared angles add up to 1e-7 (FP64 phase). Without it the gradient was off by up to 2e-7 Eh/A at an SCF threshold of 1e-9.
@@ -447,12 +447,36 @@ steps for doubly occupied orbitals, else `fractionalStep()`. P, Pm and W are put
 | 231 atoms | 260 / 324 | 100 / 72 | 45 / 43 | 107 / 133 |
 | 325 atoms | 455 / 584 | 140 / 103 | 64 / 55 | 107 / 133 |
 
-gfn2 is not faster than the CPU at 173 and 325 atoms. Left at 231 atoms: 3 FP32 eigensolves per spin and SCF (46 of about 100 ms).
+gfn2 is not faster than the CPU at 173 and 325 atoms. Newer times: [below](#fewer-full-solves-with-an-open-shell).
 Gradient against the CPU at a threshold of 1e-9, 173, 231 and 325 atoms, cation and triplet, both methods: at most 2.3e-9 Eh/A; screened and dense storage, FP64 only, ALPB: 2.4e-9; O2, OH
 (former path): 1.1e-10; default threshold 2.0e-5. Differences of the printed energy: 1.1e-6 at a resolution of 1.5e-6. The central
 differences of the ctest are off by 5.5e-6 at h = 0.002 A, growing with h^2 and the same on the CPU (error of the formula). ctest `xtb_sycl_spin` fails when no rotation step runs; it also compares the gradient made on the host
 from the density and orbitals of the card (`CURCUMA_GPU_HOST_GRADIENT=1`). nvcc 13.5: no error.
 Not tested: more than 325 atoms, more than two unpaired electrons, d elements, NVE, optimisations, two GPUs.
+
+### Fewer full solves with an open shell
+
+AI-generated, machine-tested, Dec 27, 2026, one Arc Pro B70. Three changes of the rotation steps:
+- `fractionalStep()` begins at max|dq| <= 0.5 instead of 0.05, also without spin polarisation. Some geometries never came below 0.05 early and took 10 to 34 full solves.
+  A series begun above 0.05 is renewed by one full solve below it: without that an anion of 173 atoms stopped at max|dq| = 1.7e-9 (threshold 1e-9).
+- Spin polarisation, spin with a gap: at most 40 rotation steps between full solves instead of 12 (a `-scf_pseudo_diag_max_steps` below 12 is taken as it is).
+- Spin polarisation: C_o^T S C_o is measured again when max|dq| has fallen to a tenth. Predicted from the angles alone its error grew to 2e-4 within 20 steps; the FP64 step
+  removed it at once, which moved the charges and cost some SCFs 20 more iterations. Now about 5e-6, no SCF above 26 iterations in 40 geometries (two seeds).
+
+| ms per MD step (14 to 44), n = 2, before / now | gfn2 | gfn1 |
+|---|---|---|
+| 231 atoms, cation, spin polarisation | 88 / 80 | 72 / 60 |
+| 231 atoms, triplet, spin polarisation | 136 / 96 | - |
+| 325 atoms, cation, spin polarisation | 131 / 125 | 103 / 107 |
+| 231 atoms, cation | 44 / 43 | 44 / 36 |
+| 231 atoms, triplet | 70 / 58 | 64 / 45 |
+| 325 atoms, cation | 66 / 65 | 57 / 57 |
+| 173 atoms, anion | 24 / 24 | 22 / 20 |
+
+Left: one full solve per spin at the start of an SCF. **Tried and dropped:** carrying the orbitals of the previous geometry over, as for closed shells. The orbitals mix among
+themselves, `fractionalStep()` takes its angles from the diagonals and then converges slowly (up to 150 iterations); for the spin with a gap alone one SCF in 40 took more than 50
+iterations, coupled angles in every step doubled its time, a limit of 5 geometries gained nothing.
+gfn1, triplet of 231 atoms with spin polarisation at 1e-8: the CPU run ends with an error (exit 1, cause not looked at), so this case is not compared.
 
 ### Potential of the card with terms of the host
 

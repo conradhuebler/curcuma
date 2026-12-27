@@ -54,4 +54,4 @@ The eigensolve in parts, the rotation steps, the atom pair blocks and the fast s
 
 ## Intel (this machine), left
 
-Two cards for one molecule (estimate 10 %, large systems), fewer FP32 eigensolves with spin polarisation, HOMO/LUMO search from the previous vectors, COSMO/CPCM solver on the host.
+Two cards for one molecule (estimate 10 %, large systems), HOMO/LUMO search from the previous vectors, COSMO/CPCM solver on the host.

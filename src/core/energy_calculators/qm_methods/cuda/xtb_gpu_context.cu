@@ -755,6 +755,7 @@ struct XtbGpuContext::Impl {
     CudaBuffer<float> dEdge;
     template <typename Apply> bool edgeEigenvalue(int m, const double* g, bool highest, int blocks, Apply apply, double& value);
     bool ps_orth_valid = false;  ///< C_o was orthonormalised with the overlap matrix in this SCF
+    double ps_orth_dq = 0.0;     ///< max|dq| of the step that did it last
     /// P += D S^T + S D^T with D = C_o - C_base, S = C_o + C_base in FP32; C_base (FP64) belongs to the stored FP64 density.
     CudaBuffer<double> dDensBase;
     CudaBuffer<float> dOccCg;    ///< G_vv and a work vector of solveAngles
@@ -770,6 +771,7 @@ struct XtbGpuContext::Impl {
     CudaBuffer<double> dPsB64;
     // fractionalStep(): the first fr_m columns of dCprev64 are its orbitals, the first fr_core of them doubly occupied, the others active
     bool fr_ready = false;
+    bool fr_early = false;                     // the running series of steps began above max|dq| = 0.05
     int  fr_core = 0, fr_m = 0, fr_full = 0;   // fr_full: leading orbitals with two electrons in the last step
     std::vector<double> fr_ev;                 // energies of the virtual orbitals, from the last eigensolve
     CudaBuffer<double> dFrU;
@@ -830,6 +832,8 @@ struct XtbGpuContext::Impl {
         float  ps_orth_rest = 0.0f, fr_rest = 0.0f, pseudo_last_max_theta = 0.0f;
         bool   p_dense_valid = false, cprev_valid = false, cprev64_valid = false, cprev64_occ_only = false, c_exact_eigenvectors = true;
         bool   ps_gv_valid = false, ps_gvv_valid = false, ps_orth_valid = false, dens_base_split = false, fr_ready = false, fr_overlap64 = false;
+        bool   fr_early = false;
+        double ps_orth_dq = 0.0;
         // not exchanged
         double electrons = 0.0, band = 0.0;
         bool   gap = false;              // the last eigensolve left a gap: steps for doubly occupied orbitals, else for fractional occupations
@@ -850,7 +854,7 @@ struct XtbGpuContext::Impl {
         std::swap(ps_orth_rest, c.ps_orth_rest); std::swap(fr_rest, c.fr_rest); std::swap(pseudo_last_max_theta, c.pseudo_last_max_theta);
         std::swap(p_dense_valid, c.p_dense_valid); std::swap(cprev_valid, c.cprev_valid); std::swap(cprev64_valid, c.cprev64_valid);
         std::swap(cprev64_occ_only, c.cprev64_occ_only); std::swap(c_exact_eigenvectors, c.c_exact_eigenvectors);
-        std::swap(ps_gv_valid, c.ps_gv_valid); std::swap(ps_gvv_valid, c.ps_gvv_valid); std::swap(ps_orth_valid, c.ps_orth_valid);
+        std::swap(ps_gv_valid, c.ps_gv_valid); std::swap(ps_gvv_valid, c.ps_gvv_valid); std::swap(ps_orth_valid, c.ps_orth_valid); std::swap(ps_orth_dq, c.ps_orth_dq); std::swap(fr_early, c.fr_early);
         std::swap(dens_base_split, c.dens_base_split); std::swap(fr_ready, c.fr_ready); std::swap(fr_overlap64, c.fr_overlap64);
     }
     /// The loop variables an SCF step of spin s reads
@@ -7113,7 +7117,10 @@ int XtbGpuContext::Impl::pseudoRotateOrthonormalise(int n, int no, const R* F, c
 #ifdef USE_SYCL
     if constexpr (std::is_same_v<R, float>) {
         if (max_theta < 1.0e-2f && !I.dens_compl) {
-            const bool from_theta = I.ps_orth_valid && max_theta < 3.0e-3f && (Impl::stepShort() & 2);
+            // Spin polarisation, 20 to 30 steps: the error of C_o^T S C_o from the angles alone grew to 2e-4, and its removal by the FP64 step
+            // changed the charges by more than the mixing had left (20 more iterations). S again whenever max|dq| has fallen to a tenth.
+            const bool measure = I.spin_channels && I.last_dq < 0.1 * I.ps_orth_dq;
+            const bool from_theta = I.ps_orth_valid && !measure && max_theta < 3.0e-3f && (Impl::stepShort() & 2);
             if (from_theta) {
                 const int rn = I.normaliseOccF(n, no, Gov, C, M, max_theta);
                 if (rn < 0) return -1;
@@ -7123,6 +7130,7 @@ int XtbGpuContext::Impl::pseudoRotateOrthonormalise(int n, int no, const R* F, c
             const int rc = I.orthonormaliseOccF(n, no, L, C, Tb, M, from_theta ? Gov : nullptr);
             if (rc < 0) return -1;
             if (rc == 1) I.ps_orth_valid = true;
+            if (rc == 1 && !from_theta) I.ps_orth_dq = I.last_dq;
             mark("orth (occupied, series)");
             if (rc == 1) return 1;
         }
@@ -9060,7 +9068,7 @@ bool XtbGpuContext::eigensolveResidentFock(double* eps_out, bool fp32, int n_eig
     }
 #endif
 #ifdef USE_SYCL
-    // open shell: no FP32 or FP64 pseudo step of the closed shell, but fractionalStep(), from max|dq| = 0.05 on
+    // open shell: no FP32 or FP64 pseudo step of the closed shell, but fractionalStep(), from max|dq| = 0.5 on (the angles have their own limit)
     const bool open_step = I.loop_open && I.in_resident_step && I.loop_nao == n && I.pseudo_enabled && !partial && n >= Impl::pseudoEarlyMinNao();
 #endif
     const bool pseudo_ok = I.pseudo_enabled && step_ok && !partial && closed_shell
@@ -9069,6 +9077,10 @@ bool XtbGpuContext::eigensolveResidentFock(double* eps_out, bool fp32, int n_eig
     if (pstrace && I.in_resident_step)
         fprintf(stderr, "PSTRACE call: fp32 %d pseudo_ok %d cprev %d consecutive %d last_dq %.17g\n", fp32 ? 1 : 0,
                 pseudo_ok ? 1 : 0, I.cprev_valid ? 1 : 0, I.pseudo_consecutive, I.last_dq);
+    int max_steps = I.pseudo_max_steps;
+#ifdef USE_SYCL
+    if (I.spin_channels && max_steps >= 12) max_steps = 40;   // spin-polarised SCFs take 20 to 30 iterations; every step tests gap, angles and overlap
+#endif
     auto finish_pseudo = [&](const char* what) {
         ++I.pseudo_taken;
         I.c_cols_valid = n;   // E1: a pseudo step rotates and re-orthonormalises all n columns
@@ -9077,15 +9089,18 @@ bool XtbGpuContext::eigensolveResidentFock(double* eps_out, bool fp32, int n_eig
         return cudaStreamSynchronize(I.stream) == cudaSuccess;
     };
 #ifdef USE_SYCL
-    if (open_step && (I.last_dq <= 0.05 || I.fr_ready) && I.cprev_valid) {
+    // Steps begun above 0.05 leave mixed virtual orbitals, whose angles converge slowly (an anion stopped at 1.7e-9): one full solve below 0.05
+    const bool renew = I.fr_early && I.last_dq <= 0.05;
+    if (open_step && !renew && (I.last_dq <= 0.5 || I.fr_ready) && I.cprev_valid) {
+        if (!I.fr_ready) I.fr_early = I.last_dq > 0.05;
         const int rc = I.fractionalStep(n, fp32);
         if (rc < 0) { I.last_error = "SCF step with fractional occupations failed"; return false; }
         if (rc == 1) return finish_pseudo("eig fractional: hand-over to the density");
         ++I.pseudo_rejected;
     }
-    I.fr_ready = false;
+    I.fr_ready = I.fr_early = false;
 #endif
-    if (pseudo_ok && fp32 && I.cprev_valid && I.pseudo_consecutive < I.pseudo_max_steps) {
+    if (pseudo_ok && fp32 && I.cprev_valid && I.pseudo_consecutive < max_steps) {
         if (I.pseudoDiagStep(n)) {
             ++I.pseudo_consecutive;
             if (pstrace) fprintf(stderr, "PSTRACE pseudo step taken\n");
