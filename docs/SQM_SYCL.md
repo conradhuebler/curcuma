@@ -662,7 +662,9 @@ by place (recursive bisection of the atoms) and lists, per block of 512 rows, th
 
 Without profile: MD step gfn2, 7320 atoms 9.8 to 8.6 s (run of 3 minus run of 1 step, n = 1). Energies equal to all printed digits (1e-6 Eh). The FP32 density at 9000 atoms does not gain (1.10 / 1.18 s).
 Used from 8000 basis functions on and for at most 80 % (F C) or 42 % (density) of the full square; at 6222 functions there is no gain. Scratch up to about 1 GB, without that memory the
-full product runs. `CURCUMA_GPU_PATTERN_PRODUCTS=0` switches it off, `=1` uses it at any size: so the `xtb_sycl_*` ctests ran, they do not reach the size by themselves.
+full product runs. `CURCUMA_GPU_PATTERN_PRODUCTS=0` switches it off, `=1` uses it at any size.
+The ctests `xtb_sycl_pattern_gfn2|gfn1` (2910 atoms) force it and fail when it does not run: energies within 5e-8 Eh, gradients within 1e-10 Eh/A of the full products. The other
+`xtb_sycl_*` tests have dense patterns except one and say nothing about it (the commit message of 81be5629 claims more).
 Not used in `splitProduct` (FP64 step, blocks of 1024 rows for the rounding), open shell and FP64 products. Not on CUDA/ROCm (candidate).
 
 ### Norms instead of the series below the rounding (Dec 28, 2026)
@@ -680,6 +682,27 @@ restores the norms only.
 | MD step gfn2, 7320 atoms (n = 1) | 8.6 s | 7.5 s |
 
 Energies at the end of the runs equal within 1e-6 Eh (1410, 2820) and 2e-8 Eh (7320 atoms). Longer trajectories were not compared.
+
+### Second card for one molecule (Dec 28, 2026, opt-in)
+
+`CURCUMA_GPU_TWO_CARDS=1` (two cards visible, pattern products in use). The second card holds the orbitals too and repeats rotation and norms, so per FP32 rotation step only the
+stored entries of F, half of G_ov = C_v^T F C_o, the quotients and the angles cross the bus (`twoStart`, `twoRotate`); the FP32 density is split by blocks of the pattern (`twoDensity`).
+The orbitals are copied only after a step the second card did not follow. Copies: `syclrtPeerCopy`, pieces of 8 MB through one pinned buffer.
+
+| | one card | two cards |
+|---|---|---|
+| F C_o + G_ov, n = 15444, products alone with exchange | 191 ms | 98 ms |
+| the same, n = 18000 / 6222 | 361 / 16 ms | 179 / 10 ms |
+| MD step gfn2, 7320 atoms | 7.3 s | 6.8 s |
+| run of 1 step (2 geometries and start) gfn1, 7320 atoms | 50.7 s | 48.6 s |
+| the same, gfn2, 9000 water atoms | 49.4 s | 47.1 s |
+| run of 4 steps, gfn2, 2820 atoms | 6.94 s | 6.95 s |
+
+One run each. A gain of 7 % for a whole card: two independent calculations use it better, hence off by default. The rest of a step runs on one card: carried orbitals, FP64 step, density
+change, W, series, integrals, gradient. Memory per card is not reduced, the limit stays at about 9000 atoms. A second card that fails is reported on stderr and left out.
+ctest `xtb_sycl_pattern_*` tests it when two cards are visible.
+
+With two visible cards curcuma also asked for the multi-GPU eigensolver of CUDA by default, a counted fallback and an error with `-gpu_strict true`; on Intel GPUs now only on request.
 
 ## Density
 
@@ -720,6 +743,6 @@ transposed `gemv` repeated bitwise.
 
 ## Not tested, not implemented
 
-- Two cards for one molecule, large-system modes, long MD, `-gpu_eigen_strategy`, NPT.
+- Large-system modes, long MD, `-gpu_eigen_strategy`, NPT.
 - Builds without a host LAPACK, periodic cells above 192 atoms.
 - Native ab-initio QM. The CUDA source got three explicit `nullptr` arguments and other include paths, not compiled with nvcc.

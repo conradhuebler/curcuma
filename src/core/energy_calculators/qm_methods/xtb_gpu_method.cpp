@@ -1094,7 +1094,11 @@ XtbGpuComputationalMethod::XtbGpuComputationalMethod(MethodType method, const js
         }
         if (leased < 0 && (config.contains("gpu_eigensolver_devices") || several_devices)) {
             std::vector<int> devs;
+#ifdef USE_SYCL
+            std::string spec = "none";   // no such solver for Intel GPUs: asked for by default it was a counted fallback, an error with -gpu_strict
+#else
             std::string spec = "all";
+#endif
             if (config.contains("gpu_eigensolver_devices")) {
                 const auto& v = config["gpu_eigensolver_devices"];
                 spec = v.is_string() ? v.get<std::string>() : std::string();

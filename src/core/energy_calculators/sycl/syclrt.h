@@ -101,6 +101,10 @@ template <class T> cudaError_t cudaHostAlloc(T** p, std::size_t b, unsigned) { r
 cudaError_t cudaMemcpy(void*, const void*, std::size_t, cudaMemcpyKind);
 cudaError_t cudaMemcpyAsync(void*, const void*, std::size_t, cudaMemcpyKind, cudaStream_t = nullptr);
 cudaError_t cudaMemcpyPeer(void*, int, const void*, int, std::size_t);
+/// Copy between two GPUs in pieces through one pinned buffer, both directions of the bus at work at the same time (Claude Generated, Dec 2026).
+/// Starts after the work queued on `from` and on `to`; later work on `to` waits for it, `from` runs on: the source has to stay as it is,
+/// unless hold = true (then later work on `from` waits until the source has been read).
+cudaError_t syclrtPeerCopy(void* dst, cudaStream_t to, const void* src, cudaStream_t from, std::size_t bytes, bool hold);
 cudaError_t cudaMemcpyPeerAsync(void*, int, const void*, int, std::size_t, cudaStream_t = nullptr);
 cudaError_t cudaMemsetAsync(void*, int, std::size_t, cudaStream_t = nullptr);
 
