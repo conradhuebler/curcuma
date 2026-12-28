@@ -736,6 +736,7 @@ the carried orbitals: orthonormalisation, one rotation with coupled angles, the 
 - S among the rotated orbitals is measured, not taken from the angles: the diagonalised empty orbitals are orthonormal to 1e-5 only, which left 1e-5 between occupied and empty ones;
   FP32 and FP64 steps then had different fixed points and the SCF took 13 to 39 steps.
 - From 2000 basis functions on (`CURCUMA_GPU_FRAG_START=n`, 0 = off), closed shell, no cell, every molecule neutral with an even number of electrons, none above 60 % of all functions.
+- Molecules above 400 functions are cut into pieces first ([SQM_DISTRIBUTED_2026-12.md](SQM_DISTRIBUTED_2026-12.md)); the limit of 60 % holds only where that is not possible.
   Not used for a single molecule, ions, or water cut into pieces.
 
 | single point, s (program run) | full solve | from molecules | SCF steps |

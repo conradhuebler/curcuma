@@ -38,7 +38,7 @@ Not in the prototype: FP64 step, orthonormalisation, HOMO/LUMO, energy-weighted 
 There is no dense n x n matrix any more: S and H0 are computed into the stored entries, F, P and W live there too, only the orbitals are n x n and each card holds
 its rows. Integrals, potentials, populations, mixing and gradient stay on the first card.
 
-- Start: orbitals of the single molecules, later geometries: orbitals of the geometry before. Then FP32 rotation steps, FP64 for the occupied orbitals at the end.
+- Start: orbitals of the single molecules or of pieces of them (next section), later geometries: orbitals of the geometry before. Then FP32 rotation steps, FP64 for the occupied orbitals at the end.
 - SCF threshold below 1e-6: all products with F, S and the occupied orbitals in FP64, as on one card.
 - `CURCUMA_GPU_SPLIT=1`: the same code on one card. More shares than cards: several on the same card (tests).
 
@@ -57,12 +57,47 @@ gfn1, 10800 atoms: 49.7 s. Below about 7000 atoms one card is faster.
 path, 3e-10 of the CPU; short MD. At the default threshold: energy of 1500 to 10800 atoms within 3e-7 Eh, gradient of 1500 to 7320 atoms within 2.1e-6 Eh/A (rms 3e-7) of one card.
 Not checked against another path: 12900 atoms, where only the energy per molecule follows the smaller spheres (-5.07822 Eh at 10800, -5.07842 at 12900 atoms).
 
-**Not available** (error or normal path, which says so): charged systems, open shells, spin polarisation, cells, small gaps, one molecule with more than 60 % of all
-functions (needs a full eigensolve); orbitals and dense density for the host (wavefunction output, properties from the host).
+**Not available** (error or normal path, which says so): charged systems, open shells, spin polarisation, cells, small gaps, large
+molecules that cannot be cut (next section); orbitals and dense density for the host (wavefunction output, properties from the host).
 
 **Limits still open:** 15000 atoms do not fit yet. The host needs n_shell^2 doubles for an array of the H0 scale factors (2.4 GB at 12900 atoms).
+
+## Start of large molecules: divide and conquer, then the exact rotation steps
+
+`src/core/energy_calculators/sycl/xtb_pieces.{h,cpp}`, `XtbGpuContext::Impl::pieceOrbitals`. Default on Intel GPUs from 2000 basis functions on, for one card and for
+split orbitals; `CURCUMA_GPU_PIECES=0` = off, `CURCUMA_GPU_PIECE_SIZE` = functions per piece (150).
+
+- Molecules above 400 functions are cut at acyclic single bonds between an sp3 carbon and C, N, O or S. Each piece is diagonalised together with everything within
+  four bonds (region, about 200 functions).
+- A piece keeps a fixed number of occupied and empty orbitals: the combinations with the largest weight on its atoms. The electron pair of a cut bond belongs to one
+  side, the empty antibonding orbital to the other one, so the numbers add up exactly. No common chemical potential is needed.
+- All levels of bonds cut at the rim of the region are filled. Half filled they took the electrons of the oxygen lone pairs in gfn1.
+- Only the first SCF step of the first geometry uses these orbitals. Orthonormalisation and rotation steps with the whole Fock matrix follow, so the converged result
+  does not contain the cuts. The largest first angle was 0.01 to 0.11 (limit 0.15).
+- No start (then the former way: molecule solved whole, or full solve; with split orbitals an error if that is not possible): charged systems, odd numbers of electrons,
+  a region above 1500 functions (nothing to cut, e.g. large conjugated systems).
+
+gfn2 single points with gradient, one run each, s:
+
+| system | atoms | one card, before | one card, pieces | two cards, pieces |
+|---|---|---|---|---|
+| PEO, one molecule | 1410 | 1.72 | 1.49 | (1.83) |
+| PEO, two molecules | 2820 | 3.34 | 2.86 | 3.61 |
+| PEO in water | 2910 | 3.00 | 2.72 | 3.26 |
+| PEO, four molecules | 5640 | 9.7 | 8.5 | 7.7 |
+| two PEO in water | 7320 | 13.7 | 13.7 | 11.1 |
+| PEO, eight molecules | 11280 | not run | not run | 32.4 |
+
+gfn1: 1.73 to 1.78 s (1410 atoms), 4.9 to 4.0 s (2820), 3.7 to 3.4 s (2910). Often one SCF step more than before, but cheaper ones.
+
+**Checked** at an SCF threshold of 1e-9, gfn1 and gfn2, against the way without pieces: PEO with 1410 atoms, one card and split, energy and MD (ctest `xtb_sycl_pieces`,
+gradient within 1e-10 Eh/A); a peptide with 309 and polystyrene with 325 atoms (one card, `CURCUMA_GPU_FRAG_START=500`), gradient within 1e-9 Eh/A.
+Not tested: real proteins, zwitterions, branched or cross-linked polymers, elements beyond H, C, N, O. The 11280 atoms have no independent reference.
+
+**Open:** gfn1 with split orbitals on two PEO molecules (2820 atoms) needs 20 instead of 11 SCF steps: the FP32 phase ends in a false fixed point, which is noticed and
+continued in FP64 (energy within 2e-7 Eh). One card without pieces also stalls in FP32 there (14 steps).
 
 ## Plan
 
 1. Memory of the first card, which also holds the integrals and the lists of the pattern.
-2. Divide and conquer as the rough first estimate for systems without small molecules, refined by the same rotation steps, so that the result stays exact.
+2. FP32 noise of the split rotation steps for gfn1 (see above).

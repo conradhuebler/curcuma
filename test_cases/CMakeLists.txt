@@ -728,7 +728,7 @@ if(USE_SYCL)
                          ${CMAKE_CURRENT_SOURCE_DIR}/structures ${_m})
         set_tests_properties(gfnff_sycl_${_m} PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;sycl" SKIP_RETURN_CODE 77)
     endforeach()
-    foreach(_m sp options open spin periodic md fd tight molecules distributed host_integrals pattern_gfn2 pattern_gfn1)
+    foreach(_m sp options open spin periodic md fd tight molecules distributed pieces host_integrals pattern_gfn2 pattern_gfn1)
         add_test(NAME xtb_sycl_${_m}
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_xtb_sycl.py $<TARGET_FILE:curcuma>
                          ${CMAKE_CURRENT_SOURCE_DIR}/structures ${_m})

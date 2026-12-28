@@ -13,6 +13,7 @@ Modes:  sp        closed and open shells, d and heavy elements, charged systems,
         tight     buffers released early and no Cholesky factor (default for molecules near the memory limit) against the normal path, 648 atoms
         molecules first SCF step from the orbitals of the single molecules against a full solve, HOMO-LUMO gap against the CPU, 648 atoms
         distributed orbitals split over the cards, no dense matrix (CURCUMA_GPU_SPLIT), on one and two cards against the normal path, 648 atoms
+        pieces    start from pieces of one large molecule (divide and conquer), dense and split orbitals, against full solves
         host_integrals    the integral build of the device fails (fault injection): the result with host integrals against the CPU
         fd        gradient of the device against central differences of its own energy
         series_gfn2, series_gfn1    one calculator over 16 geometries against fresh ones (test_xtb_gpu_series)
@@ -88,6 +89,10 @@ MOLECULES = [("full solve", {"CURCUMA_GPU_FRAG_START": "0"}, [], None),
 SPLIT = [("one card, dense orbitals", {"CURCUMA_GPU_SPLIT": "0"}, SCREENED, None),
          ("split orbitals, one card", {"CURCUMA_GPU_SPLIT": "1"}, SCREENED, r"split FP64 step()"),
          ("split orbitals, two cards", {"CURCUMA_GPU_SPLIT": "2"}, SCREENED, r"split card 1: rows (\d+)")]
+
+PIECES = [("full solve", {"CURCUMA_GPU_FRAG_START": "0"}, SCREENED, None),
+          ("start from pieces", {}, SCREENED, r"start from (\d+) pieces"),
+          ("start from pieces, split orbitals", {"CURCUMA_GPU_SPLIT": "2"}, SCREENED, r"split first step()")]
 
 
 def gap(m, binary, xyz):
@@ -223,6 +228,8 @@ def main():
             res.append(variants(m, binary, path("bulk/water216-box.sc-s1.xyz"), TIGHT_MEMORY))
         elif mode == "distributed":   # one GPU visible: both shares on the same card
             res.append(variants(m, binary, path("bulk/water216-box.sc-s1.xyz"), SPLIT))
+        elif mode == "pieces":        # one molecule of 1410 atoms
+            res.append(variants(m, binary, path("bulk/peo201-chain.xyz"), PIECES))
         elif mode == "host_integrals":
             os.environ["CURCUMA_GPU_FAIL_INTS"] = "1"
             for f in ("medium/caffeine.xyz", "clusters/jl22-bgal.conf6.xyz"):

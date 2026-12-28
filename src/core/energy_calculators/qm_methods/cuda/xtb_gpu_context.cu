@@ -48,6 +48,7 @@
 #ifdef USE_SYCL
 #include "src/core/energy_calculators/qm_methods/host_lapack.h"
 #include "../../sycl/xtb_split.h"
+#include "../../sycl/xtb_pieces.h"
 #include <atomic>
 #endif
 
@@ -873,6 +874,10 @@ struct XtbGpuContext::Impl {
     bool blockOrbitals(int n, int m, const CudaBuffer<int>& idx, const float* S, CudaBuffer<float>& C, double* e);
     bool frag_failed = false;       ///< no start from molecules for this system
     bool fragmentOrbitals(int n);   ///< orbitals of the single molecules to dCarry
+    bool pieceOrbitals(int n, const std::vector<int>& z, const std::vector<double>& n0, const std::vector<int>& ao2at,
+                       const std::vector<std::vector<int>>& bonds, std::string& why);   ///< the same for large molecules cut into pieces
+    /// CURCUMA_GPU_PIECES=0: molecules above 400 functions are not cut (default 1)
+    static bool piecesWanted() { static const bool w = [] { const char* e = std::getenv("CURCUMA_GPU_PIECES"); return !e || !*e || std::atoi(e) != 0; }(); return w; }
     int  frag_state = 0;            ///< 1 = the running step started from them, 2 = and the empty orbitals are diagonal
     int  canonicalVirtuals(int n, int no, float* Cv, float* Gov, float* Gvv, float* work, double* gv);
     /// Claude Generated (Dec 2026): dL still holds the full symmetric S of this geometry. With carried orbitals no SCF step needs the
@@ -8089,6 +8094,7 @@ bool XtbGpuContext::Impl::fragmentOrbitals(int n)
     const auto find = [&](int i) { while (root[i] != i) i = root[i] = root[root[i]]; return i; };
     std::vector<double> rad(nat);
     double rmax = 0.0;
+    std::vector<std::vector<int>> bonds(nat);
     for (int i = 0; i < nat; ++i) { rad[i] = 1.3 * 0.75 * curcuma::xtb::covalent_rad_d3_au(z[i]); rmax = std::max(rmax, rad[i]); }
     std::vector<int> byx(nat);   // sorted by x
     std::iota(byx.begin(), byx.end(), 0);
@@ -8098,11 +8104,21 @@ bool XtbGpuContext::Impl::fragmentOrbitals(int n)
             const int i = byx[p], j = byx[q];
             const double dx = xyz[3 * j] - xyz[3 * i], dy = xyz[3 * j + 1] - xyz[3 * i + 1], dz = xyz[3 * j + 2] - xyz[3 * i + 2], rc = rad[i] + rad[j];
             if (dx > rad[i] + rmax) break;
-            if (dx * dx + dy * dy + dz * dz < rc * rc) root[find(i)] = find(j);
+            if (dx * dx + dy * dy + dz * dz < rc * rc) { root[find(i)] = find(j); bonds[i].push_back(j); bonds[j].push_back(i); }
         }
     std::vector<int> id(nat, -1);
     int nf = 0;
     for (int i = 0; i < nat; ++i) { const int k = find(i); if (id[k] < 0) id[k] = nf++; }
+    {   // molecules that are too large for a start of their own are cut into pieces
+        std::vector<int> size(nf, 0);
+        for (int i = 0; i < n; ++i) ++size[id[find(ao2at[i])]];
+        const int most = *std::max_element(size.begin(), size.end());
+        if (most > 400 && piecesWanted()) {
+            std::string why;
+            if (pieceOrbitals(n, z, n0, ao2at, bonds, why)) return true;
+            if (trace) fprintf(stderr, "PSTRACE no start from pieces: %s\n", why.c_str());
+        }
+    }
     if (nf < 2) return no_start("one molecule");
     std::vector<std::vector<int>> ao(nf);
     std::vector<double> el(nf, 0.0);
@@ -8257,6 +8273,111 @@ bool XtbGpuContext::Impl::fragmentOrbitals(int n)
     return true;
 }
 
+/**
+ * Rough orbitals of large molecules from overlapping pieces (sycl/xtb_pieces.h, Claude Generated, Dec 2026), for one card (dCarry) and for the
+ * orbitals split over the cards. The rotation steps of the first SCF step remove the error of the cuts.
+ */
+bool XtbGpuContext::Impl::pieceOrbitals(int n, const std::vector<int>& z, const std::vector<double>& n0, const std::vector<int>& ao2at,
+                                        const std::vector<std::vector<int>>& bonds, std::string& why)
+{
+    using namespace curcuma::xtb::gpu;
+    static const bool trace = std::getenv("CURCUMA_PSEUDO_TRACE") != nullptr;
+    static const int target = [] { const char* e = std::getenv("CURCUMA_GPU_PIECE_SIZE"); return e && *e ? std::max(20, std::atoi(e)) : 150; }();
+    const std::vector<Piece> pc = planPieces(z, n0, ao2at, bonds, loop_nocc_pairs, target, 400, why);
+    if (pc.empty()) return false;
+    const int np = static_cast<int>(pc.size());
+    std::vector<size_t> off(np + 1, 0);
+    size_t widest = 0;
+    for (int k = 0; k < np; ++k) { widest = std::max(widest, pc[k].ao.size()); off[k + 1] = off[k] + pc[k].ao.size() * pc[k].ao.size(); }
+    if (widest > 1500) { why = "a piece is too large, no bond to cut"; return false; }
+    if (off[np] > 100000000) { why = "blocks too large"; return false; }
+    const int total = static_cast<int>(off[np]), b = 256, groups = (total + b - 1) / b;
+    std::vector<int> row(total), col(total);
+    for (int k = 0; k < np; ++k) {
+        size_t e = off[k];
+        for (int j : pc[k].ao) for (int i : pc[k].ao) { row[e] = i; col[e++] = j; }
+    }
+    std::vector<double> fv(total), sv(total);
+    CudaBuffer<int> dRow, dCol;
+    CudaBuffer<double> dV;
+    const size_t nn = static_cast<size_t>(n) * n;
+    why = "no memory";
+    try {
+        dV.ensure(total);
+        if (split_on) {
+            std::vector<int> cp(n + 1), at(total);
+            dSpColPtr.download(cp.data(), n + 1, stream);
+            if (cudaStreamSynchronize(stream) != cudaSuccess) return false;
+            for (int e = 0; e < total; ++e) {
+                const auto lo = h_sp_row.begin() + cp[col[e]], hi = h_sp_row.begin() + cp[col[e] + 1], it = std::lower_bound(lo, hi, row[e]);
+                at[e] = it != hi && *it == row[e] ? static_cast<int>(it - h_sp_row.begin()) : -1;
+            }
+            dRow.upload(at.data(), total, stream);
+            for (int s = 0; s < 2; ++s) {
+                k_gather_list<<<groups, b, 0, stream>>>(s ? dSpS.ptr : dSpF.ptr, dRow.ptr, dV.ptr, total);
+                dV.download(s ? sv.data() : fv.data(), total, stream);
+                if (cudaGetLastError() != cudaSuccess || cudaStreamSynchronize(stream) != cudaSuccess) return false;
+            }
+        } else {
+            dLf.ensure(static_cast<int>(nn));
+            if (!overlapF(n, dLf.ptr)) return false;
+            dRow.upload(row.data(), total, stream); dCol.upload(col.data(), total, stream);
+            k_gather_entries<double><<<groups, b, 0, stream>>>(dC.ptr, dRow.ptr, dCol.ptr, dV.ptr, n, total);
+            dV.download(fv.data(), total, stream);
+            if (cudaStreamSynchronize(stream) != cudaSuccess) return false;
+            k_gather_entries<float><<<groups, b, 0, stream>>>(dLf.ptr, dRow.ptr, dCol.ptr, dV.ptr, n, total);
+            dV.download(sv.data(), total, stream);
+            if (cudaStreamSynchronize(stream) != cudaSuccess) return false;
+        }
+    } catch (...) { return false; }
+    std::vector<std::vector<double>> c(np), e(np);
+    std::vector<double> sep(np, 1.0);
+    std::vector<int> todo(np);
+    std::iota(todo.begin(), todo.end(), 0);
+    std::sort(todo.begin(), todo.end(), [&](int a, int d) { return pc[a].ao.size() != pc[d].ao.size() ? pc[a].ao.size() > pc[d].ao.size() : a < d; });
+    std::atomic<bool> good { true };
+    std::atomic<int> next { 0 };
+    std::vector<std::thread> pool;
+    for (int t = 0; t < std::max(1, syclrtHostThreads()); ++t)
+        pool.emplace_back([&] { for (int i; good && (i = next.fetch_add(1)) < np;) {
+            const int k = todo[i];
+            if (!solvePiece(pc[k], &fv[off[k]], &sv[off[k]], c[k], e[k], sep[k])) good = false;
+        } });
+    for (auto& t : pool) t.join();
+    if (!good) { why = "diagonalisation of a piece failed"; return false; }
+    // places: all occupied orbitals by energy, then the empty ones
+    struct Orb { char empty; double e; int k, i; };
+    std::vector<Orb> all;
+    all.reserve(n);
+    for (int k = 0; k < np; ++k) for (int i = 0; i < static_cast<int>(e[k].size()); ++i) all.push_back({ static_cast<char>(i >= pc[k].nocc), e[k][i], k, i });
+    if (static_cast<int>(all.size()) != n) { why = "number of orbitals"; return false; }
+    std::sort(all.begin(), all.end(), [](const Orb& x, const Orb& y) {
+        return x.empty != y.empty ? x.empty < y.empty : x.e != y.e ? x.e < y.e : x.k != y.k ? x.k < y.k : x.i < y.i; });
+    std::vector<SplitMolecule> mol(np);
+    for (int k = 0; k < np; ++k) { mol[k].ao = pc[k].ao; mol[k].place.resize(e[k].size()); mol[k].c = std::move(c[k]); }
+    for (int i = 0; i < n; ++i) mol[all[i].k].place[all[i].i] = i;
+    if (trace) fprintf(stderr, "PSTRACE start from %d pieces, largest region %zu functions, separation %.3f, homo %.5f lumo %.5f\n", np, widest,
+                       *std::min_element(sep.begin(), sep.end()), all[loop_nocc_pairs - 1].e, all[loop_nocc_pairs].e);
+    if (split_on) {
+        if (split->setOrbitals(mol)) { profMark("orbitals of the pieces"); return true; }
+        why = split->error();
+        return false;
+    }
+    int len = 0;
+    for (const auto& m : mol)
+        for (size_t j = 0; j < m.place.size(); ++j) for (size_t i = 0; i < m.ao.size(); ++i, ++len) { row[len] = m.ao[i]; col[len] = m.place[j]; fv[len] = m.c[i + j * m.ao.size()]; }
+    try {
+        dCarry.ensure(static_cast<int>(nn));
+        if (cudaMemsetAsync(dCarry.ptr, 0, sizeof(float) * nn, stream) != cudaSuccess) return false;
+        dRow.upload(row.data(), len, stream); dCol.upload(col.data(), len, stream); dV.upload(fv.data(), len, stream);
+        k_scatter_entries<<<(len + b - 1) / b, b, 0, stream>>>(dV.ptr, dRow.ptr, dCol.ptr, dCarry.ptr, n, len);
+        if (cudaGetLastError() != cudaSuccess || cudaStreamSynchronize(stream) != cudaSuccess) return false;
+    } catch (...) { return false; }
+    carry_n = n; carry_no = loop_nocc_pairs;
+    profMark("eig FP32: orbitals of the pieces");
+    return true;
+}
+
 bool XtbGpuContext::Impl::splitMolecules(const std::vector<std::vector<int>>& ao, const std::vector<int>& off, const std::vector<int>& first,
                                          const std::vector<int>& place, const std::vector<double>& c, const std::vector<std::vector<float>>& large)
 {
@@ -8321,7 +8442,7 @@ bool XtbGpuContext::splitSolve(bool fp32)
         if (!I.split->haveOrbitals()) {
             I.frag_failed = false;
             if (!I.fragmentOrbitals(n)) {
-                if (I.last_error.empty()) I.last_error = "split orbitals: no start from single molecules (one molecule, charged or an odd number of electrons)";
+                if (I.last_error.empty()) I.last_error = "split orbitals: no start from single molecules or pieces (charged, an odd number of electrons, or a large molecule without a bond to cut)";
                 return false;
             }
             molecules = true;
