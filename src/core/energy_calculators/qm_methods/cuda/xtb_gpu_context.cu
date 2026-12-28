@@ -45,6 +45,10 @@
 #include "xtb_gpu_integrals_device.cuh"
 #include "src/core/energy_calculators/qm_methods/parameters/xtb_params_extra.hpp"
 #include "src/core/energy_calculators/qm_methods/cuda/xtb_distributed_eigensolver.h"
+#ifdef USE_SYCL
+#include "src/core/energy_calculators/qm_methods/host_lapack.h"
+#include <atomic>
+#endif
 
 namespace curcuma {
 namespace xtb {
@@ -843,6 +847,16 @@ struct XtbGpuContext::Impl {
     int carry_rotations = 0;  ///< rotations in the running step, 0 = the usual single one
     int scf_steps = 0;        ///< steps of the running SCF
     bool carryOrbitals(int n);
+    static bool fragWanted(int n)   ///< CURCUMA_GPU_FRAG_START: smallest number of basis functions for it (default 2000), 0 = off
+    {
+        static const int from = [] { const char* e = std::getenv("CURCUMA_GPU_FRAG_START"); return e && *e ? std::atoi(e) : 2000; }();
+        return from > 0 && n >= from;
+    }
+    bool blockOrbitals(int n, int m, const CudaBuffer<int>& idx, const float* S, CudaBuffer<float>& C, double* e);
+    bool frag_failed = false;       ///< no start from molecules for this system
+    bool fragmentOrbitals(int n);   ///< orbitals of the single molecules to dCarry
+    int  frag_state = 0;            ///< 1 = the running step started from them, 2 = and the empty orbitals are diagonal
+    int  canonicalVirtuals(int n, int no, float* Cv, float* Gov, float* Gvv, float* work, double* gv);
     /// Claude Generated (Dec 2026): dL still holds the full symmetric S of this geometry. With carried orbitals no SCF step needs the
     /// Cholesky factor (gramWithS instead of L^T C); ensureFactor computes it when a full solve or an FP64 step asks for it.
     bool l_pending = false;
@@ -869,7 +883,8 @@ struct XtbGpuContext::Impl {
     bool deferFactor(int nao)
     {
         static const bool on = [] { const char* e = std::getenv("CURCUMA_GPU_LAZY_CHOL"); return !(e && *e == '0'); }();
-        return on && !distReady(nao, false) && dCarry.ptr && carry_n == nao && carry_age < carry_max && (carry_age == 0 || scf_steps <= carry_steps_ref + 4)
+        const bool molecules = !dCarry.ptr && fragWanted(nao) && !frag_failed;
+        return on && !distReady(nao, false) && (molecules || (dCarry.ptr && carry_n == nao && carry_age < carry_max && (carry_age == 0 || scf_steps <= carry_steps_ref + 4)))
             && !dens_compl && !std::getenv("CURCUMA_GPU_FAIL_LPROBE");
     }
     bool gramWithS(int n, int nc, const float* Sf, const float* C, float* T, float* M);
@@ -7100,6 +7115,45 @@ bool XtbGpuContext::Impl::edgeEigenvalue(int m, const double* g, bool highest, i
  * Returns 1 on success, 0 when the step was rejected before C was touched (small gap or a large
  * rotation), -1 on a failure after C was modified.
  */
+#ifdef USE_SYCL
+__global__ void k_set_diag_f(const double* __restrict__ d, float* __restrict__ O, int n)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) O[i + static_cast<size_t>(i) * n] = static_cast<float>(d[i]);
+}
+#endif
+
+#ifdef USE_SYCL
+/// G_vv = V diag(l) V^T: C_v <- C_v V, G_ov <- V^T G_ov, G_vv <- diag(l), g_v <- l (Claude Generated, Dec 2026). work: n x n. 1 = done, 0 = nothing changed, -1 = error.
+int XtbGpuContext::Impl::canonicalVirtuals(int n, int no, float* Cv, float* Gov, float* Gvv, float* work, double* gv)
+{
+    const int nv = n - no, b = 256;
+    const size_t vv = static_cast<size_t>(nv) * nv, nvir = static_cast<size_t>(n) * nv, ov = static_cast<size_t>(nv) * no;
+    const float one = 1.0f, zero = 0.0f;
+    CudaBuffer<float> w;
+    CudaBuffer<double> wd;
+    int lw = 0, info = 1;
+    try {
+        w.ensure(nv); wd.ensure(nv);
+        if (cusolverDnSsyevd_bufferSize(cusolver, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_LOWER, nv, Gvv, nv, w.ptr, &lw) != CUSOLVER_STATUS_SUCCESS) return 0;
+        dPsWork.ensure(std::max(1, lw));
+        if (cusolverDnSsyevd(cusolver, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_LOWER, nv, Gvv, nv, w.ptr, dPsWork.ptr, lw, dInfo.ptr) != CUSOLVER_STATUS_SUCCESS) return 0;
+        dInfo.download(&info, 1, stream);
+    } catch (...) { return 0; }
+    if (cudaStreamSynchronize(stream) != cudaSuccess || info != 0) return 0;
+    if (cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, nv, nv, &one, Cv, n, Gvv, nv, &zero, work, n) != CUBLAS_STATUS_SUCCESS
+        || cudaMemcpyAsync(Cv, work, sizeof(float) * nvir, cudaMemcpyDeviceToDevice, stream) != cudaSuccess
+        || cublasSgemm(cublas, CUBLAS_OP_T, CUBLAS_OP_N, nv, no, nv, &one, Gvv, nv, Gov, nv, &zero, work, nv) != CUBLAS_STATUS_SUCCESS
+        || cudaMemcpyAsync(Gov, work, sizeof(float) * ov, cudaMemcpyDeviceToDevice, stream) != cudaSuccess
+        || cudaMemsetAsync(Gvv, 0, sizeof(float) * vv, stream) != cudaSuccess)
+        return -1;
+    k_f2d<<<(nv + b - 1) / b, b, 0, stream>>>(w.ptr, wd.ptr, static_cast<size_t>(nv));
+    k_set_diag_f<<<(nv + b - 1) / b, b, 0, stream>>>(wd.ptr, Gvv, nv);
+    if (cudaMemcpyAsync(gv, wd.ptr, sizeof(double) * nv, cudaMemcpyDeviceToDevice, stream) != cudaSuccess) return -1;
+    return cudaGetLastError() == cudaSuccess && cudaStreamSynchronize(stream) == cudaSuccess ? 1 : -1;
+}
+#endif
+
 template <typename R>
 int XtbGpuContext::Impl::pseudoRotateOrthonormalise(int n, int no, const R* F, const R* L, R* C, R* Tb,
                                                     R* Gov, R* M, CudaBuffer<R>& work, double* g, const char* tag)
@@ -7119,7 +7173,7 @@ int XtbGpuContext::Impl::pseudoRotateOrthonormalise(int n, int no, const R* F, c
 #ifdef USE_SYCL
     // The virtual quotients only divide in theta; close to convergence those of an earlier step do.
     const bool fp32_step = std::is_same_v<R, float>;
-    static const double gv_dq = [] { const char* e = std::getenv("CURCUMA_GPU_GV_DQ"); return e && *e ? std::atof(e) : 1.0e-2; }();
+    static const double gv_dq = [] { const char* e = std::getenv("CURCUMA_GPU_GV_DQ"); return e && *e ? std::atof(e) : 5.0e-2; }();
     if (fp32_step && I.ps_gv_valid && I.carry_rotations == 0 && I.last_dq < gv_dq && (Impl::stepShort() & 1)) nt = no;
 #endif
     bool product = false;
@@ -7184,10 +7238,15 @@ int XtbGpuContext::Impl::pseudoRotateOrthonormalise(int n, int no, const R* F, c
             fprintf(stderr, "PSTRACE gate: homo %.17g lumo %.17g gap %.17g max_theta %.9g\n", stats[0], stats[1],
                     stats[1] - stats[0], static_cast<double>(max_theta));
     }
-    if (!(stats[1] - stats[0] > std::max(30.0 * kT, 1.0e-3)) || !(max_theta < 0.1f)) return 0;
+#ifdef USE_SYCL
+    const float limit = I.frag_state ? 0.15f : 0.1f, early_limit = I.frag_state ? 0.15f : 0.05f;   // orbitals of single molecules: coupled angles
+#else
+    const float limit = 0.1f, early_limit = 0.05f;
+#endif
+    if (!(stats[1] - stats[0] > std::max(30.0 * kT, 1.0e-3)) || !(max_theta < limit)) return 0;
     // Early step (Claude Generated, Dec 2026): far from convergence only for a clear gap and a small rotation. Without this
     // the SCF of separated ions (Na2Cl2, gap below 0.01 Eh) no longer converged.
-    if (I.last_dq >= I.pseudo_max_dq && !(stats[1] - stats[0] > 0.05 && max_theta < 0.05f)) return 0;
+    if (I.last_dq >= I.pseudo_max_dq && !(stats[1] - stats[0] > 0.05 && max_theta < early_limit)) return 0;
     mark("gap/theta check");
 #ifdef USE_SYCL
     // Orbitals of the previous geometry: angles of the coupled orbitals (solveAngles). F C is complete in Tb here; F (= M) is
@@ -7204,6 +7263,12 @@ int XtbGpuContext::Impl::pseudoRotateOrthonormalise(int n, int no, const R* F, c
                         != CUBLAS_STATUS_SUCCESS
                     || pb::gemm(I.cublas, CUBLAS_OP_T, CUBLAS_OP_N, no, no, n, &one, C, n, Tb, n, &zero, Goo, no) != CUBLAS_STATUS_SUCCESS)
                     return 0;
+                if (I.frag_state == 1) {   // empty orbitals of single molecules are far from eigenvectors: diagonalise F among them, once
+                    I.frag_state = 2;
+                    const int rv = I.canonicalVirtuals(n, no, Cv, Gov, I.dOccCg.ptr, Tb, g + no);
+                    if (rv <= 0) return rv;
+                    mark("empty orbitals diagonalised");
+                }
                 double homo = 0.0, lumo = 0.0;
                 const auto occupied = [&](const float* x, float* y) {
                     return pb::gemm(I.cublas, CUBLAS_OP_N, CUBLAS_OP_N, no, std::min(32, no), no, &one, Goo, no, x, no, &zero, y, no) == CUBLAS_STATUS_SUCCESS;
@@ -7277,7 +7342,7 @@ int XtbGpuContext::Impl::pseudoRotateOrthonormalise(int n, int no, const R* F, c
         // Orbitals just made orthonormal by carryOrbitals: the rotation alone gives C^T S C = 1 + theta^T theta (occupied),
         // 1 + theta theta^T (virtual), 0 between them. Occupied orbitals meet S again in the next step (ps_orth_valid is false).
         static const bool theta_gram = [] { const char* e = std::getenv("CURCUMA_GPU_CARRY_GRAM"); return !(e && *e == '0'); }();
-        if (theta_gram && I.carry_rotations == 1) {
+        if (theta_gram && I.carry_rotations == 1 && !I.frag_state) {   // the diagonalised empty orbitals are orthonormal to 1e-5 only: measured
             const size_t nn = static_cast<size_t>(n) * n;
             float* Mv = M + static_cast<size_t>(no) * n + no;
             if (cudaMemsetAsync(M, 0, sizeof(float) * nn, stream) != cudaSuccess
@@ -7880,6 +7945,233 @@ bool XtbGpuContext::Impl::gramWithS(int n, int nc, const float* Sf, const float*
     return cudaGetLastError() == cudaSuccess;
 }
 
+// out[e] = A(row[e], col[e]) in FP64 (Claude Generated, Dec 2026).
+template <class T>
+__global__ void k_gather_entries(const T* __restrict__ A, const int* __restrict__ row, const int* __restrict__ col, double* __restrict__ out, int n, int m)
+{
+    const int e = blockIdx.x * blockDim.x + threadIdx.x;
+    if (e < m) out[e] = static_cast<double>(A[row[e] + static_cast<size_t>(col[e]) * n]);
+}
+
+// A(row[e], col[e]) = v[e] (Claude Generated, Dec 2026).
+__global__ void k_scatter_entries(const double* __restrict__ v, const int* __restrict__ row, const int* __restrict__ col, float* __restrict__ A, int n, int m)
+{
+    const int e = blockIdx.x * blockDim.x + threadIdx.x;
+    if (e < m) A[row[e] + static_cast<size_t>(col[e]) * n] = static_cast<float>(v[e]);
+}
+
+// B(i, j) = A(idx[i], idx[j]) in FP32, m x m (Claude Generated, Dec 2026).
+template <class T>
+__global__ void k_submatrix(const T* __restrict__ A, const int* __restrict__ idx, float* __restrict__ B, int n, int m)
+{
+    const size_t e = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x;
+    if (e < static_cast<size_t>(m) * m) B[e] = static_cast<float>(A[idx[e % m] + static_cast<size_t>(idx[e / m]) * n]);
+}
+
+// A(row[i], col[j]) = B(i, j), m x m (Claude Generated, Dec 2026).
+__global__ void k_place_block(const float* __restrict__ B, const int* __restrict__ row, const int* __restrict__ col, float* __restrict__ A, int n, int m)
+{
+    const size_t e = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x;
+    if (e < static_cast<size_t>(m) * m) A[row[e % m] + static_cast<size_t>(col[e / m]) * n] = B[e];
+}
+
+/// Orbitals C (m x m, FP32) and energies e of F and S among the basis functions idx: S = L L^T, L^-1 F L^-T y = e y, C = L^-T y (Claude Generated, Dec 2026).
+bool XtbGpuContext::Impl::blockOrbitals(int n, int m, const CudaBuffer<int>& idx, const float* S, CudaBuffer<float>& C, double* e)
+{
+    const size_t mm = static_cast<size_t>(m) * m;
+    const int b = 256, g = static_cast<int>((mm + b - 1) / b);
+    const float one = 1.0f;
+    CudaBuffer<float> L, w;
+    std::vector<float> wh(m);
+    int lw = 0, lw2 = 0, info = 1;
+    const auto failed = [&] { dInfo.download(&info, 1, stream); return cudaStreamSynchronize(stream) != cudaSuccess || info != 0; };
+    try {
+        C.ensure(static_cast<int>(mm)); L.ensure(static_cast<int>(mm)); w.ensure(m); dInfo.ensure(1);
+        k_submatrix<double><<<g, b, 0, stream>>>(dC.ptr, idx.ptr, C.ptr, n, m);
+        k_submatrix<float><<<g, b, 0, stream>>>(S, idx.ptr, L.ptr, n, m);
+        if (cudaGetLastError() != cudaSuccess || cusolverDnSpotrf_bufferSize(cusolver, CUBLAS_FILL_MODE_LOWER, m, L.ptr, m, &lw) != CUSOLVER_STATUS_SUCCESS
+            || cusolverDnSsyevd_bufferSize(cusolver, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_LOWER, m, C.ptr, m, w.ptr, &lw2) != CUSOLVER_STATUS_SUCCESS)
+            return false;
+        dPsWork.ensure(std::max(1, std::max(lw, lw2)));
+        if (cusolverDnSpotrf(cusolver, CUBLAS_FILL_MODE_LOWER, m, L.ptr, m, dPsWork.ptr, lw, dInfo.ptr) != CUSOLVER_STATUS_SUCCESS || failed()
+            || cublasStrsm(cublas, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_N, CUBLAS_DIAG_NON_UNIT, m, m, &one, L.ptr, m, C.ptr, m) != CUBLAS_STATUS_SUCCESS
+            || cublasStrsm(cublas, CUBLAS_SIDE_RIGHT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_T, CUBLAS_DIAG_NON_UNIT, m, m, &one, L.ptr, m, C.ptr, m) != CUBLAS_STATUS_SUCCESS
+            || cusolverDnSsyevd(cusolver, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_LOWER, m, C.ptr, m, w.ptr, dPsWork.ptr, lw2, dInfo.ptr) != CUSOLVER_STATUS_SUCCESS || failed()
+            || cublasStrsm(cublas, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_T, CUBLAS_DIAG_NON_UNIT, m, m, &one, L.ptr, m, C.ptr, m) != CUBLAS_STATUS_SUCCESS)
+            return false;
+        w.download(wh.data(), m, stream);
+        if (cudaStreamSynchronize(stream) != cudaSuccess) return false;
+    } catch (...) { return false; }
+    std::copy(wh.begin(), wh.end(), e);
+    return true;
+}
+
+/**
+ * Orbitals of the single molecules as start of the first SCF step (Claude Generated, Dec 2026). A large system is a set of molecules: atoms
+ * closer than 1.3 (r_i + r_j) belong together. Each molecule is diagonalised in its block of F and S; all occupied orbitals come first, then
+ * the empty ones. carryOrbitals makes them orthonormal and the rotation with coupled angles follows, with the same gates; a refusal leads to
+ * the full solve. Only for neutral molecules with an even number of
+ * electrons. Molecules above 400 basis functions are solved on the card, the others on the host; no molecule may have more than 60 % of all functions.
+ */
+bool XtbGpuContext::Impl::fragmentOrbitals(int n)
+{
+    const int nat = basis_nat, no = loop_nocc_pairs;
+    if (!fragWanted(n) || frag_failed || !curcuma::hostlapack::available() || loop_open || spin_channels || pot_pbc || dens_compl || nat < 2 || dN0at.n < nat || dAo2at.n < n
+        || dXyz.n < 3 * nat || dZ.n < nat)
+        return false;
+    static const bool trace = std::getenv("CURCUMA_PSEUDO_TRACE") != nullptr;
+    const auto no_start = [&](const char* why) { frag_failed = true; if (trace) fprintf(stderr, "PSTRACE no start from molecules: %s\n", why); return false; };
+    std::vector<double> xyz(3 * nat), n0(nat);
+    std::vector<int> z(nat), ao2at(n);
+    dXyz.download(xyz.data(), 3 * nat, stream); dN0at.download(n0.data(), nat, stream);
+    dZ.download(z.data(), nat, stream); dAo2at.download(ao2at.data(), n, stream);
+    if (cudaStreamSynchronize(stream) != cudaSuccess) return false;
+    std::vector<int> root(nat);
+    std::iota(root.begin(), root.end(), 0);
+    const auto find = [&](int i) { while (root[i] != i) i = root[i] = root[root[i]]; return i; };
+    std::vector<double> rad(nat);
+    double rmax = 0.0;
+    for (int i = 0; i < nat; ++i) { rad[i] = 1.3 * 0.75 * curcuma::xtb::covalent_rad_d3_au(z[i]); rmax = std::max(rmax, rad[i]); }
+    std::vector<int> byx(nat);   // sorted by x
+    std::iota(byx.begin(), byx.end(), 0);
+    std::sort(byx.begin(), byx.end(), [&](int a, int b) { return xyz[3 * a] < xyz[3 * b]; });
+    for (int p = 0; p < nat; ++p)
+        for (int q = p + 1; q < nat; ++q) {
+            const int i = byx[p], j = byx[q];
+            const double dx = xyz[3 * j] - xyz[3 * i], dy = xyz[3 * j + 1] - xyz[3 * i + 1], dz = xyz[3 * j + 2] - xyz[3 * i + 2], rc = rad[i] + rad[j];
+            if (dx > rad[i] + rmax) break;
+            if (dx * dx + dy * dy + dz * dz < rc * rc) root[find(i)] = find(j);
+        }
+    std::vector<int> id(nat, -1);
+    int nf = 0;
+    for (int i = 0; i < nat; ++i) { const int k = find(i); if (id[k] < 0) id[k] = nf++; }
+    if (nf < 2) return no_start("one molecule");
+    std::vector<std::vector<int>> ao(nf);
+    std::vector<double> el(nf, 0.0);
+    for (int i = 0; i < nat; ++i) el[id[find(i)]] += n0[i];
+    for (int i = 0; i < n; ++i) ao[id[find(ao2at[i])]].push_back(i);
+    std::vector<int> occ(nf), off(nf + 1, 0);
+    size_t total = 0;
+    int occ_sum = 0;
+    constexpr int kHost = 400;
+    for (int k = 0; k < nf; ++k) {
+        const int m = static_cast<int>(ao[k].size());
+        occ[k] = static_cast<int>(std::lround(0.5 * el[k]));
+        if (std::fabs(el[k] - 2.0 * occ[k]) > 1.0e-6) return no_start("odd number of electrons");
+        if (m > 0.6 * n || occ[k] > m) return no_start("molecule too large");
+        occ_sum += occ[k];
+        off[k] = static_cast<int>(total);
+        if (m <= kHost) total += static_cast<size_t>(m) * m;
+        if (total > 60000000) return no_start("blocks too large");
+    }
+    off[nf] = static_cast<int>(total);
+    if (occ_sum != no) return no_start("charged system");
+    const int m_all = static_cast<int>(total), b = 256, groups = (m_all + b - 1) / b;
+    std::vector<int> row(total), col(total);
+    for (int k = 0; k < nf; ++k) {
+        const int m = static_cast<int>(ao[k].size());
+        if (m > kHost) continue;
+        for (int j = 0, e = off[k]; j < m; ++j)
+            for (int i = 0; i < m; ++i, ++e) { row[e] = ao[k][i]; col[e] = ao[k][j]; }
+    }
+    std::vector<double> fv(total), sv(total), w(n);
+    std::vector<int> aof(nf + 1, 0);
+    for (int k = 0; k < nf; ++k) aof[k + 1] = aof[k] + static_cast<int>(ao[k].size());
+    struct Large { int k; CudaBuffer<int> idx, col; CudaBuffer<float> C; };
+    std::vector<std::unique_ptr<Large>> large;
+    CudaBuffer<int> dRow, dCol;
+    CudaBuffer<double> dV;
+    const size_t nn = static_cast<size_t>(n) * n;
+    try {
+        dLf.ensure(static_cast<int>(nn));
+        if (!overlapF(n, dLf.ptr)) return false;
+        if (m_all > 0) {
+            dRow.upload(row.data(), m_all, stream); dCol.upload(col.data(), m_all, stream); dV.ensure(m_all);
+            k_gather_entries<double><<<groups, b, 0, stream>>>(dC.ptr, dRow.ptr, dCol.ptr, dV.ptr, n, m_all);
+            dV.download(fv.data(), m_all, stream);
+            if (cudaStreamSynchronize(stream) != cudaSuccess) return false;
+            k_gather_entries<float><<<groups, b, 0, stream>>>(dLf.ptr, dRow.ptr, dCol.ptr, dV.ptr, n, m_all);
+            dV.download(sv.data(), m_all, stream);
+            if (cudaStreamSynchronize(stream) != cudaSuccess) return false;
+        }
+        for (int k = 0; k < nf; ++k) {
+            const int m = static_cast<int>(ao[k].size());
+            if (m <= kHost) continue;
+            large.push_back(std::make_unique<Large>());
+            Large& l = *large.back();
+            l.k = k;
+            l.idx.upload(ao[k].data(), m, stream);
+            if (!blockOrbitals(n, m, l.idx, dLf.ptr, l.C, &w[aof[k]])) return no_start("large molecule not solved");
+        }
+    } catch (...) { return no_start("no memory"); }
+    // F c = e S c of one molecule: S = L L^T, L^-1 F L^-T y = e y, c = L^-T y; the orbitals replace fv
+    std::atomic<bool> good { true };
+    const auto molecule = [&](int k) {
+        const int m = static_cast<int>(ao[k].size());
+        double *Fm = &fv[off[k]], *Lm = &sv[off[k]];
+        int info = 0;
+        if (!curcuma::hostlapack::potrf(true, m, Lm, &info, 1) || info != 0) { good = false; return; }
+        for (int j = 0; j < m; ++j)
+            for (int i = 0; i < j; ++i) Fm[i + j * m] = Fm[j + i * m];
+        const auto forward = [&](double* x) {   // x <- L^-1 x
+            for (int j = 0; j < m; ++j) {
+                const double v = x[j] /= Lm[j + j * m];
+                for (int i = j + 1; i < m; ++i) x[i] -= v * Lm[i + j * m];
+            }
+        };
+        for (int j = 0; j < m; ++j) forward(Fm + j * m);
+        for (int j = 0; j < m; ++j)
+            for (int i = 0; i < j; ++i) std::swap(Fm[i + j * m], Fm[j + i * m]);
+        for (int j = 0; j < m; ++j) forward(Fm + j * m);
+        if (!curcuma::hostlapack::syevd(m, Fm, &w[aof[k]], 1)) { good = false; return; }
+        for (int c = 0; c < m; ++c) {
+            double* x = Fm + c * m;
+            for (int j = m - 1; j >= 0; --j) {
+                double v = x[j];
+                for (int i = j + 1; i < m; ++i) v -= Lm[i + j * m] * x[i];
+                x[j] = v / Lm[j + j * m];
+            }
+        }
+    };
+    const int nth = std::max(1, syclrtHostThreads());
+    std::atomic<int> next { 0 };
+    std::vector<std::thread> pool;
+    for (int t = 0; t < nth; ++t)
+        pool.emplace_back([&] { for (int k; (k = next.fetch_add(1)) < nf;) if (ao[k].size() <= kHost) molecule(k); });
+    for (auto& t : pool) t.join();
+    if (!good) return no_start("diagonalisation failed");
+    // places: occupied orbitals of all molecules by energy, then the empty ones
+    std::vector<int> order(n), place(n);
+    std::vector<char> full(n);
+    std::iota(order.begin(), order.end(), 0);
+    for (int k = 0; k < nf; ++k) for (int c = 0; c < aof[k + 1] - aof[k]; ++c) full[aof[k] + c] = c < occ[k];
+    std::sort(order.begin(), order.end(), [&](int a, int c) { return full[a] != full[c] ? full[a] > full[c] : w[a] != w[c] ? w[a] < w[c] : a < c; });
+    for (int i = 0; i < n; ++i) place[order[i]] = i;
+    for (int k = 0; k < nf; ++k) {
+        const int m = static_cast<int>(ao[k].size());
+        if (m > kHost) continue;
+        for (int c = 0, e = off[k]; c < m; ++c) for (int i = 0; i < m; ++i, ++e) col[e] = place[aof[k] + c];
+    }
+    try {
+        dCarry.ensure(static_cast<int>(nn));
+        if (cudaMemsetAsync(dCarry.ptr, 0, sizeof(float) * nn, stream) != cudaSuccess) return false;
+        if (m_all > 0) {
+            dCol.upload(col.data(), m_all, stream); dV.upload(fv.data(), m_all, stream);
+            k_scatter_entries<<<groups, b, 0, stream>>>(dV.ptr, dRow.ptr, dCol.ptr, dCarry.ptr, n, m_all);
+        }
+        for (auto& l : large) {
+            const int m = static_cast<int>(ao[l->k].size());
+            l->col.upload(&place[aof[l->k]], m, stream);
+            k_place_block<<<static_cast<int>((static_cast<size_t>(m) * m + b - 1) / b), b, 0, stream>>>(l->C.ptr, l->idx.ptr, l->col.ptr, dCarry.ptr, n, m);
+        }
+        if (cudaGetLastError() != cudaSuccess || cudaStreamSynchronize(stream) != cudaSuccess) return false;
+    } catch (...) { return no_start("no memory"); }
+    carry_n = n; carry_no = no;
+    if (trace) fprintf(stderr, "PSTRACE start from %d molecules (%zu on the card), homo %.5f lumo %.5f\n", nf, large.size(), w[order[no - 1]], w[order[no]]);
+    profMark("eig FP32: orbitals of the single molecules");
+    return true;
+}
+
 bool XtbGpuContext::Impl::carryOrbitals(int n)
 {
     if (!dCarry.ptr || carry_n != n || carry_no != loop_nocc_pairs || loop_open || dens_compl) return false;
@@ -8038,11 +8330,6 @@ __global__ void k_set_diag(const double* __restrict__ d, double* __restrict__ M,
     if (i < n) M[i + static_cast<size_t>(i) * n] = d[i];
 }
 
-__global__ void k_set_diag_f(const double* __restrict__ d, float* __restrict__ O, int n)
-{
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) O[i + static_cast<size_t>(i) * n] = static_cast<float>(d[i]);
-}
 
 // T = diag(d) C (Claude Generated, Dec 2026).
 __global__ void k_row_scale(const double* __restrict__ d, const double* __restrict__ C, double* __restrict__ T, int n, size_t total)
@@ -8417,31 +8704,38 @@ int XtbGpuContext::Impl::pseudoDiagStepOcc64(int n)
         k_set_diag<<<blocks(no), b, 0, stream>>>(diag.ptr, B, no);
         profMark("eig FP64 pseudo (occ): C_o^T S C_o");
     }
+    // The host reads HOMO and LUMO, which must be eigenvalues: the quotients of mixed orbitals gave a gap up to 0.8 eV too large (water, no G_oo there).
     double homo = 0.0, lumo = 0.0;
+    CudaBuffer<float> x1;
+    try { x1.ensure(2 * n * 32); } catch (...) { return -1; }
+    const auto among = [&](const float* C, int m) {   // y = C^T F C x for m orbitals
+        return [&, C, m](const float* x, float* y) {
+            const int k = std::min(32, m);
+            float* x2 = x1.ptr + static_cast<size_t>(n) * k;
+            return cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, k, m, &onef, C, n, x, m, &zerof, x1.ptr, n) == CUBLAS_STATUS_SUCCESS
+                && cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, k, n, &onef, dCf.ptr, n, x1.ptr, n, &zerof, x2, n) == CUBLAS_STATUS_SUCCESS
+                && cublasSgemm(cublas, CUBLAS_OP_T, CUBLAS_OP_N, m, k, n, &onef, C, n, x2, n, &zerof, y, m) == CUBLAS_STATUS_SUCCESS;
+        };
+    };
+    const auto edges = [&](auto occupied) {
+        if (!edgeEigenvalue(no, dPsG.ptr, true, 6, occupied, homo) || !edgeEigenvalue(nv, dPsG.ptr + no, false, 9, among(Cvf, nv), lumo)
+            || cudaStreamSynchronize(stream) != cudaSuccess)
+            return false;
+        if (trace) fprintf(stderr, "PSTRACE occ eigenvalues: homo %.9g lumo %.9g\n", homo, lumo);
+        profMark("eig FP64 pseudo (occ): HOMO and LUMO");
+        return lumo - homo > std::max(30.0 * kT, 1.0e-3);   // else full solve, F is intact
+    };
+    if (!coupled && !edges(among(Cof, no))) return -1;
     if (coupled) {
         // dLf: F C_o in FP32, then r, and G_oo; dPsT: A and p
         float *Tof = dLf.ptr, *Goo = dLf.ptr + nocc;
         k_d2f<<<blocks(nocc), b, 0, stream>>>(T, Tof, nocc);
         profMark("eig FP64 pseudo (occ): F C_o in FP32");
         if (cublasSgemm(cublas, CUBLAS_OP_T, CUBLAS_OP_N, no, no, n, &onef, Cof, n, Tof, n, &zerof, Goo, no) != CUBLAS_STATUS_SUCCESS) return -1;
-        CudaBuffer<float> x1;
-        try { x1.ensure(2 * n * 32); } catch (...) { return -1; }
         const auto occupied = [&](const float* x, float* y) {
             return cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, no, std::min(32, no), no, &onef, Goo, no, x, no, &zerof, y, no) == CUBLAS_STATUS_SUCCESS;
         };
-        const auto virt = [&](const float* x, float* y) {   // C_v^T F C_v x
-            const int k = std::min(32, nv);
-            float* x2 = x1.ptr + static_cast<size_t>(n) * k;
-            return cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, k, nv, &onef, Cvf, n, x, nv, &zerof, x1.ptr, n) == CUBLAS_STATUS_SUCCESS
-                && cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, n, k, n, &onef, dCf.ptr, n, x1.ptr, n, &zerof, x2, n) == CUBLAS_STATUS_SUCCESS
-                && cublasSgemm(cublas, CUBLAS_OP_T, CUBLAS_OP_N, nv, k, n, &onef, Cvf, n, x2, n, &zerof, y, nv) == CUBLAS_STATUS_SUCCESS;
-        };
-        if (!edgeEigenvalue(no, dPsG.ptr, true, 6, occupied, homo) || !edgeEigenvalue(nv, dPsG.ptr + no, false, 9, virt, lumo)
-            || cudaStreamSynchronize(stream) != cudaSuccess)
-            return -1;
-        if (trace) fprintf(stderr, "PSTRACE occ eigenvalues: homo %.9g lumo %.9g\n", homo, lumo);
-        if (!(lumo - homo > std::max(30.0 * kT, 1.0e-3))) return -1;   // full solve, F is intact
-        profMark("eig FP64 pseudo (occ): HOMO and LUMO");
+        if (!edges(occupied)) return -1;
         if (!solveAngles(no, nv, Goo, dPsGov.ptr, Tof, dPsT.ptr + nocc, Tf))
             return -1;
         profMark("eig FP64 pseudo (occ): coupled angles");
@@ -8507,7 +8801,7 @@ int XtbGpuContext::Impl::pseudoDiagStepOcc64(int n)
     if (cudaMemcpyAsync(dEps.ptr, dPsG.ptr, sizeof(double) * n, cudaMemcpyDeviceToDevice, stream) != cudaSuccess
         || cudaGetLastError() != cudaSuccess)
         return -2;
-    if (coupled) {   // eigenvalues at the places the host reads HOMO and LUMO from; all other entries are Rayleigh quotients between them
+    {   // eigenvalues at the places the host reads HOMO and LUMO from; all other entries are Rayleigh quotients between them
         const double edge[2] = { homo, lumo };
         if (cudaMemcpyAsync(dEps.ptr + no - 1, edge, sizeof(edge), cudaMemcpyHostToDevice, stream) != cudaSuccess
             || cudaStreamSynchronize(stream) != cudaSuccess)
@@ -9527,14 +9821,15 @@ bool XtbGpuContext::eigensolveResidentFock(double* eps_out, bool fp32, int n_eig
     const bool closed_shell = !I.loop_open && std::fabs(I.loop_nelec - 2.0 * I.loop_nocc_pairs) < 1e-9;
     const bool step_ok = (I.in_resident_step && I.loop_nao == n) || (I.host_pseudo && I.host_pseudo_n == n);   // G1c
 #ifdef USE_SYCL
-    I.carry_rotations = 0;
+    I.carry_rotations = I.frag_state = 0;
     if (I.scf_steps++ == 0 && I.in_resident_step && step_ok && fp32 && !partial && closed_shell && I.pseudo_enabled
-        && I.pseudo_early_max_dq > 1.0 && I.carryOrbitals(n)) {
+        && I.pseudo_early_max_dq > 1.0 && (I.frag_state = !I.dCarry.ptr && I.fragmentOrbitals(n), I.carryOrbitals(n))) {
         I.cprev_valid = true;
         I.last_dq = 1.0;   // the gates of an early step
-        ++I.carry_age;
+        if (I.frag_state) I.carry_age = 0;   // counts as a full solve: the next geometry compares its number of steps with this one
+        else ++I.carry_age;
         static const int rotations = [] { const char* e = std::getenv("CURCUMA_GPU_CARRY_ROT"); return e && *e ? std::atoi(e) : 1; }();
-        I.carry_rotations = rotations;   // one, with coupled angles (CURCUMA_GPU_CARRY_CORR=0: diagonals only, then two are needed)
+        I.carry_rotations = I.frag_state ? 1 : rotations;   // one, with coupled angles (CURCUMA_GPU_CARRY_CORR=0: diagonals only, then two are needed)
     }
 #endif
 #ifdef USE_SYCL
@@ -11232,6 +11527,9 @@ std::string XtbGpuContext::lastError() const
 bool XtbGpuContext::beginBasis(const XtbGpuBasisData& b)
 {
     if (m_impl) { m_impl->pat_ready = false; m_impl->shcell_xyz.clear(); }
+#ifdef USE_SYCL
+    if (m_impl) m_impl->frag_failed = false;
+#endif
     if (!ok() || b.nat <= 0 || b.nsh <= 0 || b.nao <= 0 || b.nprim_total <= 0
         || !b.z || !b.sh2at || !b.ang_sh || !b.iao_sh || !b.nao_sh
         || !b.sh_nprim || !b.sh_prim_off || !b.prim_alpha || !b.prim_coeff

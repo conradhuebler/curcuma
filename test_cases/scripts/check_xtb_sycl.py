@@ -11,6 +11,7 @@ Modes:  sp        closed and open shells, d and heavy elements, charged systems,
         md        short MD, potential energy per step
         pattern_gfn2, pattern_gfn1    products on the screened pair pattern (2910 atoms) against full ones, single point and MD, with two GPUs also on both
         tight     buffers released early and no Cholesky factor (default for molecules near the memory limit) against the normal path, 648 atoms
+        molecules first SCF step from the orbitals of the single molecules against a full solve, HOMO-LUMO gap against the CPU, 648 atoms
         fd        gradient of the device against central differences of its own energy
         series_gfn2, series_gfn1    one calculator over 16 geometries against fresh ones (test_xtb_gpu_series)
 
@@ -79,6 +80,23 @@ TIGHT_MEMORY = [("full", {"CURCUMA_GPU_TIGHT_MEMORY": "0"}, SCREENED, None),
                 ("tight memory", {"CURCUMA_GPU_TIGHT_MEMORY": "1"}, SCREENED, r"S from the pair list()"),
                 ("tight memory, full solves", {"CURCUMA_GPU_TIGHT_MEMORY": "1"}, SCREENED + ["-scf_pseudo_diag_max_steps", "2"],
                  r"Cholesky factor built again()")]
+MOLECULES = [("full solve", {"CURCUMA_GPU_FRAG_START": "0"}, [], None),
+             ("start from molecules", {"CURCUMA_GPU_FRAG_START": "500"}, [], r"start from (\d+) molecules")]
+
+
+def gap(m, binary, xyz):
+    """HOMO-LUMO gap in eV, CPU against the rotation steps of the device with both starts."""
+    out = []
+    for env, args in (({}, []), ({"CURCUMA_GPU_FRAG_START": "0"}, ["-gpu", c.BACKEND]), ({"CURCUMA_GPU_FRAG_START": "500"}, ["-gpu", c.BACKEND])):
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copy(xyz, os.path.join(tmp, "m.xyz"))
+            p = subprocess.run([binary, "-sp", "m.xyz", "-method", m, "-no_bmt", "-verbosity", "3", "-threads", "4"] + args, cwd=tmp, capture_output=True,
+                               text=True, timeout=300, env={**os.environ, **env})
+        found = re.findall(r"HOMO = .*gap = +([0-9.]+) eV", re.sub(r"\x1b\[[0-9;]*m", "", p.stdout))
+        out.append(float(found[-1]) if found else float("nan"))
+    ok = all(abs(x - out[0]) <= 5e-3 for x in out)
+    print(f"{m} gap CPU {out[0]} eV, device {out[1]} (full solve first), {out[2]} (start from molecules) {'ok' if ok else 'FAIL'}")
+    return ok
 
 
 def variants(m, binary, xyz, table):
@@ -197,6 +215,9 @@ def main():
             res.append(variants(m, binary, path("bulk/peo201-water500.xyz"), PATTERN))
         elif mode == "tight":
             res.append(variants(m, binary, path("bulk/water216-box.sc-s1.xyz"), TIGHT_MEMORY))
+        elif mode == "molecules":
+            res.append(variants(m, binary, path("bulk/water216-box.sc-s1.xyz"), MOLECULES))
+            res.append(gap(m, binary, path("bulk/water216-box.sc-s1.xyz")))
         elif mode == "fd":
             res.append(fd(f"{m} caffeine", binary, path("medium/caffeine.xyz"), []))
             res.append(fd(f"{m} iodomethane", binary, path("small/iodomethane.xyz"), []))

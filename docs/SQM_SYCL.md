@@ -157,7 +157,7 @@ corrections after the last SCF step, so the gradient changes by up to 1.8e-8 Eh/
 
 Three products per SCF step are cut down once the rotation is small (Dec 24, 2026; `CURCUMA_GPU_STEP_SHORT` is a bit mask, default 7, 0 = off):
 
-- **1, F C in FP32**: only the occupied columns below max|dq| = 1e-2. The virtual Rayleigh quotients only divide in theta; those of an earlier
+- **1, F C in FP32**: only the occupied columns below max|dq| = 5e-2 (`CURCUMA_GPU_GV_DQ`; 1e-2 until Dec 28, 2026: same number of steps at 2820 and 7320 atoms, F C 4 to 7 % shorter). The virtual Rayleigh quotients only divide in theta; those of an earlier
   step are taken. HOMO and LUMO are computed as eigenvalues in the last step.
 - **2, orthonormalisation**: after a rotation theta below 3e-3 the overlap of the occupied orbitals is 1 + theta^T theta, no product with L.
 - **4, density**: P changes by D S^T + S D^T with D = C - C_old, S = C + C_old. D is small, so FP32 is enough. One FP64 density per
@@ -723,6 +723,34 @@ the card (`tightMemory`; `CURCUMA_GPU_TIGHT_MEMORY=1|0` always|never)
 Times are whole program runs (MD with 1 step: 2 geometries), one run each. No reference at these sizes; energies at 9000 atoms equal to the old path within 2e-8 Eh. 10800 atoms are close to
 the limit of 32 GB (memory not recorded there; 31 GB by scaling); MD at that size not run. ctest `xtb_sycl_tight` (648 atoms, both paths, also with forced full solves): energies within 2e-8 Eh,
 gradients within 1e-10 Eh/Angstrom.
+
+### First SCF step from the orbitals of the single molecules (Dec 28, 2026)
+
+The full solve of the first step took 20 of 47 s at 10200 atoms. A system of this size is a set of molecules: atoms closer than 1.3 (r_i + r_j) belong together, each molecule is
+diagonalised in its block of F and S (up to 400 basis functions on the host, larger ones on the card), all occupied orbitals come first (`fragmentOrbitals`). They then take the way of
+the carried orbitals: orthonormalisation, one rotation with coupled angles, the same tests of gap and angle (limit 0.15 here); a refusal leads to the full solve as before.
+
+- The empty orbitals are far from eigenvectors; F is diagonalised among them once (`canonicalVirtuals`). Without it the later angles were poor: 14 instead of 10 steps (648 atoms).
+- S among the rotated orbitals is measured, not taken from the angles: the diagonalised empty orbitals are orthonormal to 1e-5 only, which left 1e-5 between occupied and empty ones;
+  FP32 and FP64 steps then had different fixed points and the SCF took 13 to 39 steps.
+- From 2000 basis functions on (`CURCUMA_GPU_FRAG_START=n`, 0 = off), closed shell, no cell, every molecule neutral with an even number of electrons, none above 60 % of all functions.
+  Not used for a single molecule, ions, or water cut into pieces.
+
+| single point, s (program run) | full solve | from molecules | SCF steps |
+|---|---|---|---|
+| 3000 water atoms, gfn2 / gfn1 | 2.7 / 3.9 | 1.9 / 2.7 | 11 / 10, both |
+| peo201-water500, 2910 atoms | 3.2 / 4.1 | 2.9 / 3.6 | 12 / 10, both |
+| peo201x2-water1500, 7320 atoms | 20.6 / 37.2 | 13.2 / 23.0 | 12 / 10, both |
+| 10800 water atoms with gradient, gfn2 | 57 | 34 | 11, 12 |
+
+One run each. Energies equal within 2.1e-7 Eh. Later geometries of an MD are not faster, they started from the previous orbitals already. urea400-water1000: the gap closes during the SCF, full
+solves are needed with either start (not finished within 25 s). ctest `xtb_sycl_molecules`.
+
+### Fix: HOMO and LUMO of water (Dec 28, 2026)
+
+The last step without a full solve printed Rayleigh quotients as HOMO and LUMO when G_oo did not fit into the scratch space (more than about 62 % of the orbitals occupied, as in water) or when a
+second FP64 step followed. gfn2, 1500 water atoms: gap 4.91 instead of 4.37 eV, 3000 atoms 4.95 instead of 4.12 eV. Energy and gradient were right. Now both are always
+eigenvalues (`edgeEigenvalue`), within 3e-3 eV of the CPU (648 and 1500 atoms). Present since the FP64 step of the occupied orbitals was added; Intel GPUs only.
 
 Two calculations at the same time on one card: once in one attempt `UR_RESULT_ERROR_DEVICE_LOST` (gfn1, 2910 atoms, while a gfn2 run used the same card; the xe driver logged an engine reset). The
 same runs alone on a card passed. Cause not established.

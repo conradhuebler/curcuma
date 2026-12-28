@@ -527,5 +527,6 @@ cublasStatus_t syclrtSgemmtUpperTN(cublasHandle_t h, int n, int k, const float* 
 SyclrtParts::SyclrtParts(int parts) : m_before(g_parts) { g_parts = parts; }
 SyclrtParts::~SyclrtParts() { g_parts = m_before; }
 void SyclrtParts::set(int parts) { g_parts = parts; }
+int syclrtHostThreads() { return hostThreads(); }
 void syclrtSetHostThreads(int n) { g_hostThreads.store(n); }
 int syclrtHostLimit() { return hostLimit(); }
