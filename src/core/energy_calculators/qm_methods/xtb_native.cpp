@@ -1679,7 +1679,9 @@ double XTB::Calculation(bool gradient)
     // of the resident loop, which is where the shortage actually surfaces.
     bool   mp_stored_on_device = false;
     double mp_stored_bytes     = 0.0;
-    if (use_gpu_resident && gpu_multipole && m_method == MethodType::GFN2 && m_mp_initialized
+    // gpu_computed (Dec 28, 2026): the device potential reads the gamma of the device integral build; after a failed build it was empty and the
+    // SCF converged without the Coulomb term to a wrong energy (1500 atoms: -2555.18 instead of -2537.96 Eh).
+    if (use_gpu_resident && gpu_multipole && gpu_computed && m_method == MethodType::GFN2 && m_mp_initialized
         && !m_pbc && (!host_terms || m_gpu_scf->supportsPotentialDownload())   // G1: the device potential (gamma, D4, multipoles) has no images
         && m_gpu_scf->supportsDeviceDispersion() && m_gpu_scf->supportsDevicePotential()) {
         // Prime the D4 reference set + device beginDispersion (the m_d4_prepared

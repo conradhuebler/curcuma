@@ -12150,6 +12150,7 @@ bool XtbGpuContext::computeIntegrals(const double* xyz_bohr)
     I.profStart();
     if (!computeCnSelfEnergy(xyz_bohr)) return false;
     I.profMark("integrals: CN + self-energies");
+    if (std::getenv("CURCUMA_GPU_FAIL_INTS")) { I.last_error = "CURCUMA_GPU_FAIL_INTS"; return false; }   // fault injection: host integrals
 
     // Overlap S + bare Hamiltonian H0 (one thread per shell-pair), dense.
     const double* S_dense_dst = use_sparse ? I.dL.ptr : I.dS.ptr;
