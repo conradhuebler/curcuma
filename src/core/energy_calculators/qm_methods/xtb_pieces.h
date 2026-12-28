@@ -29,8 +29,12 @@ struct Piece {
 
 /// Pieces of all molecules. n0: valence electrons per atom, bonds: neighbours of each atom. target: functions per piece, molecules up to
 /// `whole` functions are not cut. Empty with a reason in why if the pairs do not add up to nocc.
+/// Known charges: ammonium and carboxylate. q (start charges per atom, optional) finds the others: an odd number of electrons marks a charged
+/// piece, q gives the sign, and the total charge decides what is left; *charged tells
+/// that there are formal charges, by the rules or by q.
 std::vector<Piece> planPieces(const std::vector<int>& z, const std::vector<double>& n0, const std::vector<int>& ao2at,
-                              const std::vector<std::vector<int>>& bonds, int nocc, int target, int whole, std::string& why);
+                              const std::vector<std::vector<int>>& bonds, int nocc, int target, int whole, std::string& why,
+                              const std::vector<double>& q = {}, bool* charged = nullptr);
 
 /// Orbitals of a piece from F and S of its region (m x m, column-major, lower triangle; destroyed): C (m x (nocc + nemp), the occupied ones
 /// first) and their energies e. separation: smallest distance between the weights of the last orbital kept and the first one left out.

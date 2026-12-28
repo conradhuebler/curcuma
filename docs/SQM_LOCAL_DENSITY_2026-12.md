@@ -123,9 +123,46 @@ Threads (gfn2, energy only, one thread per core, one run each, wall time; speed-
 | 2910 atoms, local | 46.4 s | 23.8 s | 12.6 s | 7.2 s (6.5x) |
 | 2910 atoms, eigensolves | - | 29.9 s | 16.8 s | 10.4 s (2.9x of 4x; local 3.3x) |
 
+## Charged systems
+
+Dec 28, 2026. The solver needs to know how many electron pairs belong to each piece (`planPieces()`):
+
+- Ammonium and carboxylate are known by their bonds. For everything else an odd number of electrons marks a charged piece, the EEQ start
+  charges give the sign, and what is then missing to the total charge goes in pairs to the pieces whose start charge fits best (Mg2+).
+- A wrong place would leave an occupied level above an empty one. This is tested at the start and once more near convergence; the
+  eigensolves take over then, with a warning.
+- With formal charges the solver takes orbital pairs up to 2 Bohr beyond the reach. Without them Mg2+ with OH- in water was off by -220 uEh and
+  1.6e-4 Eh/A. Neutral molecules do not gain from them.
+- The density now contains every pair of the metric (`density()`); before, the rows of the product C W were cut at the reach. This also
+  changes neutral molecules, by less than 0.4 uEh in the systems tested.
+
+Against eigensolves, both filled as at 0 K, reach 12 Bohr:
+
+| system | charge | method | energy | largest difference in the gradient, Eh/A |
+|---|---:|---|---:|---:|
+| Na+ and Cl- in 214 H2O | 0 | gfn2 | -15 uEh | 2.1e-5 |
+| Mg2+ in 215 H2O | +2 | gfn2 | -24 uEh | 1.3e-5 |
+| Mg2+ and OH- in water, 645 atoms | +1 | gfn2 | 25 uEh | 2.3e-5 |
+| the same | +1 | gfn1 | 15 uEh | 1.6e-5 |
+| OH- in 215 H2O | -1 | gfn2 | 10 uEh | 1.1e-5 |
+| H3O+ in 215 H2O | +1 | gfn2 | 9 uEh | 9.1e-6 |
+| two trioses, one proton less each | -2 | gfn2 | 0.01 uEh | 5.6e-7 |
+| two trioses with a proton on an ether or hydroxyl oxygen | +1 | gfn2 | 0.00 uEh | 4.7e-7 |
+| polymer with ammonium groups, 108 atoms | +2 | gfn2 | 0.17 uEh | 6.0e-7 |
+| polymer, 1410 atoms, with a proton on an ether oxygen | +1 | gfn2 | 5.1 uEh | 6.0e-6 |
+| polymer in water, 2910 atoms, the same | +1 | gfn2 | 5.9 uEh | 7.4e-6 |
+| H3O+ in 999 H2O | +1 | gfn2 | 1.4 uEh | 8.3e-7 |
+
+- The additional pairs cost time: with a threshold of 1e-8 and 8 threads 13.0 s against 14.4 s with eigensolves for the 2910 atoms, but 16.5
+  against 12.6 s for the 3001 atoms of water. With ions the gain starts above 3000 atoms.
+- Difference quotients of the energy (Mg2+ and OH-, 6 components, among them the ion and its first shell): within 7.4e-6 Eh/A.
+- Not usable as a test, because the eigensolves do not converge either: a peptide (309 atoms) with a protonated or deprotonated amide in vacuum,
+  and 18 ions in a droplet of 3002 atoms that was hardly relaxed.
+- Not tested: transition metal ions, long molecular dynamics with ions, proton transfer (the pieces change with the bonds).
+
 ## Limits
 
-- CPU, closed shell, neutral molecules, no unit cell, Broyden SCF, AVX-512, at least 200 basis functions. Everything else gives a warning
+- CPU, closed shell, no unit cell, Broyden SCF, AVX-512, at least 200 basis functions. Everything else gives a warning
   and the eigensolves; the result is then the normal one. The same holds when the steps fail (gap too small, no bond to cut).
 - No orbital energies, no HOMO-LUMO gap, no orbitals: the getters return nothing, the output says so.
 - A small gap is noticed only when the steps fail. For a system with an unknown gap compare a smaller piece with the normal SCF.

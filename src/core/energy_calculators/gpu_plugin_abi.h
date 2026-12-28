@@ -149,7 +149,8 @@
 // 62 = Dec 28 2026: XTB gained m_local* (xtb_local_density.h).
 // 63 = Dec 28 2026: H0Data lost hscale, XTB gained m_s_pairs.
 // 64 = Dec 28 2026: XTB gained m_gamma_upper.
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 64
+// 65 = Dec 28 2026: planPieces() takes start charges.
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 65
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

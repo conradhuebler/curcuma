@@ -7,6 +7,7 @@ Claude Generated (Dec 2026). docs/SQM_LOCAL_DENSITY_2026-12.md
 Usage: xtb_local_density.py <curcuma> <complex.xyz> <triose.xyz>
 
 complex: small gap (0.3 eV with gfn2), all orbitals reach over all blocks.
+alkoxides: the two trioses without a proton each, charge -2.
 triose: two molecules side by side, more than the 200 functions the solver needs. The solver fills the orbitals as at 0 K.
 """
 import os, re, subprocess, sys, tempfile
@@ -22,6 +23,20 @@ def read(path, copies=1):
 
 
 systems = {"complex": read(sys.argv[2]), "triose2": read(sys.argv[3], 2)}
+
+
+def dist(a, b):
+    return sum((a[k] - b[k]) ** 2 for k in (1, 2, 3)) ** 0.5
+
+
+def alkoxides(x):
+    """Without the hydrogen of the first and of the last hydroxyl group: charge -2, one for each molecule."""
+    oh = [j for a in x if a[0] == "O" for j, b in enumerate(x) if b[0] == "H" and dist(a, b) < 1.15]
+    return [a for i, a in enumerate(x) if i not in (oh[0], oh[-1])]
+
+
+systems["alkoxides"] = alkoxides(systems["triose2"])
+charge = {"alkoxides": "-2"}
 keep = tempfile.TemporaryDirectory(prefix="local_density_")   # removed at the end
 work = keep.name
 bad = 0
@@ -36,7 +51,7 @@ def run(system, name, *flags, move=None, gradient=False, kelvin="0"):
         x[move[0]][1 + move[1]] += move[2]
     with open(os.path.join(d, "m.xyz"), "w") as f:
         f.write("%d\n\n" % len(x) + "".join("%s %.10f %.10f %.10f\n" % tuple(a) for a in x))
-    cmd = [curcuma, "-sp", "m.xyz", "-no_bmt", "-threads", "4", "-scf_threshold", "1e-9", "-electronic_temperature", kelvin, *flags]
+    cmd = [curcuma, "-sp", "m.xyz", "-no_bmt", "-threads", "4", "-scf_threshold", "1e-9", "-electronic_temperature", kelvin, "-charge", charge.get(system, "0"), *flags]
     if gradient:
         cmd += ["-dump_gradient", "g.txt"]
     r = subprocess.run(cmd, cwd=d, capture_output=True, text=True, stdin=subprocess.DEVNULL)
@@ -58,7 +73,7 @@ def check(ok, text):
     print(("PASS  " if ok else "FAIL  ") + text)
 
 
-for system, method in (("complex", "gfn2"), ("triose2", "gfn2"), ("triose2", "gfn1"), ("complex", "gfn1")):
+for system, method in (("complex", "gfn2"), ("triose2", "gfn2"), ("triose2", "gfn1"), ("complex", "gfn1"), ("alkoxides", "gfn2"), ("alkoxides", "gfn1")):
     name = system + " " + method
     local = ["-method", method, "-large_system_mode", "local"]
     e0, g0, _ = run(system, method, "-method", method, gradient=True)
@@ -79,9 +94,11 @@ for system, method in (("complex", "gfn2"), ("triose2", "gfn2"), ("triose2", "gf
 
 e2, _, out = run("triose2", "radical", "-method", "gfn2", "-large_system_mode", "local", "-spin", "2", "-scf_allow_unconverged", "true")
 check("is not used: open shell" in out and e2 is not None, "open shell: warning and eigensolves")
-e4, _, _ = run("triose2", "cation0", "-method", "gfn2", "-charge", "2", kelvin="300")
-e5, _, out = run("triose2", "cation", "-method", "gfn2", "-large_system_mode", "local", "-charge", "2", kelvin="300")
-check("charged system; eigensolves" in out and e4 is not None and e5 is not None and abs(e4 - e5) < 1e-7, "charged system: warning and eigensolves, %s and %s" % (e5, e4))
+charge["triose2"] = "2"   # two electrons less, but no atom to take them from: no gap
+e4, _, _ = run("triose2", "cation0", "-method", "gfn2", kelvin="300")
+e5, _, out = run("triose2", "cation", "-method", "gfn2", "-large_system_mode", "local", kelvin="300")
+check("eigensolves of the whole matrix instead" in out and e4 is not None and e5 is not None and abs(e4 - e5) < 1e-7, "no gap: warning and eigensolves, %s and %s" % (e5, e4))
+charge["triose2"] = "0"
 e3, _, out = run("triose2", "reach", "-method", "gfn2", "-large_system_mode", "local", "-large_system_reach_bohr", "0")
 check(e3 is None, "reach 0 is an error")
 print("FAILED" if bad else "ALL CHECKS PASSED")

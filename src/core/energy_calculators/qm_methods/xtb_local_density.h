@@ -27,6 +27,7 @@ struct LocalDensityInput {
     std::vector<int> z, first_ao, n_ao;      ///< per atom
     std::vector<double> xyz;                 ///< Bohr, 3 per atom
     std::vector<double> valence;             ///< valence electrons per atom
+    std::vector<double> q;                   ///< start charges per atom, to find charged pieces
     int nocc = 0;                            ///< occupied orbitals
     double reach = 10.0;                     ///< Bohr
     int threads = 1;

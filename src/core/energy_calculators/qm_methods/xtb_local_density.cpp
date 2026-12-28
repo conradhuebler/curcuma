@@ -26,6 +26,7 @@
 #endif
 #include <memory>
 #include <numeric>
+#include <utility>
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -123,6 +124,7 @@ struct LocalDensity::Impl {
     std::vector<std::vector<double>> level;  // per block: energies of Uf, the no[q] occupied ones first
     std::vector<Eigen::VectorXd> g;          // diagonal of G
     bool have = false, released = false;
+    bool charged = false;                    // formal charges, see planPieces()
     double homo = 0.0, lumo = 0.0, angle = 0.0;
     std::string err;
     const bool trace = std::getenv("CURCUMA_LOCAL_TRACE") != nullptr;
@@ -237,7 +239,13 @@ struct LocalDensity::Impl {
         };
         wide.set(nb, joined(oo)); meet.set(nb, joined(near));
     }
-    static double extra() { static const double e = [] { const char* c = std::getenv("CURCUMA_LOCAL_EXTRA"); return c ? std::atof(c) : 0.0; }(); return e; }
+    /// Orbital pairs beyond the reach. Around ions they count: Mg2+ in water -220 uEh and 1.6e-4 Eh/Bohr without them, 25 and 2.3e-5 with 2 Bohr;
+    /// neutral molecules do not gain (docs/SQM_LOCAL_DENSITY_2026-12.md).
+    double extra() const
+    {
+        static const char* c = std::getenv("CURCUMA_LOCAL_EXTRA");
+        return c ? std::atof(c) : charged ? 2.0 : 0.0;
+    }
 
     /// Blocks of atom pairs to tiles, both triangles.
     void gather(const Pairs& from, Tiles& to)
@@ -461,7 +469,7 @@ struct LocalDensity::Impl {
         return true;
     }
     /// The orbitals of the pieces for the present F: start and preconditioner
-    bool solvePieces(bool start)
+    bool solvePieces(bool start, double least = 0.05)
     {
         const int np = static_cast<int>(pieces.size());
         std::vector<int> order(np), first_o(np, 0), first_v(np, 0);
@@ -513,7 +521,7 @@ struct LocalDensity::Impl {
         lumo = *std::min_element(low.begin(), low.end());
         if (trace) std::fprintf(stderr, "LOCAL               %d pieces in %d blocks, homo %.4f lumo %.4f separation %.3f\n", np, nb, homo, lumo, *std::min_element(sepa.begin(), sepa.end()));
         lap("orbitals of the pieces");
-        if (!(lumo - homo > 0.05)) { err = "gap too small"; return false; }
+        if (!(lumo - homo > least)) { err = "gap too small"; return false; }
         return true;
     }
     /// H = Inv G Inv
@@ -522,19 +530,29 @@ struct LocalDensity::Impl {
         each(nb, [&](int k) { B.zero(k); add(G, Inv, B, 1.0, k); });
         each(nb, [&](int k) { H.zero(k); add(Inv, B, H, 1.0, k); });
     }
-    /// 2 C W C^T, W = Inv (density) or H (energy-weighted), on the upper triangle of the integral blocks
+    /// 2 C W C^T, W = Inv (density) or H (energy-weighted), on the upper triangle of the integral blocks. Every pair of W counts: the rows of
+    /// C W reach further than those of C, and without them the density is not that of the energy the steps minimise.
     void density(const Tiles& W)
     {
-        each(nb, [&](int k) { X.zero(k); add(C, W, X, 1.0, k); });
-        const Tiles& CW = X;
         each(nb, [&](int c) {
             P.zero(c);
+            // the rows of block c of C W
+            std::vector<int> at(nb, -1);
+            std::vector<Eigen::MatrixXd> row;
+            for (const int l : near.rows[c]) {   // near is symmetric
+                const Tiles::CView cl = std::as_const(C).tile(near.find(c, l), l);
+                for (std::size_t i = 0; i < W.p->rows[l].size(); ++i) {   // W is symmetric
+                    const int k = W.p->rows[l][i];
+                    if (at[k] < 0) { at[k] = static_cast<int>(row.size()); row.emplace_back(Eigen::MatrixXd::Zero(nao[c], no[k])); }
+                    row[at[k]].noalias() += cl * W.tile(static_cast<int>(i), l).transpose();
+                }
+            }
             for (std::size_t i = 0; i < ints.rows[c].size(); ++i) {
                 const int b = ints.rows[c][i];
                 if (b > c) continue;
                 View p = P.tile(i, c);
-                for (const int k : near.rows[c])   // near is symmetric
-                    if (const int t = near.find(b, k); t >= 0) p.noalias() += 2.0 * C.tile(t, k) * CW.tile(near.find(c, k), k).transpose();
+                for (const int k : near.rows[b])
+                    if (at[k] >= 0) p.noalias() += 2.0 * C.tile(near.find(b, k), k) * row[at[k]].transpose();
             }
         });
     }
@@ -554,7 +572,7 @@ bool LocalDensity::begin(const LocalDensityInput& in, const Pairs& overlap)
     I.t0 = std::chrono::steady_clock::now();
     I.in = in;
     I.nat = static_cast<int>(in.z.size());
-    I.have = I.fixed = I.released = false;
+    I.have = I.fixed = I.released = I.charged = false;
     I.before = 1.0e30;
     std::vector<int> ao2at;
     for (int a = 0; a < I.nat; ++a) ao2at.insert(ao2at.end(), in.n_ao[a], a);
@@ -576,7 +594,7 @@ bool LocalDensity::begin(const LocalDensityInput& in, const Pairs& overlap)
             if (d < std::pow(rad[i] + rad[j], 2)) { bonds[i].push_back(j); bonds[j].push_back(i); }
         }
     static const int target = [] { const char* c = std::getenv("CURCUMA_LOCAL_PIECE"); return c ? std::max(20, std::atoi(c)) : 80; }();
-    I.pieces = planPieces(in.z, in.valence, ao2at, bonds, in.nocc, target, target, I.err);
+    I.pieces = planPieces(in.z, in.valence, ao2at, bonds, in.nocc, target, target, I.err, in.q, &I.charged);
     if (I.pieces.empty()) return false;
     for (const Piece& p : I.pieces) if (p.ao.size() > 1500) { I.err = "a piece is too large, no bond to cut"; return false; }
     I.makeBlocks();
@@ -604,7 +622,7 @@ bool LocalDensity::begin(const LocalDensityInput& in, const Pairs& overlap)
     for (Tiles* t : { &I.C, &I.Cr, &I.X }) t->shape(I.near, I.nao, I.no);
     for (Tiles* t : { &I.SC, &I.FC }) t->shape(I.wide, I.nao, I.no);
     for (TilesF* t : { &I.X0, &I.Xf, &I.Rf, &I.Df }) t->shape(I.near, I.nao, I.no);
-    I.R.shape(I.near, I.nao, I.no, &I.X, 0);      // X is for orthonormalise() and density(), R until it is copied to Rf, the other two after that
+    I.R.shape(I.near, I.nao, I.no, &I.X, 0);      // X is for orthonormalise(), R until it is copied to Rf, the other two after that
     I.Zf.shape(I.near, I.nao, I.no, &I.X, 0);
     I.ADf.shape(I.near, I.nao, I.no, &I.X, 1);
     I.SCf.shape(I.wide, I.nao, I.no, &I.FC, 0);   // FC is needed before, these during the conjugate gradients
@@ -644,7 +662,13 @@ bool LocalDensity::step(const Pairs& fock, double accuracy, const Pairs& density
         I.lap("orthonormal");
         I.have = true;
     }
+    const bool was = I.fixed;
     if (!I.rotate(accuracy, 30)) { I.have = false; return false; }
+    // Electrons in the wrong piece would stay there: near convergence the levels of the pieces must still have a gap.
+    if (I.charged && I.fixed && !was) {
+        I.solvePieces(false, 0.01);
+        if (!I.err.empty()) { I.err += ", charges in the wrong place"; I.have = false; return false; }
+    }
     I.density(I.Inv);
     I.scatter(I.P, density);
     I.lap("density");
@@ -712,6 +736,7 @@ bool XTB::localDensityStep()
         in.threads = effectiveIntraThreads(m_atomcount);
         in.z.resize(m_atomcount); in.xyz.resize(3 * m_atomcount); in.valence.assign(m_atomcount, 0.0);
         for (int a = 0; a < m_atomcount; ++a) { in.z[a] = m_basis.z[a]; for (int x = 0; x < 3; ++x) in.xyz[3 * a + x] = B.geometry(a, x); }
+        if (m_wfn.q_at.size() == m_atomcount) in.q.assign(m_wfn.q_at.data(), m_wfn.q_at.data() + m_atomcount);
         for (int s = 0; s < m_basis.nsh; ++s) in.valence[m_basis.sh2at[s]] += m_wfn.n0_sh(s);
         if (!m_local) m_local = std::make_shared<LocalDensity>();
         if (!m_local->begin(in, B.integrals ? pairs(&PairBlocks::Column::data, true) : pairs(&PairBlocks::Column::s, false))) return refuse(m_local->error());

@@ -185,14 +185,14 @@ Stand.
 
 ## 2. Leistung
 
-- **`-large_system_mode local`: nächste Schritte** (2026-12-28): geladene Systeme und offene Schalen; von der Coulomb-Matrix liegt noch das obere Dreieck vor (1.6 GB bei 15000 Atomen);
+- **`-large_system_mode local`: nächste Schritte** (2026-12-28): offene Schalen; Übergangsmetall-Ionen und Protonentransfer testen; von der Coulomb-Matrix liegt noch das obere Dreieck vor (1.6 GB bei 15000 Atomen);
   je SCF-Schritt kosten Residuum und CG etwa gleich viel (je 2.2 s bei 10200 Atomen). [SQM_LOCAL_DENSITY_2026-12.md](docs/SQM_LOCAL_DENSITY_2026-12.md)
 - **GFN-FF CUDA, `gfnff_gpu_tuned_ab_{small,large}` rot auf RTX A4500** (26.12.2026): `dev_cuda_hb_shared 0` weicht in `diag.jsonl` (Gradientennorm, ~1e-16) ab, Gradient und `md.csv` bitgleich; auch ohne den `REST`-Zweig. Reiner `devel/methods`-Bau hier nicht geprüft.
 - **GFN-FF CUDA, (H, B)-Liste auf der Karte testen** (2026-12-26): übersetzt, nie gelaufen. `ctest -R gfnff_gpu_tuned_ab`, `ctest -L gfnff_gpu`, Zeiten mit `-gfnff.dev_stepphase 1`; abschalten mit `-gfnff.dev_hb_alpha_device 0`. [docs/GFNFF_CUDA_MULTIGPU_TILES_2026-12.md](docs/GFNFF_CUDA_MULTIGPU_TILES_2026-12.md)
 - **GFN-FF CUDA Multi-GPU**: `dev_list_split` INACTIVE (kein sicherer Gewinn); offen: D4 gegen CG-Kacheln auf den Helfern (Aufteilen und Kachelgewicht brachten nichts), EEQ-Startwert; `dev_cuda_hb_xe` als Standard entscheiden. [docs/GFNFF_CUDA_MULTIGPU_TILES_2026-12.md](docs/GFNFF_CUDA_MULTIGPU_TILES_2026-12.md)
 - **SYCL/GFN-FF**: compile the shared `.cu` changes (tile argument, packed matrix) with nvcc and rerun the CUDA GFN-FF tests before a merge; then check `eeq_packed_matrix` on CUDA. [docs/GFNFF_SYCL.md](docs/GFNFF_SYCL.md)
 - **SYCL/GFN-FF, weiter beschleunigen**: 41472 Atome, zwei Karten: 66 ms je Schritt. Offen: Erkennung der H-Brücken (9 ms je Neubau, etwa alle 10 Schritte, nur erste Karte; geteilt höchstens 0,4 ms je Schritt). EEQ-Iterationen vorab starten: probiert, langsamer. QM auf SYCL offen.
-- **Entscheidung: `-scf_extrapolation local` als MD-Standard für gfn1/gfn2 statt `aspc`?** 3 bis 8 % je MD-Schritt auf Arc Pro B70, Drift über 2 ps nicht größer (n = 1); nicht zeitumkehrbar, `-opt`, CUDA/ROCm ungetestet ([SQM_SCF_EXTRAPOLATION.md](docs/SQM_SCF_EXTRAPOLATION.md)).
+- **Standard-Kandidat (Betreiber, 28.12.2026): `-scf_extrapolation local` als MD-Standard für gfn1/gfn2 statt `aspc`**; vorher ein langer NVE-Lauf. 3 bis 8 % je MD-Schritt auf Arc Pro B70, Drift über 2 ps nicht größer (n = 1); nicht zeitumkehrbar, `-opt`, CUDA/ROCm ungetestet ([SQM_SCF_EXTRAPOLATION.md](docs/SQM_SCF_EXTRAPOLATION.md)).
 - **CPU, gfn1/gfn2, Restpotenzial** (2026-12-27; peo201, 1410 Atome, 8 Threads): MD-Schritt gfn2 820, gfn1 1090 ms, davon je SCF ein FP32-Eigenlöser und 5 bis 7 Drehschritte ([SQM_THREADING.md](docs/SQM_THREADING.md)). SQM-1 bis SQM-4 erledigt, der Rest steht unten; Gewinne sind Schätzungen, wo nicht "gemessen" steht.
 - **SQM-6, Rest**: offene Schale, d-Schalen (CPU) und Spinpolarisation (CPU, Intel-GPU) erledigt ([SQM_THREADING.md](docs/SQM_THREADING.md), [SQM_SYCL.md](docs/SQM_SYCL.md)). Offen auf der Intel-GPU: COSMO mit offener Schale bei 1e-9 (gfn2, konvergiert nicht).
 - **SQM-11, Aufgaben für NVIDIA, ROCm und andere Prozessoren**: [SQM_PLATFORM_TASKS_2026-12.md](docs/SQM_PLATFORM_TASKS_2026-12.md) (C1 bis C4, R1 bis R4, P1 bis P4).

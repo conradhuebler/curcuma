@@ -20,7 +20,8 @@
 namespace curcuma::xtb {
 
 std::vector<Piece> planPieces(const std::vector<int>& z, const std::vector<double>& n0, const std::vector<int>& ao2at,
-                              const std::vector<std::vector<int>>& bonds, int nocc, int target, int whole, std::string& why)
+                              const std::vector<std::vector<int>>& bonds, int nocc, int target, int whole, std::string& why,
+                              const std::vector<double>& q, bool* charged)
 {
     const int nat = static_cast<int>(z.size());
     std::vector<int> nao(nat, 0), mol(nat, -1);
@@ -95,6 +96,40 @@ std::vector<Piece> planPieces(const std::vector<int>& z, const std::vector<doubl
         cuts[piece[o]].push_back({ o, q }); cuts[piece[q]].push_back({ o, q });
         el[piece[o]] += 1.0; el[piece[q]] -= 1.0;
     }
+    // Charges the rules above do not know (Dec 28, 2026)
+    if (static_cast<int>(q.size()) == nat) {
+        std::vector<double> miss(np, 0.0);   // charge by q minus the formal one
+        for (int a = 0; a < nat; ++a) miss[piece[a]] += q[a] - (n0[a] - ea[a]);
+        double left = 2.0 * nocc;
+        for (double x : el) left -= x;
+        const auto change = [&](int k, double electrons) {
+            // the atom: one with too many (cation) or too few bonds (anion) if there is one, then by q
+            int best = -1; double most = -1e30;
+            for (int a : members[k]) {
+                const int b = static_cast<int>(bonds[a].size()), usual = z[a] == 7 ? 3 : z[a] == 8 || z[a] == 16 ? 2 : z[a] == 6 ? 4 : 1;
+                const double v = (electrons < 0.0 ? q[a] + 10.0 * (b > usual) : -q[a] + 10.0 * (b < usual && z[a] != 6)) - (z[a] == 1 ? 5.0 : 0.0);
+                if (v > most) { most = v; best = a; }
+            }
+            ea[best] += electrons; el[k] += electrons; miss[k] += electrons; left -= electrons;
+        };
+        for (int k = 0; k < np; ++k)
+            if (std::lround(el[k]) % 2 != 0) change(k, miss[k] > 0.0 ? -1.0 : 1.0);
+        // two electrons at a time where they fit the charges best
+        while (std::fabs(left) > 1.5) {
+            const double e = left > 0.0 ? 2.0 : -2.0;
+            int best = -1; double least = 1e30;
+            for (int k = 0; k < np; ++k) {
+                int all = 0;
+                for (int a : members[k]) all += nao[a];
+                if (el[k] + e < -0.5 || el[k] + e > 2.0 * all + 0.5) continue;
+                const double cost = std::pow(miss[k] + e, 2) - std::pow(miss[k], 2);
+                if (cost < least) { least = cost; best = k; }
+            }
+            if (best < 0) { why = "charged system"; return {}; }
+            change(best, e);
+        }
+    }
+    if (charged) for (int a = 0; a < nat; ++a) if (std::fabs(ea[a] - n0[a]) > 0.5) *charged = true;
     std::vector<int> ao0(nat, -1);
     for (int i = 0; i < static_cast<int>(ao2at.size()); ++i) if (ao0[ao2at[i]] < 0) ao0[ao2at[i]] = i;
 
