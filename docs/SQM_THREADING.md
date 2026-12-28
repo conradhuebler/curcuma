@@ -1110,7 +1110,33 @@ all three on the same Ryzen 9 9950X3D:
 - Tests: the kernel tests and the tests of the eigensolve, of the rotation steps and of spin polarisation run a second time as `*_avx2*` with `CURCUMA_SIMD=avx2`.
 - **Forced with `CURCUMA_SIMD=avx2` on a processor with AVX-512; not run on one without it** (Intel Core, Zen 2, Zen 3). Intel processors with AVX-512 keep MKL,
   because it uses AVX-512 there; not measured.
-- LAPACK is still needed for small parts (`dpotrf`, `dtrtri`, `dlarft`, `dlaed4`, `dstedc` of the leaves). How much another library than MKL costs is not measured.
+- LAPACK is still needed for small parts (`dpotrf`, `dtrtri`, `dlarft`, `dlaed4`, `dstedc` of the leaves). With OpenBLAS instead of MKL: next section.
+
+## OpenBLAS instead of MKL (Dec 28, 2026)
+
+AI-generated measurement. Two builds of the same source, `USE_MKL=ON` and `USE_MKL=OFF -DBLA_VENDOR=OpenBLAS` (OpenBLAS 0.3.34, OpenMP build, its Cooperlake
+kernels; BLAS and LAPACK symbols checked with `LD_DEBUG=bindings`), Ryzen 9 9950X3D, 8 threads, runs of the two alternating, best of 1 to 3, whole program:
+
+| calculation | MKL | OpenBLAS |
+|---|---:|---:|
+| gfn2, 231 / 1500 atoms, gradient | 0.08 / 1.18 s | 0.08 / 1.17 s |
+| gfn2, 1500 atoms, `CURCUMA_SIMD=avx2` | 1.82 s | 1.83 s |
+| gfn1, 1410 atoms, gradient | 1.99 s | 2.01 s |
+| gfn2, 3000 atoms, `-large_system_mode local` | 3.78 s | 3.77 s |
+| gfn2, 1500 atoms, LAPACK path (`CURCUMA_AVX512_PRODUCT=0`) | 4.78 s | 3.43 s |
+| gfn1, 1410 atoms, LAPACK path | 9.03 s | 7.15 s |
+| GFN-FF, 1500 atoms / 3000 atoms `cholesky` / 3000 atoms `sytrf` | 0.10 / 0.52 / 0.62 s | 0.10 / 0.49 / 0.72 s |
+| hf, caffeine, gradient: exact / `-qm.ri jk` | 11.27 / 2.65 s | 11.31 / 2.40 s |
+| b3lyp, caffeine, `-qm.ri jk`, gradient | 6.10 s | 5.44 s |
+| ri-mp2, caffeine, def2-SVP / def2-TZVP | 1.34 / 5.30 s | 1.05 / 4.08 s |
+| mp2 / ccsd, benzene | 0.57 / 11.95 s | 0.51 / 9.56 s |
+| lmp2, caffeine | 12.21 s | 11.20 s |
+
+- With the own kernels gfn1/gfn2 do not depend on the library any more. Of the rest only `sytrf` is slower with OpenBLAS (16 %).
+- Energies equal to all printed digits (`local`: 1e-8 Eh). Gradients: GFN-FF 1e-12, HF/DFT 3e-12, gfn1/gfn2 2e-6, LAPACK path 2e-5 Eh/A. The last two are the
+  convergence of the SCF: 1410 atoms differ by 0.9e-5 (own kernels) and 1.3 to 3.2e-5 (LAPACK path) from a run with `-scf_threshold 1e-9`, with either library.
+- Three runs each of gfn2 (231 and 1500 atoms, also the LAPACK path), GFN-FF and hf with OpenBLAS: bit-identical gradient files.
+- **Not tested:** an Intel processor (MKL is made for those), other thread counts, OpenBLAS with its own thread pool (pthreads), the ctest suite on the OpenBLAS build.
 
 ## Tested / not tested
 
