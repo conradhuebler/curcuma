@@ -10,15 +10,14 @@
  * Claude Generated (Dec 2026).
  */
 #include "xtb_pieces.h"
-#include "src/core/energy_calculators/qm_methods/host_lapack.h"
-
-#include <mkl_cblas.h>
+#include "xtb_native.h"
+#include "host_lapack.h"
 
 #include <algorithm>
 #include <cmath>
 #include <numeric>
 
-namespace curcuma::xtb::gpu {
+namespace curcuma::xtb {
 
 std::vector<Piece> planPieces(const std::vector<int>& z, const std::vector<double>& n0, const std::vector<int>& ao2at,
                               const std::vector<std::vector<int>>& bonds, int nocc, int target, int whole, std::string& why)
@@ -152,28 +151,48 @@ std::vector<Piece> planPieces(const std::vector<int>& z, const std::vector<doubl
     return out;
 }
 
+/// Eigenvalues and eigenvectors, with Eigen where the program has no LAPACK.
+static bool eigen(int n, double* A, double* w)
+{
+    if (hostlapack::available()) return hostlapack::syevd(n, A, w, 1);
+    Eigen::Map<Eigen::MatrixXd> a(A, n, n);
+    const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(a);
+    if (es.info() != Eigen::Success) return false;
+    const Eigen::MatrixXd v = es.eigenvectors();
+    a = v;
+    std::copy_n(es.eigenvalues().data(), n, w);
+    return true;
+}
+
 bool solvePiece(const Piece& p, double* F, double* S, std::vector<double>& C, std::vector<double>& e, double& separation)
 {
     using V = std::vector<double>;
     const int m = static_cast<int>(p.ao.size()), nk = p.nocc + p.nemp;
     const size_t mm = static_cast<size_t>(m) * m;
-    const auto gemm = [](CBLAS_TRANSPOSE a, CBLAS_TRANSPOSE b, int r, int c, int k, const double* A, int la, const double* B, int lb, double* X, int lx) {
-        cblas_dgemm(CblasColMajor, a, b, r, c, k, 1.0, A, la, B, lb, 0.0, X, lx); };
+    using CMap = Eigen::Map<const Eigen::MatrixXd, 0, Eigen::OuterStride<>>;
+    enum { N, T_ };
+    const auto gemm = [](int a, int b, int r, int c, int k, const double* A, int la, const double* B, int lb, double* X, int lx) {   // X = A B
+        Eigen::Map<Eigen::MatrixXd, 0, Eigen::OuterStride<>> x(X, r, c, Eigen::OuterStride<>(lx));
+        const CMap ma(A, a == N ? r : k, a == N ? k : r, Eigen::OuterStride<>(la)), mb(B, b == N ? k : c, b == N ? c : k, Eigen::OuterStride<>(lb));
+        if (a == N && b == N) x.noalias() = ma * mb;
+        else if (a == N) x.noalias() = ma * mb.transpose();
+        else x.noalias() = ma.transpose() * mb;
+    };
     separation = 1.0;
     // Y = S^-1/2, F' = Y F Y = U eps U^T
     V s(m), eps(m), T(mm), Y(mm);
-    if (!hostlapack::syevd(m, S, s.data(), 1) || !(s[0] > 1.0e-8)) return false;
+    if (!eigen(m, S, s.data()) || !(s[0] > 1.0e-8)) return false;
     for (int j = 0; j < m; ++j) { const double x = 1.0 / std::sqrt(std::sqrt(s[j])); for (int i = 0; i < m; ++i) T[i + size_t(j) * m] = x * S[i + size_t(j) * m]; }
-    gemm(CblasNoTrans, CblasTrans, m, m, m, T.data(), m, T.data(), m, Y.data(), m);
+    gemm(N, T_, m, m, m, T.data(), m, T.data(), m, Y.data(), m);
     for (int j = 0; j < m; ++j) for (int i = 0; i < j; ++i) F[i + size_t(j) * m] = F[j + size_t(i) * m];
-    gemm(CblasNoTrans, CblasNoTrans, m, m, m, F, m, Y.data(), m, T.data(), m);
-    gemm(CblasNoTrans, CblasNoTrans, m, m, m, Y.data(), m, T.data(), m, F, m);
-    if (!hostlapack::syevd(m, F, eps.data(), 1)) return false;
+    gemm(N, N, m, m, m, F, m, Y.data(), m, T.data(), m);
+    gemm(N, N, m, m, m, Y.data(), m, T.data(), m, F, m);
+    if (!eigen(m, F, eps.data())) return false;
     C.assign(static_cast<size_t>(m) * nk, 0.0);
     e.assign(nk, 0.0);
     if (p.whole) {
         std::copy(eps.begin(), eps.end(), e.begin());
-        gemm(CblasNoTrans, CblasNoTrans, m, m, m, Y.data(), m, F, m, C.data(), m);
+        gemm(N, N, m, m, m, Y.data(), m, F, m, C.data(), m);
         return true;
     }
     // A bond cut at the rim of the region leaves a singly occupied level. All of them are filled (planPieces): in gfn1 they lie below the lone pairs
@@ -186,21 +205,21 @@ bool solvePiece(const Piece& p, double* F, double* S, std::vector<double>& C, st
         const double* U = F + size_t(first) * m;
         V A(static_cast<size_t>(m) * count), M(static_cast<size_t>(count) * count), w(count), B(static_cast<size_t>(count) * keep), E(static_cast<size_t>(keep) * keep), g(keep);
         for (int j = 0; j < count; ++j) for (int i = 0; i < m; ++i) A[i + size_t(j) * m] = weight[i] * U[i + size_t(j) * m];
-        gemm(CblasTrans, CblasNoTrans, count, count, m, U, m, A.data(), m, M.data(), count);
-        if (!hostlapack::syevd(count, M.data(), w.data(), 1)) return false;
+        gemm(T_, N, count, count, m, U, m, A.data(), m, M.data(), count);
+        if (!eigen(count, M.data(), w.data())) return false;
         if (keep < count) separation = std::min(separation, w[count - keep] - w[count - keep - 1]);
         const double* K = M.data() + size_t(count - keep) * count;
         for (int j = 0; j < keep; ++j) for (int i = 0; i < count; ++i) B[i + size_t(j) * count] = eps[first + i] * K[i + size_t(j) * count];
-        gemm(CblasTrans, CblasNoTrans, keep, keep, count, K, count, B.data(), count, E.data(), keep);
-        if (!hostlapack::syevd(keep, E.data(), g.data(), 1)) return false;
-        gemm(CblasNoTrans, CblasNoTrans, count, keep, keep, K, count, E.data(), keep, B.data(), count);
+        gemm(T_, N, keep, keep, count, K, count, B.data(), count, E.data(), keep);
+        if (!eigen(keep, E.data(), g.data())) return false;
+        gemm(N, N, count, keep, keep, K, count, E.data(), keep, B.data(), count);
         V X(static_cast<size_t>(m) * keep);
-        gemm(CblasNoTrans, CblasNoTrans, m, keep, count, U, m, B.data(), count, X.data(), m);
-        gemm(CblasNoTrans, CblasNoTrans, m, keep, m, Y.data(), m, X.data(), m, C.data() + size_t(to) * m, m);
+        gemm(N, N, m, keep, count, U, m, B.data(), count, X.data(), m);
+        gemm(N, N, m, keep, m, Y.data(), m, X.data(), m, C.data() + size_t(to) * m, m);
         std::copy(g.begin(), g.end(), e.begin() + to);
         return true;
     };
     return choose(0, mo, p.nocc, p.wo, 0) && choose(mo, m - mo, p.nemp, p.wv, p.nocc);
 }
 
-}   // namespace curcuma::xtb::gpu
+}   // namespace curcuma::xtb

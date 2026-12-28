@@ -146,7 +146,8 @@
 // 57 = Dec 27 2026: GpuScfBackend::orbitalsAreEigenvectors in place of setCellScf.
 // 58 = Dec 27 2026: GpuScfBackend gained the virtuals ewaldOverImages and densityDiagonal.
 // 61 = Dec 27 2026: XTB gained m_scf_unconverged, m_scf_rescue (scfFromHigherTemperature).
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 61
+// 62 = Dec 28 2026: XTB gained m_local* (xtb_local_density.h).
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 62
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

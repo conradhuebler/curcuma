@@ -21,6 +21,7 @@
 #include "avx512_inverse_factor.h"
 #include "avx512_tridiagonal.h"
 #include "xtb_eigen_split.h"
+#include "xtb_local_density.h"
 
 #include "src/core/units.h"
 
@@ -420,6 +421,13 @@ bool XTB::splitWeightedDensity(Matrix& W) const
 /// The gradient has the same cutoff for its shell pairs as the blocks (S < 1e-19 elsewhere).
 bool XTB::splitWeightedPairs()
 {
+    if (m_local_last) {
+        auto& cols = m_pair_blocks.columns;
+        return m_local->weighted([&](int j, const std::function<void(int, double*)>& visit) {
+            double* x = cols[j].w.data();
+            for (const int i : cols[j].atom) { visit(i, x); x += m_pair_blocks.n_ao[i] * m_pair_blocks.n_ao[j]; }
+        });
+    }
     if (m_channels) return spinWeightedPairs();
     if (!m_split || !m_split->valid || (m_split->pending_f && !m_split->r.last) || !m_pair_blocks.valid) return false;
     MklThreadScope threads(effectiveIntraThreads(m_atomcount));

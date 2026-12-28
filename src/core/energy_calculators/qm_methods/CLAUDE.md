@@ -110,7 +110,7 @@ Methods are created by `MethodFactory` (`../method_factory.cpp`, table-driven, s
 - Unit test `test_orca_interface` exists and **fails** in the 2026-10-01 run (cause not investigated); there is no integration test against a real ORCA binary.
 ## Open items
 - `DFT-D3/D4` `UpdateParameters()` still takes JSON instead of `ConfigManager` (low priority; `dftd3interface.*`, `dftd4interface.cpp`, `dispersion_method.cpp`).
-- Memory for large basis sets (> 1000 atoms): see `-large_system_mode` in [docs/SQM_LARGE_SYSTEMS.md](../../../../docs/SQM_LARGE_SYSTEMS.md). Ulysses D3H4X/D3H+ corrections are computed internally but not exposed through getters; energies are identical with and without them. Open GPU and gradient items: root `CLAUDE.md` "Open Items".
+- Memory for large basis sets (> 1000 atoms): see `-large_system_mode` in [docs/SQM_LARGE_SYSTEMS.md](../../../../docs/SQM_LARGE_SYSTEMS.md); `local` ([doc](../../../../docs/SQM_LOCAL_DENSITY_2026-12.md)) runs in `solveEigen()` on the pair blocks, a refusal falls back to the eigensolves, `m_wfn.eps` holds estimates then (`m_local_last`: the getters return nothing). Ulysses D3H4X/D3H+ corrections are computed internally but not exposed through getters; energies are identical with and without them. Open GPU and gradient items: root `CLAUDE.md` "Open Items".
 
 ## Instructions Block
 

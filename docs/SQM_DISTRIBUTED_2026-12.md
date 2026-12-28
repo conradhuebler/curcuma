@@ -64,7 +64,7 @@ molecules that cannot be cut (next section); orbitals and dense density for the 
 
 ## Start of large molecules: divide and conquer, then the exact rotation steps
 
-`src/core/energy_calculators/sycl/xtb_pieces.{h,cpp}`, `XtbGpuContext::Impl::pieceOrbitals`. Default on Intel GPUs from 2000 basis functions on, for one card and for
+`src/core/energy_calculators/qm_methods/xtb_pieces.{h,cpp}`, `XtbGpuContext::Impl::pieceOrbitals`. Default on Intel GPUs from 2000 basis functions on, for one card and for
 split orbitals; `CURCUMA_GPU_PIECES=0` = off, `CURCUMA_GPU_PIECE_SIZE` = functions per piece (150).
 
 - Molecules above 400 functions are cut at acyclic single bonds between an sp3 carbon and C, N, O or S. Each piece is diagonalised together with everything within

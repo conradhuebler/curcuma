@@ -634,6 +634,7 @@ bool XTB::solveEigen(const Matrix& F, const Matrix& S)
     m_carry_pending = false;
     m_density_pairs = false;          // every solver but the split one writes the whole P
     splitDrop();
+    m_local_last = false;
     if (m_carry_active) {             // orbitals of the previous geometry (xtb_orbital_carry.cpp, Claude Generated, Dec 2026)
         const auto t0 = std::chrono::steady_clock::now();
         const bool done = carryStep(F, S);
@@ -692,6 +693,7 @@ bool XTB::solveEigen(const Matrix& F, const Matrix& S)
         m_pseudo_c_valid = false;
         return true;
     };
+    if (m_fock_pairs && m_local_reach > 0.0 && localDensityStep()) return true;
     if (m_fock_pairs) {   // F is given as blocks of atom pairs, only the split solve reads them
         if (m_x_pending && split()) return true;
         completeFock();

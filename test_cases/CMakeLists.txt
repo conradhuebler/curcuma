@@ -1481,6 +1481,17 @@ add_test(NAME large_system_modes
          WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(large_system_modes PROPERTIES TIMEOUT 180 LABELS "large_system;native_xtb")
 
+# Claude Generated (Dec 2026): -large_system_mode local (localised occupied orbitals) against the SCF without the
+# approximation and against finite differences. Exit 77 = no AVX-512. docs/SQM_LOCAL_DENSITY_2026-12.md
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME xtb_local_density
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/xtb_local_density.py
+                     $<TARGET_FILE:curcuma> ${CMAKE_CURRENT_SOURCE_DIR}/molecules/larger/complex.xyz
+                     ${CMAKE_CURRENT_SOURCE_DIR}/molecules/larger/triose.xyz)
+    set_tests_properties(xtb_local_density PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77 LABELS "large_system;native_xtb")
+endif()
+
 # Claude Generated: CLI argument validation test suite (October 2025)
 # Include comprehensive Bash-based CLI tests for all capabilities
 add_subdirectory(cli)

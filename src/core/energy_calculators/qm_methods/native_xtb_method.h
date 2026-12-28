@@ -167,8 +167,9 @@ BEGIN_PARAMETER_DEFINITION(xtb)
     // 'sparse' IS the 0-K density-purification path — -eigensolver is ignored.
     // For 'fragments' or 'dc' with -eigensolver=purify, -electronic_temperature
     // MUST be 0 (hard error otherwise: purification is 0-K only by construction).
-    PARAM(large_system_mode, String, "none", "Approximate large-system path: 'none' (exact dense), 'fragments' (one SCF per disconnected molecule), 'dc' (divide-and-conquer) or 'sparse' (O(N) purification, -electronic_temperature 0). See SQM_LARGE_SYSTEMS.md.", "LargeSystem", {})
+    PARAM(large_system_mode, String, "none", "Approximate large-system path: 'none' (exact dense), 'fragments' (one SCF per disconnected molecule), 'dc' (divide-and-conquer, energy only), 'sparse' (O(N) purification, -electronic_temperature 0) or 'local' (localised occupied orbitals, with gradient; CPU, closed shell, needs a gap). See SQM_LARGE_SYSTEMS.md.", "LargeSystem", {})
     PARAM(large_system_buffer_bohr, Double, 10.0, "dc mode: buffer radius (Bohr) around the atoms of each cell. Larger converges to the dense energy at higher cost.", "LargeSystem", {})
+    PARAM(large_system_reach_bohr, Double, 12.0, "local mode: distance (Bohr) from its own atoms up to which an occupied orbital may extend. Larger converges to the energy without the approximation at higher cost.", "LargeSystem", {})
     PARAM(large_system_cell_bohr, Double, 12.0, "dc mode: edge length (Bohr) of the spatial cells; smaller cells give more, smaller fragments.", "LargeSystem", {})
     PARAM(large_system_sparse_threshold, Double, 1.0e-6, "sparse mode: matrix elements below this magnitude are dropped. Smaller converges to the dense result at higher cost.", "LargeSystem", {})
 END_PARAMETER_DEFINITION

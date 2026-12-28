@@ -48,7 +48,7 @@
 #ifdef USE_SYCL
 #include "src/core/energy_calculators/qm_methods/host_lapack.h"
 #include "../../sycl/xtb_split.h"
-#include "../../sycl/xtb_pieces.h"
+#include "src/core/energy_calculators/qm_methods/xtb_pieces.h"
 #include <atomic>
 #endif
 
@@ -8274,13 +8274,13 @@ bool XtbGpuContext::Impl::fragmentOrbitals(int n)
 }
 
 /**
- * Rough orbitals of large molecules from overlapping pieces (sycl/xtb_pieces.h, Claude Generated, Dec 2026), for one card (dCarry) and for the
+ * Rough orbitals of large molecules from overlapping pieces (xtb_pieces.h, Claude Generated, Dec 2026), for one card (dCarry) and for the
  * orbitals split over the cards. The rotation steps of the first SCF step remove the error of the cuts.
  */
 bool XtbGpuContext::Impl::pieceOrbitals(int n, const std::vector<int>& z, const std::vector<double>& n0, const std::vector<int>& ao2at,
                                         const std::vector<std::vector<int>>& bonds, std::string& why)
 {
-    using namespace curcuma::xtb::gpu;
+    using namespace curcuma::xtb;
     static const bool trace = std::getenv("CURCUMA_PSEUDO_TRACE") != nullptr;
     static const int target = [] { const char* e = std::getenv("CURCUMA_GPU_PIECE_SIZE"); return e && *e ? std::max(20, std::atoi(e)) : 150; }();
     const std::vector<Piece> pc = planPieces(z, n0, ao2at, bonds, loop_nocc_pairs, target, 400, why);

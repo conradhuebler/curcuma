@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""xtb_local_density: -large_system_mode local against the SCF without the approximation, and against finite differences.
+
+Copyright (C) 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
+Claude Generated (Dec 2026). docs/SQM_LOCAL_DENSITY_2026-12.md
+
+Usage: xtb_local_density.py <curcuma> <complex.xyz> <triose.xyz>
+
+complex: small gap (0.3 eV with gfn2), all orbitals reach over all blocks.
+triose: two molecules side by side, more than the 200 functions the solver needs. The solver fills the orbitals as at 0 K.
+"""
+import os, re, subprocess, sys, tempfile
+
+BOHR = 0.529177210903
+curcuma = os.path.abspath(sys.argv[1])
+
+
+def read(path, copies=1):
+    lines = open(path).read().splitlines()
+    one = [l.split()[:4] for l in lines[2:2 + int(lines[0])]]
+    return [[a[0], float(a[1]) + 25.0 * c, float(a[2]), float(a[3])] for c in range(copies) for a in one]
+
+
+systems = {"complex": read(sys.argv[2]), "triose2": read(sys.argv[3], 2)}
+keep = tempfile.TemporaryDirectory(prefix="local_density_")   # removed at the end
+work = keep.name
+bad = 0
+
+
+def run(system, name, *flags, move=None, gradient=False, kelvin="0"):
+    """Energy, gradient (list of 3 nat) and output of a single point."""
+    d = os.path.join(work, system + name)
+    os.makedirs(d, exist_ok=True)
+    x = [list(a) for a in systems[system]]
+    if move:
+        x[move[0]][1 + move[1]] += move[2]
+    with open(os.path.join(d, "m.xyz"), "w") as f:
+        f.write("%d\n\n" % len(x) + "".join("%s %.10f %.10f %.10f\n" % tuple(a) for a in x))
+    cmd = [curcuma, "-sp", "m.xyz", "-no_bmt", "-threads", "4", "-scf_threshold", "1e-9", "-electronic_temperature", kelvin, *flags]
+    if gradient:
+        cmd += ["-dump_gradient", "g.txt"]
+    r = subprocess.run(cmd, cwd=d, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    out = re.sub(r"\x1b\[[0-9;]*m", "", r.stdout + r.stderr)
+    e = re.findall(r"Single Point Energy = (-?\d+\.\d+)", out)
+    g = None
+    if gradient and os.path.exists(os.path.join(d, "g.txt")):
+        g = []
+        for l in open(os.path.join(d, "g.txt")):
+            v = l.split()
+            if len(v) >= 3 and not l.startswith("#"):
+                g += [float(t) for t in v[-3:]]
+    return (float(e[-1]) if e and r.returncode == 0 else None), g, out
+
+
+def check(ok, text):
+    global bad
+    bad += not ok
+    print(("PASS  " if ok else "FAIL  ") + text)
+
+
+for system, method in (("complex", "gfn2"), ("triose2", "gfn2"), ("triose2", "gfn1"), ("complex", "gfn1")):
+    name = system + " " + method
+    local = ["-method", method, "-large_system_mode", "local"]
+    e0, g0, _ = run(system, method, "-method", method, gradient=True)
+    e1, g1, out = run(system, method + "_local", *local, gradient=True)
+    if "local is not used: it needs" in out:
+        print("SKIP: no AVX-512 on this machine")
+        sys.exit(77)
+    check("eigensolves of the whole matrix instead" not in out, name + ": the solver took every step")
+    check(e0 is not None and e1 is not None and abs(e1 - e0) < 1e-6, "%s: energy %s, eigensolves %s" % (name, e1, e0))
+    ok = bool(g0 and g1) and len(g0) == len(g1) == 3 * len(systems[system])
+    check(ok and max(abs(a - b) for a, b in zip(g0, g1)) < 5e-6, name + ": gradient" + (", largest difference %.1e" % max(abs(a - b) for a, b in zip(g0, g1)) if ok else " missing"))
+    if method == "gfn2" and ok:
+        h, nat = 0.002, len(systems[system])   # Angstrom
+        for atom, axis in ((3, 0), (nat // 2, 1), (nat - 5, 2)):
+            p, m = (run(system, "fd", *local, move=(atom, axis, t))[0] for t in (h, -h))
+            fd = (p - m) / (2 * h) if p is not None and m is not None else float("nan")
+            check(abs(fd - g1[3 * atom + axis]) < 1e-5, "%s: atom %d axis %d, difference quotient %.7f, gradient %.7f" % (name, atom, axis, fd, g1[3 * atom + axis]))
+
+e2, _, out = run("triose2", "radical", "-method", "gfn2", "-large_system_mode", "local", "-spin", "2", "-scf_allow_unconverged", "true")
+check("is not used: open shell" in out and e2 is not None, "open shell: warning and eigensolves")
+e4, _, _ = run("triose2", "cation0", "-method", "gfn2", "-charge", "2", kelvin="300")
+e5, _, out = run("triose2", "cation", "-method", "gfn2", "-large_system_mode", "local", "-charge", "2", kelvin="300")
+check("charged system; eigensolves" in out and e4 is not None and e5 is not None and abs(e4 - e5) < 1e-7, "charged system: warning and eigensolves, %s and %s" % (e5, e4))
+e3, _, out = run("triose2", "reach", "-method", "gfn2", "-large_system_mode", "local", "-large_system_reach_bohr", "0")
+check(e3 is None, "reach 0 is an error")
+print("FAILED" if bad else "ALL CHECKS PASSED")
+sys.exit(1 if bad else 0)

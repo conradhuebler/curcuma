@@ -5,7 +5,7 @@
 > Validate against the dense reference before research use.
 
 The native GFN1/GFN2 SCF (`curcuma::xtb::XTB`) is dense: the wall above ~1000
-atoms is the **O(N³) eigensolve**. The three `-large_system_mode` modes trade a
+atoms is the **O(N³) eigensolve**. The `-large_system_mode` modes trade a
 controlled, *measurable* accuracy loss for the ability to run large systems by
 exploiting locality. They are opt-in via `-large_system_mode`; the default
 `none` is the exact dense path and is byte-for-byte unchanged.
@@ -15,9 +15,14 @@ exploiting locality. They are opt-in via `-large_system_mode`; the default
 -large_system_mode fragments   # disconnected-fragment SCF
 -large_system_mode dc          # divide-and-conquer overlapping fragments
 -large_system_mode sparse      # sparse + non-orthogonal density purification (0 K, gapped)
+-large_system_mode local       # localised occupied orbitals (Dec 2026), with gradient: SQM_LOCAL_DENSITY_2026-12.md
 ```
 
-All three **reuse the validated dense `XTB` engine** (SCF, gradient, dispersion,
+**For a large connected, neutral, closed-shell molecule with a gap use `local`** (faster than the dense SCF from about 2000 to 3000
+atoms, a few uEh off, with gradient): [SQM_LOCAL_DENSITY_2026-12.md](SQM_LOCAL_DENSITY_2026-12.md). The rest of this page is about the
+other three modes.
+
+These three **reuse the validated dense `XTB` engine** (SCF, gradient, dispersion,
 energy evaluation); only the partition/assembly or the eigensolve replacement is
 new. Energies are evaluated through the existing, tblite-validated
 `evaluateComponentsAtFixedDensity`, so a large-system mode's correctness reduces
@@ -133,8 +138,8 @@ monotonically to the dense energy.
 | 12 Bohr | 328 | -2088.25105909 | 2.35 mEh | 0.0017 | 60.1 s |
 | 16 Bohr | 576 | -2088.25330745 | 0.099 mEh | 0.0001 | 175.8 s |
 
-At buffer 8 Bohr DC is **2× faster than the dense SCF** at 0.064 mEh/atom (well
-under a 1 mEh/atom target). The speedup is modest for this *condensed* polymer
+The times are from June 2026. **`dc` is slower than today's dense SCF** (Dec 2026, 8 threads, 1410 atoms: 7.8 s at buffer 6 Bohr and 29.7 s
+at 10 Bohr against 1.9-3.1 s dense): then, buffer 8 Bohr was 2x faster at 0.064 mEh/atom. The speedup is modest for this *condensed* polymer
 (a small buffer already pulls in ~145 atoms); DC pays off more for elongated /
 sparse systems and for much larger N where the dense O(N³) becomes prohibitive.
 A huge cell+buffer (whole molecule per sub-system) reproduces dense to ~3e-7 Eh
@@ -188,8 +193,8 @@ purification does **not** converge and `sparse` **falls back to the eigensolver*
 (the energy is still exact, -2088.25340678 Eh): the frontier-orbital gap is too
 small for the first-cut canonical-PM watchdog at that scale, and the dense-storage
 purification is in any case O(N³) per step (~3 min) until true sparse storage
-lands. So `sparse` today is a **validated-but-small-scale** prototype; `dc` is
-the mode to use for the largest connected systems.
+lands. So `sparse` today is a **validated-but-small-scale** prototype; for large
+connected systems see `local`.
 
 ---
 

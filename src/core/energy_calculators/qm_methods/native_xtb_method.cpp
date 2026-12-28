@@ -295,7 +295,21 @@ bool NativeXtbMethod::setMolecule(const Mol& mol)
                                           getMethodName(), static_cast<int>(std::lround(mol.m_spin)), mode_str);
             return false;
         }
-        if (mode != curcuma::xtb::LargeSystemMode::None) {
+        // Localised orbitals (xtb_local_density.h, Claude Generated, Dec 2026): the SCF of m_xtb itself, no driver.
+        double reach = 0.0;
+        if (mode == curcuma::xtb::LargeSystemMode::Local) {
+            const json& own = m_parameters.contains("xtb") && m_parameters["xtb"].is_object() ? m_parameters["xtb"] : m_parameters;
+            reach = own.contains("large_system_reach_bohr") ? own["large_system_reach_bohr"].get<double>()
+                                                            : m_parameters.value("large_system_reach_bohr", 12.0);
+            if (!(reach > 0.0)) {
+                m_has_error = true;
+                m_error_message = "large_system_reach_bohr must be positive";
+                CurcumaLogger::error(m_error_message);
+                return false;
+            }
+        }
+        m_xtb->setLocalDensityReach(reach);
+        if (mode != curcuma::xtb::LargeSystemMode::None && mode != curcuma::xtb::LargeSystemMode::Local) {
             // Hard-error: large_system_mode=fragments|dc + -eigensolver=purify
             // requires -electronic_temperature 0 (purification is 0-K by
             // construction). large_system_mode=sparse is unaffected (sparse IS

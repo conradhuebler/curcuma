@@ -9,14 +9,14 @@
  *
  * Claude Generated (Dec 2026). Divide and conquer (W. Yang, Phys. Rev. Lett. 66 (1991) 1438) as the start of the first SCF step only; the
  * rotation steps that follow remove its error. Large molecules are cut at acyclic single bonds of sp3 carbon. Every piece is diagonalised
- * together with its surroundings (region) and keeps the orbitals that belong to it. The electron pair of a cut bond belongs to one side, the
+ * together with its surroundings (region) and keeps the orbitals that belong to it. The code is in the main program; the GPU plugins call it there, as host_lapack.h. The electron pair of a cut bond belongs to one side, the
  * empty antibonding orbital to the other one, so that the numbers of the orbitals of all pieces add up exactly. See docs/SQM_DISTRIBUTED_2026-12.md.
  */
 #pragma once
 #include <string>
 #include <vector>
 
-namespace curcuma::xtb::gpu {
+namespace curcuma::xtb {
 
 struct Piece {
     std::vector<int> atoms, core;   ///< atoms of the region (ascending), 1 = atom of the piece itself
@@ -36,4 +36,4 @@ std::vector<Piece> planPieces(const std::vector<int>& z, const std::vector<doubl
 /// first) and their energies e. separation: smallest distance between the weights of the last orbital kept and the first one left out.
 bool solvePiece(const Piece& p, double* F, double* S, std::vector<double>& C, std::vector<double>& e, double& separation);
 
-}   // namespace curcuma::xtb::gpu
+}   // namespace curcuma::xtb

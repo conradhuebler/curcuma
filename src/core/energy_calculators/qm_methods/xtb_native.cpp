@@ -1046,6 +1046,8 @@ double XTB::Calculation(bool gradient)
         // the cheap standard eigenproblem instead of re-factorizing the constant S.
         // With carried orbitals solveEigen() builds it, if an eigensolve is needed at all; the split eigensolve needs L^-1 only.
         splitNewOverlap();
+        m_local_new = true;
+        m_local_reach = m_local_wanted;
         m_x_pending = carryWanted() || (!m_gpu_scf && !m_external_eigensolver && splitEigensolveAllowed());
         if (m_x_pending) m_X.resize(0, 0);
         else buildOrthonormalizer();
@@ -2110,6 +2112,14 @@ double XTB::Calculation(bool gradient)
     const bool pair_fock = mode == ScfMode::Broyden && m_pair_blocks.valid && (m_mp_initialized || !m_pair_blocks.integrals) && m_x_pending
         && !m_external_eigensolver && !carryWanted() && !m_pseudo_cpu && !scf_jac_active && splitEigensolveAllowed() && !std::getenv("CURCUMA_DUMP_FS")
         && (!spin_pol || std::min(m_nalpha, m_nbeta) >= 1.0);
+    if (m_local_reach > 0.0) {   // -large_system_mode local
+        const char* why = m_gpu_scf ? "it has no GPU path" : openShell() ? "open shell" : m_pbc ? "unit cell"
+            : !pair_fock ? "it needs AVX-512, at least 200 basis functions, the Broyden SCF and the default eigensolver" : nullptr;
+        if (why) {
+            CurcumaLogger::warn(fmt::format("large_system_mode local is not used: {}; eigensolves of the whole matrix instead", why));
+            m_local_reach = 0.0;
+        }
+    }
     if (!pair_fock) completeH0();
     const double kRefineSwitch = openShell() ? 5.0e-2 : 1.0e-2;   // max|dq| from which on refineStep() is tried (docs/SQM_THREADING.md)
     m_refine_ok = pair_fock && m_refine_max_angle > 0.0;
@@ -3375,14 +3385,15 @@ double XTB::Calculation(bool gradient)
         // Frontier orbitals
         const double homo = getHOMOEnergy();
         const double lumo = getLUMOEnergy();
-        CurcumaLogger::info(fmt::format("HOMO = {: .6f} Eh   LUMO = {: .6f} Eh   gap = {:.4f} eV",
+        if (m_local_last) CurcumaLogger::info("Orbital energies are not calculated with large_system_mode local");
+        else CurcumaLogger::info(fmt::format("HOMO = {: .6f} Eh   LUMO = {: .6f} Eh   gap = {:.4f} eV",
                                         homo, lumo, (lumo - homo) * 27.211386245988));
     }
 
     // Mirror the converged wavefunction for the wrapper accessors
     if (!m_wfn_on_device && !m_gpu_spin_lazy) m_mo = m_wfn.C;
     else m_mo.resize(0, 0);
-    m_energies = m_wfn.eps;
+    m_energies = m_local_last ? Vector() : m_wfn.eps;
     m_num_electrons = static_cast<int>(m_wfn.nocc);
     ensure_host_cn();
     m_coordination_numbers = cn;
@@ -4094,6 +4105,7 @@ void XTB::buildReferenceOccupations()
  * ------------------------------------------------------------------------- */
 double XTB::getHOMOEnergy() const
 {
+    if (m_local_last) return 0.0;   // not calculated
     if (m_carry_pending) const_cast<XTB*>(this)->carryEigenvectors(false);   // else the energies are there, with or without orbitals
     const int homo_idx = static_cast<int>(std::floor(m_wfn.nocc / 2.0)) - 1;
     if (homo_idx < 0 || homo_idx >= m_wfn.eps.size()) return 0.0;
@@ -4101,6 +4113,7 @@ double XTB::getHOMOEnergy() const
 }
 double XTB::getLUMOEnergy() const
 {
+    if (m_local_last) return 0.0;   // not calculated
     if (m_carry_pending) const_cast<XTB*>(this)->carryEigenvectors(false);   // else the energies are there, with or without orbitals
     const int lumo_idx = static_cast<int>(std::floor(m_wfn.nocc / 2.0));
     if (lumo_idx < 0 || lumo_idx >= m_wfn.eps.size()) return 0.0;

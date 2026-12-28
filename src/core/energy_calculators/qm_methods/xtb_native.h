@@ -1164,7 +1164,7 @@ public:
                                 std::vector<double>& zeff, std::vector<double>& refcn,
                                 std::vector<double>& refcovcn, std::vector<double>& refq,
                                 std::vector<int>& nref) const;            // xtb_native.cpp
-    Vector  getOrbitalEnergies() const { if (m_carry_pending) const_cast<XTB*>(this)->carryEigenvectors(false); return m_wfn.eps; }
+    Vector  getOrbitalEnergies() const { if (m_carry_pending) const_cast<XTB*>(this)->carryEigenvectors(false); return m_local_last ? Vector() : m_wfn.eps; }
     Matrix  getMOCoefficients() const { const_cast<XTB*>(this)->ensureHostWavefunction(); const_cast<XTB*>(this)->carryEigenvectors(); return m_wfn.C; }
     Matrix  MolecularOrbitals() const { const_cast<XTB*>(this)->ensureHostWavefunction(); const_cast<XTB*>(this)->carryEigenvectors(); return m_mo; }
     Vector  Energies() const { if (m_carry_pending) const_cast<XTB*>(this)->carryEigenvectors(false); return m_energies; }
@@ -1411,6 +1411,8 @@ public:
     // Propagated by applyXtbScfConfig so that -xtb.electronic_temperature 0 reaches
     // both the dense solveEigen() path and the per-block sub-block diagonaliser in
     // large_system_mode=dc.
+    /// Reach (Bohr) of the localised occupied orbitals, 0 = eigensolves (-large_system_mode local, xtb_local_density.h)
+    void setLocalDensityReach(double bohr) { m_local_wanted = bohr; }
     void setElectronicTemperature(double K) { if (K >= 0.0) m_electronic_temp = K; }
     /// Spin polarisation (alpha/beta Fock matrices, tblite spin-polarization); acts only with -spin N > 0.
     void setSpinPolarization(bool on, double scale) { m_spin_pol = on; m_spin_pol_scale = scale; }
@@ -1858,6 +1860,13 @@ private:
     template <typename T> bool splitPairDensityT(int m, const Eigen::VectorXd& occ, std::vector<double> PairBlocks::Column::*to);   // xtb_eigen_split.cpp
     void completeDensity();   // m_wfn.P of the last split eigensolve outside the pairs of m_pair_blocks as well
     void splitNewOverlap();
+    /// Density of an SCF step from localised occupied orbitals (xtb_local_density.h). Claude Generated (Dec 2026).
+    bool localDensityStep();
+    std::shared_ptr<class LocalDensity> m_local;
+    double m_local_wanted = 0.0;      // Bohr, 0 = off
+    double m_local_reach = 0.0;       // the same, 0 after a refusal for this geometry
+    bool   m_local_new = true;        // the overlap has changed
+    bool   m_local_last = false;      // P of the last solveEigen() is from there
     void splitDrop();   // the orbitals of the last split eigensolve are out of date
     // Diagonalise F in S metric, update wavefunction populations.
     bool solveEigen(const Matrix& F, const Matrix& S);                   // xtb_scf.cpp

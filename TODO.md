@@ -185,6 +185,8 @@ Stand.
 
 ## 2. Leistung
 
+- **`-large_system_mode local`: Speicher und Start der nächsten Geometrie** (2026-12-28): Überlappung und weitere Matrizen liegen noch dicht (9.1 GB bei 7320 Atomen, 10200 Atome
+  über 12 GB); Opt/MD beginnen jede Geometrie bei den Teilstücken statt bei den Orbitalen davor; geladene Systeme und offene Schalen fehlen. [SQM_LOCAL_DENSITY_2026-12.md](docs/SQM_LOCAL_DENSITY_2026-12.md)
 - **GFN-FF CUDA, `gfnff_gpu_tuned_ab_{small,large}` rot auf RTX A4500** (26.12.2026): `dev_cuda_hb_shared 0` weicht in `diag.jsonl` (Gradientennorm, ~1e-16) ab, Gradient und `md.csv` bitgleich; auch ohne den `REST`-Zweig. Reiner `devel/methods`-Bau hier nicht geprüft.
 - **GFN-FF CUDA, (H, B)-Liste auf der Karte testen** (2026-12-26): übersetzt, nie gelaufen. `ctest -R gfnff_gpu_tuned_ab`, `ctest -L gfnff_gpu`, Zeiten mit `-gfnff.dev_stepphase 1`; abschalten mit `-gfnff.dev_hb_alpha_device 0`. [docs/GFNFF_CUDA_MULTIGPU_TILES_2026-12.md](docs/GFNFF_CUDA_MULTIGPU_TILES_2026-12.md)
 - **GFN-FF CUDA Multi-GPU**: `dev_list_split` INACTIVE (kein sicherer Gewinn); offen: D4 gegen CG-Kacheln auf den Helfern (Aufteilen und Kachelgewicht brachten nichts), EEQ-Startwert; `dev_cuda_hb_xe` als Standard entscheiden. [docs/GFNFF_CUDA_MULTIGPU_TILES_2026-12.md](docs/GFNFF_CUDA_MULTIGPU_TILES_2026-12.md)
@@ -437,6 +439,8 @@ Stand.
 
 Code-gebundene Entscheidungen, die bei Ihnen liegen. Fachliche Fragen und Projektstatus stehen im Vault und sind nur verlinkt.
 
+- **Altes `-large_system_mode dc` entfernen?** (2026-12-28) Es ist langsamer als die dichte Rechnung (1410 Atome: 7.8 bis 29.7 s gegen 1.9-3.1 s) und ohne Gradient; `local` ersetzt es
+  für neutrale geschlossenschalige Moleküle mit Lücke, `dc` kann dagegen die Verschmierung bei 300 K. [SQM_LARGE_SYSTEMS.md](docs/SQM_LARGE_SYSTEMS.md)
 - GFN-FF Opt-ins als Standard? `eeq_matrix_free` (12k -35 % bei 8 Threads, bei 1 Thread +33 %; 100k RSS 51,5 -> 13,3 GB), `eeq_fp32` (V2m1), `cuda_eeq_fp32` (nur automatisch, wo FP64 abgelehnt würde, mit Logzeile?): erst nach NVE mit Thermostat und längerer MD: [docs/GFNFF_LARGE_SYSTEMS_2026-12.md](docs/GFNFF_LARGE_SYSTEMS_2026-12.md).
 - lgfnff, sieben Entwurfsentscheidungen: Fernfeldform (fsw 15/30 oder sfneu 30), Schwellen (|ΔΔE| <= 0,07 kcal/mol), netto geladene Fragmente (verweigern?), `coulomb_r_cut` und Auto-Cutoff entfernen oder behalten, periodische Zellen (Ewald behalten?), GPU-Priorität, LG3 als `gfnff`-Standard: [docs/LGFNFF_DESIGN_2026-12-16.md](docs/LGFNFF_DESIGN_2026-12-16.md).
 - GFN-FF CPU ppcg: Standard `eeq_localinv_radius_bohr` 8 -> 10 (= ext; 12k -12 %, polymer_2x -10 % je Schritt, Klasse B) und/oder `eeq_extrapolation aspc` (Ordnung 2, -2 bis -4 %)? GPU-Pfade lesen denselben Radius (dort nicht gemessen): [docs/GFNFF_EEQ_WARMSTART_2026-12-16.md](docs/GFNFF_EEQ_WARMSTART_2026-12-16.md).
