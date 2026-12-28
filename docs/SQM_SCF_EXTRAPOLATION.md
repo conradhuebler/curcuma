@@ -1,8 +1,8 @@
 # Multi-step SCC extrapolation (native GFN1/GFN2)
 
 > Status: 🤖 AI-generated, ⚙️ machine-tested only. Human production testing pending.
-> Default `none`, except **`-md` with native gfn1/gfn2 and ConfSearch children, which use `aspc`
-> since Nov 18, 2026** (explicit `-scf_extrapolation` / `-xtb.scf_extrapolation`, also `none`, wins;
+> Default `none`, except **`-md` with native gfn1/gfn2, which uses `local` since Dec 28, 2026 (`aspc` from Nov 18, 2026;
+> with a cell or spin polarisation still `aspc`), and ConfSearch children, which use `aspc`** (explicit `-scf_extrapolation` / `-xtb.scf_extrapolation`, also `none`, wins;
 > `-sp` and `-opt` keep `none`).
 
 ## What it is
@@ -23,7 +23,7 @@ The prediction is `P_pred = Σ_j w_j · P(n-1-j)` over the history of converged
 steps, with **charge-conserving** weights (`Σ w_j = 1`).
 
 `scf_extrapolation = none` reproduces the existing 1-step warm-start byte-for-byte; it is the global
-default and the default of `-sp` and `-opt`. `-md` (SimpleMD, `simplemd.cpp`) switches native gfn1/gfn2 to `aspc`.
+default and the default of `-sp` and `-opt`. `-md` (SimpleMD, `simplemd.cpp`) switches native gfn1/gfn2 to `local`.
 
 ## Flags
 
@@ -45,7 +45,7 @@ and `-md`.
   converged steps (k=0 → `[2, -1]`, the 2-point linear predictor; k=3 →
   `[5, -10, 10, -5, 1]`). Time-reversible for a fixed MD timestep — the
   recommended scheme for MD.
-- **`local`** (Dec 2026, 🤖, ⚙️, opt-in) — the new geometry is known before the SCF, so each atom gets its own weights: its
+- **`local`** (Dec 2026, 🤖, ⚙️, default of `-md`) — the new geometry is known before the SCF, so each atom gets its own weights: its
   surroundings within 4 Å (`exp(-r/1 Å)` and the direction to every neighbour) are fitted by those of the last 8 geometries
   (sum of the weights 1, ridge 1e-7, starting from `aspc` or the last step, whichever fits better), and the weights are applied to the charges and
   multipoles of the atom. With a cell, spin polarisation or fewer than two steps `aspc` is used. Not time-reversible. Only
@@ -128,7 +128,7 @@ shows `SCF initial guess: aspc extrapolation over N steps`.
 Detrended Etot scatter 0.46 mEh in all rows; the slope scatter is about 0.2 mEh/ps (rough, n = 1), so only the
 difference between the first and last row is not clearly noise. No trajectory left the reference by 5 mEh within 2 ps.
 Wall time of the two 2e-5 rows: 1383 s (none) and 1212 s (aspc), five runs on one machine at the same time, only the
-ratio is meaningful. Test: `cli_sqm_17_md_default_aspc`.
+ratio is meaningful. Test: `cli_sqm_17_md_default_extrapolation`.
 
 ## Weights per atom, `local` (Dec 25, 2026)
 

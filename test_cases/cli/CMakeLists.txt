@@ -392,7 +392,7 @@ add_cli_test(sqm 11_gfn2_provider_check)           # routing anchor — updated 
 add_cli_test(sqm 12_gfn2_scf_precond)              # -scf_precond frag: same energy, fewer SCF iterations, ignored for ions (Oct 2026)
 add_cli_test(sqm 15_flat_flag_routing)             # flat -electronic_temperature routed to the module of -method (Oct 2026)
 add_cli_test(sqm 16_scf_criterion_xtb)              # -scf_criterion xtb / -scf_accuracy: xtb 6.7.1 convergence rule (Nov 2026)
-add_cli_test(sqm 17_md_default_aspc)               # MD with native gfn1/gfn2 extrapolates SCC charges (aspc) by default (Nov 2026)
+add_cli_test(sqm 17_md_default_extrapolation)      # MD with native gfn1/gfn2 extrapolates SCC charges by default ('local', Dec 2026)
 add_cli_test(sqm 18_solvent_names_states)           # solvent names (case, xtb aliases), errors, reference states bar1M/reference (Nov 2026)
 add_cli_test(sqm 19_cosmo_solvation)                # native ddCOSMO vs xtb 6.7.1 --cosmo, FD gradient, errors (Nov 2026)
 add_cli_test(sqm 20_cpcm_solvation)                 # native CPCM vs tblite 0.4.0 --cpcm, FD gradient, errors (Nov 2026)

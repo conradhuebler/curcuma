@@ -534,7 +534,7 @@ does not enter in first order (Dec 25, 2026). Only at the default SCF threshold;
 (one run each.) Energy of a single point against the FP64 products: 1e-8 Eh. Gradient against the CPU at 1410 atoms: 4.3e-7 (gfn2) and 3.4e-7 Eh/A
 (gfn1, 1.7e-7 before) at the default threshold, 4.6e-10 and 9.4e-10 at 1e-9. 40 MD steps without thermostat: total energy equal to 1e-6 Eh.
 
-MD step since then, mean of two seeds (Dec 25, 2026), `aspc` (default) / `-scf_extrapolation local`: 1410 atoms gfn2 454 / 420 ms, gfn1 371 / 354;
+MD step since then, mean of two seeds (Dec 25, 2026), `aspc` (default until Dec 28, 2026) / `-scf_extrapolation local`: 1410 atoms gfn2 454 / 420 ms, gfn1 371 / 354;
 2910 atoms gfn2 1497 / 1399 ms, gfn1 2051 / 1916. With the Cholesky factor on demand: 434 / 401, 345 / 329, 1405 / 1308, 1877 / 1742.
 
 ## After the SCF
