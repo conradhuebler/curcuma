@@ -64,6 +64,7 @@
 #include "src/core/output_symbols.h"
 
 namespace curcuma::xtb {
+namespace shellpair { bool available(); }   // xtb_gradient_shellpair.h
 
 namespace {
 /// Transpose a square n x n matrix in place, in 64 x 64 tiles over up to 8 host threads
@@ -408,7 +409,10 @@ bool XTB::seedEEQGuess(Vector& q_sh_out)
         curcuma::dispersion::D4ChargeModel eeq;
         const int threads = effectiveIntraThreads(nat);
         MklThreadScope blas(threads);   // factorisation
-        q_at = eeq.computeCharges(m_atoms, geom_bohr, static_cast<double>(m_charge), threads);
+        // Large molecules: the factorisation (N^3) costs more than an SCF step of the local density
+        if (m_local_reach > 0.0) q_at = curcuma::dispersion::D4ChargeModel::startCharges(m_atoms, geom_bohr, static_cast<double>(m_charge), threads);
+        if (q_at.size() != nat || !q_at.allFinite())
+            q_at = eeq.computeCharges(m_atoms, geom_bohr, static_cast<double>(m_charge), threads);
     }
     if (q_at.size() != nat || !q_at.allFinite())
         return false;
@@ -1049,7 +1053,7 @@ double XTB::Calculation(bool gradient)
         splitNewOverlap();
         m_local_new = true;
         m_local_reach = m_local_wanted;
-        m_x_pending = carryWanted() || (!m_gpu_scf && !m_external_eigensolver && splitEigensolveAllowed());
+        m_x_pending = carryWanted() || (!m_gpu_scf && !m_external_eigensolver && pairSolverAllowed());
         if (m_x_pending) m_X.resize(0, 0);
         else buildOrthonormalizer();
         t_ortho = clock::now();
@@ -2111,11 +2115,12 @@ double XTB::Calculation(bool gradient)
     if (!use_resident_loop && !(m_pbc_sx_deferred && use_gpu_resident) && !m_gpu_spin_channels && !m_s_pairs) ensureHostIntegrals();   // the host-driven loops read m_S / m_H0 / m_X
     // Fock matrix as blocks of atom pairs only: nobody but the split eigensolve reads it
     const bool pair_fock = mode == ScfMode::Broyden && m_pair_blocks.valid && (m_mp_initialized || !m_pair_blocks.integrals) && m_x_pending
-        && !m_external_eigensolver && !carryWanted() && !m_pseudo_cpu && !scf_jac_active && splitEigensolveAllowed() && !std::getenv("CURCUMA_DUMP_FS")
+        && !m_external_eigensolver && !carryWanted() && !m_pseudo_cpu && !scf_jac_active && pairSolverAllowed() && !std::getenv("CURCUMA_DUMP_FS")
         && (!spin_pol || std::min(m_nalpha, m_nbeta) >= 1.0);
     if (m_local_reach > 0.0) {   // -large_system_mode local
         const char* why = m_gpu_scf ? "it has no GPU path" : openShell() ? "open shell" : m_pbc ? "unit cell"
-            : !pair_fock ? "it needs AVX-512, at least 200 basis functions, the Broyden SCF and the default eigensolver" : nullptr;
+            : !shellpair::available() ? "this build has no kernel for blocks of atom pairs"
+            : !pair_fock ? "it needs at least 200 basis functions, the Broyden SCF and the default eigensolver" : nullptr;
         if (why) {
             CurcumaLogger::warn(fmt::format("large_system_mode local is not used: {}; eigensolves of the whole matrix instead", why));
             m_local_reach = 0.0;

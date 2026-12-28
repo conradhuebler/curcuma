@@ -11,6 +11,7 @@
  */
 #include "xtb_native.h"   // MklThreadScope
 #include "xtb_local_density.h"
+#include "tile_products.h"
 #include "xtb_pieces.h"
 #include "parameters/xtb_params_extra.hpp"
 
@@ -44,11 +45,17 @@ struct Pattern {
     int nb = 0;
     std::vector<std::vector<int>> rows;
     std::vector<int> at;   // nb x nb: place in rows, -1 = none
+    std::vector<std::vector<std::pair<int, int>>> across;   // per row b: the columns k that have it, and its place in rows[k]
     void set(int n, std::vector<std::vector<int>> r)
     {
         nb = n; rows = std::move(r);
         at.assign(static_cast<std::size_t>(n) * n, -1);
-        for (int k = 0; k < n; ++k) for (std::size_t i = 0; i < rows[k].size(); ++i) at[rows[k][i] + static_cast<std::size_t>(k) * n] = static_cast<int>(i);
+        across.assign(n, {});
+        for (int k = 0; k < n; ++k)
+            for (std::size_t i = 0; i < rows[k].size(); ++i) {
+                at[rows[k][i] + static_cast<std::size_t>(k) * n] = static_cast<int>(i);
+                across[rows[k][i]].push_back({ k, static_cast<int>(i) });
+            }
     }
     int find(int b, int k) const { return at[b + static_cast<std::size_t>(k) * nb]; }
 };
@@ -276,56 +283,51 @@ struct LocalDensity::Impl {
             });
         });
     }
-    /// Y = M V, M in the pattern ints (symmetric), on the rows Y has
-    template <typename T> void product(const TilesT<T>& M, const TilesT<T>& V, TilesT<T>& Y) const
+    /// Y (+)= f A B or f A^T B on the tiles Y has. A task makes some block rows of Y: each tile of A is loaded once and multiplied with all
+    /// tiles of B that meet it. By columns of Y the time goes into loading A again and again (Dec 28, 2026).
+    template <typename T> void multiply(TilesT<T>& Y, const TilesT<T>& A, bool transposed, const TilesT<T>& B, double f, bool clear, bool upper = false,
+        const Pattern* only = nullptr) const
     {
-        each(nb, [&](int k) {
-            Y.zero(k);
-            for (std::size_t i = 0; i < Y.p->rows[k].size(); ++i) {
-                auto y = Y.tile(i, k);
-                const int b = Y.p->rows[k][i];
-                for (std::size_t c = 0; c < V.p->rows[k].size(); ++c) {
-                    const int t = ints.find(V.p->rows[k][c], b);   // the transpose of the symmetric tile
-                    if (t >= 0) y.noalias() += M.tile(t, b).transpose() * V.tile(c, k);
+        const int group = transposed ? 4 : 1;
+        each((nb + group - 1) / group, [&](int g) {
+            const int first = g * group, last = std::min(nb, first + group);
+            if (clear)
+                for (int b = first; b < last; ++b) for (const auto& [k, i] : Y.p->across[b]) Y.tile(i, k).setZero();
+            thread_local tiles::Packed<T> a[4];
+            // the middle blocks of all rows of the group, ascending: { block, row, place in the column of A }
+            std::vector<std::array<int, 3>> work;
+            for (int b = first; b < last; ++b)
+                if (transposed) for (std::size_t i = 0; i < A.p->rows[b].size(); ++i) { if (!only || only->find(A.p->rows[b][i], b) >= 0) work.push_back({ A.p->rows[b][i], b, static_cast<int>(i) }); }
+                else for (const auto& [c, i] : A.p->across[b]) if (!only || only->find(b, c) >= 0) work.push_back({ c, b, i });
+            std::sort(work.begin(), work.end());
+            for (std::size_t w = 0, e = 0; w < work.size(); w = e) {
+                const int c = work[w][0];
+                for (e = w; e < work.size() && work[e][0] == c; ++e) {
+                    const auto t = transposed ? A.tile(work[e][2], work[e][1]) : A.tile(work[e][2], c);
+                    a[e - w].set(t.data(), static_cast<int>(transposed ? t.cols() : t.rows()), static_cast<int>(transposed ? t.rows() : t.cols()), transposed);
+                }
+                for (const auto& [k, i] : B.p->across[c]) {
+                    const auto t = B.tile(i, k);
+                    for (std::size_t v = w; v < e; ++v) {
+                        const int b = work[v][1], to = upper && b > k ? -1 : Y.p->find(b, k);
+                        if (to >= 0) tiles::multiply(a[v - w], t.data(), static_cast<int>(t.cols()), static_cast<T>(f), Y.tile(to, k).data());
+                    }
                 }
             }
         });
     }
+    /// Y = M V, on the rows Y has
+    template <typename T> void product(const TilesT<T>& M, const TilesT<T>& V, TilesT<T>& Y) const { multiply(Y, M, false, V, 1.0, true); }
     /// H(l, k) = A_l^T B_k; symmetric: only l <= k is computed
     template <typename T> void gram(const TilesT<T>& A, const TilesT<T>& B, TilesT<T>& H, bool symmetric) const
     {
-        each(nb, [&](int k) {
-            H.zero(k);
-            for (std::size_t i = 0; i < H.p->rows[k].size(); ++i) {
-                const int l = H.p->rows[k][i];
-                if (symmetric && l > k) continue;
-                auto h = H.tile(i, k);
-                const bool few = A.p->rows[l].size() < B.p->rows[k].size();
-                const std::vector<int>& loop = few ? A.p->rows[l] : B.p->rows[k];
-                for (std::size_t c = 0; c < loop.size(); ++c) {
-                    const int ia = few ? static_cast<int>(c) : A.p->find(loop[c], l), ib = few ? B.p->find(loop[c], k) : static_cast<int>(c);
-                    if (ia >= 0 && ib >= 0) h.noalias() += A.tile(ia, l).transpose() * B.tile(ib, k);
-                }
-            }
-        });
+        multiply(H, A, true, B, 1.0, true, symmetric);
         if (symmetric)
             each(nb, [&](int k) {
                 for (std::size_t i = 0; i < H.p->rows[k].size(); ++i)
                     if (const int l = H.p->rows[k][i]; l > k) H.tile(i, k) = H.tile(H.p->find(k, l), l).transpose();
                     else if (l == k) { auto h = H.tile(i, k); const typename TilesT<T>::MatT t = T(0.5) * (h + h.transpose()); h = t; }
             });
-    }
-    /// Y_k += f V_l H(l, k)
-    template <typename T> void add(const TilesT<T>& V, const TilesT<T>& H, TilesT<T>& Y, double f, int k) const
-    {
-        for (std::size_t j = 0; j < H.p->rows[k].size(); ++j) {
-            const int l = H.p->rows[k][j];
-            const typename TilesT<T>::CView h = H.tile(j, k);
-            for (std::size_t i = 0; i < Y.p->rows[k].size(); ++i) {
-                const int t = V.p->find(Y.p->rows[k][i], l);
-                if (t >= 0) Y.tile(i, k).noalias() += T(f) * V.tile(t, l) * h;
-            }
-        }
     }
     double dot(TilesF& a, TilesF& b) const
     {
@@ -338,19 +340,29 @@ struct LocalDensity::Impl {
     {
         each(nb, [&](int k) { Inv.zero(k); for (std::size_t i = 0; i < oo.rows[k].size(); ++i) Inv.tile(i, k) = -E.tile(i, k); });
         for (int it = 0; it < 2; ++it) {   // V <- -E (1 + V)
-            each(nb, [&](int k) { D_.zero(k); for (std::size_t i = 0; i < oo.rows[k].size(); ++i) D_.tile(i, k) = -E.tile(i, k); add(E, Inv, D_, -1.0, k); });
+            each(nb, [&](int k) { D_.zero(k); for (std::size_t i = 0; i < oo.rows[k].size(); ++i) D_.tile(i, k) = -E.tile(i, k); });
+            multiply(D_, E, false, Inv, -1.0, false);
             std::swap(D_, Inv);
         }
         each(nb, [&](int k) { Inv.tile(oo.find(k, k), k).diagonal().array() += 1.0; });
     }
     /// C <- C (C^T S C)^-1/2 by the series, only while E = C^T S C - 1 is above `limit`. Orbitals cut at the reach are not exactly orthonormal
     /// at the minimum of the energy: forcing them to be would undo a part of every correction. The metric is kept instead (Inv).
-    bool orthonormalise(double limit)
+    bool orthonormalise(double limit, bool have_x = false)
     {
         Tiles& SC = fixed ? FC : this->SC;   // S C of the reference stays; FC is free here
         double before = 1e30;
         for (int it = 0; it < 20; ++it) {
-            product(S, C, SC);
+            if (it == 0 && have_x) {   // C = reference + X: S C = its S C + S X, and FP32 is enough for the small part
+                product(Sf, Xf, SXf);
+                // SXf may lie in the upper half of FC = SC: going up, no element is overwritten before it is read
+                each(nb, [&](int k) {
+                    const double* a = this->SC.col[k].data();
+                    const float* x = SXf.col[k].data();
+                    double* y = SC.col[k].data();
+                    for (std::size_t i = 0; i < SC.col[k].size(); ++i) { const double v = x[i]; y[i] = a[i] + v; }
+                });
+            } else product(S, C, SC);
             gram(C, SC, E, true);
             std::vector<double> big(nb, 0.0);
             each(nb, [&](int k) {
@@ -364,8 +376,8 @@ struct LocalDensity::Impl {
             before = e;
             // 1 - E/2 + 3/8 E^2
             each(nb, [&](int k) { D_.zero(k); for (std::size_t i = 0; i < oo.rows[k].size(); ++i) D_.tile(i, k) = -0.5 * E.tile(i, k); });
-            each(nb, [&](int k) { add(E, E, D_, 0.375, k); });
-            each(nb, [&](int k) { X.zero(k); add(C, D_, X, 1.0, k); });
+            multiply(D_, E, false, E, 0.375, false);
+            multiply(X, C, false, D_, 1.0, true);
             each(nb, [&](int k) { C.flat(k) += X.flat(k); });
         }
         return false;
@@ -400,8 +412,9 @@ struct LocalDensity::Impl {
         product(Ff, Df, ADf);
         product(Sf, Df, SXf);
         // Directions cut off at the reach have parts of occupied orbitals further out: these are shifted as well, or the curvature is negative.
-        gram(SCf, Df, Bf, false);
-        each(nb, [&](int k) { add(SXf, Gf, ADf, -1.0, k); add(SCf, Bf, ADf, kShift, k); });
+        multiply(Bf, SCf, true, Df, 1.0, true, false, &near);
+        multiply(ADf, SXf, false, Gf, -1.0, false);
+        multiply(ADf, SCf, false, Bf, kShift, false, false, &near);
     }
     /// The coupled first-order correction for the present F, then C <- C + X
     bool rotate(double accuracy, int most)
@@ -413,10 +426,9 @@ struct LocalDensity::Impl {
         sandwich();
         each(nb, [&](int k) {
             g[k] = G.tile(oo.find(k, k), k).diagonal();
-            R.zero(k);
-            add(FC, Inv, R, -1.0, k);
-            add(SC, H, R, 1.0, k);
         });
+        multiply(R, FC, false, Inv, -1.0, true);
+        multiply(R, SC, false, H, 1.0, false);
         each(nb, [&](int k) { copy(R, Rf, k); copy(G, Gf, k); copy(SC, SCf, k); Xf.zero(k); });
         if (fixed) {   // start with the correction of the step before
             each(nb, [&](int k) { Df.col[k] = X0.col[k]; });
@@ -452,7 +464,7 @@ struct LocalDensity::Impl {
         if (trace) std::fprintf(stderr, "LOCAL               r.z %.2e -> %.2e in %d steps, largest correction %.2e\n", r0, rz, it, angle);
         lap("conjugate gradients");
         if (!(angle < 1.0)) { err = "the orbitals change too much"; return false; }
-        if (!orthonormalise(kMetric)) { err = "the occupied orbitals cannot be made orthonormal within the reach"; return false; }
+        if (!orthonormalise(kMetric, true)) { err = "the occupied orbitals cannot be made orthonormal within the reach"; return false; }
         lap("orthonormal");
         // Mixing of the occupied orbitals with each other hardly changes the energy, but the cut at the reach leaves a force along it, and the
         // orbitals would drift for hundreds of steps. With a fixed reference the density depends on F only.
@@ -527,32 +539,37 @@ struct LocalDensity::Impl {
     /// H = Inv G Inv
     void sandwich()
     {
-        each(nb, [&](int k) { B.zero(k); add(G, Inv, B, 1.0, k); });
-        each(nb, [&](int k) { H.zero(k); add(Inv, B, H, 1.0, k); });
+        multiply(B, G, false, Inv, 1.0, true);
+        multiply(H, Inv, false, B, 1.0, true);
     }
     /// 2 C W C^T, W = Inv (density) or H (energy-weighted), on the upper triangle of the integral blocks. Every pair of W counts: the rows of
     /// C W reach further than those of C, and without them the density is not that of the energy the steps minimise.
     void density(const Tiles& W)
     {
         each(nb, [&](int c) {
-            P.zero(c);
-            // the rows of block c of C W
+            for (std::size_t i = 0; i < ints.rows[c].size(); ++i) if (ints.rows[c][i] <= c) P.tile(static_cast<int>(i), c).setZero();
+            thread_local tiles::Packed<double> a;
+            // row[k] = (W C^T)(k, c), from the orbitals l that have rows in block c
             std::vector<int> at(nb, -1);
             std::vector<Eigen::MatrixXd> row;
-            for (const int l : near.rows[c]) {   // near is symmetric
-                const Tiles::CView cl = std::as_const(C).tile(near.find(c, l), l);
-                for (std::size_t i = 0; i < W.p->rows[l].size(); ++i) {   // W is symmetric
+            for (const auto& [l, t] : near.across[c]) {
+                const Eigen::MatrixXd ct = std::as_const(C).tile(t, l).transpose();
+                for (std::size_t i = 0; i < W.p->rows[l].size(); ++i) {
                     const int k = W.p->rows[l][i];
-                    if (at[k] < 0) { at[k] = static_cast<int>(row.size()); row.emplace_back(Eigen::MatrixXd::Zero(nao[c], no[k])); }
-                    row[at[k]].noalias() += cl * W.tile(static_cast<int>(i), l).transpose();
+                    if (at[k] < 0) { at[k] = static_cast<int>(row.size()); row.emplace_back(Eigen::MatrixXd::Zero(no[k], nao[c])); }
+                    a.set(W.tile(static_cast<int>(i), l).data(), no[k], no[l], false);
+                    tiles::multiply(a, ct.data(), nao[c], 2.0, row[at[k]].data());
                 }
             }
             for (std::size_t i = 0; i < ints.rows[c].size(); ++i) {
                 const int b = ints.rows[c][i];
                 if (b > c) continue;
-                View p = P.tile(i, c);
-                for (const int k : near.rows[b])
-                    if (at[k] >= 0) p.noalias() += 2.0 * C.tile(near.find(b, k), k) * row[at[k]].transpose();
+                double* p = P.tile(static_cast<int>(i), c).data();
+                for (const auto& [k, t] : near.across[b]) {
+                    if (at[k] < 0) continue;
+                    a.set(std::as_const(C).tile(t, k).data(), nao[b], no[k], false);
+                    tiles::multiply(a, row[at[k]].data(), nao[c], 1.0, p);
+                }
             }
         });
     }
@@ -703,6 +720,31 @@ bool LocalDensity::weighted(const Pairs& w)
 } // namespace curcuma::xtb
 
 namespace curcuma::xtb {
+
+/// Energy-weighted density of the last LocalDensity step on the blocks of atom pairs.
+bool XTB::localWeightedPairs()
+{
+    auto& cols = m_pair_blocks.columns;
+    return m_local->weighted([&](int j, const std::function<void(int, double*)>& visit) {
+        double* x = cols[j].w.data();
+        for (const int i : cols[j].atom) { visit(i, x); x += m_pair_blocks.n_ao[i] * m_pair_blocks.n_ao[j]; }
+    });
+}
+
+/// P as a dense matrix after a LocalDensity step: zero for the pairs of atoms without overlap, where it is not calculated.
+void XTB::completeLocalDensity()
+{
+    m_wfn.P = Matrix::Zero(m_basis.nao, m_basis.nao);
+    scatterPairBlocks(&PairBlocks::Column::p, false, m_wfn.P);
+}
+
+/// The SCF can run on the blocks of atom pairs alone: with LocalDensity on every processor, else only with the split eigensolve (AVX-512).
+bool XTB::pairSolverAllowed() const
+{
+    if (splitEigensolveAllowed()) return true;
+    return m_local_reach > 0.0 && m_basis.nao >= 200 && !openShell() && !m_pbc && !m_gpu_scf && !m_external_eigensolver && !m_pseudo_cpu && !carryWanted()
+        && m_scf_mode == ScfMode::Broyden && m_eigensolver != "native" && m_eigensolver != "dnc" && m_eigensolver != "lobpcg" && m_eigensolver != "purify";
+}
 
 /// One SCF step with LocalDensity on the blocks of atom pairs. false: not possible, the eigensolve takes over for this geometry.
 bool XTB::localDensityStep()

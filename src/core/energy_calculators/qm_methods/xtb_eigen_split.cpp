@@ -243,6 +243,7 @@ void XTB::completeDensity()
     if (!m_density_pairs) return;
     if (m_channels) { completeSpinDensity(); return; }
     m_density_pairs = false;
+    if (m_local_last) { completeLocalDensity(); return; }
     MklThreadScope threads(effectiveIntraThreads(m_atomcount));
     const bool ok = m_split->pending_f ? weightedSquare(m_split->f, m_split->ncol, m_wfn.focc, m_wfn.P)
                                        : weightedSquare(m_split->d, m_split->ncol, m_wfn.focc, m_wfn.P);
@@ -422,13 +423,7 @@ bool XTB::splitWeightedDensity(Matrix& W) const
 /// The gradient has the same cutoff for its shell pairs as the blocks (S < 1e-19 elsewhere).
 bool XTB::splitWeightedPairs()
 {
-    if (m_local_last) {
-        auto& cols = m_pair_blocks.columns;
-        return m_local->weighted([&](int j, const std::function<void(int, double*)>& visit) {
-            double* x = cols[j].w.data();
-            for (const int i : cols[j].atom) { visit(i, x); x += m_pair_blocks.n_ao[i] * m_pair_blocks.n_ao[j]; }
-        });
-    }
+    if (m_local_last) return localWeightedPairs();
     if (m_channels) return spinWeightedPairs();
     if (!m_split || !m_split->valid || (m_split->pending_f && !m_split->r.last) || !m_pair_blocks.valid) return false;
     MklThreadScope threads(effectiveIntraThreads(m_atomcount));
@@ -1073,13 +1068,18 @@ bool XTB::splitSpinSolve(const Matrix&, const Matrix&) { return false; }
 bool XTB::splitFactorOverlap() { return false; }
 bool XTB::splitEigensolve(const Matrix&, const std::function<void(const std::function<void()>&)>&) { return false; }
 bool XTB::splitWeightedDensity(Matrix&) const { return false; }
-bool XTB::splitWeightedPairs() { return false; }
+bool XTB::splitWeightedPairs() { return m_local_last && localWeightedPairs(); }
 void XTB::completeOrbitals() {}
 bool XTB::refineStep() { return false; }
 bool XTB::refineCarry() { return false; }
 bool XTB::refineEigenvectors(bool) { return false; }
-void XTB::completeDensity() {}
-void XTB::splitNewOverlap() { m_channels = false; m_pair_blocks.valid = false; }
+void XTB::completeDensity()
+{
+    if (!m_density_pairs) return;
+    m_density_pairs = false;
+    if (m_local_last) completeLocalDensity();
+}
+void XTB::splitNewOverlap() { m_channels = false; m_pair_blocks.valid = m_density_pairs = m_fock_pairs = false; }
 void XTB::splitDrop() {}
 #endif
 

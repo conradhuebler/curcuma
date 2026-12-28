@@ -60,21 +60,49 @@ gfn2 unless noted, against the eigensolves of the same binary. dG: largest diffe
 
 gfn2, 8 threads, single point with gradient, one run each, wall time.
 
-| atoms | eigensolves | reach 8 | reach 12 |
-|---:|---:|---:|---:|
-| 648 | 0.3 s | 0.85 s (first version) | - |
-| 1410 | 1.9 s | - | 2.6 s |
-| 2910 | 10.8 s | 3.9 s | 6.6-7.7 s |
-| 3000 (water) | 9.5 s | - | 8.6 s |
-| 5640 | not finished after 95 s | - | 10 s |
-| 7320 | not measured | - | 17 s |
-| 10200 (water) | not measured | - | 46 s |
-| 11280 | not measured | - | 22 s |
-| 12900 (water) | not measured | - | 62 s |
-| 15000 (water) | not measured | - | 82 s |
+| atoms | eigensolves | local, reach 12, before | local, reach 12, now | peak memory now |
+|---:|---:|---:|---:|---:|
+| 1410 (polymer) | 1.6 s | 2.6 s | 1.1 s | 0.60 GB |
+| 1500 (water) | 1.3 s | - | 1.9 s | 0.69 GB |
+| 2910 (polymer in water) | 8.5 s | 6.6-7.7 s | 3.3 s | 1.25 GB |
+| 3000 (water) | 7.8 s | 8.4 s | 3.9 s | 1.54 GB |
+| 10200 (water) | not measured | 46 s | 20 s | 6.9 GB |
+| 11280 (polymer) | not measured | 22.5 s | 10.7 s | 4.9 GB |
+| 12900 (water) | not measured | 62 s | 27 s | 9.2 GB |
+| 15000 (water) | not measured | 82 s | 35 s | 11.6 GB |
 
-It pays from about 2000 to 3000 atoms. Below that the eigensolves are faster and exact. The scaling is close to linear for the polymers;
-in water, where 12 Bohr is still a large part of the box, 3.4 times the atoms took 5.5 times as long (3000 to 10200 atoms).
+It pays from about 1400 (polymer) to 2000 atoms (water). Below that the eigensolves are faster and exact. "Before" = the state before the
+changes of the next section (Dec 28, 2026). In water 12 Bohr is still a large part of the box at 3000 atoms: 5 times the atoms take 9 times as long.
+
+### Time per SCF step (Dec 28, 2026)
+
+The block products ran at 400 (FP64) and 900 Gflop/s (FP32) on 8 cores, about half of what the cores can do. What was changed:
+
+- **Own kernel for the block products** (`tile_products.h`) instead of Eigen's: a block is copied to aligned panels once and multiplied with all
+  blocks that meet it. This needs the products ordered by the rows of the result; ordered by columns, every block of the left factor is
+  loaded again for each column. FP64 400 to 1050, FP32 900 to 2000 Gflop/s, the density 2.1 times as fast.
+- **The shift of the occupied orbitals acts on the rows within the reach only** (`apply()`): C^T S D and S C (..) take half the time or less. The operator
+  stays symmetric, the solution of the linear equations is the same, the number of steps too.
+- **S C after a step from S C before it plus S X in FP32**, X = the small correction, instead of a new FP64 product.
+- **Start charges by conjugate gradients on an FP32 matrix** (`D4ChargeModel::startCharges`), only with `local`: 2300 to 540 ms before the SCF at 11280
+  atoms, charges within 1.3e-5 e of the factorisation, which is still used when the steps fail.
+
+Energies agree with the state before within 1e-7 Eh, gradients within 1e-8 Eh/Angstrom (3000 and 11280 atoms), same number of SCF steps.
+
+**Processors without AVX-512**: `local` ran only where the split eigensolve runs (AVX-512, AMD). It now runs on every x86-64 Linux build and picks the kernel at
+run time: AVX-512, AVX2 with FMA, or plain loops. Measured on the same processor (Ryzen 9 9950X3D, 8 threads) with the other kernels switched on by
+`CURCUMA_AVX512_PRODUCT=0 CURCUMA_TILES=avx2|plain`; **not run on a processor that has no AVX-512**:
+
+| atoms | eigensolves without AVX-512 | local, AVX2 | local, plain loops | local, AVX-512 |
+|---:|---:|---:|---:|---:|
+| 648 (water) | 0.5 s | 1.1 s | - | - |
+| 1410 (polymer) | 6.8 s | 2.5 s | - | 1.1 s |
+| 1500 (water) | 4.9 s | 4.8 s | - | 1.9 s |
+| 3000 (water) | 36.9 s | 9.2 s | 15.1 s | 3.9 s |
+| 11280 (polymer) | not measured | 20.1 s | 30.7 s | 10.6 s |
+
+AVX2 and AVX-512 gave the same gradient to the last printed digit. macOS and Windows builds have no kernel for the blocks of atom pairs
+(`xtb_gradient_shellpair.h` is Linux only): there `local` still falls back to the eigensolves with a warning.
 
 Peak memory, first version and after the changes of Dec 28, 2026 (energies and gradient files are the same to the last digit, in both modes):
 
@@ -114,7 +142,7 @@ The figures for 11280 and 10200 atoms were taken before the last of the steps be
   14 fs, from an unrelaxed start with a step of 1 fs. No long run was made.
 - `CURCUMA_LOCAL_ACCURACY` 0.2 and 0.35 instead of 0.1 take more SCF steps and save no time (25.1 and 26.7 s).
 
-Threads (gfn2, energy only, one thread per core, one run each, wall time; speed-up against the fewest threads of the row):
+Threads, before the changes of the time per step (gfn2, energy only, one thread per core, one run each, wall time; speed-up against the fewest threads of the row):
 
 | system | 1 | 2 | 4 | 8 |
 |---|---:|---:|---:|---:|
@@ -162,7 +190,7 @@ Against eigensolves, both filled as at 0 K, reach 12 Bohr:
 
 ## Limits
 
-- CPU, closed shell, no unit cell, Broyden SCF, AVX-512, at least 200 basis functions. Everything else gives a warning
+- CPU (Linux, x86-64), closed shell, no unit cell, Broyden SCF, at least 200 basis functions. Everything else gives a warning
   and the eigensolves; the result is then the normal one. The same holds when the steps fail (gap too small, no bond to cut).
 - No orbital energies, no HOMO-LUMO gap, no orbitals: the getters return nothing, the output says so.
 - A small gap is noticed only when the steps fail. For a system with an unknown gap compare a smaller piece with the normal SCF.
@@ -170,10 +198,10 @@ Against eigensolves, both filled as at 0 K, reach 12 Bohr:
   without a refusal. Each geometry starts again from the pieces.
 - Not tested: transition metals, solvation, long molecular dynamics, optimisation of a molecule larger than the reach by much, conjugated or
   metallic systems, more than 15000 atoms.
-- Diagnostics: `CURCUMA_LOCAL_TRACE=1` (times and steps), `CURCUMA_LOCAL_PIECE`, `CURCUMA_LOCAL_EXTRA`, `CURCUMA_LOCAL_ACCURACY`.
+- Diagnostics: `CURCUMA_LOCAL_TRACE=1` (times and steps), `CURCUMA_LOCAL_PIECE`, `CURCUMA_LOCAL_EXTRA`, `CURCUMA_LOCAL_ACCURACY`, `CURCUMA_TILES=avx2|plain`.
 
 ## Checks
 
-`xtb_local_density` (energy and gradient against the eigensolves for gfn2 and gfn1, difference quotients, open shell, charge, wrong reach),
+`xtb_local_density` (energy and gradient against the eigensolves for gfn2 and gfn1, kernels for AVX2 and without vectors, difference quotients, open shell, charge, wrong reach),
 `large_system_modes`, `gpu_plugin_abi*` (ABI 62), all 16 `xtb_sycl_*` tests on two Arc Pro B70 after the move of `xtb_pieces`, `nvcc` compiles
 `xtb_gpu_context.cu`. Not run: CUDA and ROCm devices.

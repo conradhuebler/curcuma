@@ -18,7 +18,7 @@ exploiting locality. They are opt-in via `-large_system_mode`; the default
 -large_system_mode local       # localised occupied orbitals (Dec 2026), with gradient: SQM_LOCAL_DENSITY_2026-12.md
 ```
 
-**For a large connected, closed-shell molecule with a gap use `local`** (faster than the dense SCF from about 2000 to 3000
+**For a large connected, closed-shell molecule with a gap use `local`** (faster than the dense SCF from about 1400 to 2000
 atoms, a few uEh off, with gradient): [SQM_LOCAL_DENSITY_2026-12.md](SQM_LOCAL_DENSITY_2026-12.md). The rest of this page is about the
 other three modes.
 

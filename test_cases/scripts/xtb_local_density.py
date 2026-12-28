@@ -42,7 +42,7 @@ work = keep.name
 bad = 0
 
 
-def run(system, name, *flags, move=None, gradient=False, kelvin="0"):
+def run(system, name, *flags, move=None, gradient=False, kelvin="0", env=None):
     """Energy, gradient (list of 3 nat) and output of a single point."""
     d = os.path.join(work, system + name)
     os.makedirs(d, exist_ok=True)
@@ -54,7 +54,7 @@ def run(system, name, *flags, move=None, gradient=False, kelvin="0"):
     cmd = [curcuma, "-sp", "m.xyz", "-no_bmt", "-threads", "4", "-scf_threshold", "1e-9", "-electronic_temperature", kelvin, "-charge", charge.get(system, "0"), *flags]
     if gradient:
         cmd += ["-dump_gradient", "g.txt"]
-    r = subprocess.run(cmd, cwd=d, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    r = subprocess.run(cmd, cwd=d, capture_output=True, text=True, stdin=subprocess.DEVNULL, env=dict(os.environ, **(env or {})))
     out = re.sub(r"\x1b\[[0-9;]*m", "", r.stdout + r.stderr)
     e = re.findall(r"Single Point Energy = (-?\d+\.\d+)", out)
     g = None
@@ -78,10 +78,10 @@ for system, method in (("complex", "gfn2"), ("triose2", "gfn2"), ("triose2", "gf
     local = ["-method", method, "-large_system_mode", "local"]
     e0, g0, _ = run(system, method, "-method", method, gradient=True)
     e1, g1, out = run(system, method + "_local", *local, gradient=True)
-    if "local is not used: it needs" in out:
-        print("SKIP: no AVX-512 on this machine")
+    if "local is not used: this build" in out:
+        print("SKIP: no kernel for the blocks of atom pairs in this build")
         sys.exit(77)
-    check("eigensolves of the whole matrix instead" not in out, name + ": the solver took every step")
+    check("local is not used" not in out and "eigensolves of the whole matrix instead" not in out, name + ": the solver took every step")
     check(e0 is not None and e1 is not None and abs(e1 - e0) < 1e-6, "%s: energy %s, eigensolves %s" % (name, e1, e0))
     ok = bool(g0 and g1) and len(g0) == len(g1) == 3 * len(systems[system])
     check(ok and max(abs(a - b) for a, b in zip(g0, g1)) < 5e-6, name + ": gradient" + (", largest difference %.1e" % max(abs(a - b) for a, b in zip(g0, g1)) if ok else " missing"))
@@ -91,6 +91,14 @@ for system, method in (("complex", "gfn2"), ("triose2", "gfn2"), ("triose2", "gf
             p, m = (run(system, "fd", *local, move=(atom, axis, t))[0] for t in (h, -h))
             fd = (p - m) / (2 * h) if p is not None and m is not None else float("nan")
             check(abs(fd - g1[3 * atom + axis]) < 1e-5, "%s: atom %d axis %d, difference quotient %.7f, gradient %.7f" % (name, atom, axis, fd, g1[3 * atom + axis]))
+
+# the kernels for processors without AVX-512, there without the split eigensolve as well
+for system, method, tiles in (("complex", "gfn2", "avx2"), ("triose2", "gfn1", "avx2"), ("triose2", "gfn2", "plain")):
+    flags = ["-method", method, "-large_system_mode", "local"]
+    e0, g0, _ = run(system, method + "_local", *flags, gradient=True)
+    e1, g1, out = run(system, method + tiles, *flags, gradient=True, env={"CURCUMA_AVX512_PRODUCT": "0", "CURCUMA_TILES": tiles})
+    ok = bool(g0 and g1) and max(abs(a - b) for a, b in zip(g0, g1)) < 1e-7 and abs(e0 - e1) < 1e-7
+    check(ok and "eigensolves of the whole matrix instead" not in out, "%s %s: kernel %s, energy %s and %s" % (system, method, tiles, e1, e0))
 
 e2, _, out = run("triose2", "radical", "-method", "gfn2", "-large_system_mode", "local", "-spin", "2", "-scf_allow_unconverged", "true")
 check("is not used: open shell" in out and e2 is not None, "open shell: warning and eigensolves")

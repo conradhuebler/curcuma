@@ -186,7 +186,7 @@ Stand.
 ## 2. Leistung
 
 - **`-large_system_mode local`: nächste Schritte** (2026-12-28): offene Schalen; Übergangsmetall-Ionen und Protonentransfer testen; von der Coulomb-Matrix liegt noch das obere Dreieck vor (1.6 GB bei 15000 Atomen);
-  je SCF-Schritt kosten Residuum und CG etwa gleich viel (je 2.2 s bei 10200 Atomen). [SQM_LOCAL_DENSITY_2026-12.md](docs/SQM_LOCAL_DENSITY_2026-12.md)
+  auf einem Prozessor ohne AVX-512 messen; Paarblock-Kern `xtb_gradient_shellpair.h` für macOS/Windows. [SQM_LOCAL_DENSITY_2026-12.md](docs/SQM_LOCAL_DENSITY_2026-12.md)
 - **GFN-FF CUDA, `gfnff_gpu_tuned_ab_{small,large}` rot auf RTX A4500** (26.12.2026): `dev_cuda_hb_shared 0` weicht in `diag.jsonl` (Gradientennorm, ~1e-16) ab, Gradient und `md.csv` bitgleich; auch ohne den `REST`-Zweig. Reiner `devel/methods`-Bau hier nicht geprüft.
 - **GFN-FF CUDA, (H, B)-Liste auf der Karte testen** (2026-12-26): übersetzt, nie gelaufen. `ctest -R gfnff_gpu_tuned_ab`, `ctest -L gfnff_gpu`, Zeiten mit `-gfnff.dev_stepphase 1`; abschalten mit `-gfnff.dev_hb_alpha_device 0`. [docs/GFNFF_CUDA_MULTIGPU_TILES_2026-12.md](docs/GFNFF_CUDA_MULTIGPU_TILES_2026-12.md)
 - **GFN-FF CUDA Multi-GPU**: `dev_list_split` INACTIVE (kein sicherer Gewinn); offen: D4 gegen CG-Kacheln auf den Helfern (Aufteilen und Kachelgewicht brachten nichts), EEQ-Startwert; `dev_cuda_hb_xe` als Standard entscheiden. [docs/GFNFF_CUDA_MULTIGPU_TILES_2026-12.md](docs/GFNFF_CUDA_MULTIGPU_TILES_2026-12.md)

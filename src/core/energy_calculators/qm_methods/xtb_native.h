@@ -1835,6 +1835,9 @@ private:
     void carryEigenvectors(bool orbitals = true);   // false: the orbital energies are enough
     // Eigensolve in parts, occupied orbitals only (xtb_eigen_split.cpp, Claude Generated, Dec 2026)
     bool splitEigensolveAllowed() const;
+    bool localWeightedPairs();
+    void completeLocalDensity();
+    bool pairSolverAllowed() const;     ///< xtb_local_density.cpp
     bool splitFactorOverlap();
     int  splitThreads(int all) const;   ///< size of the thread team of the SCF, all = threads that may be used
     bool splitEigensolve(const Matrix& F, const std::function<void(const std::function<void()>&)>& placed);
