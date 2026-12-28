@@ -11,7 +11,7 @@
  */
 #pragma once
 
-#include "avx512_product.h"
+#include "symmetric_eigensolver.h"
 
 #include <Eigen/Dense>
 #include <array>
@@ -21,16 +21,9 @@ namespace curcuma::xtb {
 
 struct EigenSplit {
     template <class T> using Mat = Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic>;
-    template <class T> struct Part {
+    template <class T> struct Part : eig::SymmetricSolver<T> {
         std::vector<unsigned char> tiles;   // tiles of the density with a pair of near atoms, empty: not made
         double tiles_part = 1.0;            // their part of all tiles
-        avx512::Packed<T> inv, inv_t;   // L^-1 and L^-T, S = L L^T
-        avx512::Packed<T> left;         // workspace of the density
-        bool ready = false;
-        Mat<T> A, Z, C;                 // Householder vectors; workspace n x n; the occupied orbitals
-        Mat<T> Y, W, HW;                // workspace, kept: new pages in every iteration cost time
-        std::vector<T> tau, d, e;       // tridiagonal matrix
-        std::vector<std::array<avx512::Packed<T>, 3>> blocks;   // applyQ: V^T, H, V of every block of Householder vectors
     };
     Part<double> d;
     Part<float> f;

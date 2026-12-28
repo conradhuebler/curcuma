@@ -939,7 +939,7 @@ set_tests_properties(native_eigensolver PROPERTIES TIMEOUT 60 LABELS "native_xtb
 # Same binary, the alternative tridiagonalization backends (CURCUMA_EIG_TRED2):
 # 'blocked' = our MKL-free BLAS-3 panel reduction with compact-WY block-Q accumulation
 # (the GPU-portable kernel), 'scalar' = the unvectorized reference baseline. The default
-# run above covers Eigen's vectorized reduction. Claude Generated.
+# run above covers the solver in parts (symmetric_eigensolver.h), 'eigen' = Eigen's reduction, the path of small matrices. Claude Generated.
 add_test(NAME native_eigensolver_blocked COMMAND test_native_eigensolver
          WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(native_eigensolver_blocked PROPERTIES TIMEOUT 60
@@ -948,6 +948,12 @@ add_test(NAME native_eigensolver_scalar COMMAND test_native_eigensolver
          WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(native_eigensolver_scalar PROPERTIES TIMEOUT 60
     LABELS "native_xtb;eigensolver" ENVIRONMENT "CURCUMA_EIG_TRED2=scalar")
+foreach(variant "eigen;CURCUMA_EIG_TRED2=eigen" "avx2;CURCUMA_SIMD=avx2" "plain;CURCUMA_SIMD=plain")
+    list(GET variant 0 name)
+    list(GET variant 1 setting)
+    add_test(NAME native_eigensolver_${name} COMMAND test_native_eigensolver WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(native_eigensolver_${name} PROPERTIES TIMEOUT 60 LABELS "native_xtb;eigensolver" ENVIRONMENT "${setting}")
+endforeach()
 
 # Claude Generated (Jun 2026): 0 K density-matrix purification kernel (the GEMM-only
 # `-eigensolver purify` density path) vs the occupied-subspace projector from Eigen.

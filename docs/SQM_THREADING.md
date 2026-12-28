@@ -1138,6 +1138,38 @@ kernels; BLAS and LAPACK symbols checked with `LD_DEBUG=bindings`), Ryzen 9 9950
 - Three runs each of gfn2 (231 and 1500 atoms, also the LAPACK path), GFN-FF and hf with OpenBLAS: bit-identical gradient files.
 - **Not tested:** an Intel processor (MKL is made for those), other thread counts, OpenBLAS with its own thread pool (pthreads), the ctest suite on the OpenBLAS build.
 
+## One eigensolver for all methods (Dec 28, 2026)
+
+AI-generated, machine-tested. The eigensolve in parts was a set of member functions of the native xTB class. Its general part is now
+`curcuma::eig::SymmetricSolver<double|float>` (`symmetric_eigensolver.h`): matrices in, eigenvalues, orbitals and density out, no knowledge of a method.
+
+| caller | uses |
+|---|---|
+| gfn1/gfn2, `xtb_eigen_split.cpp` | FP64 and FP32, F C = S C eps with L^-1, wanted orbitals only, density on atom pairs |
+| `eigsolver::solveSymmetric` (`native_eigensolver.cpp`): HF/DFT, NDDO, EHT, `-eigensolver native` | FP64, A C = C eps, all orbitals, from 100 functions on; below, and without own kernels, the code before |
+
+`solveSymmetric` alone, random symmetric matrix, FP64, Ryzen 9 9950X3D, best of 2 to 5:
+
+| functions | 1 thread, before / now | 8 threads, before / now | 8 threads, AVX2 forced |
+|---|---:|---:|---:|
+| 200 | 4.2 / 2.3 ms | 2.8 / 1.1 ms | 1.1 ms |
+| 400 | 18.3 / 8.5 ms | 14.4 / 2.6 ms | - |
+| 800 | 112 / 45 ms | 79 / 9.0 ms | 11.6 ms |
+| 1600 | 692 / 214 ms | 584 / 43 ms | 60 ms |
+
+- Whole calculations: J/K dominates in HF/DFT (caffeine def2-TZVP with RI-JK 10.5 to 10.2 s, one run each); pm3/am1/mndo of PEO8 0.07 to 0.05 s.
+- gfn1/gfn2 bit-identical to before: 8 cases (231 to 1500 atoms, AVX2, FP64 only, spin polarisation, `local`). HF/DFT, NDDO, EHT: same printed energies, HF gradients
+  within 3e-13 Eh/A.
+- Accuracy: reconstruction of A 5e-15 instead of 1e-12 (relative) for a spectrum with deep core levels.
+- `solveSymmetric` gives the same bits for every number of threads: its sums are made in 16 fixed parts (`reduceToTridiagonal`, `DivideConquer::solve`), at most 7 % slower
+  from 400 functions on. The code before did not (100 to 1500 functions); the thread tests of the QM gradients passed with it by the size of their molecules. gfn1/gfn2 keep one
+  part per thread.
+- `CURCUMA_EIG_TRED2=eigen|blocked|scalar` still selects the code before.
+- Tests: 1011 native QM tests, 96 CPU, 43 MD, 16 on two Intel cards. Three thread tests of the native QM fail here for reasons outside this solver (TODO.md); four tests that failed
+  under load pass alone.
+- **Not done:** the FP64 steps without an eigensolve (`refineStep`), FP32 iterations and `local` for HF/DFT; the smaller eigensolves in `qm_ri.cpp` and `qm_scf.cpp` that call Eigen directly.
+- **Not tested:** an Intel processor with AVX-512 (keeps the code before), macOS and Windows.
+
 ## Tested / not tested
 
 - **Tested:** energy and gradient bit-identical between t1 and t8 on `complex` (gfn1
