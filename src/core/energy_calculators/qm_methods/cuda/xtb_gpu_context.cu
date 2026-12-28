@@ -47,6 +47,7 @@
 #include "src/core/energy_calculators/qm_methods/cuda/xtb_distributed_eigensolver.h"
 #ifdef USE_SYCL
 #include "src/core/energy_calculators/qm_methods/host_lapack.h"
+#include "../../sycl/xtb_split.h"
 #include <atomic>
 #endif
 
@@ -741,6 +742,23 @@ struct XtbGpuContext::Impl {
         long             valid = -1;      ///< solve_count of the step whose orbitals C are
         const float*     of = nullptr;    ///< the orbitals on the first card that C copies
     } second;
+    /// Orbitals split by rows over the cards (xtb_split.h, Claude Generated, Dec 2026): CURCUMA_GPU_SPLIT = number of cards, 0 = off. No dense matrix then: F in dSpF.
+    std::unique_ptr<XtbSplitOrbitals> split;
+    std::vector<cudaStream_t> split_streams;
+    CudaBuffer<double> dSpF;
+    bool split_on = false, split_first = false;
+    static int splitCards() { static const int v = [] { const char* e = std::getenv("CURCUMA_GPU_SPLIT"); return e && *e ? std::atoi(e) : 0; }(); return v; }
+    bool splitWanted() const { return splitCards() > 0 && sparse && !loop_open && !spin_channels && !pot_pbc && !dens_compl; }
+    bool splitBegin(int n);
+    bool splitMolecules(const std::vector<std::vector<int>>& ao, const std::vector<int>& off, const std::vector<int>& first, const std::vector<int>& place, const std::vector<double>& c,
+                        const std::vector<std::vector<float>>& large);
+    void splitRelease()
+    {
+        split.reset(); split_on = false;
+        for (cudaStream_t s : split_streams) cudaStreamDestroy(s);
+        split_streams.clear();
+        dSpF.free();
+    }
     CudaBuffer<float> dSecF, dSecP;       ///< first card: stored entries of F; the second card's part of the density
     long solve_count = 0;                 ///< eigensolves and rotation steps so far
     bool second_failed = false;
@@ -883,6 +901,7 @@ struct XtbGpuContext::Impl {
     bool deferFactor(int nao)
     {
         static const bool on = [] { const char* e = std::getenv("CURCUMA_GPU_LAZY_CHOL"); return !(e && *e == '0'); }();
+        if (splitWanted()) return true;
         const bool molecules = !dCarry.ptr && fragWanted(nao) && !frag_failed;
         return on && !distReady(nao, false) && (molecules || (dCarry.ptr && carry_n == nao && carry_age < carry_max && (carry_age == 0 || scf_steps <= carry_steps_ref + 4)))
             && !dens_compl && !std::getenv("CURCUMA_GPU_FAIL_LPROBE");
@@ -1460,6 +1479,7 @@ struct XtbGpuContext::Impl {
         releaseDensityHelpers();
 #ifdef USE_SYCL
         releaseSecond();
+        splitRelease();
 #endif
         mp_otf = false;
         p_dense_valid = true;
@@ -1649,7 +1669,8 @@ __global__ void k_overlap_h0(
     const double* __restrict__ se, const int* __restrict__ z,
     const int* __restrict__ valence, const double* __restrict__ xyz,
     double* __restrict__ S, double* __restrict__ H0,
-    const int* __restrict__ at_kind, const double* __restrict__ cut2, int nk)
+    const int* __restrict__ at_kind, const double* __restrict__ cut2, int nk,
+    const int* __restrict__ diag)   // diag != nullptr: S, H0 on the stored entries, pairs on one atom only; diag[nu] = entry (nu,nu)
 {
     const int a = blockIdx.x * blockDim.x + threadIdx.x;
     const int b = blockIdx.y * blockDim.y + threadIdx.y;
@@ -1731,7 +1752,7 @@ __global__ void k_overlap_h0(
                                       pb_alpha, pb_coeff, npb, xa, ya, za, xb, yb, zb);
                 if (iat == jat && a == b && ia == jb) s_ab = 1.0;
             }
-            const size_t idx = static_cast<size_t>(mu) + static_cast<size_t>(nu) * nao;
+            const size_t idx = diag ? static_cast<size_t>(diag[nu] + mu - nu) : static_cast<size_t>(mu) + static_cast<size_t>(nu) * nao;
             S[idx]  = s_ab;
             H0[idx] = avg_eps * h_factor * s_ab;
         }
@@ -2439,7 +2460,8 @@ __global__ void k_overlap_h0_shellpair(
     const int* __restrict__ sh_prim_off, const double* __restrict__ prim_alpha, const double* __restrict__ prim_coeff,
     const double* __restrict__ sh_zeta, const double* __restrict__ shpoly, const int* __restrict__ valence,
     const int* __restrict__ z, const double* __restrict__ se, const double* __restrict__ xyz,
-    double Lx, double Ly, double Lz, int ntr, const double* __restrict__ trans, double cut2, double* __restrict__ S, double* __restrict__ H0)
+    double Lx, double Ly, double Lz, int ntr, const double* __restrict__ trans, double cut2, double* __restrict__ S, double* __restrict__ H0,
+    const int* __restrict__ colptr, const int* __restrict__ perm)   // colptr != nullptr: S, H0 on the stored entries
 {
     const int t = blockIdx.x * blockDim.x + threadIdx.x;
     if (t >= npair) return;
@@ -2508,8 +2530,10 @@ __global__ void k_overlap_h0_shellpair(
                     for (int ca = 0; ca < CA; ++ca) v += d_sph_cart_coeff(LA, i, ca) * d_sph_cart_coeff(LB, j, cb) * sc[ca + CA*cb];
             if constexpr (PBC) hv = hc[kc]; else hv = h * v;
             const size_t mu = mu0 + i, nu = nu0 + j;
-            S[mu + nu * n] = S[nu + mu * n] = v;
-            H0[mu + nu * n] = H0[nu + mu * n] = hv;
+            size_t e = mu + nu * n, et = nu + mu * n;
+            if (colptr) { e = static_cast<size_t>(colptr[nu] + (e0 - colptr[nu0]) + i); et = static_cast<size_t>(perm[e]); }
+            S[e] = S[et] = v;
+            H0[e] = H0[et] = hv;
         }
 }
 
@@ -3162,7 +3186,7 @@ __global__ void k_build_fock_sp(double* __restrict__ F, int n, int nnz,
     const int e = blockIdx.x * blockDim.x + threadIdx.x;
     if (e >= nnz) return;
     const int mu = row[e], nu = col[e];
-    const size_t mn = static_cast<size_t>(mu) + static_cast<size_t>(nu) * n;
+    const size_t mn = n > 0 ? static_cast<size_t>(mu) + static_cast<size_t>(nu) * n : static_cast<size_t>(e);   // n = 0: F on the stored entries
     double f = H0sp[e] - 0.5 * Ssp[e] * (vao[mu] + vao[nu]);
     if (dp_sp) {
         const size_t ne = static_cast<size_t>(nnz);
@@ -7953,6 +7977,13 @@ __global__ void k_gather_entries(const T* __restrict__ A, const int* __restrict_
     if (e < m) out[e] = static_cast<double>(A[row[e] + static_cast<size_t>(col[e]) * n]);
 }
 
+// out[e] = A[at[e]], 0 for at[e] < 0 (Claude Generated, Dec 2026).
+__global__ void k_gather_list(const double* __restrict__ A, const int* __restrict__ at, double* __restrict__ out, int m)
+{
+    const int e = blockIdx.x * blockDim.x + threadIdx.x;
+    if (e < m) out[e] = at[e] < 0 ? 0.0 : A[at[e]];
+}
+
 // A(row[e], col[e]) = v[e] (Claude Generated, Dec 2026).
 __global__ void k_scatter_entries(const double* __restrict__ v, const int* __restrict__ row, const int* __restrict__ col, float* __restrict__ A, int n, int m)
 {
@@ -7975,6 +8006,24 @@ __global__ void k_place_block(const float* __restrict__ B, const int* __restrict
     if (e < static_cast<size_t>(m) * m) A[row[e % m] + static_cast<size_t>(col[e / m]) * n] = B[e];
 }
 
+// loc[idx[i]] = i; F and S among the functions with loc >= 0 as m x m matrices (Claude Generated, Dec 2026).
+__global__ void k_local_index(const int* __restrict__ idx, int* __restrict__ loc, int m)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < m) loc[idx[i]] = i;
+}
+__global__ void k_block_entries(const double* __restrict__ F, const double* __restrict__ S, const int* __restrict__ row, const int* __restrict__ col,
+                                const int* __restrict__ loc, float* __restrict__ Fm, float* __restrict__ Sm, int nnz, int m)
+{
+    const int e = blockIdx.x * blockDim.x + threadIdx.x;
+    if (e >= nnz) return;
+    const int i = loc[row[e]], j = loc[col[e]];
+    if (i < 0 || j < 0) return;
+    Fm[i + static_cast<size_t>(j) * m] = static_cast<float>(F[e]);
+    Sm[i + static_cast<size_t>(j) * m] = static_cast<float>(S[e]);
+}
+
+/// S = nullptr: F and S from the stored entries (split orbitals, no dense matrix).
 /// Orbitals C (m x m, FP32) and energies e of F and S among the basis functions idx: S = L L^T, L^-1 F L^-T y = e y, C = L^-T y (Claude Generated, Dec 2026).
 bool XtbGpuContext::Impl::blockOrbitals(int n, int m, const CudaBuffer<int>& idx, const float* S, CudaBuffer<float>& C, double* e)
 {
@@ -7982,13 +8031,22 @@ bool XtbGpuContext::Impl::blockOrbitals(int n, int m, const CudaBuffer<int>& idx
     const int b = 256, g = static_cast<int>((mm + b - 1) / b);
     const float one = 1.0f;
     CudaBuffer<float> L, w;
+    CudaBuffer<int> loc;
     std::vector<float> wh(m);
     int lw = 0, lw2 = 0, info = 1;
     const auto failed = [&] { dInfo.download(&info, 1, stream); return cudaStreamSynchronize(stream) != cudaSuccess || info != 0; };
     try {
         C.ensure(static_cast<int>(mm)); L.ensure(static_cast<int>(mm)); w.ensure(m); dInfo.ensure(1);
-        k_submatrix<double><<<g, b, 0, stream>>>(dC.ptr, idx.ptr, C.ptr, n, m);
-        k_submatrix<float><<<g, b, 0, stream>>>(S, idx.ptr, L.ptr, n, m);
+        if (S) {
+            k_submatrix<double><<<g, b, 0, stream>>>(dC.ptr, idx.ptr, C.ptr, n, m);
+            k_submatrix<float><<<g, b, 0, stream>>>(S, idx.ptr, L.ptr, n, m);
+        } else {   // from the stored entries of F and S
+            loc.ensure(n);
+            if (cudaMemsetAsync(loc.ptr, 0xff, sizeof(int) * n, stream) != cudaSuccess || cudaMemsetAsync(C.ptr, 0, sizeof(float) * mm, stream) != cudaSuccess
+                || cudaMemsetAsync(L.ptr, 0, sizeof(float) * mm, stream) != cudaSuccess) return false;
+            k_local_index<<<(m + b - 1) / b, b, 0, stream>>>(idx.ptr, loc.ptr, m);
+            k_block_entries<<<(sp_nnz + b - 1) / b, b, 0, stream>>>(dSpF.ptr, dSpS.ptr, dSpRow.ptr, dSpCol.ptr, loc.ptr, C.ptr, L.ptr, sp_nnz, m);
+        }
         if (cudaGetLastError() != cudaSuccess || cusolverDnSpotrf_bufferSize(cusolver, CUBLAS_FILL_MODE_LOWER, m, L.ptr, m, &lw) != CUSOLVER_STATUS_SUCCESS
             || cusolverDnSsyevd_bufferSize(cusolver, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_LOWER, m, C.ptr, m, w.ptr, &lw2) != CUSOLVER_STATUS_SUCCESS)
             return false;
@@ -8016,7 +8074,7 @@ bool XtbGpuContext::Impl::blockOrbitals(int n, int m, const CudaBuffer<int>& idx
 bool XtbGpuContext::Impl::fragmentOrbitals(int n)
 {
     const int nat = basis_nat, no = loop_nocc_pairs;
-    if (!fragWanted(n) || frag_failed || !curcuma::hostlapack::available() || loop_open || spin_channels || pot_pbc || dens_compl || nat < 2 || dN0at.n < nat || dAo2at.n < n
+    if ((!fragWanted(n) && !split_on) || frag_failed || !curcuma::hostlapack::available() || loop_open || spin_channels || pot_pbc || dens_compl || nat < 2 || dN0at.n < nat || dAo2at.n < n
         || dXyz.n < 3 * nat || dZ.n < nat)
         return false;
     static const bool trace = std::getenv("CURCUMA_PSEUDO_TRACE") != nullptr;
@@ -8083,9 +8141,25 @@ bool XtbGpuContext::Impl::fragmentOrbitals(int n)
     CudaBuffer<double> dV;
     const size_t nn = static_cast<size_t>(n) * n;
     try {
+        if (split_on) {   // the entries of the pattern, 0 where there is none
+            std::vector<int> cp(n + 1), at(total);
+            dSpColPtr.download(cp.data(), n + 1, stream);
+            if (cudaStreamSynchronize(stream) != cudaSuccess) return false;
+            for (size_t e = 0; e < total; ++e) {
+                const auto lo = h_sp_row.begin() + cp[col[e]], hi = h_sp_row.begin() + cp[col[e] + 1], it = std::lower_bound(lo, hi, row[e]);
+                at[e] = it != hi && *it == row[e] ? static_cast<int>(it - h_sp_row.begin()) : -1;
+            }
+            dRow.upload(at.data(), m_all, stream); dV.ensure(m_all);
+            for (int s = 0; s < 2; ++s) {
+                k_gather_list<<<groups, b, 0, stream>>>(s ? dSpS.ptr : dSpF.ptr, dRow.ptr, dV.ptr, m_all);
+                dV.download(s ? sv.data() : fv.data(), m_all, stream);
+                if (cudaGetLastError() != cudaSuccess || cudaStreamSynchronize(stream) != cudaSuccess) return false;
+            }
+        } else {
         dLf.ensure(static_cast<int>(nn));
         if (!overlapF(n, dLf.ptr)) return false;
-        if (m_all > 0) {
+        }
+        if (m_all > 0 && !split_on) {
             dRow.upload(row.data(), m_all, stream); dCol.upload(col.data(), m_all, stream); dV.ensure(m_all);
             k_gather_entries<double><<<groups, b, 0, stream>>>(dC.ptr, dRow.ptr, dCol.ptr, dV.ptr, n, m_all);
             dV.download(fv.data(), m_all, stream);
@@ -8101,7 +8175,7 @@ bool XtbGpuContext::Impl::fragmentOrbitals(int n)
             Large& l = *large.back();
             l.k = k;
             l.idx.upload(ao[k].data(), m, stream);
-            if (!blockOrbitals(n, m, l.idx, dLf.ptr, l.C, &w[aof[k]])) return no_start("large molecule not solved");
+            if (!blockOrbitals(n, m, l.idx, split_on ? nullptr : dLf.ptr, l.C, &w[aof[k]])) return no_start("large molecule not solved");
         }
     } catch (...) { return no_start("no memory"); }
     // F c = e S c of one molecule: S = L L^T, L^-1 F L^-T y = e y, c = L^-T y; the orbitals replace fv
@@ -8147,6 +8221,17 @@ bool XtbGpuContext::Impl::fragmentOrbitals(int n)
     for (int k = 0; k < nf; ++k) for (int c = 0; c < aof[k + 1] - aof[k]; ++c) full[aof[k] + c] = c < occ[k];
     std::sort(order.begin(), order.end(), [&](int a, int c) { return full[a] != full[c] ? full[a] > full[c] : w[a] != w[c] ? w[a] < w[c] : a < c; });
     for (int i = 0; i < n; ++i) place[order[i]] = i;
+    if (split_on) {
+        std::vector<std::vector<float>> cl(nf);
+        for (auto& l : large) {
+            const size_t m = ao[l->k].size();
+            cl[l->k].resize(m * m);
+            l->C.download(cl[l->k].data(), static_cast<int>(m * m), stream);
+            if (cudaStreamSynchronize(stream) != cudaSuccess) return false;
+            l->C.free();
+        }
+        return splitMolecules(ao, off, aof, place, fv, cl);
+    }
     for (int k = 0; k < nf; ++k) {
         const int m = static_cast<int>(ao[k].size());
         if (m > kHost) continue;
@@ -8170,6 +8255,129 @@ bool XtbGpuContext::Impl::fragmentOrbitals(int n)
     if (trace) fprintf(stderr, "PSTRACE start from %d molecules (%zu on the card), homo %.5f lumo %.5f\n", nf, large.size(), w[order[no - 1]], w[order[no]]);
     profMark("eig FP32: orbitals of the single molecules");
     return true;
+}
+
+bool XtbGpuContext::Impl::splitMolecules(const std::vector<std::vector<int>>& ao, const std::vector<int>& off, const std::vector<int>& first,
+                                         const std::vector<int>& place, const std::vector<double>& c, const std::vector<std::vector<float>>& large)
+{
+    std::vector<SplitMolecule> mol(ao.size());
+    for (size_t k = 0; k < ao.size(); ++k) {
+        const size_t m = ao[k].size();
+        mol[k].ao = ao[k];
+        mol[k].place.assign(place.begin() + first[k], place.begin() + first[k] + m);
+        if (!large[k].empty()) mol[k].c.assign(large[k].begin(), large[k].end());
+        else mol[k].c.assign(c.begin() + off[k], c.begin() + off[k] + m * m);
+    }
+    static const bool trace = std::getenv("CURCUMA_PSEUDO_TRACE") != nullptr;
+    if (trace) fprintf(stderr, "PSTRACE start from %zu molecules (%zu on the card), split orbitals\n", ao.size(),
+                       static_cast<size_t>(std::count_if(large.begin(), large.end(), [](const std::vector<float>& x) { return !x.empty(); })));
+    if (split->setOrbitals(mol)) return true;
+    last_error = "split orbitals: " + split->error();
+    return false;
+}
+
+/// First SCF step of a geometry with orbitals split over the cards: pattern and overlap to the cards, no dense matrix kept (Claude Generated, Dec 2026).
+bool XtbGpuContext::Impl::splitBegin(int n)
+{
+    if (!split) {
+        const int want = splitCards();
+        int count = 0;
+        cudaGetDeviceCount(&count);
+        for (int i = 0; i < want; ++i) {   // more cards wanted than there are: again on the same ones (tests)
+            cudaStream_t s = nullptr;
+            cudaSetDevice((device + i) % std::max(1, count));
+            if (cudaStreamCreate(&s) != cudaSuccess) { cudaSetDevice(device); last_error = "split orbitals: no queue"; return false; }
+            split_streams.push_back(s);
+        }
+        cudaSetDevice(device);
+        split = std::make_unique<XtbSplitOrbitals>(split_streams);
+    }
+    dL.free(); dC.free(); dCw.free();
+    l_pending = l_dropped = true;
+    SplitPattern p;
+    p.n = n; p.nnz = sp_nnz;
+    p.pos = h_pt_pos.data(); p.row = h_sp_row.data(); p.col = h_sp_col.data();
+    p.perm = dSpPerm.ptr; p.colptr = dSpColPtr.ptr;
+    for (const PtSpan& s : pt_span) p.spans.push_back({ s.row, s.first, s.count });
+    if (cudaStreamSynchronize(stream) != cudaSuccess) return false;
+    if (!split->setPattern(p, loop_nocc_pairs)) { last_error = "split orbitals: " + split->error(); return false; }
+    split->setOverlap(dSpS.ptr);
+    profMark("split orbitals: pattern and overlap");
+    return true;
+}
+
+/// Eigensolve and density of one SCF step with split orbitals (Claude Generated, Dec 2026).
+bool XtbGpuContext::splitSolve(bool fp32)
+{
+    Impl& I = *m_impl;
+    using R = XtbSplitOrbitals;
+    const int n = I.resident_n;
+    const double kT = I.loop_Tele * CurcumaUnit::Constants::BOLTZMANN_HARTREE_K_XTB;
+    if (cudaStreamSynchronize(I.stream) != cudaSuccess) return false;
+    R::Result rc = R::Rejected;
+    bool molecules = false;
+    if (I.split_first) {
+        I.split_first = false;
+        if (!I.split->haveOrbitals()) {
+            I.frag_failed = false;
+            if (!I.fragmentOrbitals(n)) {
+                if (I.last_error.empty()) I.last_error = "split orbitals: no start from single molecules (one molecule, charged or an odd number of electrons)";
+                return false;
+            }
+            molecules = true;
+        }
+        rc = I.split->firstStep(I.dSpF.ptr, molecules, kT);
+    } else {
+        if (!fp32) rc = I.split->stepFP64(I.dSpF.ptr, kT, !I.pseudo_occ64);
+        if (rc == R::Done && !I.storePotentials(n)) { I.last_error = "split orbitals: potentials not kept"; return false; }
+        if (rc == R::Rejected) rc = I.split->stepFP32(I.dSpF.ptr, I.last_dq, kT);
+        if (rc == R::Rejected) rc = I.split->firstStep(I.dSpF.ptr, false, kT);
+    }
+    if (rc != R::Done) {
+        I.last_error = "split orbitals: " + (rc == R::Failed ? I.split->error() : std::string("the gap is too small or the orbitals change too much; this needs a full eigensolve on one card"));
+        return false;
+    }
+    I.dEps.upload(I.split->quotients().data(), n, I.stream);
+    I.pseudo_last_max_theta = I.split->maxAngle();
+    I.c_exact_eigenvectors = false;
+    I.c_cols_valid = 0;
+    ++I.pseudo_taken;
+    I.profMark(fp32 ? "split orbitals: FP32 step" : "split orbitals: FP64 step");
+    return cudaStreamSynchronize(I.stream) == cudaSuccess;
+}
+
+/// W on the pattern from the split orbitals for the converged potentials (Claude Generated, Dec 2026).
+bool XtbGpuContext::splitWeightedDensity(int n, bool multipole)
+{
+    Impl& I = *m_impl;
+    cudaStream_t stream = I.stream;
+    const int nat = multipole ? I.loop_nat : 0, m = n + 9 * nat;
+    double dmax = 1.0;
+    CudaBuffer<double> vao, vdp, vqp, H;
+    if (I.split->haveFockTimesC() && I.dFcV.n >= m) {
+        std::vector<double> a(m), v(m);
+        I.dFcV.download(a.data(), m, stream); I.dVao.download(v.data(), n, stream);
+        if (nat > 0) { I.dVdp.download(v.data() + n, 3 * nat, stream); I.dVqp.download(v.data() + n + 3 * nat, 6 * nat, stream); }
+        if (cudaStreamSynchronize(stream) != cudaSuccess) return false;
+        dmax = 0.0;
+        for (int k = 0; k < m; ++k) { v[k] -= a[k]; dmax = std::max(dmax, std::fabs(v[k])); }
+        if (dmax < 1.0e-2) {
+            vao.upload(v.data(), n, stream);
+            if (nat > 0) { vdp.upload(v.data() + n, 3 * nat, stream); vqp.upload(v.data() + n + 3 * nat, 6 * nat, stream); }
+            if (cudaStreamSynchronize(stream) != cudaSuccess) return false;
+        }
+    }
+    const bool change = dmax < 1.0e-2;
+    const auto exchange = [&] { std::swap(I.dSpH0, H); std::swap(I.dVao, vao); if (nat > 0) { std::swap(I.dVdp, vdp); std::swap(I.dVqp, vqp); } };
+    if (change) { H.ensure(I.sp_nnz); H.zero(I.sp_nnz, stream); exchange(); }   // the Fock kernel with H0 = 0 and the differences
+    const bool built = buildFockIntoC(n, multipole);
+    if (change) exchange();
+    if (!built || cudaStreamSynchronize(stream) != cudaSuccess) return false;
+    H.free();
+    I.dSpW.ensure(I.sp_nnz);
+    if (I.split->weightedDensity(I.dSpF.ptr, !change, I.dSpP.ptr, I.dSpW.ptr, !I.pseudo_occ64)) return true;
+    I.last_error = "split orbitals: " + I.split->error();
+    return false;
 }
 
 bool XtbGpuContext::Impl::carryOrbitals(int n)
@@ -9815,6 +10023,7 @@ bool XtbGpuContext::eigensolveResidentFock(double* eps_out, bool fp32, int n_eig
 #ifdef USE_SYCL
     I.fc_valid = false;
     ++I.solve_count;
+    if (I.split_on) { ++I.scf_steps; return splitSolve(fp32); }
     if (I.second.stream && cudaStreamSynchronize(I.second.stream) != cudaSuccess) { I.secondOff("a copy or product failed"); }   // it reads dPsGov
 #endif
     const bool partial = (n_eig > 0 && n_eig < n);
@@ -10714,6 +10923,14 @@ bool XtbGpuContext::residentDensityResident(int n, int ncol, double* band_out)
     const double one = 1.0, zero = 0.0;
     I.last_ncol = ncol;
 #ifdef USE_SYCL
+    if (I.split_on) {
+        I.dSpP.ensure(I.sp_nnz);
+        if (cudaStreamSynchronize(stream) != cudaSuccess) return false;
+        if (!I.split->density(I.dSpP.ptr, I.densityFP32(), !I.pseudo_occ64)) { I.last_error = "split orbitals: " + I.split->error(); return false; }
+        I.p_dense_valid = false;
+        I.profMark(I.densityFP32() ? "split orbitals: density, FP32" : "split orbitals: density");
+        return populationsAndBand(n, band_out);
+    }
     if (const int rc = I.densityDelta(n, ncol)) {
         if (rc < 0) return false;
         I.p_dense_valid = !I.sparse;
@@ -10825,6 +11042,9 @@ bool XtbGpuContext::residentFinalize(double* P_colmajor, double* C_colmajor, int
         return false;
     cudaStream_t stream = m_impl->stream;
     const size_t nn = static_cast<size_t>(n) * static_cast<size_t>(n);
+#ifdef USE_SYCL
+    if (m_impl->split_on) { m_impl->last_error = "split orbitals: no dense orbitals or density for the host"; return false; }
+#endif
     m_impl->releaseEigenWorkspaces();   // SCF finished; see releaseEigenWorkspaces
     if (!ensureDenseDensity(n)) return false;
     m_impl->dP.download(P_colmajor, static_cast<int>(nn), stream);
@@ -12084,11 +12304,24 @@ bool XtbGpuContext::computeIntegrals(const double* xyz_bohr)
     const bool had_storage = !I.dL.empty();
 #endif
     bool use_sparse = false;
+#ifdef USE_SYCL
+    I.split_on = false;
+#endif
     if (!buildScreenedPairs(xyz_bohr, use_sparse)) return false;
+    static const bool ints_by_ao = [] { const char* e = std::getenv("CURCUMA_GPU_INTS_AO"); return e && *e && *e != '0'; }();
+    const auto by_shellpair = [&I](bool sp) { return !ints_by_ao && I.shpair_kind == (sp ? 1 : 0); };
+    bool direct = false;   // S and H0 straight into the stored entries, no dense matrix (split orbitals)
+#ifdef USE_SYCL
+    direct = use_sparse && by_shellpair(true) && Impl::splitCards() > 0 && !I.loop_open && !I.spin_channels && !I.pot_pbc && !I.dens_compl;
+#endif
     if (I.memory_check && (!had_storage || use_sparse != was_sparse)) {
         const double nnz = use_sparse ? static_cast<double>(I.sp_nnz) : 0.0;
         if (had_storage) { I.releaseLarge(); I.basis_nao = nao; }
-        const size_t need = estimateStorageBytes(nat, nsh, nao, I.basis_is_gfn2 != 0, nnz);
+        size_t need = estimateStorageBytes(nat, nsh, nao, I.basis_is_gfn2 != 0, nnz);
+#ifdef USE_SYCL
+        // S, H0, F, P, W, scratch, dipole and quadrupole integrals, 5 index lists; gamma; this card's rows of the orbitals and their scratch
+        if (direct) need = static_cast<size_t>(8.0 * ((I.basis_is_gfn2 ? 18.0 : 9.0) * nnz + double(nsh) * nsh + 2.0 * nat * nat) + 24.0 * nn / Impl::splitCards());
+#endif
         size_t free_b = 0, total_b = 0;
         if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess && need > free_b) {
             char msg[400];
@@ -12108,12 +12341,12 @@ bool XtbGpuContext::computeIntegrals(const double* xyz_bohr)
         }
     }
     try {
-        I.dL.ensure(static_cast<int>(nn));
+        if (!direct) I.dL.ensure(static_cast<int>(nn));
         if (use_sparse) {
             // Dense S is built straight into dL (then factorised in place) and dense H0 into
             // dC, which the SCF reuses for the Fock matrix: no extra nao^2 buffer.
             for (CudaBuffer<double>* buf : { &I.dS, &I.dH0, &I.dDpInt, &I.dQpInt }) buf->free();
-            I.dC.ensure(static_cast<int>(nn));
+            if (!direct) I.dC.ensure(static_cast<int>(nn));
             I.dSpS.ensure(I.sp_nnz);
             I.dSpH0.ensure(I.sp_nnz);
             I.dSpTmp.ensure(I.sp_nnz);
@@ -12137,7 +12370,7 @@ bool XtbGpuContext::computeIntegrals(const double* xyz_bohr)
             != CUSOLVER_STATUS_SUCCESS)
             return false;
         I.potrf_lwork = lwork;
-        I.dPotrfWork.ensure(lwork > 0 ? lwork : 1);
+        I.dPotrfWork.ensure(!direct && lwork > 0 ? lwork : 1);
     } catch (const std::exception& ex) {
         I.last_error = std::string("device allocation failed: ") + ex.what();
         I.releaseLarge();
@@ -12153,14 +12386,13 @@ bool XtbGpuContext::computeIntegrals(const double* xyz_bohr)
     if (std::getenv("CURCUMA_GPU_FAIL_INTS")) { I.last_error = "CURCUMA_GPU_FAIL_INTS"; return false; }   // fault injection: host integrals
 
     // Overlap S + bare Hamiltonian H0 (one thread per shell-pair), dense.
-    const double* S_dense_dst = use_sparse ? I.dL.ptr : I.dS.ptr;
-    const double* H_dense_dst = use_sparse ? I.dC.ptr : I.dH0.ptr;
+    const double* S_dense_dst = direct ? I.dSpS.ptr : use_sparse ? I.dL.ptr : I.dS.ptr;
+    const double* H_dense_dst = direct ? I.dSpH0.ptr : use_sparse ? I.dC.ptr : I.dH0.ptr;
     const dim3 block(16, 16);
     const dim3 grid((nsh + block.x - 1) / block.x, (nsh + block.y - 1) / block.y);
     int screen_nk = use_sparse ? I.screen_nk : 0;
     // pairs of different atoms by shell pairs; k_overlap_h0 with a cutoff of zero is left with the pairs on one atom
-    static const bool ints_by_ao = [] { const char* e = std::getenv("CURCUMA_GPU_INTS_AO"); return e && *e && *e != '0'; }();
-    const bool shpair = !ints_by_ao && I.shpair_kind == (use_sparse ? 1 : 0);
+    const bool shpair = by_shellpair(use_sparse);
     CudaBuffer<double> zero_cut;
     CudaBuffer<int> one_kind;
     if (shpair) {
@@ -12169,8 +12401,8 @@ bool XtbGpuContext::computeIntegrals(const double* xyz_bohr)
         one_kind.ensure(nat); one_kind.zero(nat, stream);
     }
     if (screen_nk > 0
-        && (cudaMemsetAsync(const_cast<double*>(S_dense_dst), 0, sizeof(double) * nn, stream) != cudaSuccess
-            || cudaMemsetAsync(const_cast<double*>(H_dense_dst), 0, sizeof(double) * nn, stream) != cudaSuccess))
+        && (cudaMemsetAsync(const_cast<double*>(S_dense_dst), 0, sizeof(double) * (direct ? static_cast<size_t>(I.sp_nnz) : nn), stream) != cudaSuccess
+            || cudaMemsetAsync(const_cast<double*>(H_dense_dst), 0, sizeof(double) * (direct ? static_cast<size_t>(I.sp_nnz) : nn), stream) != cudaSuccess))
         return false;
     k_overlap_h0<<<grid, block, 0, stream>>>(
         nsh, nao, I.basis_is_gfn2,
@@ -12180,7 +12412,7 @@ bool XtbGpuContext::computeIntegrals(const double* xyz_bohr)
         I.dSE.ptr, I.dZ.ptr, I.dValence.ptr, I.dXyz.ptr,
         const_cast<double*>(S_dense_dst), const_cast<double*>(H_dense_dst),
         shpair ? one_kind.ptr : screen_nk > 0 ? I.dAtKind.ptr : nullptr, shpair ? zero_cut.ptr : screen_nk > 0 ? I.dScreenCut2.ptr : nullptr,
-        screen_nk);
+        screen_nk, direct ? I.dSpDiagIdx.ptr : nullptr);
     if (cudaGetLastError() != cudaSuccess) return false;
     if (shpair) {
         const int bs = 256;
@@ -12188,7 +12420,8 @@ bool XtbGpuContext::computeIntegrals(const double* xyz_bohr)
     k_overlap_h0_shellpair<LA, LB, false><<<(np + bs - 1) / bs, bs, 0, stream>>>(                                                    \
         np, nao, use_sparse ? 1 : 0, I.dShPair.ptr + o, I.dSpRow.ptr, I.dSpCol.ptr, I.basis_is_gfn2, I.dAo2sh.ptr,            \
         I.dAo2at.ptr, I.dShNprim.ptr, I.dShPrimOff.ptr, I.dPrimAlpha.ptr, I.dPrimCoeff.ptr, I.dShZeta.ptr, I.dShpoly.ptr,     \
-        I.dValence.ptr, I.dZ.ptr, I.dSE.ptr, I.dXyz.ptr, 0.0, 0.0, 0.0, 0, nullptr, 0.0, const_cast<double*>(S_dense_dst), const_cast<double*>(H_dense_dst))
+        I.dValence.ptr, I.dZ.ptr, I.dSE.ptr, I.dXyz.ptr, 0.0, 0.0, 0.0, 0, nullptr, 0.0, const_cast<double*>(S_dense_dst), const_cast<double*>(H_dense_dst), \
+        direct ? I.dSpColPtr.ptr : nullptr, direct ? I.dSpPerm.ptr : nullptr)
 #define SHPAIR_CASE(LA, LB) case 3 * LA + LB: SHPAIR_RUN(LA, LB); break;
         for (int cl = 0; cl < 9; ++cl) {
             const int o = I.shpair_off[cl], np = I.shpair_off[cl + 1] - o;
@@ -12203,7 +12436,7 @@ bool XtbGpuContext::computeIntegrals(const double* xyz_bohr)
 #undef SHPAIR_RUN
         if (cudaGetLastError() != cudaSuccess) return false;
     }
-    if (use_sparse) {
+    if (use_sparse && !direct) {
         const int b1 = 256;
         const int g1 = (I.sp_nnz + b1 - 1) / b1;
         k_sp_gather<<<g1, b1, 0, stream>>>(I.dL.ptr, I.dSpRow.ptr, I.dSpCol.ptr, nao, I.sp_nnz, I.dSpS.ptr);
@@ -12346,7 +12579,7 @@ bool XtbGpuContext::computeIntegralsPeriodic(const double* xyz_bohr, const doubl
     k_overlap_h0_shellpair<LA, LB, true><<<(np + 255) / 256, 256, 0, stream>>>(                                               \
         np, nao, 0, I.dShPairCell.ptr + o, nullptr, nullptr, I.basis_is_gfn2, I.dAo2sh.ptr, I.dAo2at.ptr, I.dShNprim.ptr,     \
         I.dShPrimOff.ptr, I.dPrimAlpha.ptr, I.dPrimCoeff.ptr, I.dShZeta.ptr, I.dShpoly.ptr, I.dValence.ptr, I.dZ.ptr,         \
-        I.dSE.ptr, I.dXyz.ptr, cell_L[0], cell_L[1], cell_L[2], ntrans, I.dPbcIntTrans.ptr, cut2, I.dS.ptr, I.dH0.ptr)
+        I.dSE.ptr, I.dXyz.ptr, cell_L[0], cell_L[1], cell_L[2], ntrans, I.dPbcIntTrans.ptr, cut2, I.dS.ptr, I.dH0.ptr, nullptr, nullptr)
     for (int cl = 0; by_pairs && cl < 9; ++cl) {
         const int o = I.shcell_off[cl], np = I.shcell_off[cl + 1] - o;
         if (np <= 0) continue;
@@ -12419,11 +12652,17 @@ bool XtbGpuContext::buildFockIntoC(int n, bool multipole)
 #endif
     if (I.sparse) {
         const size_t nn = static_cast<size_t>(n) * static_cast<size_t>(n);
-        if (cudaMemsetAsync(I.dC.ptr, 0, sizeof(double) * nn, stream) != cudaSuccess) return false;
+        double* Fout = I.dC.ptr;
+        int nf = n;
+#ifdef USE_SYCL
+        if (I.split_on) { I.dSpF.ensure(I.sp_nnz); Fout = I.dSpF.ptr; nf = 0; }
+        else { I.dC.ensure(static_cast<int>(nn)); Fout = I.dC.ptr; }
+#endif
+        if (nf > 0 && cudaMemsetAsync(Fout, 0, sizeof(double) * nn, stream) != cudaSuccess) return false;
         const bool mp = multipole && !I.dSpDp.empty();
         const int bs = 256;
         k_build_fock_sp<<<(I.sp_nnz + bs - 1) / bs, bs, 0, stream>>>(
-            I.dC.ptr, n, I.sp_nnz, I.dSpRow.ptr, I.dSpCol.ptr, I.dSpPerm.ptr,
+            Fout, nf, I.sp_nnz, I.dSpRow.ptr, I.dSpCol.ptr, I.dSpPerm.ptr,
             I.dSpH0.ptr, I.dSpS.ptr, I.dVao.ptr,
             mp ? I.dSpDp.ptr : nullptr, mp ? I.dSpQp.ptr : nullptr,
             mp ? I.dVdp.ptr : nullptr, mp ? I.dVqp.ptr : nullptr, I.dAo2at.ptr);
@@ -12555,6 +12794,9 @@ bool XtbGpuContext::residentBeginComputed()
         // Claude Generated (Sep 2026): Cw (n x ncol) and the FP64/FP32 eigensolver workspaces
         // are allocated on first use by the density build and eigensolveResidentFock, which
         // keep only one precision's workspace at a time.
+#ifdef USE_SYCL
+        if (!m_impl->splitWanted())   // else buildFockIntoC, should the dense path be taken after all
+#endif
         m_impl->dC.ensure(static_cast<int>(nn));
         // Screened storage keeps P on the pattern during the loop; dense P only on demand.
         if (!m_impl->sparse) m_impl->dP.ensure(static_cast<int>(nn));
@@ -16077,6 +16319,18 @@ bool XtbGpuContext::residentScfStep(bool fp32, double* dq_out, double* e_band,
     const int nsh = m_impl->loop_nsh, nat = m_impl->loop_nat, nao = m_impl->loop_nao;
     const int b = 128;
     m_impl->profStart();
+#ifdef USE_SYCL
+    if (m_impl->scf_steps == 0) {
+        m_impl->split_on = m_impl->splitWanted();
+        m_impl->split_first = m_impl->split_on;
+        static bool told = false;
+        if (Impl::splitCards() > 0 && !m_impl->split_on && !told) {
+            told = true;
+            fprintf(stderr, "CURCUMA_GPU_SPLIT: not used, %s\n", m_impl->sparse ? "closed-shell molecules without a cell only" : "the molecule is too compact for a pair pattern");
+        }
+        if (m_impl->split_on && !m_impl->splitBegin(nao)) return fail("split orbitals");
+    }
+#endif
 
     const bool g1 = m_impl->loop_gfn1;   // GFN1: shell charges only, no D4 weights, no multipoles
     // 1. D4 reference weights from the current (previous-output) resident q_at.
@@ -16879,9 +17133,14 @@ bool XtbGpuContext::computeGradient(const double* P, const double* C, const doub
         // that) - was allocated at the full nao x nao here although residentDensityResident
         // already sizes it correctly; fixed while touching this block (memory only, no
         // measured time effect - flagged by the operator, not a separate optimisation).
-        const size_t cw_n = nocc_orbs > 0 ? static_cast<size_t>(nao) * nocc_orbs : 0;
+#ifdef USE_SYCL
+        const bool dense_c = !m_impl->split_on;
+#else
+        const bool dense_c = true;
+#endif
+        const size_t cw_n = dense_c && nocc_orbs > 0 ? static_cast<size_t>(nao) * nocc_orbs : 0;
         if (cw_n > 0 && m_impl->dCw.n < static_cast<int>(cw_n)) m_impl->dCw.alloc(static_cast<int>(cw_n));
-        if (m_impl->dC.n  < static_cast<int>(nn)) m_impl->dC.alloc(static_cast<int>(nn));
+        if (dense_c && m_impl->dC.n < static_cast<int>(nn)) m_impl->dC.alloc(static_cast<int>(nn));
         if (m_impl->dVao.n < nao) m_impl->dVao.alloc(nao);
         if (m_impl->dOcc.n < nao) m_impl->dOcc.alloc(nao);
         m_impl->dQsh.ensure(nsh);
@@ -16944,6 +17203,12 @@ bool XtbGpuContext::computeGradient(const double* P, const double* C, const doub
     bool w_done = false;
     if (w_spin) {
         m_impl->profMark("grad: W of both spins (spinWeightedDensity)");
+#ifdef USE_SYCL
+    } else if (m_impl->split_on) {
+        if (!use_pattern_pw || !splitWeightedDensity(nao, with_mp)) return false;
+        w_done = true;
+        m_impl->profMark("split orbitals: W");
+#endif
     } else if (w_from_goo) {
         // Claude Generated (Dec 2026): the occupied block of the pseudo step, not the caller's count of orbitals with
         // occupation > 1e-12. The step accepts gaps from 30 kT on, where the LUMO still holds up to 3e-7; counted here it would

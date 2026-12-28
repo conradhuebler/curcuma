@@ -12,6 +12,7 @@ Modes:  sp        closed and open shells, d and heavy elements, charged systems,
         pattern_gfn2, pattern_gfn1    products on the screened pair pattern (2910 atoms) against full ones, single point and MD, with two GPUs also on both
         tight     buffers released early and no Cholesky factor (default for molecules near the memory limit) against the normal path, 648 atoms
         molecules first SCF step from the orbitals of the single molecules against a full solve, HOMO-LUMO gap against the CPU, 648 atoms
+        distributed orbitals split over the cards, no dense matrix (CURCUMA_GPU_SPLIT), on one and two cards against the normal path, 648 atoms
         host_integrals    the integral build of the device fails (fault injection): the result with host integrals against the CPU
         fd        gradient of the device against central differences of its own energy
         series_gfn2, series_gfn1    one calculator over 16 geometries against fresh ones (test_xtb_gpu_series)
@@ -83,6 +84,10 @@ TIGHT_MEMORY = [("full", {"CURCUMA_GPU_TIGHT_MEMORY": "0"}, SCREENED, None),
                  r"Cholesky factor built again()")]
 MOLECULES = [("full solve", {"CURCUMA_GPU_FRAG_START": "0"}, [], None),
              ("start from molecules", {"CURCUMA_GPU_FRAG_START": "500"}, [], r"start from (\d+) molecules")]
+
+SPLIT = [("one card, dense orbitals", {"CURCUMA_GPU_SPLIT": "0"}, SCREENED, None),
+         ("split orbitals, one card", {"CURCUMA_GPU_SPLIT": "1"}, SCREENED, r"split FP64 step()"),
+         ("split orbitals, two cards", {"CURCUMA_GPU_SPLIT": "2"}, SCREENED, r"split card 1: rows (\d+)")]
 
 
 def gap(m, binary, xyz):
@@ -216,6 +221,8 @@ def main():
             res.append(variants(m, binary, path("bulk/peo201-water500.xyz"), PATTERN))
         elif mode == "tight":
             res.append(variants(m, binary, path("bulk/water216-box.sc-s1.xyz"), TIGHT_MEMORY))
+        elif mode == "distributed":   # one GPU visible: both shares on the same card
+            res.append(variants(m, binary, path("bulk/water216-box.sc-s1.xyz"), SPLIT))
         elif mode == "host_integrals":
             os.environ["CURCUMA_GPU_FAIL_INTS"] = "1"
             for f in ("medium/caffeine.xyz", "clusters/jl22-bgal.conf6.xyz"):
