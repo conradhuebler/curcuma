@@ -96,7 +96,7 @@ for system, method in (("complex", "gfn2"), ("triose2", "gfn2"), ("triose2", "gf
 for system, method, tiles in (("complex", "gfn2", "avx2"), ("triose2", "gfn1", "avx2"), ("triose2", "gfn2", "plain")):
     flags = ["-method", method, "-large_system_mode", "local"]
     e0, g0, _ = run(system, method + "_local", *flags, gradient=True)
-    e1, g1, out = run(system, method + tiles, *flags, gradient=True, env={"CURCUMA_AVX512_PRODUCT": "0", "CURCUMA_TILES": tiles})
+    e1, g1, out = run(system, method + tiles, *flags, gradient=True, env={"CURCUMA_AVX512_PRODUCT": "0", "CURCUMA_SIMD": tiles})
     ok = bool(g0 and g1) and max(abs(a - b) for a, b in zip(g0, g1)) < 1e-7 and abs(e0 - e1) < 1e-7
     check(ok and "eigensolves of the whole matrix instead" not in out, "%s %s: kernel %s, energy %s and %s" % (system, method, tiles, e1, e0))
 

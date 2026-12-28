@@ -1,5 +1,5 @@
 /*
- * <Reduction of a symmetric matrix to tridiagonal form with AVX-512>
+ * <Reduction of a symmetric matrix to tridiagonal form with AVX-512 or AVX2>
  * Copyright (C) 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
  *
  * This program is free software: you can redistribute it and/or modify
@@ -30,107 +30,38 @@
 namespace curcuma::avx512 {
 namespace tridiagonal {
 
-template <class T> struct Vec { typedef T type __attribute__((vector_size(64))); static constexpr int lanes = 64 / sizeof(T); };
-template <class T> CURCUMA_AVX512 inline typename Vec<T>::type load(const T* p)
-{
-    typename Vec<T>::type v;
-    std::memcpy(&v, p, 64);
-    return v;
+namespace v4 {
+#define CURCUMA_TRI_TARGET CURCUMA_AVX512
+#define CURCUMA_TRI_BYTES 64
+#define CURCUMA_TRI_COLUMNS 8
+#include "avx512_tridiagonal_kernels.h"
+#undef CURCUMA_TRI_TARGET
+#undef CURCUMA_TRI_BYTES
+#undef CURCUMA_TRI_COLUMNS
 }
-
-/// y += A x for columns j .. j + w - 1 (w <= 8) of the upper triangle and, for the same elements, of its transpose. Rows from ra on.
-template <class T> CURCUMA_AVX512 void symmetricColumns(const T* a, std::int64_t lda, int ra, int j, int w, const T* x, T* y)
-{
-    using V = typename Vec<T>::type;
-    constexpr int L = Vec<T>::lanes;
-    T s[8] = {};
-    int end = ra;
-    if (w == 8) {
-        end = ra + std::max(0, j - ra) / L * L;
-        V t[8], S[8];
-        for (int k = 0; k < 8; ++k) { t[k] = V {} + x[j + k]; S[k] = V {}; }
-        for (int i = ra; i < end; i += L) {
-            const V X = load(x + i);
-            V Y = load(y + i);
-#pragma GCC unroll 8
-            for (int k = 0; k < 8; ++k) {
-                const V A = load(a + i + k * lda);
-                Y += A * t[k];
-                S[k] += A * X;
-            }
-            std::memcpy(y + i, &Y, 64);
-        }
-        for (int k = 0; k < 8; ++k) for (int l = 0; l < L; ++l) s[k] += S[k][l];
-    }
-    for (int k = 0; k < w; ++k) {
-        const T *c = a + k * lda, t = x[j + k];
-        T u = s[k];
-        for (int i = end; i < j + k; ++i) { y[i] += c[i] * t; u += c[i] * x[i]; }
-        y[j + k] += u + c[j + k] * t;
-    }
+namespace v3 {   // AVX2
+#define CURCUMA_TRI_TARGET CURCUMA_AVX2
+#define CURCUMA_TRI_BYTES 32
+#define CURCUMA_TRI_COLUMNS 4
+#include "avx512_tridiagonal_kernels.h"
+#undef CURCUMA_TRI_TARGET
+#undef CURCUMA_TRI_BYTES
+#undef CURCUMA_TRI_COLUMNS
 }
-
-/// y -= P u, rows lo .. hi - 1, k columns
-template <class T> CURCUMA_AVX512 void subtractColumns(const T* P, std::int64_t ld, int lo, int hi, int k, const T* u, T* y)
+inline bool avx2() { static const bool on = simd::level() == simd::Level::Avx2; return on; }
+template <class T> void symmetricColumns(const T* a, std::int64_t lda, int ra, int j, int w, const T* x, T* y)
 {
-    using V = typename Vec<T>::type;
-    constexpr int L = Vec<T>::lanes;
-    int c = 0;
-    for (; c + 4 <= k; c += 4) {
-        const T* p = P + c * ld;
-        const V t0 = V {} + u[c], t1 = V {} + u[c + 1], t2 = V {} + u[c + 2], t3 = V {} + u[c + 3];
-        int i = lo;
-        for (; i + L <= hi; i += L) {
-            V Y = load(y + i);
-            Y -= load(p + i) * t0 + load(p + i + ld) * t1 + load(p + i + 2 * ld) * t2 + load(p + i + 3 * ld) * t3;
-            std::memcpy(y + i, &Y, 64);
-        }
-        for (; i < hi; ++i) y[i] -= p[i] * u[c] + p[i + ld] * u[c + 1] + p[i + 2 * ld] * u[c + 2] + p[i + 3 * ld] * u[c + 3];
-    }
-    for (; c < k; ++c) for (int i = lo; i < hi; ++i) y[i] -= P[i + c * ld] * u[c];
+    if (avx2()) v3::symmetricColumns(a, lda, ra, j, w, x, y); else v4::symmetricColumns(a, lda, ra, j, w, x, y);
 }
-
-/// q = P^T v over the rows lo .. hi - 1, k columns
-template <class T> CURCUMA_AVX512 void projectColumns(const T* P, std::int64_t ld, int lo, int hi, int k, const T* v, T* q)
+template <class T> void subtractColumns(const T* P, std::int64_t ld, int lo, int hi, int k, const T* u, T* y)
 {
-    using V = typename Vec<T>::type;
-    constexpr int L = Vec<T>::lanes;
-    int c = 0;
-    for (; c + 4 <= k; c += 4) {
-        const T* p = P + c * ld;
-        V s[4] = {};
-        int i = lo;
-        for (; i + L <= hi; i += L) {
-            const V X = load(v + i);
-#pragma GCC unroll 4
-            for (int l = 0; l < 4; ++l) s[l] += load(p + i + l * ld) * X;
-        }
-        for (int l = 0; l < 4; ++l) {
-            T u = 0;
-            for (int m = 0; m < L; ++m) u += s[l][m];
-            for (int r = i; r < hi; ++r) u += p[r + l * ld] * v[r];
-            q[c + l] = u;
-        }
-    }
-    for (; c < k; ++c) {
-        T u = 0;
-        for (int i = lo; i < hi; ++i) u += P[i + c * ld] * v[i];
-        q[c] = u;
-    }
+    if (avx2()) v3::subtractColumns(P, ld, lo, hi, k, u, y); else v4::subtractColumns(P, ld, lo, hi, k, u, y);
 }
-
-template <class T> CURCUMA_AVX512 double dot(const T* a, const T* b, int lo, int hi)
+template <class T> void projectColumns(const T* P, std::int64_t ld, int lo, int hi, int k, const T* v, T* q)
 {
-    using V = typename Vec<T>::type;
-    constexpr int L = Vec<T>::lanes;
-    V s {};
-    int i = lo;
-    for (; i + L <= hi; i += L) s += load(a + i) * load(b + i);
-    double u = 0.0;
-    for (int l = 0; l < L; ++l) u += s[l];
-    for (; i < hi; ++i) u += static_cast<double>(a[i]) * b[i];
-    return u;
+    if (avx2()) v3::projectColumns(P, ld, lo, hi, k, v, q); else v4::projectColumns(P, ld, lo, hi, k, v, q);
 }
+template <class T> double dot(const T* a, const T* b, int lo, int hi) { return avx2() ? v3::dot(a, b, lo, hi) : v4::dot(a, b, lo, hi); }
 } // namespace tridiagonal
 
 /// Leading dimension for reduceToTridiagonal: whole cache lines, no multiple of a page.
@@ -145,7 +76,7 @@ template <class T> int paddedRows(int n)
 template <class T> bool reduceToTridiagonal(int n, T* A, std::int64_t lda, T* d, T* e, T* tau)
 {
     using namespace tridiagonal;
-    constexpr int nb = 32, L = Vec<T>::lanes, step = 2 * nb + 64;
+    constexpr int nb = 32, L = 64 / static_cast<int>(sizeof(T)), step = 2 * nb + 64;
     if (n < 1) return true;
 #ifdef _OPENMP
     const int most = omp_get_max_threads();

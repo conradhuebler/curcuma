@@ -658,7 +658,7 @@ bool XTB::solveEigen(const Matrix& F, const Matrix& S)
         }
     }
 
-    // Processors with the AVX-512 products (xtb_eigen_split.cpp, Claude Generated, Dec 2026)
+    // Processors with the own matrix products (xtb_eigen_split.cpp, Claude Generated, Dec 2026)
     const auto split = [&] {
         if (!m_split_ok || !splitEigensolveAllowed()) return false;
 #ifdef CURCUMA_XTB_FAST_EIG

@@ -89,17 +89,20 @@ The block products ran at 400 (FP64) and 900 Gflop/s (FP32) on 8 cores, about ha
 
 Energies agree with the state before within 1e-7 Eh, gradients within 1e-8 Eh/Angstrom (3000 and 11280 atoms), same number of SCF steps.
 
-**Processors without AVX-512**: `local` ran only where the split eigensolve runs (AVX-512, AMD). It now runs on every x86-64 Linux build and picks the kernel at
+**Processors without AVX-512**: `local` ran only where the eigensolve in parts runs (then AVX-512 on AMD). It now runs on every x86-64 Linux build and picks the kernel at
 run time: AVX-512, AVX2 with FMA, or plain loops. Measured on the same processor (Ryzen 9 9950X3D, 8 threads) with the other kernels switched on by
-`CURCUMA_AVX512_PRODUCT=0 CURCUMA_TILES=avx2|plain`; **not run on a processor that has no AVX-512**:
+`CURCUMA_AVX512_PRODUCT=0 CURCUMA_SIMD=avx2|plain`; **not run on a processor that has no AVX-512**:
 
-| atoms | eigensolves without AVX-512 | local, AVX2 | local, plain loops | local, AVX-512 |
+| atoms | eigensolves, LAPACK | local, AVX2 | local, plain loops | local, AVX-512 |
 |---:|---:|---:|---:|---:|
 | 648 (water) | 0.5 s | 1.1 s | - | - |
 | 1410 (polymer) | 6.8 s | 2.5 s | - | 1.1 s |
 | 1500 (water) | 4.9 s | 4.8 s | - | 1.9 s |
 | 3000 (water) | 36.9 s | 9.2 s | 15.1 s | 3.9 s |
 | 11280 (polymer) | not measured | 20.1 s | 30.7 s | 10.6 s |
+
+The eigensolve in parts runs with AVX2 too since the same day (1410 atoms 2.4 s, 1500: 1.9 s, 3000: 12.4 s, [SQM_THREADING.md](SQM_THREADING.md#avx2-kernels-dec-28-2026)): with
+AVX2 `local` pays from about 2500 atoms.
 
 AVX2 and AVX-512 gave the same gradient to the last printed digit. macOS and Windows builds have no kernel for the blocks of atom pairs
 (`xtb_gradient_shellpair.h` is Linux only): there `local` still falls back to the eigensolves with a warning.
@@ -198,7 +201,7 @@ Against eigensolves, both filled as at 0 K, reach 12 Bohr:
   without a refusal. Each geometry starts again from the pieces.
 - Not tested: transition metals, solvation, long molecular dynamics, optimisation of a molecule larger than the reach by much, conjugated or
   metallic systems, more than 15000 atoms.
-- Diagnostics: `CURCUMA_LOCAL_TRACE=1` (times and steps), `CURCUMA_LOCAL_PIECE`, `CURCUMA_LOCAL_EXTRA`, `CURCUMA_LOCAL_ACCURACY`, `CURCUMA_TILES=avx2|plain`.
+- Diagnostics: `CURCUMA_LOCAL_TRACE=1` (times and steps), `CURCUMA_LOCAL_PIECE`, `CURCUMA_LOCAL_EXTRA`, `CURCUMA_LOCAL_ACCURACY`, `CURCUMA_SIMD=avx2|plain`.
 
 ## Checks
 

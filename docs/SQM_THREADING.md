@@ -492,7 +492,7 @@ that need two digits, products with factors rounded to bf16 (`vdpbf16ps`). GFLOP
 | bf16 | 143 (falls back) | 589 | 422 | 2090 |
 
 If only the upper triangle is needed, half of that time is saved as well. Used by `-scf_carry_orbitals` and by the eigensolve in parts below; bf16 only
-for the rotation angles. FP64 and FP32 only on AMD processors with AVX-512, bf16 on every processor that has it; else MKL.
+for the rotation angles. FP64 and FP32 with AVX-512 on AMD, with AVX2 on processors without AVX-512 ([below](#avx2-kernels-dec-28-2026)), bf16 on every processor that has it; else MKL.
 `CURCUMA_AVX512_PRODUCT=0`: always MKL. Test: ctest `avx512_product` (1152 cases). Not measured: Zen 4 (AVX-512 in two halves,
 probably no gain in FP64 and FP32), Intel processors, more than one CCD.
 
@@ -565,7 +565,7 @@ D4 part per iteration incl. the set-up of the geometry, 1410 atoms: 35.7 to 6.1 
 
 ## Eigensolve in parts (Dec 25, 2026, AI-generated, machine-tested)
 
-`xtb_eigen_split.cpp`, default on AMD processors with AVX-512 from 200 basis functions, closed shell, no cell, `-eigensolver` not changed.
+`xtb_eigen_split.cpp`, default on AMD processors with AVX-512 and on every x86-64 processor with AVX2 and without AVX-512 (Dec 28, 2026), from 200 basis functions, closed shell, no cell, `-eigensolver` not changed.
 `CURCUMA_AVX512_PRODUCT=0` restores the LAPACK path; other processors always use it.
 
 - L^-1 once per geometry, without L ([setup](#setup-of-a-geometry-dec-26-2026)); reduction and back transformation are triangular products with it. F is split into a lower triangle and its
@@ -802,7 +802,7 @@ The first version of this section (Dec 25) named larger errors: the script had r
 ### FP64 iterations without an eigensolve (Dec 27, 2026)
 
 AI-generated, machine-tested. `XTB::refineStep` in `xtb_eigen_split.cpp`, default on where the eigensolve in parts and the blocks of atom pairs are used
-(AMD with AVX-512, molecules, no spin polarisation, from 200 basis functions); `-scf_refine_max_angle 0` switches it off.
+(AVX-512 on AMD or AVX2, molecules, no spin polarisation, from 200 basis functions); `-scf_refine_max_angle 0` switches it off.
 
 The last FP32 solution gives all orbitals. An FP64 iteration then rotates the occupied ones, C_o in FP64, C_v in FP32:
 
@@ -1077,7 +1077,7 @@ Checks: gradients against LAPACK at 1e-9: at most 1.3e-9 Eh/A (cation, triplet, 
 **Blocks of atom pairs and rotation steps with two sets of orbitals** (`xtb_spin_channels.cpp`, `solveSpinPairs`). The density of spin s is half of that of a closed shell with
 2 n_s electrons in F_s. Each spin runs as such a closed shell through the existing eigensolve in parts, rotation steps and densities on atom pairs;
 P, Pm and the entropy are the half sum and the half difference. The spin term of the gradient is part of W: W' = (W_a + W_b)/2 - Pm (u_a + u_b)/2.
-Fewer than one electron of one spin (H atom), processors without AVX-512 and `-scf_pseudo_diag_cpu` keep the former path.
+Fewer than one electron of one spin (H atom), processors without the own products and `-scf_pseudo_diag_cpu` keep the former path.
 
 | MD, ms per step, cation, 8 threads | before | now | without polarisation |
 |---|---|---|---|
@@ -1089,6 +1089,28 @@ atoms, cation and triplet, both methods, at most 2.2e-9 Eh/A, 1 against 8 thread
 24 Mn complexes with gfn1 do not converge in 150 iterations on either path. Differences: 3.4e-7 Eh/A, all of it the error of the difference formula at one atom
 (16 times larger at twice the step). ctest `xtb_spin_split_*` fails when no rotation step runs. Not tested: optimisations, NVE, more than 336 atoms.
 Intel GPUs do the same: [SQM_SYCL.md](SQM_SYCL.md), "Spin polarisation". CUDA and ROCm keep two eigensolves per iteration.
+
+## AVX2 kernels (Dec 28, 2026)
+
+AI-generated, machine-tested. The eigensolve in parts, the rotation steps and the spin channels needed AVX-512 (on AMD); a processor with AVX2 only took the
+LAPACK path. Now the kernels exist for AVX2 with FMA as well, chosen at run time (`simd_level.h`): the matrix products (the packed layout is the same, a
+tile is computed in parts of 3 vectors x 4 columns), the loops of the tridiagonal reduction (`avx512_tridiagonal_kernels.h`, compiled twice, 4 instead of 8 columns
+at a time) and F C / S C of the rotation steps. Everything else is shared. Single point with gradient, wall time, 8 threads, best of 2 or 3 (3000 atoms: 1),
+all three on the same Ryzen 9 9950X3D:
+
+| atoms | LAPACK (MKL), the path before on AVX2 | own, AVX2 | own, AVX-512 |
+|---|---:|---:|---:|
+| 231, gfn2 | 0.16 s | 0.11 s | 0.08 s |
+| 648, gfn2 | 0.51 s | 0.28 s | 0.18 s |
+| 1410, gfn2 / gfn1 | 6.67 / 9.18 s | 2.39 / 3.27 s | 1.50 / 2.05 s |
+| 1500, gfn2 | 5.04 s | 1.89 s | 1.22 s |
+| 3000, gfn2 | 37.1 s | 12.4 s | 7.9 s |
+
+- The energies are equal to all printed digits (1e-8 Eh). The AVX-512 path is unchanged (same gradient files, same time).
+- Tests: the kernel tests and the tests of the eigensolve, of the rotation steps and of spin polarisation run a second time as `*_avx2*` with `CURCUMA_SIMD=avx2`.
+- **Forced with `CURCUMA_SIMD=avx2` on a processor with AVX-512; not run on one without it** (Intel Core, Zen 2, Zen 3). Intel processors with AVX-512 keep MKL,
+  because it uses AVX-512 there; not measured.
+- LAPACK is still needed for small parts (`dpotrf`, `dtrtri`, `dlarft`, `dlaed4`, `dstedc` of the leaves). How much another library than MKL costs is not measured.
 
 ## Tested / not tested
 

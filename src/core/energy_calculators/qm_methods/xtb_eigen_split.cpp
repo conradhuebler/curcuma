@@ -505,6 +505,27 @@ template <int NA> CURCUMA_AVX512 void rowsTimesOrbitals(int nc, const int* at, c
     for (int a = 0; a < 2 * NA; ++a)
         for (int l = 0; l < 2; ++l) _mm512_store_ps((a < NA ? FX + 32 * a : SX + 32 * (a - NA)) + 16 * l, v[a][l]);
 }
+/// The same with AVX2, one vector of orbitals after the other: 2 NA sums, the row of X and a factor fit into 16 registers.
+template <int NA, typename T> CURCUMA_AVX2 void rowsTimesOrbitalsAvx2(int nc, const int* at, const T* coeff, const T* X, T* FX, T* SX)
+{
+    using R = simd::Reg2<T>;
+    constexpr int L = 128 / static_cast<int>(sizeof(T));
+    for (int l = 0; l < L; l += R::W) {
+        typename R::V v[2 * NA];
+        _Pragma("GCC unroll 8") for (int a = 0; a < 2 * NA; ++a) v[a] = R::zero();
+        const T* k = coeff;
+        for (int c = 0; c < nc; ++c, k += 2 * NA) {
+            const typename R::V x = R::load(X + L * static_cast<std::size_t>(at[c]) + l);
+            _Pragma("GCC unroll 8") for (int a = 0; a < 2 * NA; ++a) v[a] = R::fma(R::all(k[a]), x, v[a]);
+        }
+        for (int a = 0; a < NA; ++a) { R::store(FX + L * a + l, v[a]); R::store(SX + L * a + l, v[NA + a]); }
+    }
+}
+template <int NA, typename T> void rowProducts(int nc, const int* at, const T* coeff, const T* X, T* FX, T* SX)
+{
+    if (simd::level() == simd::Level::Avx2) rowsTimesOrbitalsAvx2<NA>(nc, at, coeff, X, FX, SX);
+    else rowsTimesOrbitals<NA>(nc, at, coeff, X, FX, SX);
+}
 } // namespace
 
 /// F C and S C from the blocks of atom pairs for the orbitals C, strip by strip: done(i0, k, x, fx, sx) gets the orbitals i0 .. i0 + k - 1 as rows of
@@ -564,9 +585,9 @@ template <typename Real, class M, class Done> void XTB::pairProducts(const M& C,
                     const std::size_t at = L * static_cast<std::size_t>(B.first_ao[iat] + a);
                     for (int w = 0; w < wide; ++w) {
                         Real *x = X + w * N, *fx = FX + w * N + at, *sx = SX + w * N + at;
-                        if (step == 4) rowsTimesOrbitals<4>(nc, from.data(), coeff.data(), x, fx, sx);
-                        else if (step == 2) rowsTimesOrbitals<2>(nc, from.data(), coeff.data(), x, fx, sx);
-                        else rowsTimesOrbitals<1>(nc, from.data(), coeff.data(), x, fx, sx);
+                        if (step == 4) rowProducts<4>(nc, from.data(), coeff.data(), x, fx, sx);
+                        else if (step == 2) rowProducts<2>(nc, from.data(), coeff.data(), x, fx, sx);
+                        else rowProducts<1>(nc, from.data(), coeff.data(), x, fx, sx);
                     }
                     a += step;
                 }

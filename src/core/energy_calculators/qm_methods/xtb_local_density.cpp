@@ -738,7 +738,7 @@ void XTB::completeLocalDensity()
     scatterPairBlocks(&PairBlocks::Column::p, false, m_wfn.P);
 }
 
-/// The SCF can run on the blocks of atom pairs alone: with LocalDensity on every processor, else only with the split eigensolve (AVX-512).
+/// The SCF can run on the blocks of atom pairs alone: with LocalDensity on every processor, else only with the split eigensolve (AVX2 or AVX-512).
 bool XTB::pairSolverAllowed() const
 {
     if (splitEigensolveAllowed()) return true;
