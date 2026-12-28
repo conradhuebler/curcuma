@@ -642,10 +642,10 @@ Near the memory limit of one card (32 GB), one run of two geometries each, no re
 | | basis functions | card, GB | SCF, first geometry | SCF, second geometry |
 |---|---|---|---|---|
 | gfn2, 7320 atoms | 15444 | 20.5 | 12 iterations, 20 s | 10 iterations, 10 s |
-| gfn2, 9000 atoms (sphere of 3000 water molecules) | 18000 | 28.3 | 11, 32 s | 10, 16 s |
+| gfn2, 9000 atoms (cut from bulk water, 3000 molecules) | 18000 | 28.3 | 11, 32 s | 10, 16 s |
 | gfn1, 7320 atoms | 20056 | 28.8 | 10, 36 s | 8, 15 s |
 
-Host memory 1.6 to 2.7 GB. Larger molecules need the matrices themselves on both cards. F C of the rotation step is the largest part: gfn1, 7320 atoms 4.6 of 16 s per geometry, gfn2,
+Host memory 1.6 to 2.7 GB. Less card memory since Dec 28: [below](#less-card-memory-near-the-limit-dec-28-2026). F C of the rotation step is the largest part: gfn1, 7320 atoms 4.6 of 16 s per geometry, gfn2,
 9000 atoms 4.3 of 17.4 s.
 
 ### Products on the pair pattern in spatial order (Dec 27, 2026)
@@ -699,10 +699,33 @@ The orbitals are copied only after a step the second card did not follow. Copies
 | run of 4 steps, gfn2, 2820 atoms | 6.94 s | 6.95 s |
 
 One run each. A gain of 7 % for a whole card: two independent calculations use it better, hence off by default. The rest of a step runs on one card: carried orbitals, FP64 step, density
-change, W, series, integrals, gradient. Memory per card is not reduced, the limit stays at about 9000 atoms. A second card that fails is reported on stderr and left out.
+change, W, series, integrals, gradient. Memory per card is not reduced by the second card. A second card that fails is reported on stderr and left out.
 ctest `xtb_sycl_pattern_*` tests it when two cards are visible.
 
 With two visible cards curcuma also asked for the multi-GPU eigensolver of CUDA by default, a counted fallback and an error with `-gpu_strict true`; on Intel GPUs now only on request.
+
+### Less card memory near the limit (Dec 28, 2026)
+
+The peak was in the FP64 step of the occupied orbitals: 11 matrices of n^2 or n x n_occ next to the pair lists. For molecules whose full set (about 100 bytes per n^2) exceeds half of
+the card (`tightMemory`; `CURCUMA_GPU_TIGHT_MEMORY=1|0` always|never)
+
+- the scaled density columns and FP32 density factors are released before the FP64 step, its own scratch after it;
+- the Cholesky factor (8 n^2 bytes) is dropped after the first full solve: the FP32 steps take S from the pair list (`factorOrOverlapF`), as they already did with carried orbitals. A
+  full solve or a full FP64 rotation step builds the factor again; the scratch of the rotation steps is released first.
+
+| | before | now |
+|---|---|---|
+| gfn2, 9000 water atoms, MD step | 29.5 GB, 50.1 s | 23.2 GB, 50.1 s |
+| gfn1, 7320 atoms | 29.5 GB (MD step) | 23.0 GB (single point with gradient) |
+| gfn2, 10200 water atoms (n = 20400), single point with gradient | - | 28.0 GB, 49 s |
+| gfn2, 10800 water atoms (n = 21600), single point with gradient | - | 57 s, two cards 55 s, same energy to 1e-8 Eh |
+
+Times are whole program runs (MD with 1 step: 2 geometries), one run each. No reference at these sizes; energies at 9000 atoms equal to the old path within 2e-8 Eh. 10800 atoms are close to
+the limit of 32 GB (memory not recorded there; 31 GB by scaling); MD at that size not run. ctest `xtb_sycl_tight` (648 atoms, both paths, also with forced full solves): energies within 2e-8 Eh,
+gradients within 1e-10 Eh/Angstrom.
+
+Two calculations at the same time on one card: once in one attempt `UR_RESULT_ERROR_DEVICE_LOST` (gfn1, 2910 atoms, while a gfn2 run used the same card; the xe driver logged an engine reset). The
+same runs alone on a card passed. Cause not established.
 
 ## Density
 

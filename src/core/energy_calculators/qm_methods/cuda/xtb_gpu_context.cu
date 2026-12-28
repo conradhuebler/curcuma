@@ -846,6 +846,26 @@ struct XtbGpuContext::Impl {
     /// Claude Generated (Dec 2026): dL still holds the full symmetric S of this geometry. With carried orbitals no SCF step needs the
     /// Cholesky factor (gramWithS instead of L^T C); ensureFactor computes it when a full solve or an FP64 step asks for it.
     bool l_pending = false;
+#ifdef USE_SYCL
+    /// Claude Generated (Dec 2026): large molecule for the memory of this card (the FP64 step needs about 100 bytes per n^2). Then buffers are
+    /// released as soon as they are idle, and dL is dropped (l_dropped, l_pending): the steps use S from the pair list, ensureFactor builds
+    /// the factor again if a full solve asks for it. CURCUMA_GPU_TIGHT_MEMORY=1/0: always/never.
+    bool tightMemory(int n) const
+    {
+        static const int wanted = [] { const char* e = std::getenv("CURCUMA_GPU_TIGHT_MEMORY"); return e && *e ? std::atoi(e) : -1; }();
+        if (wanted >= 0) return wanted > 0;
+        static const double total = [] { size_t f = 0, t = 0; return cudaMemGetInfo(&f, &t) == cudaSuccess ? static_cast<double>(t) : 0.0; }();
+        return total > 0.0 && 100.0 * n * n > 0.5 * total;
+    }
+    bool l_dropped = false;
+    void dropFactor(int n)
+    {
+        if (!sparse || !tightMemory(n) || loop_open || dist || !in_resident_step || sp_nnz <= 0 || dSpS.n < sp_nnz) return;
+        dL.free();
+        l_pending = l_dropped = true;
+    }
+    bool factorOrOverlapF(int n, float* out);   ///< FP32 copy of dL: the factor, with l_pending S
+#endif
     bool deferFactor(int nao)
     {
         static const bool on = [] { const char* e = std::getenv("CURCUMA_GPU_LAZY_CHOL"); return !(e && *e == '0'); }();
@@ -1411,6 +1431,9 @@ struct XtbGpuContext::Impl {
     void releaseLarge()
     {
         pat_ready = false;
+#ifdef USE_SYCL
+        l_dropped = false;
+#endif
         for (CudaBuffer<double>* b : { &dH0, &dS, &dL, &dC, &dP, &dCw, &dCs, &dCa, &dPm, &dWork, &dDpInt, &dQpInt,
                                        &dSdR, &dPotrfWork, &dW, &dGamma, &dMpAmatSD, &dMpAmatDD,
                                        &dMpAmatSQ, &dSolvB, &dEeqM, &dEeqWork })
@@ -6632,7 +6655,7 @@ bool XtbGpuContext::residentBegin(const double* H0, const double* S,
         m_impl->dS.upload(S, static_cast<int>(nn), m_impl->stream);
         m_impl->dL.upload(L, static_cast<int>(nn), m_impl->stream);
 #ifdef USE_SYCL
-        m_impl->l_pending = false;
+        m_impl->l_pending = m_impl->l_dropped = false;
 #endif
         ++m_impl->l_generation;
         // Resident work buffers, reused across iterations.
@@ -7497,6 +7520,17 @@ bool XtbGpuContext::Impl::ensureFactor(int n)
 {
 #ifdef USE_SYCL
     if (!l_pending) return true;
+    if (l_dropped) {   // S from the pair list
+        const size_t nn = static_cast<size_t>(n) * n;
+        static const bool trace = std::getenv("CURCUMA_PSEUDO_TRACE") != nullptr;
+        if (trace) fprintf(stderr, "PSTRACE Cholesky factor built again\n");
+        dCw.free(); dDbCwf.free(); dDbCf.free(); dDbTf.free();
+        try { dL.ensure(nn); } catch (...) { last_error = "no device memory for the Cholesky factor"; return false; }
+        if (cudaMemsetAsync(dL.ptr, 0, sizeof(double) * nn, stream) != cudaSuccess) return false;
+        k_sp_scatter<<<(sp_nnz + 255) / 256, 256, 0, stream>>>(dSpS.ptr, dSpRow.ptr, dSpCol.ptr, n, sp_nnz, dL.ptr);
+        if (cudaGetLastError() != cudaSuccess) return false;
+        l_dropped = false;
+    }
     l_pending = false;
     if (factorOverlap(n) == 1) return true;
     last_error = "Cholesky factorisation of the overlap matrix failed";
@@ -7858,7 +7892,7 @@ bool XtbGpuContext::Impl::carryOrbitals(int n)
     try { dLf.ensure(static_cast<int>(nn)); dPsT.ensure(static_cast<int>(nn)); dCf.ensure(static_cast<int>(nn)); dInfo.ensure(1); }
     catch (...) { return false; }
     // M = C^T S C = R^T R, C <- C R^-1; in this order the occupied orbitals mix among themselves only
-    k_d2f<<<static_cast<int>((nn + b - 1) / b), b, 0, stream>>>(dL.ptr, dLf.ptr, nn);
+    if (!factorOrOverlapF(n, dLf.ptr)) return false;
     int lw = 0, info = 1;
     if ((l_pending ? !gramWithS(n, n, dLf.ptr, dCprev32.ptr, dPsT.ptr, dCf.ptr)
                    : pb::trmm(cublas, n, &one, dLf.ptr, dCprev32.ptr, dPsT.ptr) != CUBLAS_STATUS_SUCCESS
@@ -7892,7 +7926,11 @@ bool XtbGpuContext::Impl::pseudoDiagStep(int n)
     const int b = 256;
     const int gnn = static_cast<int>((nn + b - 1) / b);
     k_d2f<<<gnn, b, 0, stream>>>(dC.ptr, dCf.ptr, nn);   // F -> FP32
+#ifdef USE_SYCL
+    if (!factorOrOverlapF(n, dLf.ptr)) return false;
+#else
     k_d2f<<<gnn, b, 0, stream>>>(dL.ptr, dLf.ptr, nn);   // L -> FP32
+#endif
     if (cudaGetLastError() != cudaSuccess) return false;
     // M aliases the FP32 F (dCf): F is only read in step 1.
     const int rc = pseudoRotateOrthonormalise<float>(n, no, dCf.ptr, dLf.ptr, dCprev32.ptr, dPsT.ptr,
@@ -8261,6 +8299,7 @@ int XtbGpuContext::Impl::pseudoDiagStepOcc64(int n)
     const size_t nn = static_cast<size_t>(n) * n, nocc = static_cast<size_t>(n) * no, nvir = static_cast<size_t>(n) * nv;
     dPsWork.free();
     dFcT.free();
+    if (tightMemory(n)) { dCw.free(); dDbCwf.free(); dDbCf.free(); dDbTf.free(); }
     try {
         dCf.ensure(static_cast<int>(nn));
         dLf.ensure(static_cast<int>(nn));
@@ -8474,6 +8513,7 @@ int XtbGpuContext::Impl::pseudoDiagStepOcc64(int n)
             || cudaStreamSynchronize(stream) != cudaSuccess)
             return -2;
     }
+    if (tightMemory(n)) { dPsGov64.free(); dPsB64.free(); dOccCg.free(); ps_gvv_valid = false; }   // room for the density
     cprev64_valid = cprev64_occ_only = true;
     c_exact_eigenvectors = false;
     return 1;
@@ -8535,6 +8575,18 @@ bool jacobiEigen(int n, std::vector<double>& A, std::vector<double>& V, std::vec
     return done;
 }
 }   // namespace
+
+bool XtbGpuContext::Impl::factorOrOverlapF(int n, float* out)
+{
+    static const bool trace = std::getenv("CURCUMA_PSEUDO_TRACE") != nullptr;
+    if (l_dropped) {
+        if (trace) fprintf(stderr, "PSTRACE S from the pair list\n");
+        return overlapF(n, out);
+    }
+    const size_t nn = static_cast<size_t>(n) * n;
+    k_d2f<<<static_cast<int>((nn + 255) / 256), 256, 0, stream>>>(dL.ptr, out, nn);
+    return cudaGetLastError() == cudaSuccess;
+}
 
 /// S in FP32, n x n (Claude Generated, Dec 2026).
 bool XtbGpuContext::Impl::overlapF(int n, float* Sf)
@@ -9548,6 +9600,9 @@ bool XtbGpuContext::eigensolveResidentFock(double* eps_out, bool fp32, int n_eig
 #endif
     const bool ok = eigensolveResidentFockFull(eps_out, fp32, n_eig, download_eps);
     if (ok) I.c_exact_eigenvectors = true;
+#ifdef USE_SYCL
+    if (ok && fp32 && I.pseudo_occ64) I.dropFactor(n);
+#endif
     I.c_cols_valid = ok ? (partial ? n_eig : n) : 0;   // E1
     if (ok && I.pseudo_enabled && !partial) {
         const size_t nn = static_cast<size_t>(n) * n;
@@ -9580,6 +9635,14 @@ bool XtbGpuContext::eigensolveResidentFockFull(double* eps_out, bool fp32, int n
                                                bool download_eps)
 {
     const int n = m_impl->resident_n;
+#ifdef USE_SYCL
+    if (m_impl->tightMemory(n)) {   // scratch of the rotation steps, not read again after a full solve
+        Impl& I = *m_impl;
+        I.dPsT64.free(); I.dPsGov64.free(); I.dPsB64.free(); I.dPsT.free(); I.dPsGov.free(); I.dOccCg.free();
+        I.cprev64_valid = false;
+        I.dCprev64.free();
+    }
+#endif
     if (!m_impl->ensureFactor(n)) return false;
     cudaStream_t stream = m_impl->stream;
     const double one = 1.0;
@@ -11716,7 +11779,12 @@ bool XtbGpuContext::computeIntegrals(const double* xyz_bohr)
     // and whenever the storage kind changes; later geometries of the same molecule reuse the
     // buffers they already hold (the free-memory figure no longer contains them).
     const bool was_sparse = I.sparse;
+#ifdef USE_SYCL
+    const bool had_storage = !I.dL.empty() || I.l_dropped;
+    I.l_dropped = false;
+#else
     const bool had_storage = !I.dL.empty();
+#endif
     bool use_sparse = false;
     if (!buildScreenedPairs(xyz_bohr, use_sparse)) return false;
     if (I.memory_check && (!had_storage || use_sparse != was_sparse)) {
@@ -11907,7 +11975,9 @@ bool XtbGpuContext::computeIntegrals(const double* xyz_bohr)
     if (I.deferFactor(nao)) {   // probably not needed for this geometry
         if (!use_sparse && cudaMemcpyAsync(I.dL.ptr, I.dS.ptr, sizeof(double) * nn, cudaMemcpyDeviceToDevice, stream) != cudaSuccess) return false;
         I.l_pending = true;
-        return cudaStreamSynchronize(stream) == cudaSuccess;
+        if (cudaStreamSynchronize(stream) != cudaSuccess) return false;
+        if (use_sparse && I.tightMemory(nao)) { I.dL.free(); I.l_dropped = true; }
+        return true;
     }
 #endif
     return I.factorOverlap(nao) == 1;
