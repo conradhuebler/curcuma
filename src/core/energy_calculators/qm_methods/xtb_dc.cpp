@@ -179,7 +179,7 @@ double XTB::calculateDivideConquer(const std::vector<std::vector<int>>& subsyste
     getHamiltonianH0(se, S, H0);
     m_S  = S;
     m_H0 = H0;
-    m_pair_blocks.valid = m_fock_pairs = m_h0_pairs = false;   // of the former S and H0
+    m_pair_blocks.valid = m_fock_pairs = m_h0_pairs = m_s_pairs = false;   // of the former S and H0
     buildGammaMatrix();
     if (m_method == MethodType::GFN2)
         setupMultipole();

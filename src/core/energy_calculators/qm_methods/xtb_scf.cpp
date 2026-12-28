@@ -628,7 +628,7 @@ int XTB::splitThreads(int all) const
 
 bool XTB::solveEigen(const Matrix& F, const Matrix& S)
 {
-    ensureHostIntegrals(__func__);   // Claude Generated (Oct 2026): host copies of S/H0/L/gamma are lazy
+    if (!m_s_pairs) ensureHostIntegrals(__func__);   // Claude Generated (Oct 2026): host copies of S/H0/L/gamma are lazy
     const int nao = m_basis.nao;
     m_wfn.W_valid = false;            // only the purification path supplies W directly
     m_carry_pending = false;
@@ -694,6 +694,7 @@ bool XTB::solveEigen(const Matrix& F, const Matrix& S)
         return true;
     };
     if (m_fock_pairs && m_local_reach > 0.0 && localDensityStep()) return true;
+    completeOverlap();   // every other solver reads m_S
     if (m_fock_pairs) {   // F is given as blocks of atom pairs, only the split solve reads them
         if (m_x_pending && split()) return true;
         completeFock();

@@ -179,6 +179,7 @@ bool XTB::splitFactorOverlap()
 {
     const int n = m_basis.nao;
     if (m_split && m_split->inv.rows() == n) return true;
+    completeOverlap();
     auto state = std::make_shared<EigenSplit>();
     MklThreadScope threads(splitThreads(maxThreads()));
     state->inv.resize(n, n);

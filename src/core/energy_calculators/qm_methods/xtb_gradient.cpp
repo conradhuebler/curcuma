@@ -58,7 +58,7 @@ namespace curcuma::xtb {
 void XTB::calculateGradient()
 {
     if (m_pbc) { calculateGradientPeriodic(); return; }   // WP-PERIODIC-XTB P3 (xtb_periodic.cpp)
-    ensureHostIntegrals(__func__);   // Claude Generated (Oct 2026): host copies of S/H0/L/gamma are lazy
+    if (!m_s_pairs || !m_pair_blocks.valid) ensureHostIntegrals(__func__);   // Claude Generated (Oct 2026): host copies of S/H0/L/gamma are lazy
     const int nat = m_atomcount;
     const int nsh = m_basis.nsh;
     const int nao = m_basis.nao;

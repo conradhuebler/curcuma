@@ -68,10 +68,27 @@ gfn2, 8 threads, single point with gradient, one run each, wall time.
 | 3000 (water) | 9.5 s | - | 8.6 s |
 | 5640 | not finished after 95 s | - | 10 s |
 | 7320 | not measured | - | 17 s |
+| 10200 (water) | not measured | - | 47 s |
 
-It pays from about 2000 to 3000 atoms. Below that the eigensolves are faster and exact. Memory: 9.1 GB at 7320 atoms; 10200 atoms of water went
-beyond a limit of 12 GB, because the overlap and other matrices are still stored in full. The scaling of the solver is close to linear, that of
-the memory is not.
+It pays from about 2000 to 3000 atoms. Below that the eigensolves are faster and exact. The scaling is close to linear for the polymers;
+in water, where 12 Bohr is still a large part of the box, 3.4 times the atoms took 5.5 times as long (3000 to 10200 atoms).
+
+Peak memory, before and after the change of Dec 28, 2026 (energies and gradient files are the same to the last digit, in both modes):
+
+| atoms | first version | now |
+|---:|---:|---:|
+| 1410 | 0.93 GB | 0.83 GB |
+| 5640 | 6.05 GB | 3.51 GB |
+| 10200 (water) | more than 12 GB | 11.2 GB |
+
+- The overlap is made as a full matrix only when an eigensolve needs it (`m_s_pairs`, `completeOverlap()`).
+- The pair table of the three-body dispersion comes from `calloc` without huge pages: pages without a pair inside the cutoff take no memory.
+- `H0Data::hscale`, a full matrix of zeros that nobody read, is gone; this saves its memory in every mode and on the GPU path as well.
+- The shell-resolved Coulomb matrix is still stored in full (1.5 GB at 10200 atoms); the rest are the blocks of the solver.
+
+**Open: orbitals of the geometry before as the start.** Every geometry starts from the pieces. That start costs 1.2 of 43 s at 10200 atoms;
+what better first steps would save in an optimisation or in molecular dynamics is not measured, nor whether the drift of the cut orbitals
+adds up over many geometries (a new start from the pieces every so many geometries would limit it).
 
 Threads (gfn2, energy only, one thread per core, one run each, wall time; speed-up against the fewest threads of the row):
 
@@ -91,7 +108,7 @@ Threads (gfn2, energy only, one thread per core, one run each, wall time; speed-
 - Only started, not validated: two trioses (132 atoms), geometry optimisation ends 2 uEh from that with eigensolves; 100 steps of NVE ran
   without a refusal. Each geometry starts again from the pieces.
 - Not tested: transition metals, solvation, long molecular dynamics, optimisation of a molecule larger than the reach by much, conjugated or
-  metallic systems, more than 7320 atoms.
+  metallic systems, more than 10200 atoms.
 - Diagnostics: `CURCUMA_LOCAL_TRACE=1` (times and steps), `CURCUMA_LOCAL_PIECE`, `CURCUMA_LOCAL_EXTRA`, `CURCUMA_LOCAL_ACCURACY`.
 
 ## Checks

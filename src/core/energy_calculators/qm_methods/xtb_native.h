@@ -242,10 +242,6 @@ struct H0Data {
 
     // Per-atom (length BasisMap::nat)
     std::vector<double> rad;         // atomic radius for distance polynomial
-
-    // hscale(jsh, ish, jzp, izp) scaling — flattened row-major by (izp, ish, jzp, jsh)
-    // size: nsh × nsh (molecule-resolved, not element-resolved, for simplicity)
-    Matrix hscale;
 };
 
 /* ------------------------------------------------------------------------- *
@@ -1723,6 +1719,7 @@ private:
     bool   overlapH0Blocks(const Vector& se, Matrix& S, Matrix& H0) const;
     bool   buildPairBlocks(const Vector& se, Matrix& S);   // S as a dense matrix as well; H0 only in the blocks (completeH0)
     void   completeH0();
+    void   completeOverlap();                             // m_S from the blocks, if m_s_pairs
     Matrix fockFromPairBlocks(const Matrix& H0, const Eigen::VectorXd& v_ao, const Potential& pot, Matrix F) const;
     void   populationsFromPairBlocks(Vector& n_sh);
     /// Download the converged density P and MO coefficients C from the device if a large
@@ -2385,6 +2382,7 @@ private:
     bool        m_channels = false;              // the last SCF iteration was solveSpinPairs()
     std::shared_ptr<EigenSplit> m_refine_prev;   // orbitals of the previous geometry for refineCarry()
     bool        m_density_pairs = false;         // P is in PairBlocks::Column::p only, m_wfn.P is not made
+    bool        m_s_pairs = false;               // S is in the blocks only, m_S is empty (-large_system_mode local)
     bool        m_h0_pairs = false;              // H0 is in PairBlocks::Column::h only, m_H0 is empty
     Matrix      m_S_space;                       // storage of the former overlap matrix: new pages cost more than writing it
     bool        m_fock_pairs = false;            // F is in PairBlocks::Column::f only, m_F is empty

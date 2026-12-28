@@ -2107,7 +2107,7 @@ double XTB::Calculation(bool gradient)
     int iter;
     // G1b: the host-driven device loop with a cell reads no host S/H0/L (only its CPU branch, which a failure
     // reaches through the restart below, which ensures them).
-    if (!use_resident_loop && !(m_pbc_sx_deferred && use_gpu_resident) && !m_gpu_spin_channels) ensureHostIntegrals();   // the host-driven loops read m_S / m_H0 / m_X
+    if (!use_resident_loop && !(m_pbc_sx_deferred && use_gpu_resident) && !m_gpu_spin_channels && !m_s_pairs) ensureHostIntegrals();   // the host-driven loops read m_S / m_H0 / m_X
     // Fock matrix as blocks of atom pairs only: nobody but the split eigensolve reads it
     const bool pair_fock = mode == ScfMode::Broyden && m_pair_blocks.valid && (m_mp_initialized || !m_pair_blocks.integrals) && m_x_pending
         && !m_external_eigensolver && !carryWanted() && !m_pseudo_cpu && !scf_jac_active && splitEigensolveAllowed() && !std::getenv("CURCUMA_DUMP_FS")
@@ -3634,7 +3634,7 @@ bool XTB::evaluateComponentsAtFixedDensity(
     getHamiltonianH0(se, S, H0);
     m_S  = S;
     m_H0 = H0;
-    m_pair_blocks.valid = m_fock_pairs = m_h0_pairs = false;   // of the former S and H0
+    m_pair_blocks.valid = m_fock_pairs = m_h0_pairs = m_s_pairs = false;   // of the former S and H0
     buildGammaMatrix();
     if (m_method == MethodType::GFN2) {
         setupMultipole();
@@ -4017,10 +4017,7 @@ void XTB::buildH0Data()
             }
         }
     }
-    // hscale is computed on-the-fly in getHamiltonianH0() (xtb_h0.cpp).
-    // m_h0.hscale is kept as zero and not used; the per-shell-pair logic
-    // (Slater-ratio prefactor, kpair, kshell, EN scaling) lives in the H0 builder.
-    m_h0.hscale = Matrix::Zero(m_basis.nsh, m_basis.nsh);
+    // The scaling per shell pair (Slater-ratio prefactor, kpair, kshell, EN scaling) is computed in getHamiltonianH0() (xtb_h0.cpp).
 }
 
 void XTB::buildReferenceOccupations()
@@ -4133,7 +4130,7 @@ bool XTB::UpdateMolecule(const Matrix& geometry)
     //    Overlap and H0 depend on atom positions via STO-CGTO overlap integrals
     if (m_pair_blocks.valid && m_S.size() > 0) m_S_space = std::move(m_S);
     m_S.resize(0, 0);
-    m_h0_pairs = false;
+    m_h0_pairs = m_s_pairs = false;
     m_H0.resize(0, 0);
     m_host_ints_deferred = false;   // Oct 2026: the lazy host copies belong to the old geometry
     m_pbc_sx_deferred = false;      // G1b
@@ -4301,6 +4298,7 @@ nlohmann::json XTB::getEnergyDecomposition() const
  * ------------------------------------------------------------------------- */
 void XTB::ensureHostIntegrals(const char* who) const
 {
+    if (m_s_pairs) const_cast<XTB*>(this)->completeOverlap();
     if (m_host_ints_deferred || m_pbc_sx_deferred) const_cast<XTB*>(this)->ensureHostIntegralsImpl(who);
 }
 
