@@ -147,7 +147,18 @@ NVE on the CPU, `macrocycle-bgal` (231 atoms), 0.5 fs, 2 ps from an unrelaxed st
 | gfn1 | -0.77 | -0.24 | -0.09 |
 
 Scatter of the total energy 0.5 to 0.7 mEh in all six runs. `local` drifts no more than `aspc` here; one run each does not show that it drifts less.
-Not tested: `-opt`, longer NVE, bond breaking, charged and open-shell systems, CUDA/ROCm.
+Longer NVE on the CPU (Dec 28, 2026), 0.5 fs, velocities drawn at 500 K (330 and 260 K on average afterwards), default threshold, no removal of the
+centre-of-mass motion, one thread per run, six runs at the same time. Slope of the total energy after the first 1 ps (173 atoms: 0.5 ps), each run:
+
+| system | runs | none, mEh/ps | aspc, mEh/ps | local, mEh/ps | wall time none / aspc / local |
+|---|---|---|---|---|---|
+| triose, 66 atoms, gfn2, 20 ps | 4 (none: 2) | 0.006, 0.009 | -0.053, -0.063, -0.049, -0.081 | 0.000, -0.003, -0.003, -0.004 | 842 / 536 / 482 s |
+| `jl22-bgal.conf6`, 173 atoms, gfn2, 5 ps | 3 | - | -0.048, -0.061, -0.088 | -0.011, 0.009, -0.008 | - / 545 / 520 s |
+| triose, gfn1, 10 ps | 2 | - | -0.007, -0.016 | 0.003, -0.002 | - / 148 / 145 s |
+
+Scatter around the line 0.05 to 0.11 mEh in all runs. `aspc` loses energy in all nine runs, with gfn2 0.05 to 0.09 mEh/ps; `local` shows no drift
+beyond 0.011 mEh/ps, although it is not time-reversible, and is the fastest of the three. Wall times under load, 2 to 10 % below `aspc`.
+Not tested: `-opt`, NVE beyond 20 ps, above 173 atoms or above 350 K for longer than 2 ps, bond breaking, charged and open-shell systems, CUDA/ROCm.
 
 ## What was tested / not tested
 
@@ -157,7 +168,7 @@ Not tested: `-opt`, longer NVE, bond breaking, charged and open-shell systems, C
   fewer iterations; a short NVE MD stays bounded. Default-path regression (`none`)
   byte-unchanged across the `gfn1_validation`/`gfn2_validation`/`xtb_gradient`/
   `native_xtb`/`xtb_cpscf` suites. All in `ctest -L scf_extrapolation`.
-- **Not tested**: MD energy drift beyond 2 ps and on other systems (the one NVE series above; the distinct
+- **Not tested**: MD energy drift beyond 20 ps (the NVE series above; the distinct
   XL-BOMD benefit — only smoke-tested for boundedness); systems with large
   per-step geometry changes / bond breaking; charged / open-shell systems; the GPU
   resident path (it consumes the same `m_wfn` guess, so it benefits transparently,
