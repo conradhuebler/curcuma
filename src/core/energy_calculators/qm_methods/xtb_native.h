@@ -2150,6 +2150,8 @@ private:
     // guess. Empty/size-mismatched → LOBPCG cold-starts. Claude Generated.
     Eigen::MatrixXd m_eig_seed;
     Eigen::MatrixXd m_gamma;    // shell-resolved Coulomb matrix (nsh × nsh)
+    std::vector<double> m_gamma_upper;   // its upper triangle by columns, m_gamma is empty then (-large_system_mode local)
+    void completeGamma();
     PairBlocks m_pair_blocks;   // xtb_pair_blocks.cpp
     std::array<Eigen::MatrixXd, 3> m_dp_int;   // dipole integrals (GFN2), each nao×nao
     std::array<Eigen::MatrixXd, 6> m_qp_int;   // quadrupole integrals (GFN2), each nao×nao

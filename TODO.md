@@ -185,7 +185,7 @@ Stand.
 
 ## 2. Leistung
 
-- **`-large_system_mode local`: nächste Schritte** (2026-12-28): Start mit den Orbitalen der vorigen Geometrie (messen); geladene Systeme und offene Schalen; Coulomb-Matrix liegt noch voll vor (1.5 GB bei 10200 Atomen);
+- **`-large_system_mode local`: nächste Schritte** (2026-12-28): Start mit den Orbitalen der vorigen Geometrie (messen); geladene Systeme und offene Schalen; von der Coulomb-Matrix liegt noch das obere Dreieck vor (1.6 GB bei 15000 Atomen);
   je SCF-Schritt kosten Residuum und CG etwa gleich viel (je 2.2 s bei 10200 Atomen). [SQM_LOCAL_DENSITY_2026-12.md](docs/SQM_LOCAL_DENSITY_2026-12.md)
 - **GFN-FF CUDA, `gfnff_gpu_tuned_ab_{small,large}` rot auf RTX A4500** (26.12.2026): `dev_cuda_hb_shared 0` weicht in `diag.jsonl` (Gradientennorm, ~1e-16) ab, Gradient und `md.csv` bitgleich; auch ohne den `REST`-Zweig. Reiner `devel/methods`-Bau hier nicht geprüft.
 - **GFN-FF CUDA, (H, B)-Liste auf der Karte testen** (2026-12-26): übersetzt, nie gelaufen. `ctest -R gfnff_gpu_tuned_ab`, `ctest -L gfnff_gpu`, Zeiten mit `-gfnff.dev_stepphase 1`; abschalten mit `-gfnff.dev_hb_alpha_device 0`. [docs/GFNFF_CUDA_MULTIGPU_TILES_2026-12.md](docs/GFNFF_CUDA_MULTIGPU_TILES_2026-12.md)

@@ -20,6 +20,7 @@
  */
 
 #include "xtb_native.h"
+#include "xtb_local_density.h"
 #include "xtb_coulomb.hpp"   // atom_hubbard_deriv_gfn1 (GFN1 resident loop)
 
 #include "parameters/gfn1_params.hpp"
@@ -3072,6 +3073,8 @@ double XTB::Calculation(bool gradient)
         return m_E_total;
     }
 
+    if (m_local_last && m_local) m_local->release();   // room for the three-body dispersion
+
     // Claude Generated (Oct 2026): SCF Jacobian debug dump (CURCUMA_SCF_JAC=<dir>), before any
     // post-SCF step. evalG is one pure evaluation of the SCC fixed-point map x -> G(x) of the CPU
     // loop: unpack x -> potential (Coulomb, third order, GFN2 multipole + in-SCF D4, solvation)
@@ -4142,6 +4145,7 @@ bool XTB::UpdateMolecule(const Matrix& geometry)
 
     // 4. Gamma matrix depends on interatomic distances (Klopman-Ohno R_AB)
     m_gamma.resize(0, 0);
+    m_gamma_upper.clear();
 
     // X-I3: coordination numbers depend on the geometry — drop the memoised CN.
     m_cn_cache_valid = false;
@@ -4299,6 +4303,7 @@ nlohmann::json XTB::getEnergyDecomposition() const
 void XTB::ensureHostIntegrals(const char* who) const
 {
     if (m_s_pairs) const_cast<XTB*>(this)->completeOverlap();
+    if (!m_gamma_upper.empty()) const_cast<XTB*>(this)->completeGamma();
     if (m_host_ints_deferred || m_pbc_sx_deferred) const_cast<XTB*>(this)->ensureHostIntegralsImpl(who);
 }
 

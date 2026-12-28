@@ -21,6 +21,10 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
+#include <memory>
 #include <numeric>
 
 #ifdef _OPENMP
@@ -48,6 +52,25 @@ struct Pattern {
     int find(int b, int k) const { return at[b + static_cast<std::size_t>(k) * nb]; }
 };
 
+/// Elements of one block column: own memory, or a part of the memory of another matrix that is not needed at the same time.
+template <typename T> struct Column {
+    std::unique_ptr<double[]> own;
+    T* x = nullptr;
+    std::size_t n = 0;
+    void make(std::size_t count) { n = count; own.reset(new double[(count * sizeof(T) + 7) / 8 + 1]()); x = reinterpret_cast<T*>(own.get()); }
+    template <typename U> void share(Column<U>& c, std::size_t count, std::size_t first) { own.reset(); n = count; x = reinterpret_cast<T*>(c.x) + first; }
+    T* data() { return x; }
+    const T* data() const { return x; }
+    std::size_t size() const { return n; }
+    T* begin() { return x; }
+    T* end() { return x + n; }
+    const T* begin() const { return x; }
+    const T* end() const { return x + n; }
+    void operator=(const Column& c) { std::copy(c.x, c.x + n, x); }
+    Column() = default;
+    Column(Column&&) = default;
+};
+
 /// Matrix in tiles (column-major), rows by the sizes nr and columns by nc of the blocks.
 template <typename T> struct TilesT {
     using MatT = Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic>;
@@ -56,15 +79,18 @@ template <typename T> struct TilesT {
     const Pattern* p = nullptr;
     const std::vector<int>*nr = nullptr, *nc = nullptr;
     std::vector<std::vector<std::size_t>> off;
-    std::vector<std::vector<T>> col;
-    void shape(const Pattern& pat, const std::vector<int>& r, const std::vector<int>& c)
+    std::vector<Column<T>> col;
+    /// with: the elements lie in the memory of this matrix of doubles, behind `behind` other matrices of the same size, or
+    /// in their own if they do not fit. That matrix must never be swapped with another one.
+    void shape(const Pattern& pat, const std::vector<int>& r, const std::vector<int>& c, TilesT<double>* with = nullptr, int behind = 0)
     {
         p = &pat; nr = &r; nc = &c;
-        off.assign(pat.nb, {}); col.resize(pat.nb);
+        off.assign(pat.nb, {}); col = std::vector<Column<T>>(pat.nb);
         for (int k = 0; k < pat.nb; ++k) {
             std::size_t n = 0;
             for (int b : pat.rows[k]) { off[k].push_back(n); n += static_cast<std::size_t>(r[b]) * c[k]; }
-            col[k].assign(n, 0.0);
+            if (with && (behind + 1) * n * sizeof(T) <= with->col[k].size() * sizeof(double)) col[k].share(with->col[k], n, behind * n);
+            else col[k].make(n);
         }
     }
     void zero(int k) { std::fill(col[k].begin(), col[k].end(), T(0)); }
@@ -91,12 +117,12 @@ struct LocalDensity::Impl {
     std::vector<Piece> pieces;
     std::vector<std::vector<int>> of;        // pieces per block
     Pattern near, wide, ints, guess, meet, oo;         // orbitals; S C and F C; F, S and P; orbitals of the pieces
-    Tiles C, SC, FC, X, R, G, S, F, P, U;
+    Tiles C, SC, FC, X, R, G, S, F, P;
     // The correction: residuals are made in double precision, the steps towards their solution in single precision
     TilesF Ff, Sf, Uf, Gf, SCf, Xf, SXf, Rf, Zf, Df, ADf, Bf;
-    std::vector<std::vector<double>> level;  // per block: energies of U, the no[q] occupied ones first
+    std::vector<std::vector<double>> level;  // per block: energies of Uf, the no[q] occupied ones first
     std::vector<Eigen::VectorXd> g;          // diagonal of G
-    bool have = false;
+    bool have = false, released = false;
     double homo = 0.0, lumo = 0.0, angle = 0.0;
     std::string err;
     const bool trace = std::getenv("CURCUMA_LOCAL_TRACE") != nullptr;
@@ -313,6 +339,7 @@ struct LocalDensity::Impl {
     /// at the minimum of the energy: forcing them to be would undo a part of every correction. The metric is kept instead (Inv).
     bool orthonormalise(double limit)
     {
+        Tiles& SC = fixed ? FC : this->SC;   // S C of the reference stays; FC is free here
         double before = 1e30;
         for (int it = 0; it < 20; ++it) {
             product(S, C, SC);
@@ -336,7 +363,7 @@ struct LocalDensity::Impl {
         return false;
     }
     Tiles B;            // occupied x occupied, all pairs with common rows
-    Tiles Cr, SCr, Er, Invr;
+    Tiles Cr, Invr;
     TilesF X0;   // reference orbitals and the correction of the step before
     bool fixed = false;
     double taken = 0.0, before = 1.0e30;   // largest correction when the reference was taken, and of the step before
@@ -371,7 +398,7 @@ struct LocalDensity::Impl {
     /// The coupled first-order correction for the present F, then C <- C + X
     bool rotate(double accuracy, int most)
     {
-        if (fixed) { std::swap(C, Cr); std::swap(SC, SCr); std::swap(E, Er); std::swap(Inv, Invr); }
+        if (fixed) { std::swap(C, Cr); std::swap(Inv, Invr); }
         product(F, C, FC);
         gram(C, FC, G, true);
         // R = -dE/dC = S C Inv G Inv - F C Inv on the rows of each orbital, so that R = 0 is the minimum within the reach
@@ -409,7 +436,7 @@ struct LocalDensity::Impl {
         }
         if (fixed) {   // the reference stays
             each(nb, [&](int k) { X0.col[k] = Xf.col[k]; Cr.col[k] = C.col[k]; });
-            std::swap(SC, SCr); std::swap(E, Er); std::swap(Inv, Invr);
+            std::swap(Inv, Invr);
         }
         std::vector<double> big(nb, 0.0);
         each(nb, [&](int k) { big[k] = Xf.flat(k).size() ? Xf.flat(k).cwiseAbs().maxCoeff() : 0.0; C.flat(k) += Xf.flat(k).cast<double>(); });
@@ -425,11 +452,11 @@ struct LocalDensity::Impl {
         // the corrections stop falling, and the reference is taken there.
         const bool stalled = angle < 10.0 * kFix && angle > 0.5 * before;
         before = angle;
-        if (fixed && angle > 3.0 * std::max(kFix, taken)) { fixed = false; before = 1.0e30; }
+        if (fixed && angle > 3.0 * std::max(kFix, taken)) { fixed = false; before = 1.0e30; each(nb, [&](int k) { SC.col[k] = FC.col[k]; }); }
         else if (!fixed && (angle < kFix || stalled)) {
             fixed = true;
             taken = angle;
-            each(nb, [&](int k) { Cr.col[k] = C.col[k]; SCr.col[k] = SC.col[k]; Er.col[k] = E.col[k]; Invr.col[k] = Inv.col[k]; X0.zero(k); });
+            each(nb, [&](int k) { Cr.col[k] = C.col[k]; Invr.col[k] = Inv.col[k]; X0.zero(k); });
         }
         return true;
     }
@@ -444,7 +471,7 @@ struct LocalDensity::Impl {
             int o = 0, v = no[q];
             for (int k : of[q]) { first_o[k] = o; o += pieces[k].nocc; first_v[k] = v; v += pieces[k].nemp; }
             level[q].assign(nao[q], 0.0);
-            U.zero(q);
+            Uf.zero(q);
             if (start) C.zero(q);
         }
         std::vector<int> home(np);
@@ -473,10 +500,10 @@ struct LocalDensity::Impl {
             for (int i = 0; i < p.nemp; ++i) { level[q][first_v[k] + i] = e[p.nocc + i]; low[k] = std::min(low[k], e[p.nocc + i]); }
             for (std::size_t ia = 0, oi = 0; ia < p.atoms.size(); oi += in.n_ao[p.atoms[ia++]]) {
                 const int a = p.atoms[ia], t = guess.find(block[a], q), tc = near.find(block[a], q);
-                View u = U.tile(t, q);
+                TilesF::View u = Uf.tile(t, q);
                 for (int j = 0; j < p.nocc + p.nemp; ++j) {
                     const int to = j < p.nocc ? first_o[k] + j : first_v[k] + j - p.nocc;
-                    for (int x = 0; x < in.n_ao[a]; ++x) u(inside[a] + x, to) = c[oi + x + static_cast<std::size_t>(j) * m];
+                    for (int x = 0; x < in.n_ao[a]; ++x) u(inside[a] + x, to) = static_cast<float>(c[oi + x + static_cast<std::size_t>(j) * m]);
                     if (start && j < p.nocc && tc >= 0) { View co = C.tile(tc, q); for (int x = 0; x < in.n_ao[a]; ++x) co(inside[a] + x, to) = c[oi + x + static_cast<std::size_t>(j) * m]; }
                 }
             }
@@ -527,7 +554,7 @@ bool LocalDensity::begin(const LocalDensityInput& in, const Pairs& overlap)
     I.t0 = std::chrono::steady_clock::now();
     I.in = in;
     I.nat = static_cast<int>(in.z.size());
-    I.have = I.fixed = false;
+    I.have = I.fixed = I.released = false;
     I.before = 1.0e30;
     std::vector<int> ao2at;
     for (int a = 0; a < I.nat; ++a) ao2at.insert(ao2at.end(), in.n_ao[a], a);
@@ -574,17 +601,22 @@ bool LocalDensity::begin(const LocalDensityInput& in, const Pairs& overlap)
         }
         I.guess.set(I.nb, std::move(gu));
     }
-    for (Tiles* t : { &I.C, &I.Cr, &I.X, &I.R }) t->shape(I.near, I.nao, I.no);
-    for (Tiles* t : { &I.SC, &I.SCr, &I.FC }) t->shape(I.wide, I.nao, I.no);
-    for (TilesF* t : { &I.X0, &I.Xf, &I.Rf, &I.Zf, &I.Df, &I.ADf }) t->shape(I.near, I.nao, I.no);
-    for (TilesF* t : { &I.SCf, &I.SXf }) t->shape(I.wide, I.nao, I.no);
+    for (Tiles* t : { &I.C, &I.Cr, &I.X }) t->shape(I.near, I.nao, I.no);
+    for (Tiles* t : { &I.SC, &I.FC }) t->shape(I.wide, I.nao, I.no);
+    for (TilesF* t : { &I.X0, &I.Xf, &I.Rf, &I.Df }) t->shape(I.near, I.nao, I.no);
+    I.R.shape(I.near, I.nao, I.no, &I.X, 0);      // X is for orthonormalise() and density(), R until it is copied to Rf, the other two after that
+    I.Zf.shape(I.near, I.nao, I.no, &I.X, 0);
+    I.ADf.shape(I.near, I.nao, I.no, &I.X, 1);
+    I.SCf.shape(I.wide, I.nao, I.no, &I.FC, 0);   // FC is needed before, these during the conjugate gradients
+    I.SXf.shape(I.wide, I.nao, I.no, &I.FC, 1);
     for (TilesF* t : { &I.Ff, &I.Sf }) t->shape(I.ints, I.nao, I.nao);
     I.Gf.shape(I.oo, I.no, I.no);
-    I.Bf.shape(I.meet, I.no, I.no);
-    for (Tiles* t : { &I.G, &I.D_, &I.E, &I.H, &I.Inv, &I.Er, &I.Invr }) t->shape(I.oo, I.no, I.no);
+    for (Tiles* t : { &I.D_, &I.E, &I.H, &I.Inv, &I.Invr }) t->shape(I.oo, I.no, I.no);
+    I.G.shape(I.oo, I.no, I.no, &I.E, 0);         // E is for orthonormalise(), G is done after H and Gf
     I.B.shape(I.meet, I.no, I.no);
-    for (Tiles* t : { &I.S, &I.F, &I.P }) t->shape(I.ints, I.nao, I.nao);
-    I.U.shape(I.guess, I.nao, I.nao);
+    I.Bf.shape(I.meet, I.no, I.no, &I.B, 0);
+    for (Tiles* t : { &I.S, &I.F }) t->shape(I.ints, I.nao, I.nao);
+    I.P.shape(I.ints, I.nao, I.nao, &I.FC, 0);    // FC is made again for every F
     I.Uf.shape(I.guess, I.nao, I.nao);
     I.level.assign(I.nb, {});
     I.g.assign(I.nb, {});
@@ -608,7 +640,6 @@ bool LocalDensity::step(const Pairs& fock, double accuracy, const Pairs& density
     I.lap("F to blocks");
     if (!I.have) {
         if (!I.solvePieces(true)) return false;
-        I.each(I.nb, [&](int k) { I.copy(I.U, I.Uf, k); });
         if (!I.orthonormalise(Impl::kMetric)) { I.err = "the orbitals of the pieces cannot be made orthonormal"; return false; }
         I.lap("orthonormal");
         I.have = true;
@@ -618,6 +649,19 @@ bool LocalDensity::step(const Pairs& fock, double accuracy, const Pairs& density
     I.scatter(I.P, density);
     I.lap("density");
     return true;
+}
+
+bool LocalDensity::released() const { return m->released; }
+
+void LocalDensity::release()
+{
+    Impl& I = *m;
+    I.released = true;
+    for (Tiles* t : { &I.Cr, &I.D_, &I.Invr, &I.S, &I.SC }) t->col.clear();
+    for (TilesF* t : { &I.X0, &I.Xf, &I.Rf, &I.Df, &I.Ff, &I.Sf, &I.Uf, &I.Gf, &I.SCf, &I.SXf, &I.Zf, &I.ADf, &I.Bf }) t->col.clear();
+#ifdef __GLIBC__
+    malloc_trim(0);   // the columns are too small to go back to the system on their own
+#endif
 }
 
 bool LocalDensity::weighted(const Pairs& w)
@@ -660,7 +704,7 @@ bool XTB::localDensityStep()
         m_local_reach = 0.0;
         return false;
     };
-    if (m_local_new) {
+    if (m_local_new || !m_local || m_local->released()) {
         LocalDensityInput in;
         in.first_ao = B.first_ao; in.n_ao = B.n_ao;
         in.nocc = static_cast<int>(m_wfn.nocc / 2.0);

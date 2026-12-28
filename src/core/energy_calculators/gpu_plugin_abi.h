@@ -148,7 +148,8 @@
 // 61 = Dec 27 2026: XTB gained m_scf_unconverged, m_scf_rescue (scfFromHigherTemperature).
 // 62 = Dec 28 2026: XTB gained m_local* (xtb_local_density.h).
 // 63 = Dec 28 2026: H0Data lost hscale, XTB gained m_s_pairs.
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 63
+// 64 = Dec 28 2026: XTB gained m_gamma_upper.
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 64
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

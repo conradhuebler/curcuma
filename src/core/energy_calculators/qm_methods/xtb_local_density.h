@@ -45,6 +45,9 @@ public:
     bool step(const Pairs& fock, double accuracy, const Pairs& density);
     /// Energy-weighted density for the F of the last step.
     bool weighted(const Pairs& w);
+    /// After the last step(): gives back all memory weighted() does not need. The next step() needs begin() before it.
+    void release();
+    bool released() const;
     double homo() const;   ///< highest occupied level of the pieces, an estimate
     double lumo() const;
     double maxAngle() const;
