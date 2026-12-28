@@ -96,9 +96,23 @@ The figures for 11280 and 10200 atoms were taken before the last of the steps be
 - Matrices of the solver that are not needed at the same time share their memory (`TilesT::shape`, argument `with`).
 - After the SCF the solver keeps only what the energy-weighted density needs (`LocalDensity::release()`).
 
-**Open: orbitals of the geometry before as the start.** Every geometry starts from the pieces. That start costs 1.2 of 43 s at 10200 atoms;
-what better first steps would save in an optimisation or in molecular dynamics is not measured, nor whether the drift of the cut orbitals
-adds up over many geometries (a new start from the pieces every so many geometries would limit it).
+**Molecular dynamics: `-scf_extrapolation local` saves SCF steps, orbitals of the geometry before would not.** 1410 atoms, gfn2, 8 threads,
+14 steps of 1 fs without a thermostat, one run each, whole run:
+
+| density | `-scf_extrapolation` | SCF steps per geometry (from the 5th) | time |
+|---|---|---:|---:|
+| local | none | 9 | 29.5 s |
+| local | gauss | 7 to 10 | 30.9 s |
+| local | aspc | 7 to 8 | 28.0 s |
+| local | local | 6 to 7 | 25.1 s |
+| eigensolves | local | 5 to 6 | 15.9 s |
+
+- With the default settings `local` and the eigensolves take the same number of SCF steps at each of 11 geometries (1410 and 231 atoms): the
+  charges decide it, not the orbitals. A start from the orbitals of the geometry before could save only the orbitals of the pieces and the
+  first orthonormalisation, 76 of 1600 ms per geometry (5 %), and the drift of the cut orbitals could add up. Not built.
+- Total energy after 14 fs: the four extrapolations agree within 0.03 mEh; the eigensolves are 0.2 mEh lower. All of them lose 88 mEh in these
+  14 fs, from an unrelaxed start with a step of 1 fs. No long run was made.
+- `CURCUMA_LOCAL_ACCURACY` 0.2 and 0.35 instead of 0.1 take more SCF steps and save no time (25.1 and 26.7 s).
 
 Threads (gfn2, energy only, one thread per core, one run each, wall time; speed-up against the fewest threads of the row):
 
