@@ -685,6 +685,8 @@ Energies at the end of the runs equal within 1e-6 Eh (1410, 2820) and 2e-8 Eh (7
 
 ### Second card for one molecule (Dec 28, 2026, opt-in)
 
+Matrices split over the cards (prototype): [SQM_DISTRIBUTED_2026-12.md](SQM_DISTRIBUTED_2026-12.md).
+
 `CURCUMA_GPU_TWO_CARDS=1` (two cards visible, pattern products in use). The second card holds the orbitals too and repeats rotation and norms, so per FP32 rotation step only the
 stored entries of F, half of G_ov = C_v^T F C_o, the quotients and the angles cross the bus (`twoStart`, `twoRotate`); the FP32 density is split by blocks of the pattern (`twoDensity`).
 The orbitals are copied only after a step the second card did not follow. Copies: `syclrtPeerCopy`, pieces of 8 MB through one pinned buffer.
