@@ -1937,6 +1937,12 @@ target_link_libraries(config_manager_types_test curcuma_core)
 add_test(NAME config_manager_types COMMAND config_manager_types_test)
 set_tests_properties(config_manager_types PROPERTIES TIMEOUT 60 LABELS "unit;routing")
 
+# Claude Generated (Dec 2026): ScopedBlasThreads restores the thread counts of OpenMP and MKL
+add_executable(blas_threads_test unit/blas_threads_test.cpp)
+target_link_libraries(blas_threads_test curcuma_core)
+add_test(NAME blas_threads COMMAND blas_threads_test)
+set_tests_properties(blas_threads PROPERTIES TIMEOUT 60 LABELS "unit")
+
 # Claude Generated (Nov 2026): golden test for CLI2Json routing (docs/debt_2026-11/PARAMS.md, step 0)
 add_executable(cli_parser_test cli_parser/cli_parser_test.cpp)
 target_link_libraries(cli_parser_test curcuma_core)

@@ -27,6 +27,7 @@
  */
 
 #include "qm_periodic.h"
+#include "src/core/blas_threads.h"
 
 #include "qm_citations.h"
 #include "qm_engine.h"
@@ -3519,6 +3520,7 @@ bool QMEngine::updateCell(const double edges_angstrom[3], std::string& why)
 // second copy of buildGradient with lattice-vector derivatives; this uses buildSystem as it stands (error ~ h^2).
 bool QMEngine::periodicVirial()
 {
+    const curcuma::ScopedBlasThreads blas_threads(m_threads);   // BLAS and Eigen on -threads, not on every core
     m_pbc_virial_valid = false;
     m_pbc_virial = Eigen::Matrix3d::Zero();
     if (!m_pbc_sys) {

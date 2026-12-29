@@ -1170,6 +1170,30 @@ AI-generated, machine-tested. The eigensolve in parts was a set of member functi
 - **Not done:** the FP64 steps without an eigensolve (`refineStep`), FP32 iterations and `local` for HF/DFT; the smaller eigensolves in `qm_ri.cpp` and `qm_scf.cpp` that call Eigen directly.
 - **Not tested:** an Intel processor with AVX-512 (keeps the code before), macOS and Windows.
 
+## Native QM: thread count of BLAS (Dec 29, 2026)
+
+AI-generated, machine-tested. With the default `-threads 1` native HF/DFT of small molecules spent nearly all its time on starting threads, one water molecule up to 17 s;
+several such processes at once stood nearly still. Two causes:
+
+- `ScopedBlasThreads` left MKL at the OpenMP maximum (every core) when it went out of scope, instead of the value before (1, set in `main.cpp`).
+- The products of small matrices then ran inside `omp parallel num_threads(1)`. MKL does not count that as parallel and opened a nested team, for which libgomp
+  starts new threads in every call: 271859 teams and 1.9 million threads for the Hessian of one water molecule.
+
+Now the guard saves and restores every counter (OpenMP, MKL global and per thread, OpenBLAS pool; ctest `blas_threads`), and the entry points of `QMEngine` (SCF and
+gradient, Hessian, MP2, RI-MP2, CCSD, LMP2, double hybrids) hold BLAS and Eigen at `-threads`. Ryzen 9 9950X3D, 8 cores allowed:
+
+| calculation | before | now |
+|---|---:|---:|
+| hf, analytic Hessian, H2O | 17.0 s | 0.18 s |
+| the same, 7 processes at once | not finished after 25 s | 0.21 s each |
+| b3lyp, `-opt`, H2O | 4.5 s | 1.9 s |
+| tpss / b2plyp, gradient, H2O | 1.13 / 1.12 s | 0.29 / 0.45 s |
+| hf, `-qm.ri jk`, gradient, caffeine | 32.0 s | 17.5 s |
+
+- With `-threads 8` nothing changes (hf, b3lyp, ri-mp2, lmp2, pm3, gfn2, GFN-FF). Energies equal to all printed digits, gradients within 5e-13 Eh/A.
+- Tests: 1011 native QM (7 CUDA tests skipped, two thread tests fail as before, TODO.md), 97 CPU, 43 MD, 16 on two Intel cards; the native QM suite takes 42 instead of 127 minutes.
+- A build with Eigen's own products (no BLAS) has the second cause as well and is covered by the same guards; not measured. Not run: OpenBLAS with these guards, CUDA.
+
 ## Tested / not tested
 
 - **Tested:** energy and gradient bit-identical between t1 and t8 on `complex` (gfn1

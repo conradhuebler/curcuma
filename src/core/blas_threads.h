@@ -105,30 +105,46 @@ public:
     explicit ScopedBlasThreads(int n)
     {
         if (n < 1) n = 1;
+        // Claude Generated (Dec 2026): every counter is saved and gets its own value back. Before, MKL was left at the OpenMP maximum
+        // (all cores) after the first guard, and small products inside a parallel region of one thread then started new threads in
+        // every call (libgomp keeps no pool for nested teams): 1.9 million threads for the Hessian of one water molecule.
 #ifdef _OPENMP
         m_saved_omp = omp_get_max_threads();
-        if (n != m_saved_omp) {
-            omp_set_num_threads(n);
-            m_active = true;
-        }
+        if (n != m_saved_omp) omp_set_num_threads(n);
 #endif
-        // Mirror to MKL / OpenBLAS counters (harmless if the OpenMP path ignores them).
-        setBlasThreads(n);
+        if (const auto local = mklLocal()) m_saved_mkl_local = local(0);   // the value of this thread hides the global one
+        if (const auto get = mklGet()) m_saved_mkl = get();
+        setMkl(n);
+        m_saved_pool = blas::openblasPoolThreads();
+        blas::setOpenblasPoolThreads(n);
     }
 
     ~ScopedBlasThreads()
     {
 #ifdef _OPENMP
-        if (m_active) omp_set_num_threads(m_saved_omp);
+        if (omp_get_max_threads() != m_saved_omp) omp_set_num_threads(m_saved_omp);
 #endif
-        if (m_active) setBlasThreads(m_saved_omp);
+        if (m_saved_mkl > 0) setMkl(m_saved_mkl);
+        if (m_saved_mkl_local > 0) mklLocal()(m_saved_mkl_local);
+        if (m_saved_pool > 0) blas::setOpenblasPoolThreads(m_saved_pool);
     }
 
     ScopedBlasThreads(const ScopedBlasThreads&) = delete;
     ScopedBlasThreads& operator=(const ScopedBlasThreads&) = delete;
 
 private:
-    static void setBlasThreads(int n)
+    using LocalFn = int (*)(int);
+    static LocalFn mklLocal()
+    {
+        static const auto f = reinterpret_cast<LocalFn>(detail::findBlasSymbol("MKL_Set_Num_Threads_Local"));
+        return f;
+    }
+    static detail::BlasGetIntFn mklGet()
+    {
+        static const auto f = reinterpret_cast<detail::BlasGetIntFn>(detail::findBlasSymbol("MKL_Get_Max_Threads"));
+        return f;
+    }
+    static void setMkl(int n)
     {
         // Claude Generated (Jul 2026) - calling-convention fix. Prefer the canonical
         // C by-value MKL interface MKL_Set_Num_Threads. The lowercase mkl_set_num_threads
@@ -143,11 +159,9 @@ private:
         static auto mkl_set_lower = detail::resolveBlasSetThreads("mkl_set_num_threads");
         if (mkl_set_upper) mkl_set_upper(n);
         else if (mkl_set_lower) mkl_set_lower(n);
-        blas::setOpenblasPoolThreads(n);
     }
 
-    int  m_saved_omp = 1;
-    bool m_active = false;
+    int m_saved_omp = 1, m_saved_mkl = 0, m_saved_mkl_local = 0, m_saved_pool = 0;
 };
 
 } // namespace curcuma
