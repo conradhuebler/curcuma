@@ -1103,6 +1103,7 @@ private:
     // Exact J(P), K(P) from the stored tensor or integral-direct (useDirectSCF()).
     void buildJKExact(const Matrix& P, Matrix& J, Matrix& K) const;
     bool useDirectSCF() const;
+    bool basisHasFShells() const;   ///< any shell with l > 2
     // GPU J/K (Q-G1/Q-G2): ensureGpuJK() creates the device builder once per geometry --
     // device-built tensor first, else CPU tensor + upload; gpuBuildJK() runs one Fock build.
     bool gpuRequested() const;

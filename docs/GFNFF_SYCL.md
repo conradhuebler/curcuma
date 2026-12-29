@@ -293,7 +293,7 @@ The tile split and the D4 split run on CUDA since Dec 24, 2026 ([GFNFF_CUDA_MULT
 
 ## Not implemented
 
-- The native QM methods. gfn1 and gfn2: [SQM_SYCL.md](SQM_SYCL.md).
+- gfn1 and gfn2 are described in [SQM_SYCL.md](SQM_SYCL.md), the native QM methods in [QM_SYCL.md](QM_SYCL.md).
 - `solve_method sytrf` and `ldlt` (oneMKL has no `sytrs` on the device).
 - Implicit solvent: CPU fallback, as on CUDA. The segmented sort runs on the host.
 - The split of one molecule is off unless `gpu_split_devices` is set. With `cuda_eeq_fp32 false` it uses the FP64 column blocks

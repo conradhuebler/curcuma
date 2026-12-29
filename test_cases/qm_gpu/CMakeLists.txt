@@ -165,3 +165,4 @@ if(Python3_Interpreter_FOUND)
         qm_gpu_grad1e_benzene_direct qm_gpu_grad1e_H2O_cartesian qm_gpu_grad1e_H2O_hf3c
         PROPERTIES TIMEOUT 1500 LABELS "qm_gpu;gpu" SKIP_RETURN_CODE 77)
 endif()
+include(${CMAKE_CURRENT_SOURCE_DIR}/../qm_gpu_backend.cmake)

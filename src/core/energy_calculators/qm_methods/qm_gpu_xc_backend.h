@@ -152,6 +152,9 @@ public:
         (void)Pa, (void)Pb, (void)response, (void)g_basis, (void)g_points, (void)g_weights, (void)points_used;
         return false;
     }
+    /// True while the J/K builds of the SCF are FP32 (-qm.gpu_eri_precision): a backend may form the matrix products of
+    /// vxc() / vxcDevice() in FP32 then. Default: no effect. Claude Generated (Dec 2026).
+    virtual void setFP32(bool on) { (void)on; }
 };
 
 }  // namespace qmint

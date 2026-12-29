@@ -10,6 +10,8 @@ Exit 77 (ctest SKIP) when no CUDA plugin / device is usable.
 """
 import argparse, os, re, subprocess, sys
 
+BACKEND = os.environ.get("CURCUMA_TEST_GPU", "cuda")  # GPU backend under test (cuda, sycl)
+
 ap = argparse.ArgumentParser()
 ap.add_argument("--curcuma", required=True)
 ap.add_argument("--xyz", required=True)
@@ -23,7 +25,8 @@ a = ap.parse_args()
 
 def run(gpu, check):
     cmd = [a.curcuma, "-sp", a.xyz, "-method", a.method, "-qm.basis", a.basis,
-           "-gpu", gpu, "-qm.threads", "2", "-verbosity", "2", "-no_bmt"] + a.extra.split()
+           "-gpu", gpu, "-qm.threads", "2", "-verbosity", "2", "-no_bmt"] \
+        + ([] if "-qm.gpu_direct" in a.extra else ["-qm.gpu_direct", "off"]) + a.extra.split()  # the stored tensor unless a test asks for direct
     env = dict(os.environ)
     if check:
         env["CURCUMA_QM_GPU_ERI_CHECK"] = "1"
@@ -36,11 +39,11 @@ def run(gpu, check):
     return float(m.group(1)), txt
 
 
-e_gpu, txt = run("cuda", True)
-if "J/K on cuda" not in txt:
+e_gpu, txt = run(BACKEND, True)
+if "J/K on " + BACKEND not in txt:
     print("no usable CUDA device/plugin: skipped")
     sys.exit(77)
-if "built 4-centre ERI on cuda" not in txt:
+if "built 4-centre ERI on " + BACKEND not in txt:
     print(txt[-2000:])
     sys.exit("the device ERI build (Q-G2) did not run (fallback?)")
 m = re.search(r"QM GPU ERI check: n=(\d+) elements=(\d+) max\|dev-cpu\|=(\S+) max\|cpu\|=(\S+) "

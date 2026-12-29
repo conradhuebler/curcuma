@@ -834,6 +834,7 @@ int QMEngine::runSCFDevice(int n_occ, bool direct, bool use_diis, double damping
     // integral precision (Q-G5: FP32 phase / FP64)
     auto setJKScreening = [&](bool early) {
         if (direct && !jk->setFP32(cadence.fp32)) cadence.fp32 = false;  // builder without FP32: FP64 throughout
+        if (m_gpu_xc_obj) m_gpu_xc_obj->setFP32(cadence.fp32);
         if (direct && !jk->setScreening(early ? m_scf_early_screening : m_eri_screening, m_eri_prim_density)) {
             cadence.early = false;  // builder without the hook: final threshold throughout
             return false;
@@ -1618,6 +1619,7 @@ const qmxc::XCResult& QMEngine::xcFor(const Matrix& P) const
         qmint::QMGpuXCScalars sc;
         Matrix V(m_nbf, m_nbf);
         const Matrix Pc = P;  // contiguous row-major
+        m_gpu_xc_obj->setFP32(m_direct_fp32_now);
         if (m_gpu_xc_obj->vxc(Pc.data(), V.data(), sc)) {
             m_xc_last.V = V;
             m_xc_last.ex = sc.ex;
@@ -1776,6 +1778,11 @@ double QMEngine::gpuFP32Switch() const
     return mode == "fp32" ? std::min(m_gpu_fp32_switch, 1.0e-5) : m_gpu_fp32_switch;
 }
 
+bool QMEngine::basisHasFShells() const
+{
+    return std::any_of(m_gto_basis.begin(), m_gto_basis.end(), [](const GTO::Orbital& o) { return o.type > GTO::DYZ; });
+}
+
 // Claude Generated (Sep 2026): -qm.scf_direct on|off|auto. auto keeps the stored
 // tensor (fastest J/K) as long as it fits in -qm.eri_max_memory_mb.
 bool QMEngine::useDirectSCF() const
@@ -1784,6 +1791,13 @@ bool QMEngine::useDirectSCF() const
     if (m_gpu_direct == "on" && gpuRequested() && !m_gpu_direct_failed) return true;
     if (m_scf_direct == "on" || m_scf_direct == "true") return true;
     if (m_scf_direct == "off" || m_scf_direct == "false") return false;
+    // Intel GPUs: with s, p and d functions the direct builds of a whole SCF cost less than filling the stored tensor (Arc Pro
+    // B70, HF/def2-SVP: 114 functions 0.27 against 0.30 s, 246 functions 1.4 against 3.0 s); f and g functions go through
+    // the generic kernels, there the tensor wins (benzene/def2-TZVP 2.6 against 9.1 s). Claude Generated (Dec 2026)
+    constexpr int kSyclDirectMinNbf = 110;
+    if (m_scf_direct == "auto" && m_gpu == "sycl" && m_gpu_direct == "auto" && !m_gpu_direct_failed && !m_gpu_failed
+        && m_nbf >= kSyclDirectMinNbf && !basisHasFShells())
+        return true;
     if (m_scf_direct != "auto" && CurcumaLogger::get_verbosity() >= 1)
         CurcumaLogger::warn(fmt::format("QM: unknown -qm.scf_direct '{}' (use auto|on|off); using auto", m_scf_direct));
     if (hostTensorAllowed()) return false;

@@ -36,6 +36,8 @@ import subprocess
 import sys
 import tempfile
 
+BACKEND = os.environ.get("CURCUMA_TEST_GPU", "cuda")  # GPU backend under test (cuda, sycl)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 TC = os.path.normpath(os.path.join(HERE, ".."))
 BOHR = 0.529177210903  # curcuma units.h
@@ -64,11 +66,11 @@ def gpu_available(a):
     for _ in range(4):  # dump_qm_energy lives in <build>/test_cases/qm_basis_embed
         cands.append(d)
         d = os.path.dirname(d)
-    pdir = next((c for c in cands if c and os.path.exists(os.path.join(c, "libcurcuma_cuda.so"))), "")
+    pdir = next((c for c in cands if c and os.path.exists(os.path.join(c, "libcurcuma_%s.so" % BACKEND))), "")
     ok = bool(pdir)
     if ok:
         try:
-            ok = subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True).returncode == 0
+            ok = subprocess.run(["nvidia-smi", "-L"] if BACKEND == "cuda" else ["true"], capture_output=True, text=True).returncode == 0
         except OSError:
             ok = False
     if not ok:
@@ -84,7 +86,7 @@ def run_dump(dump, xyz, method, qm, gradient=False, threads=1, gpu=None, charge=
     if charge or spin:
         cmd += ["--charge", str(charge), "--spin", str(spin)]
     if gpu:
-        cmd += ["--gpu", "cuda"]
+        cmd += ["--gpu", BACKEND]
     if gradient:
         cmd.append("--gradient")
     env = env_embedded()
@@ -210,7 +212,7 @@ def check_gpu(a):
                                 "-threads", str(a.threads)] + args + extra, capture_output=True, text=True, cwd=d,
                                env=env_embedded())
         return p.returncode, p.stdout + p.stderr
-    rc, out = cli(["-gpu", "cuda"])
+    rc, out = cli(["-gpu", BACKEND])
     if "no GPU plugin" in out or "plugin" in out and "not found" in out or "no CUDA device" in out:
         print(out[-2000:])
         print("skip: no usable CUDA plugin/device")

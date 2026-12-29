@@ -88,6 +88,14 @@ constexpr int kMaxTerms = 8;
 constexpr int kMaxPrim = 32;      // primitives per shell
 constexpr int kMaxComp = 15;      // cartesian components per shell (L <= 4; 10 until Nov 2026)
 constexpr int kChunk = 256;       // points per energy-reduction chunk (fixed, independent of B)
+// Share of the free device memory for AO values kept between V_xc builds; 0 = off (CUDA, ROCm: not measured yet, see TODO.md)
+#ifdef USE_SYCL
+constexpr double kAOCacheShare = 0.3;
+constexpr bool kFP32Products = true;   // V_xc block products in FP32 while the J/K builds are FP32
+#else
+constexpr double kAOCacheShare = 0.0;
+constexpr bool kFP32Products = false;
+#endif
 constexpr int kScreenGroupPoints = 2048;  // AO screening: points per streamed group (measured, QM_GPU_ROADMAP section 4)
 
 struct DevTerms {
@@ -861,10 +869,19 @@ __global__ void gradRowSpinKernel(const double* __restrict__ ao, const double* _
     for (int k = 0; k < 3; ++k) spoint[3 * (size_t)(begin + q) + k] = -2.0 * (sa[k] + sb[k]);
 }
 
+/// b[k] = a[k] (FP64 <-> FP32), k < count.
+template <typename A, typename B>
+__global__ void castKernel(const A* __restrict__ a, B* __restrict__ b, long long count)
+{
+    const long long k = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (k < count) b[k] = (B)a[k];
+}
+
 class QmGpuXCCuda final : public qmint::QMGpuXC {
 public:
     ~QmGpuXCCuda() override
     {
+        dropAOCache();
         for (void* p : m_owned) cudaFree(p);
         if (m_cublas) cublasDestroy(m_cublas);
     }
@@ -878,6 +895,7 @@ public:
         m_rho_min = s.rho_min;
         m_nshell = s.nshell;
         m_stratmann = s.stratmann;
+        m_max_device_mb = s.max_device_mb;
         m_mgga = s.mgga;
         m_fxc = s.fxc;
         m_spin = s.spin;
@@ -1008,14 +1026,17 @@ public:
         const double one = 1.0, zero = 0.0;
         if (!m_groups.empty()) {  // AO screening
             if (!clearPointArrays() || cudaMemsetAsync(m_W, 0, (size_t)n * n * sizeof(double), 0) != cudaSuccess) return false;
-            for (const Group& g : m_groups) {
+            planAOCache(deriv > 0 ? 4 : 1);
+            struct Restore { double*& p; double* v; ~Restore() { p = v; } } restore { m_ao, m_ao };
+            for (Group& g : m_groups) {
                 if (g.ns == 0) continue;
-                if (!groupDensity(dP, g, deriv, 0)) return false;
+                m_ao = g.cache ? g.cache : restore.v;
+                if (!groupDensity(dP, g, deriv, 0, g.cached)) return false;
+                g.cached = g.cache != nullptr;
                 combineKernel<<<g1((size_t)m_B * g.ns), 256>>>(m_ao, g.ns, m_B, g.count, m_gga, m_c0, m_cx, m_cy, m_cz, m_Y);
                 if (m_mgga) {
                     if (!metaVxcProduct(g.ns, g.count, m_Ws, false)) return false;
-                } else if (cublasDgemm(m_cublas, CUBLAS_OP_T, CUBLAS_OP_N, g.ns, g.ns, g.count, &one, m_ao, m_B, m_Y, m_B, &zero,
-                                       m_Ws, g.ns) != CUBLAS_STATUS_SUCCESS)
+                } else if (!blockProduct(CUBLAS_OP_T, g.ns, g.ns, g.count, m_ao, m_Y, m_B, 1, m_Ws, g.ns))
                     return false;
                 scatterAddKernel<<<g1((size_t)g.ns * g.ns), 256>>>(m_Ws, g.ns, m_g_idx + g.idx_off, n, m_W);
                 profile(3);
@@ -1037,6 +1058,7 @@ public:
         if (!energySums(out)) return false;
         profile(4);
         ++m_nvxc;
+        if (m_low) ++m_nlow;
         m_t_vxc += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         return cudaGetLastError() == cudaSuccess;
     }
@@ -1050,6 +1072,7 @@ public:
         cudaMemsetAsync(m_gfun, 0, 3 * (size_t)n * sizeof(double), 0);
         const int deriv = m_gga ? 2 : 1;
         const double one = 1.0, zero = 0.0;
+        dropAOCache();
         if (!m_groups.empty()) {  // AO screening
             if (!clearPointArrays()) return false;
             for (const Group& g : m_groups) {
@@ -1116,6 +1139,15 @@ public:
         return cudaGetLastError() == cudaSuccess;
     }
 
+    void setFP32(bool on) override
+    {
+        m_low = false;
+        if (!on || !kFP32Products || m_groups.empty()) return;
+        const size_t plane = std::max((size_t)m_B, (size_t)m_sub_max) * m_sub_max;
+        if (!m_fA && !(alloc(&m_fA, plane) && alloc(&m_fB, plane) && alloc(&m_fC, plane))) return;
+        m_low = m_fA && m_fB && m_fC;
+    }
+
     std::string stats() const override
     {
         char buf[320];
@@ -1135,6 +1167,12 @@ public:
             std::snprintf(sc, sizeof sc, "; AO screening: %d groups (<= %d points), %.1f %% of the functions kept on average",
                           (int)m_groups.size(), m_group_max, 100.0 * m_kept_frac);
             out += sc;
+        }
+        if (m_nlow > 0) out += "; " + std::to_string(m_nlow) + " builds with FP32 products";
+        if (m_cache_groups > 0) {
+            char ca[96];
+            std::snprintf(ca, sizeof ca, "; AO values of %d groups kept (%.1f MB)", m_cache_groups, m_cache_bytes / 1.0e6);
+            out += ca;
         }
         if (m_wgrad_waves > 0) {
             char wg[160];
@@ -1360,7 +1398,45 @@ private:
     struct Group {
         int begin = 0, count = 0, ns = 0, nsh = 0, sh_off = 0, idx_off = 0;
         int nblk = 0, bstart_off = 0, mask_off = 0;  // host blocks of the group, their starts, shell masks
+        double* cache = nullptr;                     // AO values of the V_xc builds kept on the device (planAOCache)
+        bool cached = false;                         // ... and already computed
     };
+
+    /// The grid does not move during an SCF, so the AO values of a group are the same in every V_xc build. Keep them for as many
+    /// groups as fit into kAOCacheShare of the free device memory (and into -qm.gpu_xc_max_memory_mb); the others are
+    /// evaluated per build as before. Same values, same results. Planned at the first build, when the J/K builder already
+    /// has its memory; freed by dropAOCache() before the gradient. Claude Generated (Dec 2026).
+    void planAOCache(int nder)
+    {
+        if (m_cache_planned) return;
+        m_cache_planned = true;
+        size_t free_b = 0, total_b = 0;
+        cudaMemGetInfo(&free_b, &total_b);
+        double budget = kAOCacheShare * (double)free_b;
+        if (m_max_device_mb > 0.0) budget = std::min(budget, m_max_device_mb * 1.0e6 - (double)m_bytes);
+        size_t count = 0, ng = 0;
+        for (const Group& g : m_groups) {
+            const size_t c = (size_t)g.ns * m_B * nder;
+            if ((double)(count + c) * sizeof(double) > budget) break;
+            count += c;
+            ++ng;
+        }
+        if (count == 0 || cudaMalloc(&m_ao_cache, count * sizeof(double)) != cudaSuccess) { m_ao_cache = nullptr; return; }
+        m_cache_bytes = count * sizeof(double);
+        m_cache_groups = (int)ng;
+        double* q = m_ao_cache;
+        for (size_t k = 0; k < ng; ++k) {
+            m_groups[k].cache = q;
+            q += (size_t)m_groups[k].ns * m_B * nder;
+        }
+    }
+
+    void dropAOCache()
+    {
+        if (m_ao_cache) cudaFree(m_ao_cache);
+        m_ao_cache = nullptr;
+        for (Group& g : m_groups) g.cache = nullptr, g.cached = false;
+    }
 
     /// Groups of <= target points from the host blocks (union of their shell lists, ascending). Claude Generated.
     bool buildGroups(const qmint::QMGpuXCSetup& s, std::string& why)
@@ -1427,6 +1503,32 @@ private:
         return true;
     }
 
+    /// The two products of a V_xc block, C = A B (op N: A = nk planes of phi, m_B x k; B = P, k x k) or C = A^T B (op T:
+    /// A = phi, B = Y, both m_B x k). In the FP32 phase of the SCF (setFP32) the factors are rounded to FP32, multiplied
+    /// and the product widened: the density, the functional and all sums stay FP64. Claude Generated (Dec 2026).
+    bool blockProduct(cublasOperation_t op, int m, int n, int k, const double* A, const double* B, int ldb, int nk, double* C, int ldc)
+    {
+        const double one = 1.0, zero = 0.0;
+        const size_t plane = (size_t)m_B * n;
+        if (!m_low) {
+            for (int s = 0; s < nk; ++s)
+                if (cublasDgemm(m_cublas, op, CUBLAS_OP_N, m, n, k, &one, A + s * plane, m_B, B, ldb, &zero, C + s * plane, ldc)
+                    != CUBLAS_STATUS_SUCCESS)
+                    return false;
+            return true;
+        }
+        const float onef = 1.0f, zerof = 0.0f;
+        const size_t nB = (size_t)ldb * n, nC = (size_t)ldc * n;
+        castKernel<double, float><<<g1(nB), 256>>>(B, m_fB, (long long)nB);
+        for (int s = 0; s < nk; ++s) {
+            castKernel<double, float><<<g1(plane), 256>>>(A + s * plane, m_fA, (long long)plane);
+            if (cublasSgemm(m_cublas, op, CUBLAS_OP_N, m, n, k, &onef, m_fA, m_B, m_fB, ldb, &zerof, m_fC, ldc) != CUBLAS_STATUS_SUCCESS)
+                return false;
+            castKernel<float, double><<<g1(nC), 256>>>(m_fC, C + s * plane, (long long)nC);
+        }
+        return true;
+    }
+
     /// Per-point arrays of the whole grid to zero (AO screening: groups without a shell write nothing).
     bool clearPointArrays()
     {
@@ -1437,20 +1539,19 @@ private:
     }
 
     /// AO screening: AO values of the kept shells of group g, P_SS (m_Ps), X = phi_S P_SS, per-point functional.
-    bool groupDensity(const double* dP, const Group& g, int deriv, int mode)
+    /// have_ao: m_ao already holds the values of this group.
+    bool groupDensity(const double* dP, const Group& g, int deriv, int mode, bool have_ao = false)
     {
-        const double one = 1.0, zero = 0.0;
         profile(-1);
-        aoKernel<<<dim3(g1(g.count, 128), g.nsh), 128>>>(m_sh, m_pts, g.begin, g.count, deriv, g.ns, m_B, m_ao,
+        if (!have_ao)
+            aoKernel<<<dim3(g1(g.count, 128), g.nsh), 128>>>(m_sh, m_pts, g.begin, g.count, deriv, g.ns, m_B, m_ao,
                                                          m_g_shells + g.sh_off, m_g_cols + g.sh_off, m_g_bstart + g.bstart_off,
                                                          m_g_mask + g.mask_off, g.nblk);
         gatherKernel<<<g1((size_t)g.ns * g.ns), 256>>>(dP, m_nbf, m_g_idx + g.idx_off, g.ns, m_Ps);
         if (cudaGetLastError() != cudaSuccess) return false;
         profile(0);
         if (m_mgga) return metaDensity(m_Ps, g.ns, g.begin, g.count, mode);
-        if (cublasDgemm(m_cublas, CUBLAS_OP_N, CUBLAS_OP_N, g.count, g.ns, g.ns, &one, m_ao, m_B, m_Ps, g.ns, &zero, m_X, m_B)
-            != CUBLAS_STATUS_SUCCESS)
-            return false;
+        if (!blockProduct(CUBLAS_OP_N, g.count, g.ns, g.ns, m_ao, m_Ps, g.ns, 1, m_X, m_B)) return false;
         profile(1);
         densityXCKernel<<<g1(g.count, 128), 128>>>(m_ao, m_X, g.ns, m_B, g.count, g.begin, m_w, m_terms, m_gga, m_rho_min, mode,
                                                    m_c0, m_cx, m_cy, m_cz, m_exw, m_ecw, m_ne, m_used, m_edens);
@@ -1546,8 +1647,10 @@ private:
     {
         const double one = 1.0, zero = 0.0;
         const long long plane = (long long)ns * m_B;
-        if (cublasDgemmStridedBatched(m_cublas, CUBLAS_OP_N, CUBLAS_OP_N, count, ns, ns, &one, m_ao, m_B, plane, P, ns, 0, &zero,
-                                      m_X, m_B, plane, 4) != CUBLAS_STATUS_SUCCESS)
+        if (m_low) {
+            if (!blockProduct(CUBLAS_OP_N, count, ns, ns, m_ao, P, ns, 4, m_X, m_B)) return false;
+        } else if (cublasDgemmStridedBatched(m_cublas, CUBLAS_OP_N, CUBLAS_OP_N, count, ns, ns, &one, m_ao, m_B, plane, P, ns, 0,
+                                             &zero, m_X, m_B, plane, 4) != CUBLAS_STATUS_SUCCESS)
             return false;
         profile(1);
         densityXCMetaKernel<<<g1(count, 128), 128>>>(m_ao, m_X, ns, m_B, count, begin, m_w, m_terms, m_rho_min, mode, m_c0, m_cx,
@@ -1681,6 +1784,14 @@ private:
            *m_bx = nullptr, *m_by = nullptr, *m_bz = nullptr;
     double m_t_fxc = 0.0, m_t_resp = 0.0;
     size_t m_bytes = 0;
+    double* m_ao_cache = nullptr;       // planAOCache
+    size_t m_cache_bytes = 0;
+    float *m_fA = nullptr, *m_fB = nullptr, *m_fC = nullptr;   // blockProduct
+    bool m_low = false;
+    int m_nlow = 0;
+    int m_cache_groups = 0;
+    bool m_cache_planned = false;
+    double m_max_device_mb = 0.0;
     // AO screening (groups on the host, shell/column/function lists on the device)
     std::vector<Group> m_groups;
     std::vector<int> m_h_shells, m_h_cols, m_h_idx, m_h_bstart;

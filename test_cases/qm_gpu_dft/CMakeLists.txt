@@ -36,9 +36,9 @@ if(Python3_Interpreter_FOUND)
     endforeach()
     # G2: SCF energies
     add_test(NAME qm_gpu_dft_scf_benzene_pbe_devloop COMMAND ${Python3_EXECUTABLE} ${_QD} --curcuma $<TARGET_FILE:curcuma>
-        --xyz ${_QD_BENZ} --mode scf --method pbe --loop device "--dev-extra=-qm.gpu_scf on")
+        --xyz ${_QD_BENZ} --mode scf --method pbe --loop device "--dev-extra=-qm.gpu_scf on -qm.gpu_direct off")
     add_test(NAME qm_gpu_dft_scf_benzene_b3lyp_devloop COMMAND ${Python3_EXECUTABLE} ${_QD} --curcuma $<TARGET_FILE:curcuma>
-        --xyz ${_QD_BENZ} --mode scf --method b3lyp --loop device "--dev-extra=-qm.gpu_scf on")
+        --xyz ${_QD_BENZ} --mode scf --method b3lyp --loop device "--dev-extra=-qm.gpu_scf on -qm.gpu_direct off")
     add_test(NAME qm_gpu_dft_scf_h2o_lda_devloop COMMAND ${Python3_EXECUTABLE} ${_QD} --curcuma $<TARGET_FILE:curcuma>
         --xyz ${_QD_H2O} --mode scf --method lda --loop device "--dev-extra=-qm.gpu_scf on")
     add_test(NAME qm_gpu_dft_scf_benzene_b3lyp_direct COMMAND ${Python3_EXECUTABLE} ${_QD} --curcuma $<TARGET_FILE:curcuma>
@@ -246,3 +246,4 @@ add_test(NAME qm_gpu_dft_wgrad_peo201_stratmann COMMAND test_qm_gpu_wgrad --xyz 
 set_tests_properties(qm_gpu_dft_wgrad_caffeine_sg0 qm_gpu_dft_wgrad_peo201_becke qm_gpu_dft_wgrad_peo201_stratmann
     PROPERTIES TIMEOUT 1500 LABELS "qm_gpu_dft;gpu" SKIP_RETURN_CODE 77
     ENVIRONMENT "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:curcuma>:$ENV{LD_LIBRARY_PATH}")
+include(${CMAKE_CURRENT_SOURCE_DIR}/../qm_gpu_backend.cmake)

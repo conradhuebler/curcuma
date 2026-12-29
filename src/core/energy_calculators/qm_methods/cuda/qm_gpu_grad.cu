@@ -55,6 +55,7 @@
 // CURCUMA_QM_GPU_GRAD_PROFILE=1 serialises the class launches and appends per-class times to stats().
 
 #include "qm_gpu_eri_kernels.cuh"   // DevTables, boysDev, uploadCommonTables, upload, setWhy (unchanged)
+#include "qm_gpu_grad_md.cuh"        // GradArgs; lane-per-quartet kernels of the SYCL build
 #include "qm_gpu_eri_generic.cuh"   // stage 6b: maxShellL, pairClassBase
 #include "../qm_gpu_grad_backend.h"
 
@@ -62,6 +63,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -78,25 +80,7 @@ constexpr int kMaxWarpsPerBlock = 4;
 constexpr int kSharedGradMaxAtoms = 400;          // 9.6 KB; above: global atomics directly
 constexpr size_t kSharedBudget = 46 * 1024;       // stay below the 48 KB default (no opt-in)
 
-struct GradArgs {
-    const int* sh_atom;
-    const double *pp_ea, *pp_eb;  // primitive exponents of the two shells of a primitive pair
-    const double* P;              // cartesian density, n x n
-    const double* Pmax;           // nshell x nshell
-    double thr;                   // density-weighted screening threshold (0 = none)
-    double kx;                    // exchange weight (1 = RHF, 0 = pure DFT, 0.2 = B3LYP; Oct 2026)
-    const double *Pa, *Pb;        // stage 6a (UHF): spin densities, nullptr = closed shell; P then holds Pa + Pb
-    const double* Smax;           // stage 6a: max(|Pa|, |Pb|) per shell block
-    int natoms;
-    double* grad;                 // natoms x 3
-    unsigned long long* counter;
-    const int *rb, *rk;           // pair lists of the two classes
-    long long nk, nq;             // rectangle: nq = |rb| * nk
-    int LA, LB, LC, LD, L;        // L = LA+LB+LC+LD+1
-    int NS, ndq, ndket, per_warp; // simplex(L), D block, Dket, doubles per warp
-    bool prim1, prim2;            // orientation (AB|CD) / (CD|AB) in primitive mode
-    bool shared_grad;
-};
+using qmgpu::GradArgs;
 
 template <int GS>
 __device__ inline void gsync()
@@ -514,6 +498,9 @@ public:
     ~QmGpuGrad2eCuda() override
     {
         for (void* p : m_owned) cudaFree(p);
+#ifdef USE_SYCL
+        for (void* p : m_row_mem) cudaFree(p);
+#endif
         for (auto& st : m_streams)
             if (st) cudaStreamDestroy(st);
         if (m_e0) cudaEventDestroy(m_e0);
@@ -551,6 +538,11 @@ public:
             if (cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking) != cudaSuccess) { why = "stream creation failed"; return false; }
         cudaEventCreate(&m_e0);
         cudaEventCreate(&m_e1);
+#ifdef USE_SYCL
+        if (const char* off = std::getenv("CURCUMA_QM_GPU_GRAD_MD"); !(off && off[0] == '0')) {
+            m_md = qmgpu::gradMdInit(t, m_d, m_pp_ea, m_natoms, m_mdt, m_owned, m_md_why, m_bytes) && sortPairs(t);
+        }
+#endif
         cudaDeviceProp prop{};
         cudaGetDeviceProperties(&prop, device >= 0 ? device : 0);
         m_name = std::string("cuda:") + prop.name;
@@ -588,6 +580,14 @@ public:
         const int nsn = m_ns * m_ns;
         gradPmaxKernel<<<(nsn + 127) / 128, 128>>>(m_P, m_d.sh_out_first, m_width, m_ns, m_n, m_Pmax);
         if (Pa) gradSpinMaxKernel<<<(nsn + 127) / 128, 128>>>(m_Pa, m_Pb, m_d.sh_out_first, m_width, m_ns, m_n, m_Smax);
+#ifdef USE_SYCL
+        if (m_md) {
+            GradArgs c{};
+            c.natoms = m_natoms;
+            qmgpu::gradMdClear(c, m_mdt, nullptr);
+            if (!buildRows(P, Pa, Pb, threshold, kx)) return false;
+        }
+#endif
         cudaEventRecord(m_e1);
         for (auto& st : m_streams) cudaStreamWaitEvent(st, m_e1, 0);
 
@@ -621,6 +621,24 @@ public:
                 g.rk = m_pc_pairs + m_pc_off[Y];
                 g.nk = nY;
                 g.nq = nX * nY;
+#ifdef USE_SYCL
+                if (m_md && qmgpu::gradMdHas(g.LC, g.LD, g.LA, g.LB) && X != Y) continue;   // done as (Y, X)
+                if (m_md && qmgpu::gradMdHas(g.LA, g.LB, g.LC, g.LD)) {
+                    const MdRows& w = m_rows[X * m_npc + Y];
+                    const qmgpu::QSrc src { 0, m_dev_off + w.r0, m_dev_bra + w.r0, m_dev_ket + w.r0, m_dev_kets + m_pc_off[Y], w.nrow };
+                    if (w.nrow > 0
+                        && !qmgpu::gradMdLaunch(g.LA, g.LB, g.LC, g.LD, m_d, g, m_mdt, src, w.nq, m_streams[launch++ % kStreams]))
+                        return false;
+                    g.nq = w.nq;
+                    if (prof) {
+                        if (cudaDeviceSynchronize() != cudaSuccess) return false;
+                        const auto tn = std::chrono::steady_clock::now();
+                        m_prof += fmt_class(g, std::chrono::duration<double, std::milli>(tn - m_tprof).count());
+                        m_tprof = tn;
+                    }
+                    continue;
+                }
+#endif
                 const int nAB = ncompOf(g.LA) * ncompOf(g.LB), nCD = ncompOf(g.LC) * ncompOf(g.LD);
                 g.NS = nsimplex(g.L);
                 g.ndq = nAB * nCD;
@@ -677,6 +695,9 @@ public:
         }
         for (auto& st : m_streams)
             if (cudaStreamSynchronize(st) != cudaSuccess) return false;
+#ifdef USE_SYCL
+        if (m_md) qmgpu::gradMdSum(g, m_mdt, nullptr);
+#endif
         cudaEventRecord(m_e1);
         if (cudaEventSynchronize(m_e1) != cudaSuccess || cudaGetLastError() != cudaSuccess) return false;
         float kms = 0.0f;
@@ -738,6 +759,83 @@ private:
                       g.prim2 ? "P" : "E", g.nq, ms);
         return buf;
     }
+
+#ifdef USE_SYCL
+    // Lane-per-quartet kernels (Claude Generated, Dec 2026): quartets of a class pair as rows (bra pair, prefix of the ket pairs),
+    // as the integral-direct J/K builder enumerates them. Pairs are sorted by contraction length (lanes of a sub-group run the
+    // primitive loops together), then by Schwarz factor.
+    struct MdRows { long long r0 = 0, nq = 0; int nrow = 0; };
+    static constexpr int kPrimBuckets = 5;
+    static int primBucket(int n) { return n <= 1 ? 0 : n <= 3 ? 1 : n <= 6 ? 2 : n <= 12 ? 3 : 4; }
+
+    bool sortPairs(const qmint::QMGpuEriTables* t)
+    {
+        m_sorted.assign(t->pc_pairs, t->pc_pairs + t->npair);
+        m_q.resize((size_t)t->npair);
+        for (int X = 0; X < m_npc; ++X) {
+            const auto b = m_sorted.begin() + m_pc_off[X], e = m_sorted.begin() + m_pc_off[X + 1];
+            std::stable_sort(b, e, [&](int x, int y) {
+                const int bx = primBucket(t->pr_nprim[x]), by = primBucket(t->pr_nprim[y]);
+                return bx != by ? bx < by : t->pr_schwarz[x] > t->pr_schwarz[y];
+            });
+            for (int k = 0; k <= kPrimBuckets; ++k)
+                m_bucket.push_back((int)(std::partition_point(b, e, [&](int x) { return primBucket(t->pr_nprim[x]) < k; }) - b));
+        }
+        for (size_t k = 0; k < m_q.size(); ++k) m_q[k] = t->pr_schwarz[m_sorted[k]];
+        return upload(&m_dev_kets, m_sorted.data(), m_sorted.size(), m_owned);
+    }
+
+    bool buildRows(const double* P, const double* Pa, const double* Pb, double thr, double kx)
+    {
+        const size_t n2 = (size_t)m_n * m_n;
+        double p = 0.0, s = 0.0;
+        for (size_t k = 0; k < n2; ++k) p = std::max(p, std::fabs(P[k]));
+        if (Pa) for (size_t k = 0; k < n2; ++k) s = std::max(s, std::max(std::fabs(Pa[k]), std::fabs(Pb[k])));
+        const double bound = p * p + (Pa ? 2.0 * kx * s * s : 0.5 * kx * p * p);
+        m_rows.assign((size_t)m_npc * m_npc, MdRows {});
+        std::vector<long long> off;
+        std::vector<int> bra, ket;
+        for (int X = 0; X < m_npc; ++X)
+            for (int Y = 0; Y < m_npc; ++Y) {
+                if (!qmgpu::gradMdHas(X / m_cb, X % m_cb, Y / m_cb, Y % m_cb)) continue;
+                MdRows& w = m_rows[X * m_npc + Y];
+                w.r0 = (long long)bra.size();
+                const double *qX = m_q.data() + m_pc_off[X], *qY = m_q.data() + m_pc_off[Y];
+                for (int y = 0; y < kPrimBuckets; ++y)
+                    for (int x = 0; x < kPrimBuckets; ++x) {
+                        if (X == Y && y < x) continue;
+                        const int b0 = m_bucket[X * (kPrimBuckets + 1) + x], b1 = m_bucket[X * (kPrimBuckets + 1) + x + 1];
+                        const int k0 = m_bucket[Y * (kPrimBuckets + 1) + y], k1 = m_bucket[Y * (kPrimBuckets + 1) + y + 1];
+                        const bool same = X == Y && x == y;
+                        int k = k1;   // end of the kets, only shrinks along the bra list
+                        for (int b = b0; b < b1 && k0 < k1; ++b) {
+                            while (k > k0 && qX[b] * qY[k - 1] * bound < thr) --k;
+                            const int start = same ? b : k0;
+                            if (k <= start) break;
+                            off.push_back(w.nq);
+                            bra.push_back(m_sorted[m_pc_off[X] + b]);
+                            ket.push_back(start);
+                            w.nq += k - start;
+                        }
+                    }
+                w.nrow = (int)((long long)bra.size() - w.r0);
+            }
+        for (void* q : m_row_mem) cudaFree(q);
+        m_row_mem.clear();
+        return upload(&m_dev_off, off.data(), off.size(), m_row_mem) && upload(&m_dev_bra, bra.data(), bra.size(), m_row_mem)
+            && upload(&m_dev_ket, ket.data(), ket.size(), m_row_mem);
+    }
+
+    bool m_md = false;
+    std::string m_md_why;
+    qmgpu::GradMdTables m_mdt;
+    std::vector<int> m_sorted, m_bucket;
+    std::vector<double> m_q;
+    std::vector<MdRows> m_rows;
+    std::vector<void*> m_row_mem;
+    int *m_dev_kets = nullptr, *m_dev_bra = nullptr, *m_dev_ket = nullptr;
+    long long* m_dev_off = nullptr;
+#endif
 
     static constexpr int kStreams = 8;
     DevTables m_d{};
