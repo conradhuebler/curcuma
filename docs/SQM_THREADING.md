@@ -1136,7 +1136,13 @@ kernels; BLAS and LAPACK symbols checked with `LD_DEBUG=bindings`), Ryzen 9 9950
 - Energies equal to all printed digits (`local`: 1e-8 Eh). Gradients: GFN-FF 1e-12, HF/DFT 3e-12, gfn1/gfn2 2e-6, LAPACK path 2e-5 Eh/A. The last two are the
   convergence of the SCF: 1410 atoms differ by 0.9e-5 (own kernels) and 1.3 to 3.2e-5 (LAPACK path) from a run with `-scf_threshold 1e-9`, with either library.
 - Three runs each of gfn2 (231 and 1500 atoms, also the LAPACK path), GFN-FF and hf with OpenBLAS: bit-identical gradient files.
-- **Not tested:** an Intel processor (MKL is made for those), other thread counts, OpenBLAS with its own thread pool (pthreads), the ctest suite on the OpenBLAS build.
+- **Not tested:** an Intel processor (MKL is made for those), other thread counts, OpenBLAS with its own thread pool (pthreads).
+- **OpenMP build of OpenBLAS: GFN-FF crashes or hangs when `-threads` differs from the OpenMP default** (Dec 29, 2026; 1410 atoms, 8 cores allowed: `-threads 4`, `6`
+  and `7` fail in every one of 4 runs, `1`, `2`, `8` and `16` run; MKL runs always). With `OMP_NUM_THREADS` equal to `-threads` or 1 it runs, with `OPENBLAS_NUM_THREADS=1`
+  not. Presumed cause: the workers of `CxxThreadPool` call OpenBLAS with another OpenMP thread count than the main thread, and OpenBLAS changes its global count in each
+  call. gfn2 with `-threads 2` and `4` (231 and 1500 atoms) runs. A sequential or pthread OpenBLAS is not tested here. Until this is solved OpenBLAS is no default.
+- ctest on the OpenBLAS build: with `OMP_NUM_THREADS=1` the failed tests of native QM (9 thread comparisons) and GFN-FF pass, except `cli_confsearch_05_seed_cold_bias`,
+  which fails with MKL as well.
 
 ## One eigensolver for all methods (Dec 28, 2026)
 
