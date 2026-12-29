@@ -1,0 +1,79 @@
+# GQC-Rxn-3c (native, stage 1)
+
+`-method gqc-rxn-3c`: the density functional GQC-Rxn-3c v1.3 of the repository
+[jinzhezenggroup/gqc-rxn-3c](https://github.com/jinzhezenggroup/gqc-rxn-3c) (MIT licence), implemented natively.
+
+> AI-generated (🤖), machine-tested (⚙️). **Human production testing is pending.** Not ✅ TESTED.
+
+## What it is
+
+Sum of three parts, as in the reference implementation:
+
+1. Range-separated hybrid meta-GGA of the omega-B97M-V type without VV10: omega = 3/10 Bohr^-1, exact exchange 1/10 at short
+   and 1 at long range; exchange with Gill-type erf attenuation, Stoll split of PW92 (modified, libxc constants) correlation,
+   16 rational polynomial coefficients (`gqcRxn3cFunctional()`, kernels `GQC_X`/`GQC_C` in `qm_xc_kernels.h`).
+2. DFT-D4, own parameters (s6 1, s8 217/771, a1 9/20, a2 9/2, s9 1; row in `d4DftParameters()`), EEQ(2019) charges.
+3. 1-SRB: pairwise short-range basis correction (`gqc_srb.{h,cpp}`), radii of Pyykko and Atsumi.
+
+Basis: `ma-def2-SVP-pol` (built in, default of the method; name case-sensitive): def2-SV(P) with def2-SVP on H, plus one
+diffuse s and one diffuse p primitive (exponent/3) on Z >= 2, def2-ECP for Rb-Rn. The recipe is the minimal augmentation of
+Zheng, Xu, Truhlar; it reproduces the primitive exponents of PySCF's `ma-def2-svp` (differences: rounding at the 7th decimal).
+The set is derived in `scripts/qm_basis_export_tables.py` (`ma_def2_svp_pol`).
+
+## How the range separation is done
+
+E_x^HF = a_SR K[1/r] + a_LR K[erf(omega r)/r]. All Fock and energy code multiplies K by `exact_exchange` (a_SR), so
+`buildJKExact` returns K' = K + (a_LR/a_SR) K_erf (linear in P: incremental direct builds stay valid). The erf integrals use
+the McMurchie-Davidson kernels with rho -> rho omega^2/(omega^2 + rho) in the Boys argument and the R recursion and the
+prefactor times sqrt(omega^2/(omega^2 + rho)) (`mdQuartet`, `mdQuartetT`, `quartetGradientMD`). The gradient adds
+`gradientTwoElectronErfExchange` (K part only, weighted by `exact_exchange_lr`).
+
+## What was tested
+
+Reference: PySCF 2.15.1 with the plugin of the repository, density fitting replaced by exact integrals, unpruned grid
+(99,590) = `-qm.grid sg3`, `small_rho_cutoff` 0 (script `scripts/qm_gqc_pyscf_reference.py`, values in
+`test_cases/qm_gqc/reference.json`). `ctest -L qm_gqc`:
+
+| System | Probes | Energy vs reference | Gradient vs reference |
+|---|---|---|---|
+| H2O | basics | 4e-10 Eh (5e-9 first run, 8 printed digits) | 6.5e-9 Eh/Bohr |
+| CH3Cl | Cl, 3rd row | 2.6e-9 Eh | 2e-9 Eh/Bohr |
+| NH4+ | charge +1 | 6e-10 Eh | < 1e-9 Eh/Bohr |
+| HI | def2-ECP on I | 4e-10 Eh | 1e-8 Eh/Bohr |
+
+Finite-difference gate on the fully assembled surface (H2O, `-dump_gradient` vs central differences of `-sp` energies, two
+step sizes, Richardson): O z and H y agree to better than 1e-7 Eh/Bohr (test `qm_gqc_fd`).
+Refused with an error (test `qm_gqc_refuse`): `-qm.ri`, `-qm.exchange_method cosx`, `-gpu`, open shell (`-spin > 0`), periodic cell.
+
+## What was not tested
+
+- Other grids than sg3 (99,590); molecules beyond these four; elements beyond Cl and I; Z 57-72 (guarded); anions; larger systems and timings.
+- Agreement with the **paper's** numbers: the reference plugin uses density fitting (`def2-universal-jkfit`), which curcuma does not
+  use here. Exact and fitted energies differ by about 2.2e-5 Eh for H2O.
+- Geometry optimisation, MD, Hessian with this method.
+
+## Not implemented (stage 1)
+
+Open shell (UKS), density fitting (RI-J/K with erf-K), CUDA/ROCm/Vulkan, periodic cells, COSX, the exchange part on the
+reference kernel `quartetGradient` (only the Hermite-matrix kernel carries the erf operator), the `qm_xc_fxc` second-derivative
+jets (no double-hybrid or response use).
+
+## References
+
+Each entry below was checked for existence (title, authors, journal, DOI) against Crossref; the content of the papers was **not**
+read, so that the attribution of a formula to a paper is not confirmed by this document.
+
+- GQC-Rxn-3c v1.3: repository above (parameters, form, PySCF plugin). The preprint named in the repository was not found; the
+  `arXiv:submit/...` string there is a submission number, not an arXiv identifier. **Reference unchecked.**
+- N. Mardirossian, M. Head-Gordon, J. Chem. Phys. 144, 214110 (2016), DOI 10.1063/1.4952647 (omega-B97M-V)
+- N. Mardirossian, M. Head-Gordon, J. Chem. Phys. 142, 074111 (2015), DOI 10.1063/1.4907719 (B97M-V)
+- P. M. W. Gill, R. D. Adamson, J. A. Pople, Mol. Phys. 88, 1005 (1996), DOI 10.1080/00268979609484488 (Coulomb attenuation)
+- J. P. Perdew, Y. Wang, Phys. Rev. B 45, 13244 (1992), DOI 10.1103/PhysRevB.45.13244 (PW92)
+- S. Lehtola et al., SoftwareX 7, 1 (2018), DOI 10.1016/j.softx.2017.11.002 (libxc constants)
+- J. Zheng, X. Xu, D. G. Truhlar, Theor. Chem. Acc. 128, 295 (2011), DOI 10.1007/s00214-010-0846-z (ma-def2)
+- F. Weigend, R. Ahlrichs, Phys. Chem. Chem. Phys. 7, 3297 (2005), DOI 10.1039/B508541A (def2)
+- P. Pyykko, M. Atsumi, Chem. Eur. J. 15, 186 (2009), DOI 10.1002/chem.200800987 (radii)
+- E. Caldeweyher et al., J. Chem. Phys. 150, 154122 (2019), DOI 10.1063/1.5090222 (D4)
+- The link of the 1-SRB form to the HF-3c SRB (Sure, Grimme 2013) is **not checked**; the formula is taken from the repository.
+- Code origin: functional constants, SRB radii table and D4 parameters were copied from the repository (MIT); the ma-def2 data
+  derive from the Basis Set Exchange def2 sets (docs/THIRD_PARTY_NOTICES.md).

@@ -2066,7 +2066,34 @@ void QMEngine::checkGpuDirectJK(const Matrix& P, const Matrix& J, const Matrix& 
 // J(P), K(P) in the active basis: from the stored tensor (device or host), or
 // integral-direct (device first with -gpu, Q-G3; shell-pair tables built on the first call
 // per geometry).
+// Range-separated exchange (GQC-Rxn-3c, Dec 2026): the HF exchange of the functional is
+//   a_SR K[1/r] + a_LR K[erf(omega r)/r]     (a_SR = exact_exchange, a_LR = exact_exchange_lr).
+// Everything downstream (Fock matrix, energy, SCF loops) multiplies the K it gets by exact_exchange, so K is returned as
+//   K' = K[1/r] + (a_LR / a_SR) K[erf(omega r)/r]
+// and the existing expressions F -= a_SR/2 K', E -= a_SR/4 Tr(P K') are the range-separated ones. Linear in P, so the
+// incremental builds of the direct SCF stay valid. The gradient adds the erf part separately (computeGradient).
 void QMEngine::buildJKExact(const Matrix& P, Matrix& J, Matrix& K) const
+{
+    buildJKExactBase(P, J, K);
+    if (isKohnSham() && m_xc.omega > 0.0 && m_xc.exact_exchange_lr != 0.0 && m_xc.exact_exchange != 0.0) {
+        Matrix Ke;
+        buildKErf(P, Ke);
+        K += (m_xc.exact_exchange_lr / m_xc.exact_exchange) * Ke;
+    }
+}
+
+void QMEngine::buildKErf(const Matrix& P, Matrix& K) const
+{
+    if (!m_direct_erf.ready()) {
+        m_direct_erf = qmint::DirectJK(m_gto_basis, m_eri_screening, m_Q.size() != 0 ? &m_Q : nullptr, m_xc.omega);
+        if (CurcumaLogger::get_verbosity() >= 2)
+            CurcumaLogger::info(fmt::format("QM: erf-attenuated exchange K[erf({:g} r)/r], integral-direct, CPU", m_xc.omega));
+    }
+    Matrix Je;
+    m_direct_quartets += m_direct_erf.build(P, Je, K, m_threads, m_direct_thr_now, m_eri_prim_density);
+}
+
+void QMEngine::buildJKExactBase(const Matrix& P, Matrix& J, Matrix& K) const
 {
     if (!useDirectSCF()) {
         if (ensureGpuJK() && gpuBuildJK(P, J, K)) return;

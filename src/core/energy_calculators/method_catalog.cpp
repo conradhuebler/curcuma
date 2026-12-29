@@ -235,6 +235,11 @@ const std::vector<MethodCatalogEntry> kCatalog = {
       kQmRestr.substr(0, kQmRestr.size() - kQmNoCell.size()) + "; meta-GGA energies need fine grids (SCAN about -qm.grid 400x590 for 1e-6 Eh); tpss/scan with an orthorhombic periodic cell: closed-shell Gamma-point RKS energy, gradient and virial on the periodic grid (the -d4 names refuse a cell; docs/QM_PERIODIC_2026-11.md)",
       "docs/DFT_ROADMAP/WP11_meta_gga.md", "qm", plus(kKsBase, { "qm_dispersion", "qm_pbc" }),
       { { "scan", "SCAN meta-GGA" }, { "tpss-d4", "+ native D4" }, { "scan-d4", "+ native D4" } } },
+    { { "gqc-rxn-3c" }, "native ab-initio QM", "native (QMEngine, QMMethod)", kQmWip, "analytic", "none (CPU only)",
+      "GQC-Rxn-3c v1.3: range-separated hybrid meta-GGA (omega 0.3, 10 % SR / 100 % LR exact exchange) + native D4 + 1-SRB, "
+      "default basis ma-def2-SVP-pol (built in, name case-sensitive).",
+      "closed shell, CPU, exact integrals only (no -qm.ri, -gpu, -spin, cell, cosx); elements H-Rn; one molecule (H2O) compared with PySCF so far",
+      "docs/GQC_RXN_3C.md", "qm", plus(kKsBase, { "qm_dispersion" }), {} },
     { { "hf-3c", "hf3c" }, "native ab-initio QM", "native (HF3CMethod on QMEngine)", kQmWip, "analytic", "cuda (HF part; D3, gCP, SRB on the CPU)",
       "HF-3c composite: HF/MINIX + D3(BJ) + gCP + short-range basis correction (Sure, Grimme 2013).",
       "closed shell, or open shell with UHF/MINIX (-spin > 0, -gpu cuda as hf: SCF loop on the host; D3, gCP, SRB spin independent); elements H-Rn (MINIX and MINIX-ECP as ORCA 6.1 composes them, gCP/SRB via effective atomic numbers; "
@@ -603,7 +608,7 @@ bool MethodCatalog::printMethodHelp(const std::string& name)
         column = 1;
     else if (e->names[0] == "hf" || e->names[0] == "hf-3c")
         column = 2;
-    else if (e->names[0] == "lda" || e->names[0] == "pbe" || e->names[0] == "b3lyp" || e->names[0] == "tpss")
+    else if (e->names[0] == "lda" || e->names[0] == "pbe" || e->names[0] == "b3lyp" || e->names[0] == "tpss" || e->names[0] == "gqc-rxn-3c")
         column = 3;
     else if (e->family == "native ab-initio QM")
         column = 4;

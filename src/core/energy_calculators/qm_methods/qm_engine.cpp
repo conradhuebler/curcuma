@@ -56,6 +56,7 @@ std::string functionalName(QMFunctional f)
         case QMFunctional::B3LYP: return "b3lyp";
         case QMFunctional::TPSS:  return "tpss";
         case QMFunctional::SCAN:  return "scan";
+        case QMFunctional::GQC:   return "gqc-rxn-3c";
         case QMFunctional::DoubleHybrid: return "dh";  // WP12: KS part of a double hybrid, label from m_xc
     }
     return "qm";
@@ -346,7 +347,18 @@ QMEngine::QMEngine(QMFunctional functional, const json& config)
     // WP11 stage 1 (Claude Generated, Oct 2026): meta-GGAs from the table in qm_xc.cpp, no parameters of their own
     if (m_functional == QMFunctional::TPSS || m_functional == QMFunctional::SCAN)
         qmxc::metaGGAFunctional(functionalName(m_functional), m_xc);
-    if (m_xc.needsTau() && CurcumaLogger::get_verbosity() >= 1) {
+    if (m_functional == QMFunctional::GQC) m_xc = qmxc::gqcRxn3cFunctional();
+    if (m_functional == QMFunctional::GQC) {
+        // Claude Generated (Dec 2026): the range-separated exchange exists for exact CPU integrals only (docs/GQC_RXN_3C.md);
+        // every other route would silently drop the erf part of K, so it is an error.
+        auto str = [&](const char* k) { return config.contains(k) && config[k].is_string() ? config[k].get<std::string>() : std::string(); };
+        auto flag = [&](const char* k) { return config.contains(k) && config[k].is_boolean() && config[k].get<bool>(); };
+        const std::string ri = str("ri"), ex = str("exchange_method"), gp = str("gpu");
+        if ((!gp.empty() && gp != "none" && gp != "cpu" && gp != "off" && gp != "auto") || (!ri.empty() && ri != "off") || (!ex.empty() && ex != "exact") || flag("gpu_jk") || flag("gpu_xc") || flag("gpu_scf"))
+            throw std::invalid_argument("gqc-rxn-3c: range-separated exchange is implemented for exact CPU integrals only "
+                                        "(no -qm.ri, -qm.exchange_method cosx, GPU options); see docs/GQC_RXN_3C.md");
+    }
+    if (m_xc.needsTau() && m_functional != QMFunctional::GQC && CurcumaLogger::get_verbosity() >= 1) {
         // Grid hint from the WP11 measurements (def2-SVP, H2O..benzene, grid table in WP11_meta_gga.md): TPSS needs
         // about 99x974 for 1e-6 Eh (benzene: 2.4e-6 at sg3), SCAN converges slowly and non-monotonically in the
         // radial count (benzene: 4e-5 Eh at 250, 3e-6 at 300, 7e-7 at 400 radial points). No default is changed.
@@ -753,6 +765,7 @@ bool QMEngine::UpdateMolecule()
     m_eri_ready = false;
     m_eri_active_ready = false;
     m_direct = qmint::DirectJK();
+    m_direct_erf = qmint::DirectJK();
     m_gpu_jk.reset();
     m_gpu_djk.reset();
     m_gpu_jk_checked = false;
@@ -772,6 +785,7 @@ void QMEngine::resetForNewMolecule()
     m_eri_ready = false;
     m_eri_active_ready = false;
     m_direct = qmint::DirectJK();
+    m_direct_erf = qmint::DirectJK();
     m_gpu_jk.reset();
     m_gpu_djk.reset();
     m_gpu_jk_checked = false;
@@ -1073,6 +1087,7 @@ void QMEngine::buildOneElectronIntegrals()
     invalidateXC();  // WP5: DFT grid, AO evaluator (basis centres) and V_xc of the old geometry
     m_eri_active_ready = false;
     m_direct = qmint::DirectJK();
+    m_direct_erf = qmint::DirectJK();
     m_gpu_jk.reset();
     m_gpu_djk.reset();
     m_gpu_jk_checked = false;
@@ -1097,6 +1112,7 @@ void QMEngine::buildOneElectronIntegrals()
     m_Q = Q;
     m_eri_active_ready = false;  // geometry change invalidates the active ERI
     m_direct = qmint::DirectJK();
+    m_direct_erf = qmint::DirectJK();
     m_gpu_jk.reset();
     m_gpu_djk.reset();
     m_gpu_jk_checked = false;
@@ -1256,6 +1272,19 @@ bool QMEngine::computeGradient(bool defer_cpu_two_electron, bool& two_electron_d
                                                        m_Q.size() != 0 ? &m_Q : nullptr)
                     : qmint::gradientTwoElectron(m_gto_basis, Pc, m_atomcount, m_threads, m_eri_screening,
                                                  m_Q.size() != 0 ? &m_Q : nullptr);
+    }
+    if (ks && m_xc.omega > 0.0 && m_xc.exact_exchange_lr != 0.0 && !two_electron_deferred) {
+        // range-separated functional (GQC-Rxn-3c): the erf part of the exchange, CPU; refused where it has no path
+        if (ri || on_device) {
+            m_gradient = Matrix::Zero(m_atomcount, 3);
+            m_gradient_failed = true;
+            m_gradient_error = "range-separated exchange (gqc-rxn-3c): the gradient exists for the exact CPU path only "
+                               "(no -qm.ri, no -gpu)";
+            CurcumaLogger::error("QM: " + m_gradient_error);
+            return false;
+        }
+        g2 += qmint::gradientTwoElectronErfExchange(m_gto_basis, Pc, m_xc.exact_exchange_lr, m_xc.omega, m_atomcount,
+                                                    m_threads, m_eri_screening, m_Q.size() != 0 ? &m_Q : nullptr);
     }
     const auto t2 = std::chrono::steady_clock::now();
     const Matrix gn = calculateCoreRepulsionGradient();

@@ -87,6 +87,7 @@ enum class QMFunctional {
     B3LYP, ///< B3LYP hybrid (0.2 exact exchange, B88 + LYP, VWN per -qm.vwn_variant) -- WP7
     TPSS,  ///< TPSS meta-GGA (+ tau, rung 3; energy, gradient; CUDA XC) -- WP11 stages 1-3
     SCAN,  ///< SCAN meta-GGA (+ tau, rung 3; energy, gradient; CUDA XC) -- WP11 stages 1-3
+    GQC,   ///< GQC-Rxn-3c range-separated hybrid meta-GGA (closed shell, CPU) -- Dec 2026
     /// Double hybrid (WP12 stage 1, Oct 2026): the KS part only; its XC functional is handed in by
     /// DoubleHybridMethod through setXCFunctional() (table in double_hybrid_method.cpp), the PT2 part is
     /// computeRIMP2/computeMP2 on the KS orbitals.
@@ -797,6 +798,7 @@ private:
     std::string m_scf_direct = "auto";       // auto | on | off
     double m_eri_max_memory_mb = 4000.0;     // auto: largest stored ERI tensor
     mutable qmint::DirectJK m_direct;
+    mutable qmint::DirectJK m_direct_erf;  ///< K[erf(omega r)/r] of a range-separated functional (GQC-Rxn-3c), CPU
     // GPU J/K (Q-G1, Oct 2026): stored tensor resident on the device; -gpu cuda|auto.
     std::string m_gpu = "none";
     mutable std::unique_ptr<qmint::QMGpuJK> m_gpu_jk;
@@ -1102,6 +1104,10 @@ private:
     void buildJK(const Matrix& P, Matrix& J, Matrix& K) const;
     // Exact J(P), K(P) from the stored tensor or integral-direct (useDirectSCF()).
     void buildJKExact(const Matrix& P, Matrix& J, Matrix& K) const;
+    /// J and K[1/r] exactly as buildJKExact did before the range separation (Dec 2026).
+    void buildJKExactBase(const Matrix& P, Matrix& J, Matrix& K) const;
+    /// K[erf(omega r)/r] of a range-separated functional, integral-direct on the CPU (Dec 2026).
+    void buildKErf(const Matrix& P, Matrix& K) const;
     bool useDirectSCF() const;
     // GPU J/K (Q-G1/Q-G2): ensureGpuJK() creates the device builder once per geometry --
     // device-built tensor first, else CPU tensor + upload; gpuBuildJK() runs one Fock build.

@@ -247,6 +247,19 @@ inline void kohnSham(const qmxc::XCFunctional& f, bool treutler_radial)
 /// PT2 part (MP2, with RI the RI-MP2 papers), D3(BJ) for the -d3bj names (Grimme 2010 D3, Grimme 2011 BJ, and for
 /// b2plyp/b2gp-plyp the D3(BJ) parameter paper). The KS part is cited by kohnSham() when the SCF runs.
 void doubleHybrid(const std::string& name, bool ri, bool d3bj);  // defined in double_hybrid_method.cpp (-Winline)
+/// GQC-Rxn-3c (Dec 2026, Claude Generated): functional form, attenuation, PW92 constants, basis and radii.
+inline void gqcRxn3c()
+{
+    CitationRegistry::cite("gqc_rxn_3c");
+    CitationRegistry::cite("wb97mv");
+    CitationRegistry::cite("b97mv");
+    CitationRegistry::cite("gill1996erf");
+    CitationRegistry::cite("pw92");
+    CitationRegistry::cite("libxc2018");
+    CitationRegistry::cite("ma_def2");
+    CitationRegistry::cite("pyykko");
+}
+
 /// DFT-D4 of the native DFT methods (WP12 stage 4, Claude Generated, Oct 2026): D4 model papers and the dftd4
 /// library whose data and algorithm the native code follows. Defined in double_hybrid_method.cpp.
 void d4Dft();

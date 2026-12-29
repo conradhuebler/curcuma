@@ -80,6 +80,8 @@ std::string kernelName(XCKernel k)
         case XCKernel::P86_C:    return "P86(PZ81)";
         case XCKernel::P86VWN_C: return "P86(VWN5)";
         case XCKernel::B95_C:    return "B95";
+        case XCKernel::GQC_X:    return "GQC-X";
+        case XCKernel::GQC_C:    return "GQC-C";
     }
     return "?";
 }
@@ -144,6 +146,21 @@ XCFunctional b3lypFunctional(VWNVariant v)
                 { v == VWNVariant::VWN5 ? XCKernel::VWN5_C : XCKernel::VWNRPA_C, 0.19 }, { XCKernel::LYP_C, 0.81 } };
     f.description = std::string("B3LYP-") + vwnName(v) + " (0.08 Slater + 0.72 B88 + 0.20 HF exchange, 0.19 "
         + vwnName(v) + " + 0.81 LYP correlation)";
+    return f;
+}
+
+XCFunctional gqcRxn3cFunctional()
+{
+    // Frozen v1.3 specification of the reference repository: omega = 3/10, short-range HF exchange c_x_sr = 1/10,
+    // long range 1 (c_x_LR = 1); the semilocal exchange is the short-range part only (kernel GQC_X).
+    XCFunctional f;
+    f.name = "gqc-rxn-3c";
+    f.exact_exchange = 1.0 / 10.0;
+    f.exact_exchange_lr = 9.0 / 10.0;
+    f.omega = kern::kGQC_omega;
+    f.terms = { { XCKernel::GQC_X, 1.0 }, { XCKernel::GQC_C, 1.0 } };
+    f.description = "GQC-Rxn-3c range-separated hybrid meta-GGA (omega 0.3, 0.1 HF exchange short range, 1.0 long range, "
+                    "16 fitted parameters; without D4 and SRB)";
     return f;
 }
 

@@ -69,7 +69,10 @@ enum class XCKernel {
     // WP12 (double hybrids, Oct 2026): CPU since stage 1, CUDA since stage 3 (Oct 31 2026)
     P86_C,     ///< GGA Perdew 1986 correlation on PZ81 local correlation (WP12), libxc GGA_C_P86
     P86VWN_C,  ///< GGA Perdew 1986 gradient term on VWN5 local correlation (WP12; ORCA's P86), libxc GGA_C_P86VWN
-    B95_C      ///< meta-GGA Becke 1995 correlation (WP12), libxc MGGA_C_BC95
+    B95_C,     ///< meta-GGA Becke 1995 correlation (WP12), libxc MGGA_C_BC95
+    // GQC-Rxn-3c (Dec 2026): range-separated B97M-type kernels, CPU only (no CUDA/ROCm kernel yet)
+    GQC_X,     ///< meta-GGA short-range (erf) LDA exchange x 16-parameter B97M enhancement of GQC-Rxn-3c
+    GQC_C      ///< meta-GGA same-spin + opposite-spin B97M correlation of GQC-Rxn-3c on PW92 (Stoll split)
 };
 
 /// Weighted kernel: E_xc contribution = weight * integral rho eps_kernel.
@@ -114,13 +117,13 @@ constexpr double kGGADensityFloor = 1e-20;
 QM_HD bool isExchange(XCKernel k)
 {
     return k == XCKernel::SlaterX || k == XCKernel::PBE_X || k == XCKernel::B88_X || k == XCKernel::TPSS_X
-        || k == XCKernel::SCAN_X;
+        || k == XCKernel::SCAN_X || k == XCKernel::GQC_X;
 }
 /// True when the kernel depends on tau = 1/2 sum_i |grad psi_i|^2 (meta-GGA, WP11); such a kernel needs sigma too.
 QM_HD bool isMGGA(XCKernel k)
 {
     return k == XCKernel::TPSS_X || k == XCKernel::TPSS_C || k == XCKernel::SCAN_X || k == XCKernel::SCAN_C
-        || k == XCKernel::B95_C;
+        || k == XCKernel::B95_C || k == XCKernel::GQC_X || k == XCKernel::GQC_C;
 }
 /// True when the kernel depends on sigma = |grad rho|^2 (GGA).
 QM_HD bool isGGA(XCKernel k)
@@ -397,6 +400,8 @@ QM_HD bool evaluateKernel(XCKernel k, double rho, double sigma, double& eps, dou
         case XCKernel::TPSS_C:
         case XCKernel::SCAN_X:
         case XCKernel::SCAN_C:
+        case XCKernel::GQC_X:
+        case XCKernel::GQC_C:
         case XCKernel::B95_C:    eps = vrho = 0.0; return false;  // meta-GGA: evaluateKernelMGGA (needs tau)
     }
     return false;
@@ -787,6 +792,97 @@ QM_HD Dual3 b95CorrelationDual(const Dual3& R, const Dual3& S, const Dual3& T)
     return eF * gpar + (eP - eF) * gperp;
 }
 
+
+// GQC-Rxn-3c (Dec 2026): range-separated B97M-type meta-GGA kernels, closed shell. Claude Generated.
+// =====================================================================================================
+// Functional of Shen, Zhu, Zeng (preprint 2026, see qm_citations.h); the energy density has the structure of
+// wB97M-V without VV10 (N. Mardirossian, M. Head-Gordon, J. Chem. Phys. 144, 214110 (2016), DOI 10.1063/1.4952647;
+// B97M-V: J. Chem. Phys. 142 (2015), DOI 10.1063/1.4907719). Per spin s (n = rho/2, sigma_s = sigma/4, tau_s = tau/2):
+//   x_s^2 = sigma_s / n^(8/3),  t_s = 2 tau_s / n^(5/3) (= tau / n^(5/3) here),  K = (3/5) (6 pi^2)^(2/3),
+//   w_s = (K - t_s) / (K + t_s),  u_k = gamma_k x_s^2 / (1 + gamma_k x_s^2)   k = x, ss, os,
+//   gamma_x = 1/250, gamma_ss = 1/5, gamma_os = 3/500.
+// Exchange (short range, erf-attenuated LDA exchange of Gill, Adamson, Pople, Mol. Phys. 88, 1005 (1996)):
+//   e_x = sum_s e_x^LDA,s(n) F(a) g_x(w, u_x),  e_x^LDA,s = -(3/4) (6/pi)^(1/3) n^(4/3),  a = omega / (2 k_F),
+//   k_F = (6 pi^2 n)^(1/3), omega = 3/10; F(a) = 1 - (8/3) a [sqrt(pi) erf(1/(2a)) + (2a - 4a^3) exp(-1/(4a^2)) - 3a + 4a^3]
+//   with the series of the python reference (small a < 1e-4, large a > 1) against cancellation.
+// Correlation (Stoll split of PW92, libxc LDA_C_PW_MOD constants): e_c = e_par,a g_ss + e_par,b g_ss + e_os g_os,
+//   e_par,s = n eps_c^PW92(n, zeta = 1), e_os = rho eps_c^PW92(rho, 0) - e_par,a - e_par,b; closed shell:
+//   eps_c = eps_F g_ss(w, u_ss) + (eps_P - eps_F) g_os(w, u_os), w_os = w, u_os from x^2 (x_a = x_b).
+// g_k(w, u) = sum c_ij w^i u^j with the 16 exact rationals of the frozen v1.3 specification
+// (manifests/v13/gqc_rxn_3c_v13_frozen.json of the reference repository): i + j <= 2.
+// The kernel reproduces the python reference evaluate_b97m_rsh_xc_vxc of that repository; derivatives by Dual3.
+constexpr double kGQC_omega = 3.0 / 10.0;
+constexpr double kGQC_gx = 1.0 / 250.0, kGQC_gss = 1.0 / 5.0, kGQC_gos = 3.0 / 500.0;
+
+/// Short-range LDA exchange attenuation F(a) of Gill, Adamson, Pople (1996), as in the reference implementation.
+QM_HD Dual3 gqcErfAttenuation(const Dual3& a)
+{
+    const double sqpi = ::sqrt(kPi);
+    if (a.v < 1.0e-4) return 1.0 - (8.0 / 3.0) * sqpi * a + 8.0 * a * a - (32.0 / 3.0) * (a * a) * (a * a);
+    if (a.v > 1.0) {
+        const Dual3 y2 = 0.25 / (a * a);
+        Dual3 acc = dconst(0.0), pw = y2;
+        double fact = 2.0, sign = 1.0;
+        for (int k = 1; k <= 14; ++k) {
+            fact *= (k + 2);
+            acc = acc + pw * (2.0 * sign / (fact * (2 * k + 1)));
+            pw = pw * y2;
+            sign = -sign;
+        }
+        return acc;
+    }
+    const Dual3 a2 = a * a, a3 = a2 * a;
+    const Dual3 inv2a = 0.5 / a;
+    const Dual3 erfv = dchain(inv2a, ::erf(inv2a.v), 2.0 / sqpi * ::exp(-inv2a.v * inv2a.v));
+    const Dual3 term = sqpi * erfv + (2.0 * a - 4.0 * a3) * dexp(-(inv2a * inv2a)) - 3.0 * a + 4.0 * a3;
+    return 1.0 - (8.0 / 3.0) * a * term;
+}
+
+/// Reduced variables of one spin channel of a closed-shell density: x^2 and w (file comment above).
+QM_HD void gqcSpinVariables(const Dual3& n, const Dual3& S, const Dual3& T, Dual3& x2, Dual3& w)
+{
+    const double K = 0.6 * ::cbrt(36.0 * kPi * kPi * kPi * kPi);
+    const Dual3 n13 = dcbrt(n);
+    const Dual3 n53 = n * n13 * n13;
+    x2 = 0.25 * S / (n53 * n);
+    const Dual3 t = T / n53;
+    w = (K - t) / (K + t);
+}
+
+/// GQC-Rxn-3c exchange per electron (closed shell): eps_x = C_x n^(1/3) F(a) g_x(w, u_x). Claude Generated.
+QM_HD Dual3 gqcExchangeDual(const Dual3& R, const Dual3& S, const Dual3& T)
+{
+    const double Cx = -0.75 * ::cbrt(6.0 / kPi);
+    const Dual3 n = 0.5 * R;
+    Dual3 x2, w;
+    gqcSpinVariables(n, S, T, x2, w);
+    const Dual3 u = kGQC_gx * x2 / (1.0 + kGQC_gx * x2);
+    const Dual3 kf = dcbrt(6.0 * kPi * kPi * n);
+    const Dual3 a = kGQC_omega / (2.0 * kf);
+    const Dual3 gx = 9.0 / 10.0 + (1944.0 / 961.0) * u + (-3.0 / 19.0) * w + (1114.0 / 695.0) * w * u
+        + (210.0 / 649.0) * w * w + (57.0 / 23.0) * u * u;
+    return Cx * dcbrt(n) * gqcErfAttenuation(a) * gx;
+}
+
+/// GQC-Rxn-3c correlation per electron (closed shell): eps_F g_ss + (eps_P - eps_F) g_os. Claude Generated.
+QM_HD Dual3 gqcCorrelationDual(const Dual3& R, const Dual3& S, const Dual3& T)
+{
+    const Dual3 n = 0.5 * R;
+    const Dual3 rs_n = dcbrt(3.0 / (4.0 * kPi) / n);
+    const Dual3 rs_R = dcbrt(3.0 / (4.0 * kPi) / R);
+    const Dual3 eF = pw92GDual(rs_n, kPWF_A, kPWF_alpha1, kPWF_beta1, kPWF_beta2, kPWF_beta3, kPWF_beta4);
+    const Dual3 eP = pw92GDual(rs_R, kPW_A, kPW_alpha1, kPW_beta1, kPW_beta2, kPW_beta3, kPW_beta4);
+    Dual3 x2, w;
+    gqcSpinVariables(n, S, T, x2, w);
+    const Dual3 uss = kGQC_gss * x2 / (1.0 + kGQC_gss * x2);
+    const Dual3 uos = kGQC_gos * x2 / (1.0 + kGQC_gos * x2);
+    const Dual3 gss = 57.0 / 839.0 + (157.0 / 53.0) * uss + (-1057.0 / 209.0) * w + (-4009.0 / 673.0) * w * w
+        + (-1748.0 / 401.0) * uss * uss;
+    const Dual3 gos = 1.0 + (-1037.0 / 492.0) * uos + (2792.0 / 951.0) * w + (491.0 / 132.0) * w * w
+        + (386.0 / 645.0) * uos * uos;
+    return eF * gss + (eP - eF) * gos;
+}
+
 /**
  * @brief One meta-GGA kernel at one point: eps, v_rho = d(rho eps)/d rho, v_sigma = d(rho eps)/d sigma,
  * v_tau = d(rho eps)/d tau (closed shell, total rho, sigma, tau). Applies libxc's tau floor and sigma <= 8 rho tau
@@ -808,6 +904,8 @@ QM_HD bool evaluateKernelMGGA(XCKernel k, double rho, double sigma, double tau, 
         case XCKernel::SCAN_X: e = scanExchangeDual(R, S, T); break;
         case XCKernel::SCAN_C: e = scanCorrelationDual(R, S, T); break;
         case XCKernel::B95_C:  e = b95CorrelationDual(R, S, T); break;
+        case XCKernel::GQC_X:  e = gqcExchangeDual(R, S, T); break;
+        case XCKernel::GQC_C:  e = gqcCorrelationDual(R, S, T); break;
         default: return false;
     }
     mggaOutputs(rho, e, eps, vrho, vsigma, vtau);

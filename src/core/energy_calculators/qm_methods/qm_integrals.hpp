@@ -299,7 +299,10 @@ void boysFunctionReference(int maxN, double T, std::vector<double>& F);
 class DirectJK {
 public:
     DirectJK() = default;
-    DirectJK(const std::vector<GTO::Orbital>& basis, double screening, const Matrix* Q = nullptr);
+    /// omega > 0: the operator is erf(omega r)/r instead of 1/r (long-range part of a range-separated exchange, GQC-Rxn-3c;
+    /// Claude Generated Dec 2026): J and K both refer to that operator. Schwarz screening with the Coulomb factors stays
+    /// valid (the attenuated integral is bounded by the Coulomb one).
+    DirectJK(const std::vector<GTO::Orbital>& basis, double screening, const Matrix* Q = nullptr, double omega = 0.0);
     bool ready() const { return m_impl != nullptr; }
     int n() const;
     /// J(P) and K(P); returns the number of shell quartets actually computed.

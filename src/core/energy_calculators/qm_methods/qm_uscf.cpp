@@ -173,6 +173,8 @@ bool QMEngine::resolveSpinState()
                     + ") is rejected: no unrestricted " + m_closed_shell_only + " is implemented");
     if (open && m_functional == QMFunctional::DoubleHybrid)
         return fail("double hybrids are closed shell only; open-shell input is rejected");
+    if (open && m_functional == QMFunctional::GQC)
+        return fail("gqc-rxn-3c is closed shell only so far (range-separated exchange without UKS); docs/GQC_RXN_3C.md");
     if (open && isKohnSham()) {
         std::string why;
         if (!qmxc::supportsSpinPolarised(m_xc, why))
