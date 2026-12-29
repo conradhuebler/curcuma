@@ -40,7 +40,8 @@
      -0.00119986089,
      -0.0018073577
     ]
-   ]
+   ],
+   "energy_df": -77.2254528158
   },
   "ch3cl": {
    "charge": 0,
@@ -103,7 +104,8 @@
      0.0022257028,
      0.00260763583
     ]
-   ]
+   ],
+   "energy_df": -503.0918858948
   },
   "nh4": {
    "charge": 1,
@@ -166,7 +168,8 @@
      0.00384964189,
      0.00384964189
     ]
-   ]
+   ],
+   "energy_df": -57.54276996
   },
   "hi": {
    "charge": 0,
@@ -196,7 +199,9 @@
      -1.7e-18,
      -0.00332543203
     ]
-   ]
+   ],
+   "energy_df": -298.9338061101
   }
- }
+ },
+ "_provenance_df": "energy_df: same plugin with its density fitting (PySCF DF, def2-universal-jkfit, erf-fitted long-range exchange), unpruned grid (99,590); scripts/qm_gqc_pyscf_reference.py df <mol> 3"
 }

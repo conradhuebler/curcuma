@@ -354,7 +354,7 @@ QMEngine::QMEngine(QMFunctional functional, const json& config)
         auto str = [&](const char* k) { return config.contains(k) && config[k].is_string() ? config[k].get<std::string>() : std::string(); };
         auto flag = [&](const char* k) { return config.contains(k) && config[k].is_boolean() && config[k].get<bool>(); };
         const std::string ri = str("ri"), ex = str("exchange_method"), gp = str("gpu");
-        if ((!gp.empty() && gp != "none" && gp != "cpu" && gp != "off" && gp != "auto") || (!ri.empty() && ri != "off") || (!ex.empty() && ex != "exact") || flag("gpu_jk") || flag("gpu_xc") || flag("gpu_scf"))
+        if ((!gp.empty() && gp != "none" && gp != "cpu" && gp != "off" && gp != "auto") || (!ri.empty() && ri != "off" && ri != "j" && ri != "jk") || (!ex.empty() && ex != "exact") || flag("gpu_jk") || flag("gpu_xc") || flag("gpu_scf"))
             throw std::invalid_argument("gqc-rxn-3c: range-separated exchange is implemented for exact CPU integrals only "
                                         "(no -qm.ri, -qm.exchange_method cosx, GPU options); see docs/GQC_RXN_3C.md");
     }
@@ -1275,11 +1275,11 @@ bool QMEngine::computeGradient(bool defer_cpu_two_electron, bool& two_electron_d
     }
     if (ks && m_xc.omega > 0.0 && m_xc.exact_exchange_lr != 0.0 && !two_electron_deferred) {
         // range-separated functional (GQC-Rxn-3c): the erf part of the exchange, CPU; refused where it has no path
-        if (ri || on_device) {
+        if ((ri && m_ri_mode == "jk") || on_device) {
             m_gradient = Matrix::Zero(m_atomcount, 3);
             m_gradient_failed = true;
             m_gradient_error = "range-separated exchange (gqc-rxn-3c): the gradient exists for the exact CPU path only "
-                               "(no -qm.ri, no -gpu)";
+                               "(no -qm.ri jk, no -gpu)";
             CurcumaLogger::error("QM: " + m_gradient_error);
             return false;
         }

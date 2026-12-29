@@ -238,7 +238,7 @@ const std::vector<MethodCatalogEntry> kCatalog = {
     { { "gqc-rxn-3c" }, "native ab-initio QM", "native (QMEngine, QMMethod)", kQmWip, "analytic", "none (CPU only)",
       "GQC-Rxn-3c v1.3: range-separated hybrid meta-GGA (omega 0.3, 10 % SR / 100 % LR exact exchange) + native D4 + 1-SRB, "
       "default basis ma-def2-SVP-pol (built in, name case-sensitive).",
-      "closed shell, CPU, exact integrals only (no -qm.ri, -gpu, -spin, cell, cosx); elements H-Rn; one molecule (H2O) compared with PySCF so far",
+      "closed shell, CPU (no -gpu, -spin, cell, cosx); exact integrals or -qm.ri jk (energy only; the gradient needs exact integrals or -qm.ri j); elements H-Rn; four small molecules compared with PySCF so far",
       "docs/GQC_RXN_3C.md", "qm", plus(kKsBase, { "qm_dispersion" }), {} },
     { { "hf-3c", "hf3c" }, "native ab-initio QM", "native (HF3CMethod on QMEngine)", kQmWip, "analytic", "cuda (HF part; D3, gCP, SRB on the CPU)",
       "HF-3c composite: HF/MINIX + D3(BJ) + gCP + short-range basis correction (Sure, Grimme 2013).",

@@ -908,6 +908,8 @@ private:
     qmgrid::AOEvaluator periodicAOEvaluator() const;                                  ///< K1 Bloch AO values
     bool periodicGridWeightGradient(const Vector& edens, Matrix& g, std::string& why) const;  ///< K2
     mutable bool m_ri_failed = false;
+    mutable std::shared_ptr<qmri::RIJK> m_ri_erf;  ///< K of erf(omega r)/r fitted with the erf metric (range-separated hybrids)
+    mutable bool m_ri_erf_failed = false;
     mutable double m_ri_build_ms = 0.0;
     mutable long m_ri_builds = 0;
     mutable double m_ri_factor_ms = 0.0;
@@ -923,6 +925,7 @@ private:
     void readRIConfig(const json& config);
     void resetRI();                          ///< new geometry / molecule
     bool ensureRI() const;                   ///< setup once per geometry; false = error reported
+    bool ensureRIErf() const;                ///< long-range (erf) fit for a range-separated functional with -qm.ri jk (GQC-Rxn-3c)
     bool gpuRIBuild(const Matrix& P, Matrix& J, Matrix* K, const Eigen::MatrixXd* Vocc = nullptr) const;
     void riDump(const std::string& prefix) const;
     // RI gradient (Claude Generated, Oct 2026): two-electron part of the RI energy gradient (Eh/Bohr);

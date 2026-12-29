@@ -2,6 +2,7 @@
 """GQC-Rxn-3c (native, closed shell, exact CPU integrals) against PySCF + the reference plugin, and own FD gate.
 
 Claude Generated (Dec 2026). AI-generated, machine-tested.
+  energy_ri <case> total energy with -qm.ri jk vs the plugin's own density fitting, 3e-8 Eh (8 printed decimals)
   energy <case>    total energy (E_KS + D4 + 1-SRB) vs reference.json, 2e-8 Eh
   gradient <case>  analytic gradient (-dump_gradient, Eh/Angstrom -> Eh/Bohr) vs PySCF forces, 5e-8 Eh/Bohr
   fd               fully assembled gradient of H2O (z of O, y of H) vs central differences at h = 0.002 and 0.001 A,
@@ -61,6 +62,16 @@ if check in ("energy", "gradient"):
     print("%s gradient max diff vs PySCF %.2e Eh/Bohr" % (case, d))
     sys.exit(0 if d < 5e-8 else 1)
 
+if check == "energy_ri":
+    c = ref[case]
+    r, _ = run(c["atoms"], c["charge"], ["-qm.ri", "jk", "-verbosity", "1"], tag=case + "_ri", gradient=False)
+    m = re.search(r"gqc-rxn-3c Final Energy: (\S+) Eh", r.stdout)
+    if not m:
+        fail("no energy; stdout tail: " + r.stdout[-400:])
+    d = abs(float(m.group(1)) - c["energy_df"])
+    print("%s RI-JK energy %s reference %.10f diff %.2e (8 printed decimals)" % (case, m.group(1), c["energy_df"], d))
+    sys.exit(0 if d < 3e-8 else 1)
+
 if check == "fd":
     base = ref["h2o"]["atoms"]
     r, dump = run(base, tag="a")
@@ -84,11 +95,15 @@ if check == "fd":
 
 if check == "refuse":
     h2o = ref["h2o"]["atoms"]
-    for label, extra, atoms in [("-qm.ri jk", ["-qm.ri", "jk"], h2o), ("-spin 2", ["-spin", "2"], h2o)]:
+    for label, extra, atoms in [("-qm.exchange_method cosx", ["-qm.exchange_method", "cosx"], h2o), ("-spin 2", ["-spin", "2"], h2o)]:
         r, dump = run(atoms, 0, extra, tag="ref", gradient=False)
         if r.returncode == 0 and "ERROR" not in r.stdout + r.stderr:
             fail(label + " was accepted")
         print("%s refused" % label)
+    r, dump = run(h2o, 0, ["-qm.ri", "jk"], tag="ref")
+    if os.path.exists(dump):
+        fail("the gradient with -qm.ri jk was accepted")
+    print("gradient with -qm.ri jk refused")
     sys.exit(0)
 
 fail("unknown check " + check)

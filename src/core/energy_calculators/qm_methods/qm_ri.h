@@ -119,7 +119,7 @@ Eigen::MatrixXd harmonicTransform(int L);
 
 /// @brief Two-index Coulomb metric J_PQ = (P|Q) over the auxiliary shells (cartesian, or spherical
 /// with harmonicTransform per shell). No normalisation applied. Validation and setup use it.
-Matrix coulombMetric(const std::vector<Shell>& aux, bool spherical, int threads = 1);
+Matrix coulombMetric(const std::vector<Shell>& aux, bool spherical, int threads = 1, double omega = 0.0);
 
 // ---------------------------------------------------------------------------
 // Packed storage of symmetric orbital-pair quantities (Claude Generated, Oct 2026)
@@ -145,6 +145,9 @@ void packContractionWeights(const Matrix& P, std::vector<double>& w);
 
 struct RIOptions {
     std::string mode = "jk";             ///< j | jk
+    /// > 0: fit the long-range operator erf(omega r)/r instead of 1/r, in the 3-index integrals AND the metric (PySCF's
+    /// range-separated DF; Claude Generated, Dec 2026, GQC-Rxn-3c). Needs kernel3c reference; J of such a fit is not used.
+    double omega = 0.0;
     std::string metric = "cholesky";     ///< cholesky | eigen
     double metric_cutoff = 1.0e-10;      ///< eigen: drop eigenvalues of the Coulomb-normalised metric below this
     double screening = 1.0e-12;          ///< skip (mn|P) shell blocks with sqrt((mn|mn)) sqrt((P|P)) below it

@@ -427,6 +427,7 @@ struct Pair {
     const Shell* B = nullptr;
     std::vector<PrimPair> prims;
     double schwarz = 0.0;  ///< sqrt(max_comp |(ab|ab)|)
+    double omega = 0.0;    ///< > 0: the operator is erf(omega r)/r (RIOptions::omega; pairBlock reads it from the bra)
 };
 
 Pair makePair(const Shell& A, const Shell& B)
@@ -496,11 +497,18 @@ void pairBlock(const Pair& bra, const Pair& ket, std::vector<double>& out)
     for (const PrimPair& pb : bra.prims) {
         std::fill(G.begin(), G.end(), 0.0);
         for (const PrimPair& pk : ket.prims) {
-            const double p = pb.p, q = pk.p, rho = p * q / (p + q);
+            const double p = pb.p, q = pk.p;
+            double rho = p * q / (p + q);
+            double att = 1.0;  // erf(omega r)/r: rho -> rho w^2/(w^2 + rho), prefactor times sqrt(w^2/(w^2 + rho)) (docs/GQC_RXN_3C.md)
+            if (bra.omega > 0.0) {
+                const double o2 = bra.omega * bra.omega, f = o2 / (o2 + rho);
+                rho *= f;
+                att = std::sqrt(f);
+            }
             const double Wx = pb.Px - pk.Px, Wy = pb.Py - pk.Py, Wz = pb.Pz - pk.Pz;
             qmint::boysFunction(Ltot, rho * (Wx * Wx + Wy * Wy + Wz * Wz), F);
             coulombR0(Ltot, Wx, Wy, Wz, rho, F, R, lvl);
-            const double pref = 2.0 * std::pow(PI, 2.5) / (p * q * std::sqrt(p + q));
+            const double pref = 2.0 * std::pow(PI, 2.5) / (p * q * std::sqrt(p + q)) * att;
             for (int cc = 0; cc < nC; ++cc) {
                 const auto& lc = C.lmn[cc];
                 const double wc = pref * C.coef[cc][pk.ia];
@@ -1048,7 +1056,7 @@ Eigen::MatrixXd harmonicTransform(int L)
     return svd.matrixV().rightCols(2 * L + 1);
 }
 
-Matrix coulombMetric(const std::vector<Shell>& aux, bool spherical, int threads)
+Matrix coulombMetric(const std::vector<Shell>& aux, bool spherical, int threads, double omega)
 {
     const OutMap o = auxOutMap(aux, spherical);
     std::vector<Shell> units;
@@ -1056,7 +1064,10 @@ Matrix coulombMetric(const std::vector<Shell>& aux, bool spherical, int threads)
     for (const Shell& s : aux) units.push_back(unitShell(s));
     std::vector<Pair> pairs;
     pairs.reserve(aux.size());
-    for (size_t c = 0; c < aux.size(); ++c) pairs.push_back(makePair(aux[c], units[c]));
+    for (size_t c = 0; c < aux.size(); ++c) {
+        pairs.push_back(makePair(aux[c], units[c]));
+        pairs.back().omega = omega;
+    }
     Matrix J = Matrix::Zero(o.n, o.n);
     const int ns = (int)aux.size();
 #pragma omp parallel for schedule(dynamic) num_threads(std::max(1, threads))
@@ -1633,7 +1644,7 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
     // Metric (raw) and the Coulomb normalisation: every aux function scaled to (P|P) = 1. The fit is invariant to
     // it; it only puts the metric eigenvalues on a common scale for the eigen cutoff and the report.
     const auto t2 = std::chrono::steady_clock::now();
-    Matrix Jraw = coulombMetric(aux, opt.spherical_aux, threads);
+    Matrix Jraw = coulombMetric(aux, opt.spherical_aux, threads, opt.omega);
     const double t_2c = msSince(t2);
     Eigen::VectorXd dn(N);
     for (int P = 0; P < N; ++P) {
@@ -1665,13 +1676,17 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
     for (int A = 0; A < (int)osh.size(); ++A)
         for (int B = A; B < (int)osh.size(); ++B) {
             opairs.push_back(makePair(osh[A], osh[B]));
+            opairs.back().omega = opt.omega;
             oidx.push_back({ A, B });
         }
     dd->units.reserve(aux.size());
     for (const Shell& s : aux) dd->units.push_back(unitShell(s));
     std::vector<Pair>& apairs = dd->apairs;
     apairs.reserve(aux.size());
-    for (size_t c = 0; c < aux.size(); ++c) apairs.push_back(makePair(m_aux[c], dd->units[c]));  // m_aux: kept with the object
+    for (size_t c = 0; c < aux.size(); ++c) {
+        apairs.push_back(makePair(m_aux[c], dd->units[c]));  // m_aux: kept with the object
+        apairs.back().omega = opt.omega;
+    }
     // -qm.ri_3c_kernel (Claude Generated, Nov 22 2026): ket tables of the table kernel; without them fillRows runs pairBlock
     if (opt.kernel3c != "tables" && opt.kernel3c != "reference") {
         why = "unknown -qm.ri_3c_kernel '" + opt.kernel3c + "' (use tables|reference)";
@@ -7138,6 +7153,8 @@ void QMEngine::resetRI()
     m_ri_auto_avail_mb = -1.0;
     m_ri.reset();
     m_ri_failed = false;
+    m_ri_erf.reset();
+    m_ri_erf_failed = false;
     m_gpu_ri_dev.reset();
     m_gpu_ri_dev_compact = false;
     m_gpu_ri_checked = false;
@@ -7769,6 +7786,42 @@ bool QMEngine::ensureRI() const
     return true;
 }
 
+// Long-range exchange fit of a range-separated hybrid (Claude Generated, Dec 2026, GQC-Rxn-3c): the same auxiliary set,
+// 3-index integrals (P|mn)_w and metric (P|Q)_w both of erf(w r)/r, as PySCF's DF with omega (df.py range_coulomb sets
+// omega on mol and auxmol). Plain stored setup, reference 3-index kernel; K only is used.
+bool QMEngine::ensureRIErf() const
+{
+    if (m_ri_erf) return true;
+    if (m_ri_erf_failed) return false;
+    std::string why;
+    try {
+        const std::string file = qmri::resolveAuxBasisFile(m_ri_aux, "jk");
+        const std::vector<qmri::Shell> sh = riAuxShells(file, m_atoms, m_geometry);
+        qmri::RIOptions opt;
+        opt.mode = "jk";
+        opt.metric = m_ri_metric;
+        opt.metric_cutoff = m_ri_metric_cutoff;
+        opt.screening = m_eri_screening;
+        opt.max_memory_mb = riMemoryLimitMB();
+        opt.spherical_aux = !m_cartesian_d;
+        opt.threads = m_threads;
+        opt.storage = "stored";
+        opt.kernel3c = "reference";
+        opt.colcompact = "false";
+        opt.omega = m_xc.omega;
+        auto ri = std::make_shared<qmri::RIJK>();
+        if (ri->setup(m_gto_basis, m_Q.size() != 0 ? &m_Q : nullptr, sh, opt, why)) m_ri_erf = ri;
+    } catch (const std::exception& e) {
+        why = e.what();
+    }
+    if (!m_ri_erf) {
+        m_ri_erf_failed = true;
+        CurcumaLogger::error("QM: long-range density fit (erf, -qm.ri jk with " + m_xc.name + ") not possible: " + why);
+        return false;
+    }
+    return true;
+}
+
 // CURCUMA_QM_RI_DUMP=<prefix>: writes <prefix>_metric.txt (raw (P|Q)), <prefix>_3c.txt (raw (P|mn), active
 // orbital basis, row P = n*n values), <prefix>_ovl.txt (active overlap). Diagnostic for the PySCF comparison.
 void QMEngine::riDump(const std::string& prefix) const
@@ -7839,6 +7892,16 @@ void QMEngine::buildJK(const Matrix& P, Matrix& J, Matrix& K) const
                 K += m_ri_mp_dK;
             }
         }
+    }
+    if (m_ri_mode == "jk" && isKohnSham() && m_xc.omega > 0.0 && m_xc.exact_exchange_lr != 0.0 && m_xc.exact_exchange != 0.0) {
+        // range-separated hybrid: K' = K + (a_LR/a_SR) K_erf, the erf part from the erf-metric fit
+        if (!ensureRIErf()) {
+            K = Matrix::Constant(m_nbf, m_nbf, std::numeric_limits<double>::quiet_NaN());
+            return;
+        }
+        Matrix Je, Ke;
+        m_ri_erf->build(P, Je, &Ke, nullptr);
+        K += (m_xc.exact_exchange_lr / m_xc.exact_exchange) * Ke;
     }
     m_ri_build_ms += msGlue(t0);
     ++m_ri_builds;

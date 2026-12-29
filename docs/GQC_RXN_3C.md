@@ -1,4 +1,4 @@
-# GQC-Rxn-3c (native, stage 1)
+# GQC-Rxn-3c (native, stages 1 and 2)
 
 `-method gqc-rxn-3c`: the density functional GQC-Rxn-3c v1.3 of the repository
 [jinzhezenggroup/gqc-rxn-3c](https://github.com/jinzhezenggroup/gqc-rxn-3c) (MIT licence), implemented natively.
@@ -43,18 +43,27 @@ Reference: PySCF 2.15.1 with the plugin of the repository, density fitting repla
 
 Finite-difference gate on the fully assembled surface (H2O, `-dump_gradient` vs central differences of `-sp` energies, two
 step sizes, Richardson): O z and H y agree to better than 1e-7 Eh/Bohr (test `qm_gqc_fd`).
-Refused with an error (test `qm_gqc_refuse`): `-qm.ri`, `-qm.exchange_method cosx`, `-gpu`, open shell (`-spin > 0`), periodic cell.
+Refused with an error (test `qm_gqc_refuse`): `-qm.exchange_method cosx`, `-gpu`, open shell (`-spin > 0`), periodic cell, the gradient with `-qm.ri jk`.
+
+## Density fitting (stage 2)
+
+`-qm.ri jk` fits J and K with `def2-universal-JKFIT` as the reference plugin does (PySCF DF). The long-range exchange is fitted
+separately: 3-index integrals (P|mn) and metric (P|Q) both of erf(omega r)/r (`RIOptions::omega`, `QMEngine::ensureRIErf`,
+`pairBlock`; plain stored setup, reference 3-index kernel), as PySCF's range-separated DF does. Energies with `-qm.ri jk` against the
+plugin's own DF (same grid, `energy_df` in `reference.json`): H2O, CH3Cl, NH4+, HI within 3e-8 Eh (limit = the 8 printed decimals);
+so the DF numbers of the plugin are reproduced, not the paper's (not compared). `-qm.ri j` (fitted J, exact K incl. erf) also works.
+The gradient with `-qm.ri jk` is **refused** (derivative integrals of the erf fit not written); with `-qm.ri j` it is the exact-K one.
 
 ## What was not tested
 
 - Other grids than sg3 (99,590); molecules beyond these four; elements beyond Cl and I; Z 57-72 (guarded); anions; larger systems and timings.
-- Agreement with the **paper's** numbers: the reference plugin uses density fitting (`def2-universal-jkfit`), which curcuma does not
-  use here. Exact and fitted energies differ by about 2.2e-5 Eh for H2O.
+- Agreement with the **paper's** numbers (only the plugin's DF energies were compared); exact and fitted energies differ by about 2.2e-5 Eh for H2O.
+- RI-JK on larger systems, timings and memory of the erf fit (it is a second, unoptimised tensor).
 - Geometry optimisation, MD, Hessian with this method.
 
 ## Not implemented (stage 1)
 
-Open shell (UKS), density fitting (RI-J/K with erf-K), CUDA/ROCm/Vulkan, periodic cells, COSX, the exchange part on the
+Open shell (UKS), the gradient of the erf-fitted RI-K, CUDA/ROCm/Vulkan, periodic cells, COSX, the exchange part on the
 reference kernel `quartetGradient` (only the Hermite-matrix kernel carries the erf operator), the `qm_xc_fxc` second-derivative
 jets (no double-hybrid or response use).
 

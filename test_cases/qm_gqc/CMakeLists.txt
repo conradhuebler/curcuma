@@ -3,7 +3,8 @@
 #   qm_gqc_energy_<mol>    total energy vs reference, 2e-8 Eh (H2O, CH3Cl, NH4+, HI with def2-ECP)
 #   qm_gqc_gradient_<mol>  analytic gradient vs PySCF forces, 5e-8 Eh/Bohr
 #   qm_gqc_fd              fully assembled gradient (XC + erf-K + D4 + 1-SRB) vs central differences
-#   qm_gqc_refuse          -qm.ri jk and -spin 2 (triplet) are errors
+#   qm_gqc_energy_ri_<mol> energy with -qm.ri jk vs the plugin's DF, 3e-8 Eh
+#   qm_gqc_refuse          cosx, -spin 2 (triplet), the gradient with -qm.ri jk are errors
 # Run:  ctest -L qm_gqc --output-on-failure
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
@@ -12,6 +13,8 @@ if(Python3_Interpreter_FOUND)
     foreach(_mol h2o ch3cl nh4 hi)
         add_test(NAME qm_gqc_energy_${_mol} COMMAND ${_GQC} energy ${_mol})
         set_tests_properties(qm_gqc_energy_${_mol} PROPERTIES TIMEOUT 900 LABELS "qm_gqc")
+        add_test(NAME qm_gqc_energy_ri_${_mol} COMMAND ${_GQC} energy_ri ${_mol})
+        set_tests_properties(qm_gqc_energy_ri_${_mol} PROPERTIES TIMEOUT 900 LABELS "qm_gqc")
         add_test(NAME qm_gqc_gradient_${_mol} COMMAND ${_GQC} gradient ${_mol})
         set_tests_properties(qm_gqc_gradient_${_mol} PROPERTIES TIMEOUT 900 LABELS "qm_gqc")
     endforeach()
