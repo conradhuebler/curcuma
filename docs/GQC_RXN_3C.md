@@ -43,7 +43,11 @@ Reference: PySCF 2.15.1 with the plugin of the repository, density fitting repla
 
 Finite-difference gate on the fully assembled surface (H2O, `-dump_gradient` vs central differences of `-sp` energies, two
 step sizes, Richardson): O z and H y agree to better than 1e-7 Eh/Bohr (test `qm_gqc_fd`).
-Refused with an error (test `qm_gqc_refuse`): `-qm.exchange_method cosx`, `-gpu`, periodic cell.
+Refused with an error (test `qm_gqc_refuse`): `-qm.exchange_method cosx`, `-qm.gpu_scf true`, `-qm.gpu_jk true`, periodic cell.
+
+## GPU (stage 4, closed shell only, XC on the device)
+
+`-gpu cuda` runs V_xc and the XC gradient (closed shell) on the device through the shared kernel header `qm_xc_kernels.h` (`GQC_X`, `GQC_C` are in the device switch); J/K, the SCF loop, RI, the 2e gradient and ECP stay on the host because the erf exchange has no device kernel (`QMEngine::rangeSeparated()` turns the other device paths off, `gpuDeviceRequested()` keeps the XC one). UKS keeps its XC on the host (no spin meta kernels on the device). Energies and gradients equal the host ones in the tests (`qm_gqc_gpu_*`, RTX 5090, six molecules; ED10 of MOR41, 28 atoms: -620.63107941 Eh both). Measured on one RTX 5090 (FP64 throughput 1/64 of FP32): V_xc build 1.83 s on the device against 2.45 s on 24 host cores (TPSS on the device: the same 1.84 s, B3LYP 0.53 s), total 51 s against 66 s. The XC part therefore stays the main cost; a card with full FP64 rate (H200) was not tried. Not done: erf exchange on the device (direct J/K and RI), UKS on the device, ROCm/Vulkan not tested.
 
 ## Open shell (UKS, stage 3)
 

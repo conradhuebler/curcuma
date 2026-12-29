@@ -1114,7 +1114,9 @@ private:
     bool useDirectSCF() const;
     // GPU J/K (Q-G1/Q-G2): ensureGpuJK() creates the device builder once per geometry --
     // device-built tensor first, else CPU tensor + upload; gpuBuildJK() runs one Fock build.
-    bool gpuRequested() const;
+    bool gpuRequested() const;  ///< device J/K, SCF loop, 2e gradient, RI: false for a range-separated hybrid (host erf K)
+    bool gpuDeviceRequested() const;  ///< -gpu names a usable backend (XC alone may use it for a range-separated hybrid)
+    bool rangeSeparated() const { return m_xc.omega > 0.0 && m_xc.exact_exchange_lr != 0.0; }
     bool hostTensorAllowed() const;
     bool ensureGpuJK() const;
     bool gpuBuildJK(const Matrix& P, Matrix& J, Matrix& K) const;

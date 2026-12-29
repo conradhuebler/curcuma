@@ -301,7 +301,7 @@ bool QMEngine::gpuBuildJKSpin(qmint::QMGpuJK* dev, const Matrix& Pa, const Matri
 // -qm.gpu_xc off) or on a device error (counted qm_xc by gpuXCFailed; the CPU path runs from then on).
 bool QMEngine::gpuXCSpin(const Matrix& Pa, const Matrix& Pb, qmxc::XCResultSpin& out) const
 {
-    if (m_xc_frozen_grid || !ensureGpuXC()) return false;
+    if (m_xc_frozen_grid || m_xc.needsTau() || !ensureGpuXC()) return false;  // no spin meta kernels on the device
     const auto t0 = std::chrono::steady_clock::now();
     const int n = m_nbf;
     const Matrix A = Pa, B = Pb;  // row-major, contiguous (symmetric: same as column-major)
@@ -722,7 +722,7 @@ bool QMEngine::computeGradientUHF()
             return false;
         }
         // stage 6a: device spin XC gradient incl. the grid response (QMGpuXC::gradientSpin); CPU on failure (counted)
-        if (!m_xc_frozen_grid && ensureGpuXC()) {
+        if (!m_xc_frozen_grid && !m_xc.needsTau() && ensureGpuXC()) {
             const Matrix A = m_density_a, B = m_density_b;
             Matrix gb = Matrix::Zero(m_atomcount, 3), gp = gb, gw = gb;
             long long used = 0;

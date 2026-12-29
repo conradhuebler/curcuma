@@ -1387,7 +1387,7 @@ bool QMEngine::ensureXCGrid() const
 // functions of the CPU path.
 bool QMEngine::ensureGpuXC() const
 {
-    if (!isKohnSham() || !gpuRequested() || m_gpu_xc_failed || m_pbc) return false;  // K1: no device path with a cell
+    if (!isKohnSham() || !gpuDeviceRequested() || m_gpu_xc_failed || m_pbc) return false;  // K1: no device path with a cell
     if (m_gpu_xc == "off" || m_gpu_xc == "false") return false;
     if (m_gpu_xc != "auto" && m_gpu_xc != "on" && m_gpu_xc != "true") {
         static bool warned = false;
@@ -1803,6 +1803,13 @@ bool QMEngine::gpuRequested() const
 {
     // stage 6a (Nov 2026): open shell uses the device J/K, XC and gradient parts too (qm_uscf.cpp); the host SCF loop
     // of UHF/UKS is counted there (qm_uhf_scf)
+    // GQC-Rxn-3c (Dec 2026): the erf exchange exists on the host only, so J/K, the SCF loop, the 2e gradient and RI stay
+    // there; the XC part alone runs on the device (ensureGpuXC uses gpuDeviceRequested)
+    return gpuDeviceRequested() && !rangeSeparated();
+}
+
+bool QMEngine::gpuDeviceRequested() const
+{
     return !(m_gpu == "none" || m_gpu == "cpu" || m_gpu.empty() || m_gpu_failed);
 }
 

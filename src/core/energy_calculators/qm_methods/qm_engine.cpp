@@ -353,10 +353,11 @@ QMEngine::QMEngine(QMFunctional functional, const json& config)
         // every other route would silently drop the erf part of K, so it is an error.
         auto str = [&](const char* k) { return config.contains(k) && config[k].is_string() ? config[k].get<std::string>() : std::string(); };
         auto flag = [&](const char* k) { return config.contains(k) && config[k].is_boolean() && config[k].get<bool>(); };
-        const std::string ri = str("ri"), ex = str("exchange_method"), gp = str("gpu");
-        if ((!gp.empty() && gp != "none" && gp != "cpu" && gp != "off" && gp != "auto") || (!ri.empty() && ri != "off" && ri != "j" && ri != "jk") || (!ex.empty() && ex != "exact") || flag("gpu_jk") || flag("gpu_xc") || flag("gpu_scf"))
-            throw std::invalid_argument("gqc-rxn-3c: range-separated exchange is implemented for exact CPU integrals only "
-                                        "(no -qm.ri, -qm.exchange_method cosx, GPU options); see docs/GQC_RXN_3C.md");
+        const std::string ri = str("ri"), ex = str("exchange_method");
+        if ((!ri.empty() && ri != "off" && ri != "j" && ri != "jk") || (!ex.empty() && ex != "exact") || flag("gpu_jk") || flag("gpu_scf"))
+            throw std::invalid_argument("gqc-rxn-3c: range-separated exchange is implemented on the host only (J/K, SCF loop, "
+                                        "gradient); -gpu runs the XC part on the device (-qm.exchange_method cosx, -qm.gpu_jk, "
+                                        "-qm.gpu_scf are errors); see docs/GQC_RXN_3C.md");
     }
     if (m_xc.needsTau() && m_functional != QMFunctional::GQC && CurcumaLogger::get_verbosity() >= 1) {
         // Grid hint from the WP11 measurements (def2-SVP, H2O..benzene, grid table in WP11_meta_gga.md): TPSS needs

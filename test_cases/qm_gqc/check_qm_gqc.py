@@ -8,7 +8,8 @@ Claude Generated (Dec 2026). AI-generated, machine-tested.
   fd               fully assembled gradient of H2O (z of O, y of H) vs central differences at h = 0.002 and 0.001 A,
                    Richardson-extrapolated, 2e-7 Eh/Bohr
   fd_ri            as fd with -qm.ri jk (erf-fitted exchange gradient)
-  refuse           cosx and -gpu are errors, not wrong numbers
+  energy_gpu, gradient_gpu  as energy/gradient with -gpu cuda (XC on the device)
+  refuse           cosx and -qm.gpu_scf are errors, not wrong numbers
 Usage: check_qm_gqc.py CURCUMA_EXE REFERENCE_JSON <check> [case]
 """
 import json, os, re, subprocess, sys, tempfile
@@ -51,9 +52,11 @@ def fail(msg):
     sys.exit(1)
 
 
-if check in ("energy", "gradient"):
+if check in ("energy", "gradient", "energy_gpu", "gradient_gpu"):
+    gpu = check.endswith("_gpu")  # XC (V_xc, XC gradient) on the device, J/K and the rest on the host
+    check = check.replace("_gpu", "")
     c = ref[case]
-    r, dump = run(c["atoms"], c["charge"], tag=case, spin=c.get("spin", 0))
+    r, dump = run(c["atoms"], c["charge"], ["-gpu", "cuda"] if gpu else [], tag=case + ("_gpu" if gpu else ""), spin=c.get("spin", 0))
     if not os.path.exists(dump):
         fail("no gradient dump; stdout tail: " + r.stdout[-400:])
     e, g = energy_and_gradient(dump)
@@ -101,15 +104,11 @@ if check in ("fd", "fd_ri"):
 
 if check == "refuse":
     h2o = ref["h2o"]["atoms"]
-    for label, extra, atoms in [("-qm.exchange_method cosx", ["-qm.exchange_method", "cosx"], h2o), ("-gpu cuda", ["-gpu", "cuda"], h2o)]:
+    for label, extra, atoms in [("-qm.exchange_method cosx", ["-qm.exchange_method", "cosx"], h2o), ("-qm.gpu_scf true", ["-qm.gpu_scf", "true"], h2o)]:
         r, dump = run(atoms, 0, extra, tag="ref", gradient=False)
         if r.returncode == 0 and "ERROR" not in r.stdout + r.stderr:
             fail(label + " was accepted")
         print("%s refused" % label)
-    r, dump = run(h2o, 0, ["-gpu", "cuda"], tag="ref")
-    if os.path.exists(dump):
-        fail("the gradient with -gpu was accepted")
-    print("gradient with -gpu refused")
     sys.exit(0)
 
 fail("unknown check " + check)

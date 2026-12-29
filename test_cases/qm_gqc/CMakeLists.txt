@@ -5,7 +5,7 @@
 #   qm_gqc_*_{ch3,o2}      UKS (doublet CH3, triplet O2), same checks
 #   qm_gqc_fd, qm_gqc_fd_uks  fully assembled gradient (XC + erf-K + D4 + 1-SRB) vs central differences
 #   qm_gqc_energy_ri_<mol> energy with -qm.ri jk vs the plugin's DF, 3e-8 Eh
-#   qm_gqc_refuse          cosx and -gpu are errors; qm_gqc_fd_ri*: FD gate with -qm.ri jk
+#   qm_gqc_refuse          cosx and -qm.gpu_scf are errors; qm_gqc_gpu_*: -gpu cuda with the XC part on the device; qm_gqc_fd_ri*: FD gate with -qm.ri jk
 # Run:  ctest -L qm_gqc --output-on-failure
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
@@ -18,6 +18,12 @@ if(Python3_Interpreter_FOUND)
         set_tests_properties(qm_gqc_energy_ri_${_mol} PROPERTIES TIMEOUT 900 LABELS "qm_gqc")
         add_test(NAME qm_gqc_gradient_${_mol} COMMAND ${_GQC} gradient ${_mol})
         set_tests_properties(qm_gqc_gradient_${_mol} PROPERTIES TIMEOUT 900 LABELS "qm_gqc")
+        if(USE_CUDA)
+            add_test(NAME qm_gqc_gpu_energy_${_mol} COMMAND ${_GQC} energy_gpu ${_mol})
+            set_tests_properties(qm_gqc_gpu_energy_${_mol} PROPERTIES TIMEOUT 900 LABELS "qm_gqc;qm_gqc_gpu;gpu")
+            add_test(NAME qm_gqc_gpu_gradient_${_mol} COMMAND ${_GQC} gradient_gpu ${_mol})
+            set_tests_properties(qm_gqc_gpu_gradient_${_mol} PROPERTIES TIMEOUT 900 LABELS "qm_gqc;qm_gqc_gpu;gpu")
+        endif()
     endforeach()
     add_test(NAME qm_gqc_fd COMMAND ${_GQC} fd h2o)
     set_tests_properties(qm_gqc_fd PROPERTIES TIMEOUT 1800 LABELS "qm_gqc")
