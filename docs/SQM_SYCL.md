@@ -472,11 +472,42 @@ MD of 12 steps, gfn1 in water, 231 atoms, neutral and cation: energies as on the
 
 ## Pair kernels on CUDA
 
-`-gpu_pair_kernels auto|on|off` (Dec 27, 2026) selects the integrals and the H0 gradient by shell pairs, the atom-pair sums `k_*_short`, the FP32 D4
-three-body term, the pair list kept over geometries and the multipole matrices computed on the fly. `auto`: on on Intel GPUs, **off on CUDA**, where the kernels are compiled
-(nvcc 13.5, sm_86) but have never run. To compare there: `-sp` with `-gpu cuda -scf_threshold 1e-9 -gpu_pair_kernels on|off` against the CPU, then the time per MD step.
-Checked on the Intel card: both settings within 4.7e-10 Eh/A of the CPU (1410 and 325 atoms, a molecule with d shells), also in a build with the CUDA storage layout and
-one thread per atom. Not carried over: rotation steps for occupied orbitals only, split products, carried orbitals. No effect on ROCm.
+`-gpu_pair_kernels auto|on|off` selects the integrals and the H0 gradient by shell pairs, the atom-pair sums `k_*_short`, the FP32 D4
+three-body term, the pair list kept over geometries and the multipole matrices computed on the fly. `auto` = **on**, on CUDA since Dec 27, 2026.
+
+**Measured on an RTX A4500 (one card, driver 610.57.04, Dec 27, 2026).** `check_xtb_sycl.py` with `-gpu_pair_kernels on`
+(`sp`, `open`, `options`, `periodic`, `md`, `fd`) passes. MD step in ms, steps 15-44, 0.5 fs, 8 threads, median of 3:
+
+| system | gfn2 off | gfn2 on | gfn1 off | gfn1 on |
+|---|---|---|---|---|
+| 231 atoms | 156 | 81 | 142 | 87 |
+| 1410 atoms | 2881 | 2042 | 4808 | 3153 |
+| 2910 atoms | 6650 | 5157 | 11695 | 8947 |
+| 216 waters with a cell | 668 | 290 | 862 | 420 |
+
+Not measured: other cards, multi-GPU, ROCm (no effect there). Not carried over: rotation steps for occupied orbitals only, split
+products, carried orbitals.
+
+## FP64 pseudo steps for the occupied orbitals on CUDA
+
+Since Dec 28, 2026 CUDA runs the FP64 pseudo steps by default from 250 basis functions on (`-scf_pseudo_diag_fp64`), and in them the
+occupied orbitals only (`pseudoDiagStepOcc64`, W from the kept F C_o), as Intel GPUs do. `CURCUMA_GPU_OCC_STEP=0` = full FP64 pseudo
+steps, `-scf_pseudo_diag_fp64 false` = the former eigensolves. Without 16-bit parts and triangle GEMMs: plain FP32 and full products.
+Closed shell; with `-scf_threshold` below 1e-6 the occupied-only step is off.
+
+RTX A4500, one card, MD step in ms (steps 15-44, median of 3, pair kernels on):
+
+| system | gfn2 before | gfn2 now | gfn1 before | gfn1 now |
+|---|---|---|---|---|
+| 231 atoms | 81 | 74 | 93 | 73 |
+| 1410 atoms | 2045 | 995 | 3158 | 2113 |
+| 2910 atoms | 5171 | 2901 | 8942 | 4509 |
+| 216 waters with a cell | 289 | 262 | 422 | 383 |
+
+Single point at the default SCF threshold against the CPU at 1e-9: gradient max 2-5e-7 Eh/A at 1410 and 2910 atoms (before 9e-6 to
+1.4e-5), energy within 2e-8 Eh; 64 and 216 waters with a cell, a cation and ALPB (173 atoms) no worse than before. The series tests
+(`xtb_cuda_series_*`, 16 geometries, 1410 atoms) pass: median 4.4e-7 (gfn2) and 3.1e-7 Eh/A (gfn1). Not tested: other cards,
+several GPUs, long NVE, systems above 2910 atoms.
 
 ## Split products in the FP64 step and in W
 

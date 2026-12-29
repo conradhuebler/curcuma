@@ -780,7 +780,7 @@ private:
     // Storage-independent building blocks (dense or screened). Claude Generated (Sep 2026).
     bool buildFockIntoC(int n, bool multipole);
     bool rotatedWeightedDensity(int n, const double* we, int ncol, bool multipole);
-#ifdef USE_SYCL
+#if 1   // Intel GPUs and CUDA (Dec 2026)
     const double* fockTimesC(int n, int no, bool multipole);
 #endif
     bool populationsAndBand(int n, double* band_out);
