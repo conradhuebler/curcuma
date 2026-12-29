@@ -8,7 +8,7 @@
  * (at your option) any later version.
  *
  * Claude Generated (Dec 2026). Chosen once at run time from the processor. CURCUMA_SIMD=avx2|plain: diagnostic, a lower level than the
- * processor has. Reg2: the few AVX2 operations the kernels need, for FP64 and FP32.
+ * processor has; avx512: also the products and the eigensolver on Intel (productLevel). Reg2: the few AVX2 operations the kernels need, for FP64 and FP32.
  */
 #pragma once
 
@@ -36,6 +36,20 @@ inline Level level()
         if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && want != "plain") return Level::Avx2;
 #endif
         return Level::Plain;
+    }();
+    return l;
+}
+
+/// Level of the matrix products and the eigensolver (avx512_product.h, avx512_tridiagonal.h). Intel processors with AVX-512 take the
+/// AVX2 kernels: on an i9-10980XE gfn1/gfn2 need 28 to 34 % less time than with MKL; the AVX-512 kernels are not measured there.
+inline Level productLevel()
+{
+    static const Level l = [] {
+#ifdef CURCUMA_SIMD_X86
+        const char* e = std::getenv("CURCUMA_SIMD");
+        if (level() == Level::Avx512 && !__builtin_cpu_is("amd") && !(e && std::string(e) == "avx512")) return Level::Avx2;
+#endif
+        return level();
     }();
     return l;
 }

@@ -39,6 +39,15 @@ Separate source (`rocm/xtb_hip_context.hip`); no function named like those of th
 | R3 | Port by expected gain: integrals and H0 gradient by shell pairs (`k_overlap_h0_shellpair`, `k_grad_h0_shellpair`), D4 three-body term in FP32 (`k_atm32_triples`), the `_short` atom-pair kernels, FP64 steps of the occupied orbitals | best after C2 and C4, only what paid there |
 | R4 | bf16 in `rocblas_gemm_ex` against FP32 on RDNA4 | whether 16-bit products are worth a port |
 
+**R1 and R2 done (Dec 27, 2026, RX 9060 XT gfx1200, `devel/methods` `783c372e`, plugin ABI 60, 🤖 ⚙️, n = 1 per row).** Full `release/` build (rc 0). Modes `sp`, `options`, `open`, `periodic`, `md`, `fd` of
+`check_xtb_sycl.py` with `CURCUMA_CHECK_BACKEND=rocm` (strict, no fallback; the card was confirmed running): all rows ok, largest gradient difference to the CPU 1.7e-9 Eh/A (gfn1 173 anion), MD rows
+bitwise equal in Epot, FD at most 5.2e-6 Eh/A. `ctest -R "rocm|xtb_gpu|gfnff_gpu"`: 289 selected, 271 passed, 16 skipped (CUDA registrations), 2 failed: `gfnff_rocm_charge_groups` (needs numpy, as before) and
+`pbc_xtb_gpu_parity_rocm`. The latter fails in one row only, gfn2 216 waters: virial difference 2.3e-7 Eh against the limit of 1e-7. Cause: the CPU reference now runs the D4 three-body term in FP32 (`6d175751`).
+With the CPU on the FP64 loop (`-xtb.fast_cpu_levers eig,ints,reduce`, set temporarily in the test, then removed) the same row gives 1.5e-8 Eh and the test passes. The limit of the test has to be set against the FP32 reference
+or the test has to use the FP64 loop; not changed here. R2: gradient of 192 and 648 waters with a cell against the CPU, gfn1 and gfn2: `ritz` (default) at most 2.3e-10 Eh/A, `off` at most 2.4e-10, `raw` 2.0e-3 to 3.9e-3
+(documented as diagnostic with a wrong periodic gradient, [ROCM_PBC_PSEUDO_2026-12-02.md](ROCM_PBC_PSEUDO_2026-12-02.md)). So no defect of the default, but the periodic row of `check_xtb_sycl.py` does not reach this switch:
+it passes the SYCL option `-scf_pseudo_diag_fp64`, which ROCm ignores. R3 and R4 not started (R3 depends on the gains of C2 and C4).
+
 ## Other processors (CPU)
 
 The eigensolve in parts, the rotation steps, the atom pair blocks and the fast spin polarisation need `avx512::available<double>()`: **AMD with AVX-512**. Everything else keeps the former path.

@@ -48,7 +48,7 @@ namespace v3 {   // AVX2
 #undef CURCUMA_TRI_BYTES
 #undef CURCUMA_TRI_COLUMNS
 }
-inline bool avx2() { static const bool on = simd::level() == simd::Level::Avx2; return on; }
+inline bool avx2() { static const bool on = simd::productLevel() == simd::Level::Avx2; return on; }
 template <class T> void symmetricColumns(const T* a, std::int64_t lda, int ra, int j, int w, const T* x, T* y)
 {
     if (avx2()) v3::symmetricColumns(a, lda, ra, j, w, x, y); else v4::symmetricColumns(a, lda, ra, j, w, x, y);

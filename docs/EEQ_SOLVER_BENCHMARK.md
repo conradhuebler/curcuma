@@ -28,7 +28,7 @@ scripts/eeq_solver_benchmark.py peo201x2-water1500 caffeine --curcuma release/cu
 | variant | flags | note |
 |---|---|---|
 | `default` | none | = `auto` |
-| `auto`, `cholesky`, `ppcg`, `pcg`, `lu`, `ldlt`, `batched` | `-eeq_solver.solve_method <name>` | `batched` drops cross-fragment Coulomb: inexact; `lu`/`ldlt` are errors with `--devices cuda` |
+| `auto`, `cholesky`, `ppcg`, `pcg`, `lu`, `ldlt` | `-eeq_solver.solve_method <name>` | `lu`/`ldlt` are errors with `--devices cuda` |
 
 Solver control and naming: [EEQ_SOLVER_CONTROL.md](EEQ_SOLVER_CONTROL.md). The measurement below was taken BEFORE that change, when `cholesky`
 and `default` were switched to projected PCG at 500 atoms; its `cholesky_dense` row is today's `cholesky`.

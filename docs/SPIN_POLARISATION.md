@@ -31,7 +31,7 @@ by shell position (transition metals are ordered d,s,p). 85 of the 86 rows diffe
 
 ## Not supported (hard error, no silent fallback)
 
-`-gpu vulkan`, `-scf_gpu_partial_diag` with `-gpu cuda|rocm`, `-large_system_mode fragments|dc|sparse`, `-scf_mode` other than `broyden`, `-scf_precond frag`
+`-gpu vulkan`, `-scf_gpu_partial_diag` with `-gpu cuda|rocm`, `-large_system_mode fragments|sparse`, `-scf_mode` other than `broyden`, `-scf_precond frag`
 (CPU and GPU), `-eigensolver` other than `mkl`, `-scf_extrapolation_apply xlbomd`. The analytic response (`xtb_response.cpp`) already rejects open shells. `-spin` stays global (no spin per fragment).
 Not implemented: UHF without the spin constants, spin contamination analysis, orbital output for the beta set (`C`/`eps` hold the alpha set).
 

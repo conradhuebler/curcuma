@@ -38,6 +38,7 @@
 #include "src/tools/bmt_utils.h"
 #include "eeq_solver.h"
 #include "coulomb_farfield.h"  // shared far-field threshold, CPU and GPU (Dec 19, 2026)
+#include "eeq_row_kernels.h"
 #include "src/core/periodic_table.h"
 #include "gfnff_par.h"  // EEQ parameters (chi_eeq, gam_eeq, alpha_eeq, cnf_eeq)
 #include "cn_calculator.h"  // Shared CN calculation utility
@@ -185,26 +186,7 @@ constexpr int kPackedPhase2MinAtoms = 1024;
  */
 inline double ppcgRowFused(const double* ar, int nd, int nr, const double* xd, double xv, double* t)
 {
-    double acc[8] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
-    const int nd8 = nd & ~7;
-    for (int j = 0; j < nd8; j += 8)
-        for (int l = 0; l < 8; ++l) acc[l] = std::fma(ar[j + l], xd[j + l], acc[l]);
-    const double* br = ar + nd;
-    const double* xr = xd + nd;
-    const int nr8 = nr & ~7;
-    for (int j = 0; j < nr8; j += 8) {
-        for (int l = 0; l < 8; ++l) {
-            acc[l] = std::fma(br[j + l], xr[j + l], acc[l]);
-            t[j + l] = std::fma(br[j + l], xv, t[j + l]);
-        }
-    }
-    double s = ((acc[0] + acc[1]) + (acc[2] + acc[3])) + ((acc[4] + acc[5]) + (acc[6] + acc[7]));
-    for (int j = nd8; j < nd; ++j) s = std::fma(ar[j], xd[j], s);
-    for (int j = nr8; j < nr; ++j) {
-        s = std::fma(br[j], xr[j], s);
-        t[j] = std::fma(br[j], xv, t[j]);
-    }
-    return s;
+    return curcuma_eeq_rows::storedRow(ar, nd, nr, xd, xv, t);   // AVX-512, AVX2 or plain, same bits (Dec 29, 2026)
 }
 
 /**
@@ -219,61 +201,9 @@ inline double ppcgRowFused(const double* ar, int nd, int nr, const double* xd, d
 #else
 #define C1_NOINLINE
 #endif
-/// noinline (C1): kept out of the matvec lambda so the FP64 branch there keeps its former code generation
-/// (inlined, the FP64 ppcg matvec at 1 thread became 65 % slower, Dec 15, 2026).
-C1_NOINLINE double ppcgRowFusedF32(const float* ar, int nd, int nr, const double* xd, double xv, double* t)
+inline double ppcgRowFusedF32(const float* ar, int nd, int nr, const double* xd, double xv, double* t)
 {
-#if defined(__AVX512F__)
-    // Explicit AVX-512 form of the lane loops below (GCC vectorised them only partly): lane l of the vector is acc[l],
-    // the same fused multiply-adds in the same order, so the result is bitwise that of the scalar form.
-    {
-        __m512d vacc = _mm512_setzero_pd();
-        const int nd8v = nd & ~7;
-        for (int j = 0; j < nd8v; j += 8)
-            vacc = _mm512_fmadd_pd(_mm512_cvtps_pd(_mm256_loadu_ps(ar + j)), _mm512_loadu_pd(xd + j), vacc);
-        const float* brv = ar + nd;
-        const double* xrv = xd + nd;
-        const __m512d vx = _mm512_set1_pd(xv);
-        const int nr8v = nr & ~7;
-        for (int j = 0; j < nr8v; j += 8) {
-            const __m512d a = _mm512_cvtps_pd(_mm256_loadu_ps(brv + j));
-            vacc = _mm512_fmadd_pd(a, _mm512_loadu_pd(xrv + j), vacc);
-            _mm512_storeu_pd(t + j, _mm512_fmadd_pd(a, vx, _mm512_loadu_pd(t + j)));
-        }
-        alignas(64) double acc[8];
-        _mm512_store_pd(acc, vacc);
-        double s = ((acc[0] + acc[1]) + (acc[2] + acc[3])) + ((acc[4] + acc[5]) + (acc[6] + acc[7]));
-        for (int j = nd8v; j < nd; ++j) s = std::fma(static_cast<double>(ar[j]), xd[j], s);
-        for (int j = nr8v; j < nr; ++j) {
-            const double a = static_cast<double>(brv[j]);
-            s = std::fma(a, xrv[j], s);
-            t[j] = std::fma(a, xv, t[j]);
-        }
-        return s;
-    }
-#endif
-    double acc[8] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
-    const int nd8 = nd & ~7;
-    for (int j = 0; j < nd8; j += 8)
-        for (int l = 0; l < 8; ++l) acc[l] = std::fma(static_cast<double>(ar[j + l]), xd[j + l], acc[l]);
-    const float* br = ar + nd;
-    const double* xr = xd + nd;
-    const int nr8 = nr & ~7;
-    for (int j = 0; j < nr8; j += 8) {
-        for (int l = 0; l < 8; ++l) {
-            const double a = static_cast<double>(br[j + l]);
-            acc[l] = std::fma(a, xr[j + l], acc[l]);
-            t[j + l] = std::fma(a, xv, t[j + l]);
-        }
-    }
-    double s = ((acc[0] + acc[1]) + (acc[2] + acc[3])) + ((acc[4] + acc[5]) + (acc[6] + acc[7]));
-    for (int j = nd8; j < nd; ++j) s = std::fma(static_cast<double>(ar[j]), xd[j], s);
-    for (int j = nr8; j < nr; ++j) {
-        const double a = static_cast<double>(br[j]);
-        s = std::fma(a, xr[j], s);
-        t[j] = std::fma(a, xv, t[j]);
-    }
-    return s;
+    return curcuma_eeq_rows::storedRow(ar, nd, nr, xd, xv, t);
 }
 
 /// Claude Generated (Dec 2026, C1): off-diagonal Phase-2 element from r_ij, by the statements of the matrix build
@@ -326,6 +256,16 @@ inline void phase2Elements8(int i, int j0, const double* X, const double* Y, con
     }
 }
 
+/// Claude Generated (Dec 29, 2026): lanes of FreeRow outside the exact far field, and the diagonal element.
+inline void phase2NearLanes(const curcuma_eeq_rows::FreeRow& w, int j0, unsigned far, double* a)
+{
+    for (int l = 0; l < 8; ++l) {
+        const int j = j0 + l;
+        if (j == w.i) a[l] = w.diag;
+        else if (!((far >> l) & 1u)) a[l] = phase2ElementFromR(phase2Distance(w.X, w.Y, w.Z, w.i, j), w.alpha[w.i] + w.alpha[j], 0.0, true);
+    }
+}
+
 /**
  * @brief Claude Generated (Dec 2026, C1): one row of the matrix-free FP64 product, same tile structure and lane order as
  * ppcgRowFused (own_i over j >= i0; transposed contribution into t for the nr columns after the diagonal tile).
@@ -338,14 +278,18 @@ C1_NOINLINE double phase2FreeRowFused(int i, int i0, int nd, int nr, const doubl
     double acc[8] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
     alignas(64) double v[8];
     const int nd8 = nd & ~7;
-    for (int j = 0; j < nd8; j += 8) {
+    const curcuma_eeq_rows::FreeRow row { X, Y, Z, alpha, i, diag_i, EEQ_FARFIELD_X2, phase2NearLanes };
+    // Vector form for the open-boundary case without cutoff; needs a whole diagonal tile (nd multiple of 8 unless nr == 0)
+    const bool done = farfield && !(cutoff_sq > 0.0) && (nd8 == nd || nr == 0)
+        && curcuma_eeq_rows::freeRow(row, i0, nd8, nr & ~7, xd, xv, t, acc);
+    for (int j = 0; j < (done ? 0 : nd8); j += 8) {
         phase2Elements8(i, i0 + j, X, Y, Z, alpha, diag_i, cutoff_sq, farfield, v);
         for (int l = 0; l < 8; ++l) acc[l] = std::fma(v[l], xd[j + l], acc[l]);
     }
     const double* xr = xd + nd;
     const int c0 = i0 + nd;
     const int nr8 = nr & ~7;
-    for (int j = 0; j < nr8; j += 8) {
+    for (int j = 0; j < (done ? 0 : nr8); j += 8) {
         phase2Elements8(i, c0 + j, X, Y, Z, alpha, diag_i, cutoff_sq, farfield, v);
         for (int l = 0; l < 8; ++l) {
             acc[l] = std::fma(v[l], xr[j + l], acc[l]);
@@ -793,6 +737,116 @@ inline Vector solveSchurLDLT(const EEQSolver::MatrixCRef& A_nn, const Vector& rh
     return q;
 }
 }  // namespace
+
+/**
+ * @brief Claude Generated (Dec 29, 2026): product y = A x with the Phase-2 matrix, 1/r formed in FP32, no stored matrix.
+ *
+ * A_ij = erf(gamma_ij r)/r, equal to 1/r in the exact far field. build(): once per geometry, lists the pairs outside the far field with
+ * the difference erf(gamma r)/r - 1/r (formed in FP64). apply(): 1/r of all pairs (curcuma_eeq_rows::farBlock), that list and the
+ * diagonal; the block rows are summed in FP64 in a fixed order, so the result does not depend on the thread count.
+ * Relative error about 1e-6: for the CG with a residual check in FP64 and for the plausibility test.
+ */
+class EEQSolver::FreeProduct32 {
+public:
+    using Team = std::function<void(int, const std::function<void(int)>&)>;   ///< runs f(t) for t = 0..T-1
+    bool too_close = false;   ///< a pair with r < 1e-10 Bohr (test of the matrix build)
+
+    void build(const Matrix& geometry, const double* alpha, const double* gam, int natoms, int threads, const Team& team)
+    {
+        constexpr double kTsqrt2pi = 0.797884560802866;   // TSQRT2PI of calculateFinalCharges
+        n = natoms;
+        nb = (n + kB - 1) / kB;
+        x.resize(n); y.resize(n); z.resize(n); diag.resize(n);
+        for (int i = 0; i < n; ++i) {
+            x[i] = geometry(i, 0); y[i] = geometry(i, 1); z[i] = geometry(i, 2);
+            diag[i] = gam[i] + kTsqrt2pi / std::sqrt(alpha[i]);
+        }
+        near.resize(nb);
+        x32.assign(static_cast<size_t>(nb) * kB, 0.0f);
+        std::atomic<bool> close { false };
+        std::atomic<int> next(0);
+        team(std::max(1, std::min(threads, nb)), [&](int) {
+            std::vector<int> cand;
+            for (int I = next.fetch_add(1); I < nb; I = next.fetch_add(1)) {
+                Near& c = near[I];
+                c.col.clear(); c.val.clear(); c.end.clear();
+                for (int i = I * kB; i < std::min(n, (I + 1) * kB); ++i) {
+                    const curcuma_eeq_rows::FreeRow row { x.data(), y.data(), z.data(), alpha, i, 0.0, EEQ_FARFIELD_X2, nullptr };
+                    cand.clear();
+                    curcuma_eeq_rows::nearColumns(row, i + 1, n, cand);
+                    for (const int j : cand) {
+                        const double r = phase2Distance(x.data(), y.data(), z.data(), i, j), a_sum = alpha[i] + alpha[j];
+                        if (r < 1e-10) { close = true; continue; }
+                        if (r * r >= EEQ_FARFIELD_X2 * a_sum) continue;
+                        c.col.push_back(j);
+                        c.val.push_back(static_cast<float>(phase2ElementFromR(r, a_sum, 0.0, true) - 1.0 / r));
+                    }
+                    c.end.push_back(static_cast<int>(c.col.size()));
+                }
+            }
+        });
+        too_close = close;
+    }
+
+    void apply(const Vector& q, Vector& out, int threads, const Team& team)
+    {
+        const int T = std::max(1, std::min(threads, nb)), npad = nb * kB;
+        if (static_cast<int>(scratch.size()) < T) scratch.resize(T);
+        if (part.rows() != n) part.resize(n, nb);
+        out.resize(n);
+        for (int i = 0; i < n; ++i) x32[i] = static_cast<float>(q(i));
+        std::atomic<int> next(0), next_col(0);
+        team(T, [&](int t) {
+            Scratch& w = scratch[t];
+            if (static_cast<int>(w.t.size()) != npad) { w.X.assign(npad, 1e6f); w.Y.assign(npad, 1e6f); w.Z.assign(npad, 1e6f); w.t.resize(npad); }
+            for (int I = next.fetch_add(1); I < nb; I = next.fetch_add(1)) {
+                const int i0 = I * kB, i1 = std::min(n, i0 + kB);
+                const double cx = x[i0], cy = y[i0], cz = z[i0];
+                for (int j = i0; j < n; ++j) {   // relative to the first atom of the block, then rounded
+                    w.X[j] = static_cast<float>(x[j] - cx); w.Y[j] = static_cast<float>(y[j] - cy); w.Z[j] = static_cast<float>(z[j] - cz);
+                }
+                std::fill(w.t.begin() + i0, w.t.end(), 0.0f);
+                alignas(64) float own[kB];
+                curcuma_eeq_rows::farBlock(w.X.data(), w.Y.data(), w.Z.data(), x32.data(), i0, npad, w.t.data(), own);
+                const Near& c = near[I];
+                int k = 0;
+                for (int i = i0; i < i1; ++i) {
+                    float s = 0.0f;
+                    const float xi = x32[i];
+                    for (; k < c.end[i - i0]; ++k) {
+                        const int j = c.col[k];
+                        s += c.val[k] * x32[j];
+                        (j < i1 ? own[j - i0] : w.t[j]) += c.val[k] * xi;
+                    }
+                    own[i - i0] += s;
+                }
+                double* p = part.col(I).data();   // rows of the block: its own sums, rows after it: the transposed part
+                for (int i = i0; i < i1; ++i) p[i] = static_cast<double>(own[i - i0]) + diag[i] * q(i);
+                for (int j = i1; j < n; ++j) p[j] = static_cast<double>(w.t[j]);
+            }
+        });
+        team(T, [&](int) {
+            for (int J = next_col.fetch_add(1); J < nb; J = next_col.fetch_add(1)) {
+                const int j0 = J * kB, m = std::min(kB, n - j0);
+                auto s = out.segment(j0, m);
+                s = part.col(J).segment(j0, m);
+                for (int I = 0; I < J; ++I) s += part.col(I).segment(j0, m);
+            }
+        });
+    }
+
+private:
+    static constexpr int kB = curcuma_eeq_rows::kBlock32;
+    struct Near { std::vector<int> col, end; std::vector<float> val; };   ///< pairs i < j of one block row, by rows; end per row
+    struct Scratch { std::vector<float> X, Y, Z, t; };
+    int n = 0, nb = 0;
+    std::vector<double> x, y, z, diag;
+    std::vector<Near> near;
+    std::vector<Scratch> scratch;
+    std::vector<float> x32;
+    Eigen::MatrixXd part;
+};
+
 
 // ===== Element Group Classification (XTB Compatible) =====
 // Based on XTB param%group classification in gfnff_ini2.f90
@@ -1391,11 +1445,6 @@ EEQSolveMethod EEQSolver::parseSolveMethod(const std::string& method_str) {
     if (method_str == "sytrf") return EEQSolveMethod::Sytrf;   // Claude Generated (Nov 2026)
     if (method_str == "pcg") return EEQSolveMethod::PCG;
     if (method_str == "ppcg" || method_str == "projected_pcg") return EEQSolveMethod::ProjectedPCG;
-    // INACTIVE (2026-12-23): operator decision, batched drops the Coulomb coupling between fragments and gives wrong
-    // energies (0.024 Eh for 197 atoms). Switch: none; the code behind EEQSolveMethod::Batched is unreachable (TODO.md, 7).
-    if (method_str == "batched")
-        throw std::invalid_argument("EEQ solver 'batched' is disabled: it drops the Coulomb coupling between fragments and gives "
-                                    "wrong energies; use auto, cholesky or ppcg");
     // "cholesky" (canonical) and "schur_cholesky" (legacy) both map to SchurCholesky
     if (method_str == "cholesky" || method_str == "schur_cholesky")
         return EEQSolveMethod::SchurCholesky;
@@ -1423,13 +1472,12 @@ const char* EEQSolver::methodName(EEQSolveMethod m) {
     case EEQSolveMethod::LU: return "lu";
     case EEQSolveMethod::LDLT: return "ldlt";
     case EEQSolveMethod::Sytrf: return "sytrf";
-    case EEQSolveMethod::Batched: return "batched";
     }
     return "?";
 }
 
 std::string EEQSolver::validMethodNames() {
-    return "auto, cholesky, ppcg, pcg, lu, ldlt, sytrf, batched (aliases: schur_cholesky, projected_pcg)";
+    return "auto, cholesky, ppcg, pcg, lu, ldlt, sytrf (aliases: schur_cholesky, projected_pcg)";
 }
 
 // Claude Generated (Nov 2026): host half of the ROCm sytrf path (rocSOLVER has dsytrf, no dsytrs) and
@@ -1448,30 +1496,6 @@ bool EEQSolver::hostSytrsUpper(int n, const double* factor, const int* ipiv, dou
 #endif
 }
 
-double EEQSolver::estimateBatchedError(const Vector& residual,
-                                      const std::vector<std::vector<int>>& fragment_atoms,
-                                      const std::function<double(int, int)>& A_elem) {
-    double dE = 0.0;
-    Matrix Aug;
-    Vector rhs;
-    for (const auto& ids : fragment_atoms) {
-        const int nf = static_cast<int>(ids.size());
-        if (nf == 0) continue;
-        Aug.resize(nf + 1, nf + 1);
-        rhs.resize(nf + 1);
-        for (int i = 0; i < nf; ++i) {
-            for (int j = 0; j < nf; ++j) Aug(i, j) = A_elem(ids[i], ids[j]);
-            Aug(i, nf) = Aug(nf, i) = 1.0;
-            rhs(i) = residual(ids[i]);
-        }
-        Aug(nf, nf) = 0.0;
-        rhs(nf) = 0.0;
-        const Vector d = Eigen::PartialPivLU<Matrix>(Aug).solve(rhs);
-        dE += 0.5 * rhs.head(nf).dot(d.head(nf));
-    }
-    return dE;
-}
-
 bool EEQSolver::gpuSupports(EEQSolveMethod m, const std::string& backend) {
     // Vulkan: GFN-FF runs on the CPU there (gpu_plugin_entry_vulkan.cpp), so the CPU solves every name.
     if (backend == "vulkan")
@@ -1481,10 +1505,10 @@ bool EEQSolver::gpuSupports(EEQSolveMethod m, const std::string& backend) {
     // on the device + LAPACK dsytrs on the host (hostSytrsUpper).
     // SYCL (Dec 2026): the CUDA device code without Bunch-Kaufman (oneMKL has no sytrs on the device).
     if (backend == "sycl")
-        return m != EEQSolveMethod::Sytrf && m != EEQSolveMethod::LDLT && m != EEQSolveMethod::Batched;
+        return m != EEQSolveMethod::Sytrf && m != EEQSolveMethod::LDLT;
     if (m == EEQSolveMethod::Sytrf)
         return backend == "cuda" || backend == "rocm";
-    // ROCm: no device pcg/batched/lu/ldlt path (has_device_schur=false); the dense Cholesky route and,
+    // ROCm: no device pcg/lu/ldlt path (has_device_schur=false); the dense Cholesky route and,
     // since Oct 2026 (Claude Generated), the projected PCG with the diagonal Jacobi exist.
     if (backend == "rocm")
         return m == EEQSolveMethod::Auto || m == EEQSolveMethod::SchurCholesky
@@ -1531,7 +1555,6 @@ EEQSolver::EEQSolver(const ConfigManager& config)
     m_ppcg_min_atoms = static_cast<int>(m_config.get<double>("eeq_ppcg_min_atoms", 500.0));
     m_ppcg_tol       = m_config.get<double>("eeq_ppcg_tol", 1e-12);
     m_ppcg_max_iter  = static_cast<int>(m_config.get<double>("eeq_ppcg_max_iter", 500.0));
-    m_batched_max_error = m_config.get<double>("eeq_batched_max_error_eh", 1e-6);
     {   // Claude Generated (Oct 2026): local-inverse preconditioner of the projected PCG
         const std::string pc = m_config.get<std::string>("eeq_ppcg_precond", "localinv");
         if (pc == "localinv") m_ppcg_localinv = true;
@@ -1559,7 +1582,7 @@ EEQSolver::EEQSolver(const ConfigManager& config)
     // Claude Generated (Dec 2026, C2-2): matrix-free FP64 Phase-2 projected PCG (opt-in); wins over eeq_fp32.
     m_eeq_matrix_free = m_config.get<bool>("eeq_matrix_free", false);
     if (m_eeq_matrix_free && m_eeq_fp32 && m_config.get<int>("verbosity", 0) >= 1)
-        CurcumaLogger::info("EEQ: eeq_matrix_free and eeq_fp32 both set; eeq_matrix_free wins (no FP32 matrix is stored)");
+        CurcumaLogger::info("EEQ: eeq_matrix_free and eeq_fp32 both set: no stored matrix, CG products in FP32, residual check in FP64");
     if (m_config.get<int>("verbosity", 0) >= 2)
         CurcumaLogger::info(fmt::format("EEQ solver config: solve_method={}, ppcg auto at nfrag>={} & N>={}, tol={:.0e}, max_iter={}",
             m_config.get<std::string>("solve_method", "auto"), m_ppcg_min_nfrag, m_ppcg_min_atoms, m_ppcg_tol, m_ppcg_max_iter));
@@ -1758,8 +1781,7 @@ Vector EEQSolver::calculateCharges(
     // permanently freezes the charges. We always re-attempt Phase-2 so a single transient
     // bad geometry (a close contact during a hot MD or aggressive opt step) does not demote
     // the run to fixed Phase-1 charges forever — the force field stays polarizing. A bad
-    // individual step still falls back to Phase-1 via the per-step plausibility guard, and
-    // m_phase2_historically_implausible is reset on the next plausible solve.
+    // individual step still falls back to Phase-1 via the per-step plausibility guard.
     // See docs/GFNFF_POLARIZATION_AUDIT.md.
 
     // Initialize cache with Phase 1 charges if not yet set.
@@ -2309,13 +2331,10 @@ Vector EEQSolver::dispatchSolve(
     int natoms,
     int nfrag,
     int total_charge,
-    CxxThreadPool* pool,
-    int num_threads,
     const char* phase)
 {
     // Oct 2026: ONE resolution rule shared with the GPU path (resolveMethod). An explicit method
-    // runs as requested; auto picks projected PCG / Cholesky by the size thresholds and never
-    // selects the inexact batched solver.
+    // runs as requested; auto picks projected PCG / Cholesky by the size thresholds.
     // Nov 2026 (B3): the periodic dense path fixes the direct method itself (m_method_override).
     EEQSolveMethod method_to_use = m_method_override ? *m_method_override
         : resolveMethod(m_solve_method, natoms, nfrag, m_ppcg_min_atoms, m_ppcg_min_nfrag);
@@ -2326,120 +2345,6 @@ Vector EEQSolver::dispatchSolve(
             (phase && *phase) ? phase : "charges", methodName(method_to_use),
             m_solve_method == EEQSolveMethod::Auto ? " (auto)" : "", m_solver_line_suffix, natoms, nfrag);
         reportSolverLine(line);
-    }
-
-    if (method_to_use == EEQSolveMethod::Batched) {
-        // Oct 2026: views into the augmented matrix instead of an N x N copy of A_nn and a dense
-        // nfrag x N rebuild of C (same values, read-only below).
-        const MatrixCRef A_nn = A.topLeftCorner(natoms, natoms);
-        Vector rhs_atoms = x.head(natoms);
-        const MatrixCRef C_constraints = A.block(natoms, 0, nfrag, natoms);
-        Vector rhs_constraints = x.tail(nfrag);
-
-        // Claude Generated (WP2, May 2026): Pre-pass — build fragment_ids[f] once.
-        // Saves the inner O(N) constraint scan per iteration of the per-fragment loop.
-        std::vector<std::vector<int>> fragment_ids(nfrag);
-        for (int f = 0; f < nfrag; ++f) {
-            for (int j = 0; j < natoms; ++j) {
-                if (C_constraints(f, j) != 0.0) fragment_ids[f].push_back(j);
-            }
-        }
-
-        // Per-fragment local solves: assemble fragment-local A_ff, augment with one
-        // constraint row, solve via small LU. Each fragment is independent — disjoint
-        // write targets in charges_batched (each atom belongs to exactly one fragment),
-        // all reads from A_nn / C_constraints / rhs_atoms / rhs_constraints are read-only.
-        Vector charges_batched = Vector::Zero(natoms);
-        std::atomic<bool> batched_ok{true};
-
-        // Worker — Per-Thread scratch (Aug, rhs_local, lu, sol) avoids realloc per iteration
-        // and prevents False Sharing because every variable is local to the thread.
-        auto fragment_worker = [&](int t_id, int T) {
-            Eigen::PartialPivLU<Matrix> lu;
-            Matrix Aug;
-            Vector rhs_local, sol;
-            for (int f = t_id; f < nfrag; f += T) {
-                if (!batched_ok.load(std::memory_order_relaxed)) return;
-                const auto& ids = fragment_ids[f];
-                const int nf = static_cast<int>(ids.size());
-                if (nf == 0) continue;
-
-                // Assemble augmented (nf+1)×(nf+1) system: [A_ff c^T; c 0] [q;λ] = [b_f; q_target]
-                Aug.resize(nf + 1, nf + 1);
-                rhs_local.resize(nf + 1);
-                for (int i = 0; i < nf; ++i) {
-                    rhs_local(i) = rhs_atoms(ids[i]);
-                    for (int j = 0; j < nf; ++j) {
-                        Aug(i, j) = A_nn(ids[i], ids[j]);
-                    }
-                    Aug(i, nf) = C_constraints(f, ids[i]);
-                    Aug(nf, i) = C_constraints(f, ids[i]);
-                }
-                Aug(nf, nf) = 0.0;
-                rhs_local(nf) = rhs_constraints(f);
-
-                lu.compute(Aug);
-                sol = lu.solve(rhs_local);
-                if (!sol.allFinite()) {
-                    batched_ok.store(false, std::memory_order_relaxed);
-                    return;
-                }
-                for (int i = 0; i < nf; ++i) charges_batched(ids[i]) = sol(i);
-            }
-        };
-
-        // Pool dispatch — pattern mirrors dist_worker (eeq_solver.cpp:2870-2881).
-        // Threshold nfrag >= 16 matches the auto-select gate above (Z. 1283-1285):
-        // below that, threading overhead exceeds gain.
-        const int T = (num_threads > 1 && nfrag >= 16) ? std::min(num_threads, nfrag) : 1;
-        if (T > 1 && pool) {
-            std::vector<std::future<void>> futures;
-            futures.reserve(T - 1);
-            for (int t = 1; t < T; ++t) futures.push_back(pool->enqueue(fragment_worker, t, T));
-            fragment_worker(0, T);
-            for (auto& f : futures) f.get();
-        } else if (T > 1) {
-            std::vector<std::thread> threads(T - 1);
-            for (int t = 1; t < T; ++t) threads[t - 1] = curcuma::serialThread(fragment_worker, t, T);
-            fragment_worker(0, T);
-            for (auto& th : threads) th.join();
-        } else {
-            fragment_worker(0, 1);
-        }
-
-        if (batched_ok.load(std::memory_order_relaxed)) {
-            // Oct 2026: energy criterion - once per topology and phase (key), not every step.
-            const std::string key = fmt::format("{}:{}:{}", (phase && *phase) ? phase : "charges", natoms, nfrag);
-            // Diagnostic only (charges unchanged): made when its warning can be seen (verbosity >= 1),
-            // otherwise a silent setup call (MD runs it at verbosity 0) would use up the once-per-topology check.
-            if (m_batched_max_error > 0.0 && nfrag > 1 && CurcumaLogger::get_verbosity() >= 1
-                && std::find(m_batched_checked.begin(), m_batched_checked.end(), key) == m_batched_checked.end()) {
-                m_batched_checked.push_back(key);
-                const auto t_est = std::chrono::steady_clock::now();
-                const Vector residual = A_nn * charges_batched - rhs_atoms;
-                m_last_batched_error = estimateBatchedError(residual, fragment_ids,
-                    [&](int i, int j) { return A_nn(i, j); });
-                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_est).count();
-                if (m_last_batched_error > m_batched_max_error)
-                    CurcumaLogger::warn(fmt::format(
-                        "EEQ batched ({}): estimated energy error from the dropped inter-fragment coupling {:.2e} Eh "
-                        "> eeq_batched_max_error_eh {:.1e} Eh; cholesky or ppcg give the exact charges",
-                        (phase && *phase) ? phase : "charges", m_last_batched_error, m_batched_max_error));
-                else if (CurcumaLogger::get_verbosity() >= 2)
-                    CurcumaLogger::info(fmt::format("EEQ batched ({}): estimated energy error {:.2e} Eh ({:.1f} ms)",
-                        (phase && *phase) ? phase : "charges", m_last_batched_error, ms));
-                if (CurcumaLogger::get_verbosity() >= 3)
-                    CurcumaLogger::info(fmt::format("EEQ batched error estimate took {:.1f} ms", ms));
-            }
-            if (m_verbosity >= 2) {
-                fmt::print(stderr, "[EEQ] dispatchSolve: Batched per-fragment solve done (nfrag={}, threads={})\n", nfrag, T);
-            }
-            return charges_batched;
-        }
-
-        if (m_verbosity >= 1)
-            CurcumaLogger::warn("EEQ batched: per-fragment LU produced non-finite charges, falling back to SchurCholesky");
-        method_to_use = EEQSolveMethod::SchurCholesky;
     }
 
     if (CurcumaLogger::get_verbosity() >= 2) {
@@ -3510,7 +3415,9 @@ Vector EEQSolver::solveWithProjectedPCG(
     // field), the FP64 matrix is never stored. Same block rows, lane order and column reduction as matvec_kernel,
     // so the result is independent of the thread count. Cost: N^2/2 distances, sqrt and divisions (erf only inside
     // the exact far-field radius).
-    const bool fp32_mode = PKF != nullptr;
+    // Dec 29, 2026: eeq_matrix_free with eeq_fp32: the CG products form 1/r in FP32 (FreeProduct32), nothing is stored
+    const bool free32 = FREE && m_free_product32;
+    const bool fp32_mode = PKF != nullptr || free32;
     const bool fp32_free_cg = fp32_mode && m_fp32_variant == 4 && m_fp32_free_in.geometry && m_fp32_free_in.alpha;
     const bool fp32_refine = fp32_mode && (m_fp32_variant == 2 || m_fp32_variant == 3) && m_fp32_free_in.geometry && m_fp32_free_in.alpha;
     std::vector<double> fx, fy, fz;
@@ -3558,7 +3465,9 @@ Vector EEQSolver::solveWithProjectedPCG(
         ++m_fp32_free_matvecs;
         m_fp32_free_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tf).count();
     };
-    if (fp32_free_cg || FREE) free_all = matvec_free;   // C2-2 (Dec 2026): FREE = -gfnff.eeq_matrix_free
+    if (free32)
+        free_all = [&](const Vector& x, Vector& y) { m_free_product32->apply(x, y, m_ppcg_threads, run_team); };
+    else if (fp32_free_cg || FREE) free_all = matvec_free;   // C2-2 (Dec 2026): FREE = -gfnff.eeq_matrix_free
 
     std::vector<double> s(nfrag);
     // P v = v - C^T (C C^T)^{-1} C v : subtract the per-fragment mean.
@@ -5268,7 +5177,6 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
 
     // Claude Generated (March 2026): Use configurable solver dispatch instead of hardcoded LU
     // This allows the user to select solve_method (lu, schur_cholesky, pcg, auto) for Phase 1 too
-    // Claude Generated (WP2, May 2026): forward pool/num_threads so Stage-4 batched LU runs in parallel
     // Sep 2026: same BLAS-thread guard as the Phase-2 solve. Without it the Phase-1 dpotrf/
     // dpotrs ran with OpenBLAS's default thread count (all cores), which made the topology
     // charges differ by ~1e-13 depending on machine load (threaded kernels reassociate) and
@@ -5332,7 +5240,7 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
             };
         }
         try {
-            topology_charges = dispatchSolve(A, x, natoms, nfrag, total_charge, pool, num_threads, "topology charges");
+            topology_charges = dispatchSolve(A, x, natoms, nfrag, total_charge, "topology charges");
         } catch (...) {
             m_ppcg_pool = saved_pool;
             m_ppcg_threads = saved_threads;
@@ -5525,8 +5433,7 @@ Vector EEQSolver::calculateFinalCharges(
     // permanently freezes the charges. We always re-attempt Phase-2 so a single transient
     // bad geometry (a close contact during a hot MD or aggressive opt step) does not demote
     // the run to fixed Phase-1 charges forever — the force field stays polarizing. A bad
-    // individual step still falls back to Phase-1 via the per-step plausibility guard, and
-    // m_phase2_historically_implausible is reset on the next plausible solve.
+    // individual step still falls back to Phase-1 via the per-step plausibility guard.
     // See docs/GFNFF_POLARIZATION_AUDIT.md.
 
     const auto t_p2_start = std::chrono::high_resolution_clock::now();
@@ -5819,9 +5726,6 @@ Vector EEQSolver::calculateFinalCharges(
         return srab[static_cast<size_t>(i) * (i + 1) / 2 + j];   // 64-bit (Dec 2026)
     };
 
-    // Oct 2026: the WP7-D contact scan (minimum inter-fragment distance, O(N^2) per call) is gone:
-    // nothing read it since auto stopped selecting batched; batched now uses an energy estimate.
-
     if (m_verbosity >= 3) {
         CurcumaLogger::info("EEQ Phase 2: Using geometric distances from xyz coordinates (matches Fortran goed_gfnff)");
     }
@@ -5993,6 +5897,12 @@ Vector EEQSolver::calculateFinalCharges(
             ? eeq_dist_cutoff * eeq_dist_cutoff : 0.0;
         const bool farfield = m_farfield_shortcut;
 
+        const FreeProduct32::Team phase2_team = [&](int T, const std::function<void(int)>& f) {
+            std::vector<std::future<void>> futures;
+            for (int t = 1; t < T && pool; ++t) futures.push_back(pool->enqueue([&f](int tt, int) { f(tt); }, t, T));
+            f(0);
+            for (auto& u : futures) u.get();
+        };
         bool show_coulomb_progress = (m_verbosity >= 3 && natoms >= 200 && iteration == 0);
         if (show_coulomb_progress && !reuse_offdiag) {
             fmt::print(stderr, "[EEQ] Phase 2: Coulomb matrix ({} atoms):", natoms);
@@ -6002,7 +5912,12 @@ Vector EEQSolver::calculateFinalCharges(
         if (matrix_free) {
             // C2-2 (Dec 2026): nothing to build; the solver forms the elements on the fly (m_fp32_free_in below).
             // The atoms-too-close test of the inline build is made here in O(N^2) without storage.
-            if (use_inline_r) {
+            m_free_product32.reset();
+            if (m_eeq_fp32 && (m_fp32_variant == 2 || m_fp32_variant == 3) && farfield && !(EEQ_CUTOFF_SQ > 0.0)) {
+                m_free_product32 = std::make_shared<FreeProduct32>();   // Dec 29, 2026: with eeq_fp32, CG products in FP32
+                m_free_product32->build(geometry_bohr, alpha_corrected.data(), gam_corrected.data(), natoms, num_threads, phase2_team);
+                if (m_free_product32->too_close) inline_too_close.store(true);
+            } else if (use_inline_r) {
                 const double* g = geometry_bohr.data();
                 std::atomic<bool> close{ false };
                 auto scan = [&](int t_id, int T) {
@@ -6353,9 +6268,6 @@ Vector EEQSolver::calculateFinalCharges(
         }
 
         // 6. Solve system — unified dispatch (March 2026)
-        // Claude Generated (WP2, May 2026): forward pool/num_threads to dispatchSolve so the
-        // Stage-4 batched per-fragment LU loop (eeq_solver.cpp:1294-1387) runs in parallel.
-        //
         // Threaded-LAPACK lever (Jun 2026): the SchurCholesky dpotrf/dpotrs (and any BLAS-backed
         // solve) scale ~4-5x with the BLAS thread count, but curcuma pins OMP/MKL to 1 globally
         // (CxxThreadPool, main.cpp). Give the BLAS the EnergyCalculator's intra-molecule budget
@@ -6375,7 +6287,7 @@ Vector EEQSolver::calculateFinalCharges(
         m_phase2_free_active = matrix_free;   // C2-2 (Dec 2026); reset by expandPackedPhase2 on a fallback
         if ((m_ppcg_packed && m_ppcg_packed->fp32) || matrix_free)   // C1/C2-2 (Dec 2026): inputs of the matrix-free FP64 product
             m_fp32_free_in = Phase2FreeInputs{ &geometry_bohr, alpha_corrected.data(), gam_corrected.data(), EEQ_CUTOFF_SQ, farfield };
-        Vector new_charges = dispatchSolve(A, x, natoms, nfrag, total_charge, pool, num_threads, "final charges");
+        Vector new_charges = dispatchSolve(A, x, natoms, nfrag, total_charge, "final charges");
         const bool free_now = m_phase2_free_active;   // still true: solved without any stored matrix
         m_phase2_free_active = false;
         m_fp32_free_in = Phase2FreeInputs{};
@@ -6411,8 +6323,6 @@ Vector EEQSolver::calculateFinalCharges(
                 "EEQ Phase 2: all solvers failed for N={}, no valid prior charges - using Phase 1 topology charges",
                 natoms));
             // Claude Generated (Apr 2026): Remember that Phase 2 is garbage for this system.
-            m_phase2_historically_implausible = true;
-            m_phase2_implausible_natoms = natoms;
             return topology_charges;
         }
 
@@ -6444,8 +6354,6 @@ Vector EEQSolver::calculateFinalCharges(
             }
             CurcumaLogger::warn("EEQ Phase 2: invalid solution, no valid prior charges - using Phase 1 topology charges");
             // Claude Generated (Apr 2026): Remember that Phase 2 is garbage for this system.
-            m_phase2_historically_implausible = true;
-            m_phase2_implausible_natoms = natoms;
             return topology_charges;
         }
 
@@ -6479,7 +6387,13 @@ Vector EEQSolver::calculateFinalCharges(
             // Dec 2026 (H6): large gas-phase systems read only the upper triangle of tiles, bitwise the same
             // two numbers (quadFormsSymmetricTiled). The reaction field is added to A without a symmetry
             // guarantee in the last bit, so solvated runs keep the full-row pass.
-            if (free_now) {
+            if (free_now && m_free_product32) {   // Dec 29, 2026: two FP32 products; ratio test and dump file only
+                Vector Aq;
+                m_free_product32->apply(topology_charges, Aq, num_threads, phase2_team);
+                quad_p1 = topology_charges.dot(Aq);
+                m_free_product32->apply(new_charges, Aq, num_threads, phase2_team);
+                quad_p2 = new_charges.dot(Aq);
+            } else if (free_now) {
                 // C2-2 (Dec 2026): no stored matrix; the same two numbers from elements formed on the fly (another
                 // summation order than the stored passes: last bits; ratio test and dump file only).
                 phase2FreeQuadForms(geometry_bohr, alpha_corrected.data(), gam_corrected.data(), EEQ_CUTOFF_SQ, farfield,
@@ -6630,8 +6544,6 @@ Vector EEQSolver::calculateFinalCharges(
                 // Phase 1 topology_charges are used for THIS step but must not poison
                 // the cache for future steps. Transient hint only (reset on the next plausible
                 // solve); no longer a permanent freeze (Claude Generated, Jun 2026).
-                m_phase2_historically_implausible = true;
-                m_phase2_implausible_natoms = natoms;
                 break;
             }
 
@@ -6642,17 +6554,9 @@ Vector EEQSolver::calculateFinalCharges(
                     "EEQ Phase 2: Coulomb energy ratio {:.1f} (P2={:.2e}, P1={:.2e}), using Phase 1",
                     e_diff_ratio, e_coul_p2, e_coul_p1));
                 current_charges = topology_charges;
-                // Per-step fallback only; keep the cache intact. The flag is a transient hint
-                // (drives the Auto many-fragment Batched route) and is reset on the next
-                // plausible solve — it no longer permanently freezes Phase-2 (Jun 2026).
-                m_phase2_historically_implausible = true;
-                m_phase2_implausible_natoms = natoms;
+                // Per-step fallback only; keep the cache intact.
                 break;
             }
-
-            // Plausible Phase-2 this step → clear the transient implausible flag so a single
-            // bad geometry never permanently demotes the run (Claude Generated, Jun 2026).
-            m_phase2_historically_implausible = false;
         }
         if (m_p2prof_on) m_p2prof.plausibility_ms += p2ms(t_p2_plaus, p2clk::now());
 
@@ -7675,8 +7579,6 @@ Vector EEQSolver::calculateFinalChargesPeriodic(const std::vector<int>& atoms, c
         m_periodic_ppcg_warned = true;
         method = EEQSolveMethod::PCG;
     }
-    if (method == EEQSolveMethod::Batched)
-        throw std::runtime_error("EEQ solver 'batched' drops the inter-fragment Coulomb and is not available with a periodic cell; use auto, cholesky, lu, ldlt or pcg");
     for (int f = 0; f < nfrag; ++f)
         if (nfrag_atoms[f] == 0.0 && method == EEQSolveMethod::PCG)
             throw std::runtime_error(fmt::format("EEQ periodic pcg: fragment {} has no atoms", f + 1));
@@ -7873,7 +7775,7 @@ Vector EEQSolver::calculateFinalChargesPeriodic(const std::vector<int>& atoms, c
         m_ppcg_pool = pool;
         m_ppcg_threads = T;
         try {
-            new_charges = dispatchSolve(A, x, natoms, nfrag, total_charge, pool, num_threads, "final charges");
+            new_charges = dispatchSolve(A, x, natoms, nfrag, total_charge, "final charges");
         } catch (...) {
             m_method_override.reset();
             m_solver_line_suffix.clear();
@@ -7896,8 +7798,6 @@ Vector EEQSolver::calculateFinalChargesPeriodic(const std::vector<int>& atoms, c
             return m_last_successful_charges;
         }
         CurcumaLogger::warn(fmt::format("EEQ Phase 2 (periodic): solve failed for N={}, no valid prior charges - using Phase 1 topology charges", natoms));
-        m_phase2_historically_implausible = true;
-        m_phase2_implausible_natoms = natoms;
         return topology_charges;
     }
 
@@ -7909,8 +7809,6 @@ Vector EEQSolver::calculateFinalChargesPeriodic(const std::vector<int>& atoms, c
     if (max_q_p2 > std::max(10.0, 5.0 * max_q_p1)) {
         CurcumaLogger::warn(fmt::format("EEQ Phase 2 (periodic): implausible charges (max |q| = {:.2f}, Phase 1 max = {:.2f}), using Phase 1",
             max_q_p2, max_q_p1));
-        m_phase2_historically_implausible = true;
-        m_phase2_implausible_natoms = natoms;
         return topology_charges;
     }
     if (CurcumaLogger::get_verbosity() >= 2) {
@@ -7931,7 +7829,6 @@ Vector EEQSolver::calculateFinalChargesPeriodic(const std::vector<int>& atoms, c
         CurcumaLogger::info(fmt::format("[EEQ] Phase 2 (periodic, {}): E_EEQ = {:+.10f} Eh, {} ms, max |q| {:.4f}",
             m_periodic_path, 0.5 * new_charges.dot(Aq) - new_charges.dot(rhs), m_periodic_solve_ms, max_q_p2));
     }
-    m_phase2_historically_implausible = false;
     m_last_successful_charges = new_charges;
     m_periodic_last_q = new_charges;
     if (m_ewald_extrapolation != "none") {  // P1: history of the warm-start extrapolation

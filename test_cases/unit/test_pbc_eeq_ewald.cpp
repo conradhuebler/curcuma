@@ -229,16 +229,6 @@ static void testDenseVsPcg(const Mol& box, const char* label)
     json ppcg = flags("ppcg");
     const Run pp = runGFNFF(box, ppcg, false);
     check(pp.ok && pp.path == "matrix-free pcg", "ppcg redirected to the matrix-free pcg", 0.0, 1e-300);
-    bool refused = false;
-    try {
-        GFNFF ff(config(flags("batched"), 1));
-        refused = !ff.InitialiseMolecule(box);
-        if (!refused)
-            ff.Calculation(false);
-    } catch (const std::exception&) {
-        refused = true;
-    }
-    check(refused, "batched refused with a cell", 0.0, 1e-300);
     // auto: dense below the threshold, pcg above
     json a1 = flags("auto");
     a1["eeq_ewald_dense_max_atoms"] = box.m_number_atoms;

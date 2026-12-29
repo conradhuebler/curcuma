@@ -43,8 +43,6 @@ FragmentScfDriver::FragmentScfDriver(MethodType method, const json& config)
     };
 
     m_mode            = parseLargeSystemMode(get_scoped("large_system_mode", std::string("none")));
-    m_buffer_bohr     = get_scoped("large_system_buffer_bohr", 10.0);
-    m_cell_bohr       = get_scoped("large_system_cell_bohr", 12.0);
     m_sparse_threshold = get_scoped("large_system_sparse_threshold", 1.0e-6);
 }
 
@@ -96,7 +94,6 @@ double FragmentScfDriver::calculate(bool gradient)
 {
     switch (m_mode) {
     case LargeSystemMode::Fragments: return runFragments(gradient);
-    case LargeSystemMode::DC:        return runDivideConquer(gradient);
     case LargeSystemMode::Sparse:    return runSparse(gradient);
     case LargeSystemMode::None:
     default:                         return runDense(gradient);
@@ -260,100 +257,6 @@ double FragmentScfDriver::runFragments(bool gradient)
 
     if (!all_converged)
         CurcumaLogger::warn("large_system_mode=fragments: at least one fragment SCF did not converge");
-
-    return E;
-}
-
-// ---------------------------------------------------------------------------
-// DC — divide-and-conquer overlapping fragments
-//
-// Spatial cubic-cell core partition (large_system_cell_bohr) + a buffer shell
-// (large_system_buffer_bohr); each core+buffer is a sub-system. The dense XTB
-// engine runs the DC-SCF (calculateDivideConquer): global Fock, sub-block
-// diagonalisation (using the user-selected -eigensolver on each sub-block),
-// shared chemical potential, Yang core-projection. Energy-only first cut.
-// ---------------------------------------------------------------------------
-double FragmentScfDriver::runDivideConquer(bool gradient)
-{
-    const int nat = m_mol.m_number_atoms;
-    const double au_per_bohr = CurcumaUnit::Length::bohr_radius_or_legacy(0.52917721092);          // Angstrom per Bohr
-    const double cell_A   = m_cell_bohr   * au_per_bohr;   // geometry is in Angstrom
-    const double buffer_A = m_buffer_bohr * au_per_bohr;
-    const Geometry& X = m_mol.m_geometry;
-
-    // 1. Assign each atom to a cubic cell -> cores (one per non-empty cell).
-    auto cellKey = [&](int a) {
-        long ix = static_cast<long>(std::floor(X(a, 0) / cell_A));
-        long iy = static_cast<long>(std::floor(X(a, 1) / cell_A));
-        long iz = static_cast<long>(std::floor(X(a, 2) / cell_A));
-        return (ix * 73856093L) ^ (iy * 19349663L) ^ (iz * 83492791L);
-    };
-    std::map<long, std::vector<int>> cell_map;
-    for (int a = 0; a < nat; ++a) cell_map[cellKey(a)].push_back(a);
-
-    std::vector<std::vector<int>> cores;
-    cores.reserve(cell_map.size());
-    for (auto& kv : cell_map) cores.push_back(std::move(kv.second));
-
-    // 2. Buffer: subsystem = core + every atom within buffer_A of any core atom.
-    const double buf2 = buffer_A * buffer_A;
-    std::vector<std::vector<int>> subsystems(cores.size());
-    for (std::size_t c = 0; c < cores.size(); ++c) {
-        std::vector<char> in(nat, 0);
-        for (int at : cores[c]) in[at] = 1;
-        for (int at : cores[c]) {
-            for (int b = 0; b < nat; ++b) {
-                if (in[b]) continue;
-                const double dx = X(at, 0) - X(b, 0);
-                const double dy = X(at, 1) - X(b, 1);
-                const double dz = X(at, 2) - X(b, 2);
-                if (dx * dx + dy * dy + dz * dz <= buf2) in[b] = 1;
-            }
-        }
-        for (int b = 0; b < nat; ++b) if (in[b]) subsystems[c].push_back(b);
-    }
-
-    if (CurcumaLogger::get_verbosity() >= 1) {
-        std::size_t maxsub = 0, sumsub = 0;
-        for (auto& s : subsystems) { maxsub = std::max(maxsub, s.size()); sumsub += s.size(); }
-        CurcumaLogger::result(fmt::format(
-            "large_system_mode=dc: {} cells, cell={:.2f} A, buffer={:.2f} A; largest sub-system {} atoms, avg {:.0f}",
-            cores.size(), cell_A, buffer_A, maxsub,
-            cores.empty() ? 0.0 : double(sumsub) / cores.size()));
-    }
-
-    // 3. One global XTB engine drives the DC-SCF. configureXtb applies the
-    //    user-selected -eigensolver, which calculateDivideConquer respects
-    //    per sub-block (mkl/native/lobpcg/purify).
-    XTB xtb(m_method);
-    configureXtb(xtb);
-    if (!xtb.InitialiseMolecule(m_mol)) {
-        m_has_error = true;
-        m_error_message = "large_system_mode=dc: global molecule initialisation failed";
-        return 0.0;
-    }
-    bool converged = false; int iters = 0;
-    double E = xtb.calculateDivideConquer(subsystems, cores, converged, iters);
-
-    m_energy        = E;
-    m_converged     = converged;
-    m_num_fragments = static_cast<int>(cores.size());
-    m_charges       = xtb.getCharges();
-    m_decomp        = xtb.getEnergyDecomposition();
-    m_decomp["large_system_mode"]      = "dc";
-    m_decomp["large_system_subsystems"] = m_num_fragments;
-
-    // Energy-only first cut: no analytic DC gradient yet. X-L4 (Claude Generated):
-    // a requested gradient is unavailable here, so fail loud instead of returning a
-    // zero gradient an optimiser/MD would mistake for "converged".
-    m_gradient = Matrix::Zero(nat, 3);
-    if (gradient) {
-        m_has_error = true;
-        m_error_message = "large_system_mode=dc is energy-only - no gradient/forces; "
-                          "use large_system_mode=none (or fragments) for -opt/-md";
-        CurcumaLogger::error(m_error_message);
-        return E;
-    }
 
     return E;
 }

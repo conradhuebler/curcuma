@@ -1,13 +1,12 @@
 #!/bin/bash
 # Claude Generated (Oct 2026). Run-to-run check of the GPU GFN-FF MD for stream-ordering races.
-# Usage: [GPU=rocm] scripts/gpu_stream_race_check.sh BINARY XYZ RUNS [SOLVER ...]   (default solvers: cholesky ldlt lu pcg ppcg batched)
+# Usage: [GPU=rocm] scripts/gpu_stream_race_check.sh BINARY XYZ RUNS [SOLVER ...]   (default solvers: cholesky ldlt lu pcg ppcg)
 # Runs the MD RUNS times per EEQ solver and prints how many distinct trajectories came out (physics columns only:
 # the wall-clock columns differ between runs and are left out). One line per solver; "RUNS <hash>" = all identical.
 # A race shows up much more often with a second GPU job on the same card, e.g.
 #   while true; do curcuma -sp big.xyz -method gfn2 -gpu ${GPU:-cuda} -gpu_devices 0 -no_bmt -verbosity 0; done
-# Note: `batched` drops the inter-fragment coupling, its numbers differ from the other solvers (by design).
 B=$1; X=$2; N=$3; shift 3
-SOLVERS=${@:-cholesky ldlt lu pcg ppcg batched}
+SOLVERS=${@:-cholesky ldlt lu pcg ppcg}
 D=$(mktemp -d); cp "$X" $D/s.xyz; cd $D || exit 1
 for m in $SOLVERS; do
   for i in $(seq 1 $N); do

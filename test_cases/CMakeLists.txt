@@ -256,6 +256,15 @@ endif()
 add_test(NAME gfnff_frag_charge_selection COMMAND test_frag_charge_selection 20000)
 set_tests_properties(gfnff_frag_charge_selection PROPERTIES TIMEOUT 300 LABELS "gfnff;frag_charge")
 
+# Claude Generated (Dec 2026): row kernels of the EEQ product, AVX-512 and AVX2 against the plain code, bit by bit
+add_executable(test_eeq_row_kernels unit/test_eeq_row_kernels.cpp)
+target_include_directories(test_eeq_row_kernels PRIVATE ${CMAKE_SOURCE_DIR})
+add_test(NAME eeq_row_kernels COMMAND test_eeq_row_kernels)
+set_tests_properties(eeq_row_kernels PROPERTIES TIMEOUT 60 LABELS "gfnff;eeq;unit")
+add_test(NAME gfnff_eeq_matrix_free COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_eeq_matrix_free.py
+    $<TARGET_FILE:curcuma> ${CMAKE_CURRENT_SOURCE_DIR}/structures/bulk/peo201-water500.xyz)
+set_tests_properties(gfnff_eeq_matrix_free PROPERTIES TIMEOUT 300 LABELS "gfnff;eeq")
+
 # Claude Generated (Oct 2026): -gpu backend vs EEQ solver names (rocm: auto/cholesky/ppcg/sytrf; vulkan: all) - name logic, no device.
 add_executable(test_eeq_gpu_supports unit/test_eeq_gpu_supports.cpp)
 target_link_libraries(test_eeq_gpu_supports curcuma_core)
@@ -1503,9 +1512,9 @@ add_test(NAME xtb_cpscf COMMAND test_xtb_cpscf
 set_tests_properties(xtb_cpscf PROPERTIES TIMEOUT 120 LABELS "cpscf;native_xtb")
 
 # Claude Generated (large_system_mode, Jun 2026): native-GFN large-system modes
-# (-large_system_mode fragments|dc|sparse) fast-proxy regression on caffeine —
+# (-large_system_mode fragments|sparse) fast-proxy regression on caffeine —
 # each mode vs its exact/known dense limit + the default path unchanged, plus
-# the -eigensolver propagation through fragments/dc. See docs/SQM_LARGE_SYSTEMS.md.
+# the -eigensolver propagation through fragments. See docs/SQM_LARGE_SYSTEMS.md.
 add_test(NAME large_system_modes
          COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/scripts/large_system_modes.sh
                  $<TARGET_FILE:curcuma> ${CMAKE_CURRENT_BINARY_DIR}/molecules/larger

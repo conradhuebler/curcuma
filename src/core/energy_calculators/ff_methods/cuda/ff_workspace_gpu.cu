@@ -125,7 +125,7 @@ static inline LaunchConfig getLaunchConfig64(long long n_elements, int block_siz
 // rejects the launch with cudaErrorInvalidValue when adaptive logic would
 // pick 512 for n_elements >= 16384. Use this for: k_cn_compute_pairs,
 // k_logcn, k_check_dc6dcn_skip(+final), k_build_eeq_rhs,
-// k_eeq_build_fragment_matrices, k_eeq_gather_rhs_fragments.
+// k_eeq_build_fragment_matrices.
 // Discovered May 2026: large mixture.xyz crashed Phase 1 because
 // k_cn_compute_pairs got block=512 from getLaunchConfig at 40907 pairs.
 static inline LaunchConfig getLaunchConfigLight(int n_elements, int block_size_override = 0) {

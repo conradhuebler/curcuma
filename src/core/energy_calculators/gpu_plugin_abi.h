@@ -150,7 +150,8 @@
 // 63 = Dec 28 2026: H0Data lost hscale, XTB gained m_s_pairs.
 // 64 = Dec 28 2026: XTB gained m_gamma_upper.
 // 65 = Dec 28 2026: planPieces() takes start charges.
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 65
+// 66 = Dec 29 2026: EEQSolver and XTB without the EEQ solver batched and the divide-and-conquer SCF.
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 66
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

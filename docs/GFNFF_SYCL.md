@@ -299,7 +299,6 @@ The tile split and the D4 split run on CUDA since Dec 24, 2026 ([GFNFF_CUDA_MULT
 - The split of one molecule is off unless `gpu_split_devices` is set. With `cuda_eeq_fp32 false` it uses the FP64 column blocks
   of CUDA, which made two B70 slower than one (93 against 36 ms at 7320 atoms) and saved no memory.
 
-`solve_method batched` is disabled on every backend (it dropped the Coulomb coupling between fragments).
 
 ## Known problem: several processes on one card
 

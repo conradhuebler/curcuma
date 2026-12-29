@@ -269,16 +269,15 @@ public:
         bool force_refactor = true
     );
 
-    // ── WP6: Batched per-fragment Cholesky (nfrag > 1) ──────────────────────
+    // ── Fragment topology of the EEQ solvers ────────────────────────────────
 
     /**
-     * @brief Upload fragment topology for the batched Cholesky path (nfrag > 1).
+     * @brief Upload the fragment topology (block-Jacobi of pcg, general Schur, projected PCG).
      *
      * Claude Generated (May 2026): Topology-constant; call once per topology build
-     * before any solveWithDeviceRHSAndGPUSchurBatched() call.
+     * before any solve that needs it.
      * Computes fragment sizes, A-block offsets, sorted-atom permutation on CPU,
-     * uploads all index arrays to GPU, pre-fills constraint cols (all-ones) in
-     * d_rhs_blocks, and queries the cuSOLVER workspace for the largest fragment.
+     * and uploads all index arrays to the GPU.
      *
      * @param nfrag    Number of fragments
      * @param fraglist [N] fragment ID per atom (1-indexed)
@@ -450,37 +449,6 @@ public:
      * @param out appended to; one entry per buffer or buffer group, zero-sized ones included
      */
     void deviceMemoryReport(std::vector<std::pair<std::string, std::size_t>>& out) const;
-
-    /**
-     * @brief Batched per-fragment EEQ: independent N_f×N_f Cholesky + host Schur per fragment.
-     *
-     * Claude Generated (May 2026): Replaces single N×N Cholesky for nfrag > 1 systems.
-     * Each fragment is solved independently (cross-fragment Coulomb = 0).
-     * On success: charges for all N atoms available via getDeviceChargesPtr()
-     *   (in global atom order, in d_rhs[0..N-1]).
-     * Returns false if any fragment's Cholesky fails → caller falls back to CPU.
-     *
-     * uploadFragmentTopology() must have been called first.
-     *
-     * @param natoms            Total atom count N
-     * @param nfrag             Number of fragments
-     * @param cx/cy/cz          Device SoA coordinate pointers (global atom order)
-     * @param d_alpha           Device [N] alpha² (from uploadEEQTopologyParams)
-     * @param d_gam             Device [N] gam_corrected (from uploadEEQTopologyParams)
-     * @param d_rhs_atoms       Device [N] RHS from k_build_eeq_rhs
-     * @param rhs_constraints   Host [nfrag] target charge per fragment
-     * @param cutoff_sq         Distance cutoff² (0 = no cutoff)
-     * @param force_refactor    If false: reuse cached Cholesky factors (lazy solve)
-     */
-    bool solveWithDeviceRHSAndGPUSchurBatched(
-        int natoms, int nfrag,
-        const double* cx, const double* cy, const double* cz,
-        const double* d_alpha,
-        const double* d_gam,
-        const double* d_rhs_atoms,
-        const std::vector<double>& rhs_constraints,
-        double cutoff_sq = 0.0,
-        bool force_refactor = true);
 
     /**
      * @brief Dense LU of the augmented EEQ system on the device (-eeq_solver.solve_method lu).
