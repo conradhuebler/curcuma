@@ -1110,8 +1110,7 @@ all three on the same Ryzen 9 9950X3D:
 
 - The energies are equal to all printed digits (1e-8 Eh). The AVX-512 path is unchanged (same gradient files, same time).
 - Tests: the kernel tests and the tests of the eigensolve, of the rotation steps and of spin polarisation run a second time as `*_avx2*` with `CURCUMA_SIMD=avx2`.
-- **Forced with `CURCUMA_SIMD=avx2` on a processor with AVX-512; not run on one without it** (Intel Core, Zen 2, Zen 3). Intel processors with AVX-512 keep MKL,
-  because it uses AVX-512 there; not measured.
+- **Forced with `CURCUMA_SIMD=avx2` on a processor with AVX-512; not run on one without it** (Intel Core, Zen 2, Zen 3). Intel processors: section "Intel processors: own kernels and libraries".
 - LAPACK is still needed for small parts (`dpotrf`, `dtrtri`, `dlarft`, `dlaed4`, `dstedc` of the leaves). With OpenBLAS instead of MKL: next section.
 
 ## OpenBLAS instead of MKL (Dec 28, 2026)
@@ -1138,7 +1137,7 @@ kernels; BLAS and LAPACK symbols checked with `LD_DEBUG=bindings`), Ryzen 9 9950
 - Energies equal to all printed digits (`local`: 1e-8 Eh). Gradients: GFN-FF 1e-12, HF/DFT 3e-12, gfn1/gfn2 2e-6, LAPACK path 2e-5 Eh/A. The last two are the
   convergence of the SCF: 1410 atoms differ by 0.9e-5 (own kernels) and 1.3 to 3.2e-5 (LAPACK path) from a run with `-scf_threshold 1e-9`, with either library.
 - Three runs each of gfn2 (231 and 1500 atoms, also the LAPACK path), GFN-FF and hf with OpenBLAS: bit-identical gradient files.
-- **Not tested:** an Intel processor (MKL is made for those), other thread counts, OpenBLAS with its own thread pool (pthreads).
+- Intel processors: next section. **Not tested:** OpenBLAS with its own thread pool (pthreads).
 - **Fixed: with the OpenMP build of OpenBLAS GFN-FF crashed or hung at some `-threads`** (Dec 29, 2026; 1410 atoms: 4, 6 and 7 in every run). The workers of
   `CxxThreadPool` started with the OpenMP default (all cores), the main thread with `-threads`; OpenBLAS resizes its process-wide state whenever this count changes between
   calls. Workers now start with one OpenMP thread (CxxThreadPool `c514139`; without a pool `curcuma::serialThread`): 68 of 68 runs with 1 to 16 threads pass
@@ -1147,6 +1146,37 @@ kernels; BLAS and LAPACK symbols checked with `LD_DEBUG=bindings`), Ryzen 9 9950
   demand equal bits for different thread counts, the gradients differ by at most 5e-13 Eh/Bohr. Not tested: a sequential or pthread OpenBLAS, Intel processors.
 - The eigensolver test program timed out when three copies ran on 16 logical cores (0.45 s alone, over 12 s, MKL and OpenBLAS alike): waiting threads of libgomp spin. The
   program curcuma limits this itself (section "Waiting threads"), test programs do not; ctest sets `OMP_WAIT_POLICY=passive` for these tests now.
+
+## Intel processors: own kernels and libraries (Dec 29, 2026)
+
+Measured by the operator on two machines, best of 3 runs, whole program, seconds. i9-10980XE (AVX-512, 8 threads, commit `12f8b627`): "library" was the default
+there, "own" is `CURCUMA_SIMD=avx2`. Core Ultra 5 225 (no AVX-512, 6 threads on the 5.0 GHz cores, commit `3810089c`): "own" (AVX2) was the default already.
+
+| calculation | i9, library MKL / OpenBLAS | i9, own MKL / OpenBLAS | Ultra 5, library MKL / OpenBLAS | Ultra 5, own MKL / OpenBLAS |
+|---|---:|---:|---:|---:|
+| gfn1, 231 atoms, gradient | 0.41 / 0.57 | 0.37 / 0.37 | 0.27 / 0.42 | 0.20 / 0.18 |
+| gfn1, polymer (Ultra 5: 1410 atoms) | 14.33 / 20.31 | 9.43 / 9.31 | 13.24 / 15.57 | 7.11 / 7.11 |
+| gfn2, 231 atoms, gradient | 0.44 / 0.49 | 0.36 / 0.34 | 0.24 / 0.37 | 0.19 / 0.20 |
+| gfn2, polymer (Ultra 5: 1410 atoms) | 9.87 / 13.97 | 7.09 / 7.09 | 9.10 / 10.99 | 5.87 / 5.89 |
+
+| calculation | i9, MKL / OpenBLAS | Ultra 5, MKL / OpenBLAS |
+|---|---:|---:|
+| gfn2, polymer, `-large_system_mode local` | 2.16 / 2.18 | 3.86 / 3.87 |
+| GFN-FF, polymer, `cholesky` | 0.23 / 0.27 | 0.11 / 0.12 |
+| GFN-FF, polymer, `sytrf` | 0.29 / 0.32 | 0.12 / 0.15 |
+| hf, caffeine (Ultra 5: `-qm.ri jk`) | 5.57 / 5.67 | 3.35 / 3.74 |
+| b3lyp, caffeine (Ultra 5: `-qm.ri jk`) | 12.98 / 13.50 | 8.59 / 8.86 |
+| ri-mp2, caffeine, energy | 2.08 / 2.17 | 1.68 / 1.92 |
+| ccsd, benzene | 20.36 / 20.22 | 24.44 / 24.64 |
+
+- **The own AVX2 kernels are faster than MKL on both.** They are the default on Intel processors with AVX-512 since Dec 29, 2026 (`simd::productLevel`, also the
+  eigensolver); `CURCUMA_AVX512_PRODUCT=0` restores the library. The blocks of `-large_system_mode local` keep AVX-512, as measured.
+- `CURCUMA_SIMD=avx512` selects the AVX-512 kernels on Intel as well: not measured, the reason for the switch.
+- MKL and OpenBLAS: energies within 4e-9 Eh (gfn1/gfn2) and 4e-12 Eh (others). Gradients of gfn1/gfn2 1e-6 to 1.7e-6 Eh/A with the own kernels, 3.3e-5 with the
+  library path. Against a tightly converged run (gfn1, i9): MKL 4.0e-5, OpenBLAS 1.1e-5, own kernels 9e-6 Eh/A.
+- OpenBLAS is 0 to 24 % slower than MKL outside gfn1/gfn2 on these processors, but faster on Zen 5 (section before): MKL stays the default.
+- Tests there: kernel and eigensolver tests 24 of 24 on both; native QM without failure in the code (the ConfSearch command-line tests look for the program only in the source tree).
+- **Not tested:** the new default itself on an Intel processor with AVX-512, AMD without AVX-512, more than 8 threads.
 
 ## One eigensolver for all methods (Dec 28, 2026)
 

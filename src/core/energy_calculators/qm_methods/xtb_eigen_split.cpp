@@ -407,7 +407,7 @@ template <int NA, typename T> CURCUMA_AVX2 void rowsTimesOrbitalsAvx2(int nc, co
 }
 template <int NA, typename T> void rowProducts(int nc, const int* at, const T* coeff, const T* X, T* FX, T* SX)
 {
-    if (simd::level() == simd::Level::Avx2) rowsTimesOrbitalsAvx2<NA>(nc, at, coeff, X, FX, SX);
+    if (simd::productLevel() == simd::Level::Avx2) rowsTimesOrbitalsAvx2<NA>(nc, at, coeff, X, FX, SX);
     else rowsTimesOrbitals<NA>(nc, at, coeff, X, FX, SX);
 }
 } // namespace

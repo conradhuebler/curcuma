@@ -50,11 +50,11 @@ template <class K> bool available()
     static const bool ok = [] {
         const char* e = std::getenv("CURCUMA_AVX512_PRODUCT");   // 0 = always the BLAS
         if (e && *e == '0') return false;
-        if (simd::level() == simd::Level::Avx2) return !std::is_same_v<K, BF16>;
-        if (simd::level() != simd::Level::Avx512) return false;
+        if (simd::productLevel() == simd::Level::Avx2) return !std::is_same_v<K, BF16>;
+        if (simd::productLevel() != simd::Level::Avx512) return false;
         const bool base = __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("avx512dq");
         if constexpr (std::is_same_v<K, BF16>) return base && __builtin_cpu_supports("avx512bf16");
-        else return base && __builtin_cpu_is("amd");
+        else return base;
     }();
     return ok;
 #else
@@ -255,7 +255,7 @@ template <int V> CURCUMA_AVX512 inline void kernelRows(const int* at, int kc, co
 template <class K, class Real> void kernelMasked(unsigned mask, int kc, const K* a, const K* b, Real* c, std::int64_t ldc, int rows, int cols, Real alpha)
 {
     if constexpr (Traits<K>::step == 1) {
-        static const bool avx2 = simd::level() == simd::Level::Avx2;
+        static const bool avx2 = simd::productLevel() == simd::Level::Avx2;
         if (avx2) { kernelAvx2(mask, kc, a, b, c, ldc, rows, cols, alpha); return; }
         if (mask != 7u) {
             static constexpr int at[7][2] = { { 0, 0 }, { 0, 0 }, { 1, 1 }, { 0, 1 }, { 2, 2 }, { 0, 2 }, { 1, 2 } };

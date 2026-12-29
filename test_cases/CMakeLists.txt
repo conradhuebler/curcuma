@@ -256,6 +256,12 @@ endif()
 add_test(NAME gfnff_frag_charge_selection COMMAND test_frag_charge_selection 20000)
 set_tests_properties(gfnff_frag_charge_selection PROPERTIES TIMEOUT 300 LABELS "gfnff;frag_charge")
 
+# Claude Generated (Dec 2026): row kernels of the EEQ product, AVX-512 and AVX2 against the plain code, bit by bit
+add_executable(test_eeq_row_kernels unit/test_eeq_row_kernels.cpp)
+target_include_directories(test_eeq_row_kernels PRIVATE ${CMAKE_SOURCE_DIR})
+add_test(NAME eeq_row_kernels COMMAND test_eeq_row_kernels)
+set_tests_properties(eeq_row_kernels PROPERTIES TIMEOUT 60 LABELS "gfnff;eeq;unit")
+
 # Claude Generated (Oct 2026): -gpu backend vs EEQ solver names (rocm: auto/cholesky/ppcg/sytrf; vulkan: all) - name logic, no device.
 add_executable(test_eeq_gpu_supports unit/test_eeq_gpu_supports.cpp)
 target_link_libraries(test_eeq_gpu_supports curcuma_core)

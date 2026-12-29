@@ -38,6 +38,7 @@
 #include "src/tools/bmt_utils.h"
 #include "eeq_solver.h"
 #include "coulomb_farfield.h"  // shared far-field threshold, CPU and GPU (Dec 19, 2026)
+#include "eeq_row_kernels.h"
 #include "src/core/periodic_table.h"
 #include "gfnff_par.h"  // EEQ parameters (chi_eeq, gam_eeq, alpha_eeq, cnf_eeq)
 #include "cn_calculator.h"  // Shared CN calculation utility
@@ -185,26 +186,7 @@ constexpr int kPackedPhase2MinAtoms = 1024;
  */
 inline double ppcgRowFused(const double* ar, int nd, int nr, const double* xd, double xv, double* t)
 {
-    double acc[8] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
-    const int nd8 = nd & ~7;
-    for (int j = 0; j < nd8; j += 8)
-        for (int l = 0; l < 8; ++l) acc[l] = std::fma(ar[j + l], xd[j + l], acc[l]);
-    const double* br = ar + nd;
-    const double* xr = xd + nd;
-    const int nr8 = nr & ~7;
-    for (int j = 0; j < nr8; j += 8) {
-        for (int l = 0; l < 8; ++l) {
-            acc[l] = std::fma(br[j + l], xr[j + l], acc[l]);
-            t[j + l] = std::fma(br[j + l], xv, t[j + l]);
-        }
-    }
-    double s = ((acc[0] + acc[1]) + (acc[2] + acc[3])) + ((acc[4] + acc[5]) + (acc[6] + acc[7]));
-    for (int j = nd8; j < nd; ++j) s = std::fma(ar[j], xd[j], s);
-    for (int j = nr8; j < nr; ++j) {
-        s = std::fma(br[j], xr[j], s);
-        t[j] = std::fma(br[j], xv, t[j]);
-    }
-    return s;
+    return curcuma_eeq_rows::storedRow(ar, nd, nr, xd, xv, t);   // AVX-512, AVX2 or plain, same bits (Dec 29, 2026)
 }
 
 /**
@@ -219,61 +201,9 @@ inline double ppcgRowFused(const double* ar, int nd, int nr, const double* xd, d
 #else
 #define C1_NOINLINE
 #endif
-/// noinline (C1): kept out of the matvec lambda so the FP64 branch there keeps its former code generation
-/// (inlined, the FP64 ppcg matvec at 1 thread became 65 % slower, Dec 15, 2026).
-C1_NOINLINE double ppcgRowFusedF32(const float* ar, int nd, int nr, const double* xd, double xv, double* t)
+inline double ppcgRowFusedF32(const float* ar, int nd, int nr, const double* xd, double xv, double* t)
 {
-#if defined(__AVX512F__)
-    // Explicit AVX-512 form of the lane loops below (GCC vectorised them only partly): lane l of the vector is acc[l],
-    // the same fused multiply-adds in the same order, so the result is bitwise that of the scalar form.
-    {
-        __m512d vacc = _mm512_setzero_pd();
-        const int nd8v = nd & ~7;
-        for (int j = 0; j < nd8v; j += 8)
-            vacc = _mm512_fmadd_pd(_mm512_cvtps_pd(_mm256_loadu_ps(ar + j)), _mm512_loadu_pd(xd + j), vacc);
-        const float* brv = ar + nd;
-        const double* xrv = xd + nd;
-        const __m512d vx = _mm512_set1_pd(xv);
-        const int nr8v = nr & ~7;
-        for (int j = 0; j < nr8v; j += 8) {
-            const __m512d a = _mm512_cvtps_pd(_mm256_loadu_ps(brv + j));
-            vacc = _mm512_fmadd_pd(a, _mm512_loadu_pd(xrv + j), vacc);
-            _mm512_storeu_pd(t + j, _mm512_fmadd_pd(a, vx, _mm512_loadu_pd(t + j)));
-        }
-        alignas(64) double acc[8];
-        _mm512_store_pd(acc, vacc);
-        double s = ((acc[0] + acc[1]) + (acc[2] + acc[3])) + ((acc[4] + acc[5]) + (acc[6] + acc[7]));
-        for (int j = nd8v; j < nd; ++j) s = std::fma(static_cast<double>(ar[j]), xd[j], s);
-        for (int j = nr8v; j < nr; ++j) {
-            const double a = static_cast<double>(brv[j]);
-            s = std::fma(a, xrv[j], s);
-            t[j] = std::fma(a, xv, t[j]);
-        }
-        return s;
-    }
-#endif
-    double acc[8] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
-    const int nd8 = nd & ~7;
-    for (int j = 0; j < nd8; j += 8)
-        for (int l = 0; l < 8; ++l) acc[l] = std::fma(static_cast<double>(ar[j + l]), xd[j + l], acc[l]);
-    const float* br = ar + nd;
-    const double* xr = xd + nd;
-    const int nr8 = nr & ~7;
-    for (int j = 0; j < nr8; j += 8) {
-        for (int l = 0; l < 8; ++l) {
-            const double a = static_cast<double>(br[j + l]);
-            acc[l] = std::fma(a, xr[j + l], acc[l]);
-            t[j + l] = std::fma(a, xv, t[j + l]);
-        }
-    }
-    double s = ((acc[0] + acc[1]) + (acc[2] + acc[3])) + ((acc[4] + acc[5]) + (acc[6] + acc[7]));
-    for (int j = nd8; j < nd; ++j) s = std::fma(static_cast<double>(ar[j]), xd[j], s);
-    for (int j = nr8; j < nr; ++j) {
-        const double a = static_cast<double>(br[j]);
-        s = std::fma(a, xr[j], s);
-        t[j] = std::fma(a, xv, t[j]);
-    }
-    return s;
+    return curcuma_eeq_rows::storedRow(ar, nd, nr, xd, xv, t);
 }
 
 /// Claude Generated (Dec 2026, C1): off-diagonal Phase-2 element from r_ij, by the statements of the matrix build
@@ -326,6 +256,16 @@ inline void phase2Elements8(int i, int j0, const double* X, const double* Y, con
     }
 }
 
+/// Claude Generated (Dec 29, 2026): lanes of FreeRow outside the exact far field, and the diagonal element.
+inline void phase2NearLanes(const curcuma_eeq_rows::FreeRow& w, int j0, unsigned far, double* a)
+{
+    for (int l = 0; l < 8; ++l) {
+        const int j = j0 + l;
+        if (j == w.i) a[l] = w.diag;
+        else if (!((far >> l) & 1u)) a[l] = phase2ElementFromR(phase2Distance(w.X, w.Y, w.Z, w.i, j), w.alpha[w.i] + w.alpha[j], 0.0, true);
+    }
+}
+
 /**
  * @brief Claude Generated (Dec 2026, C1): one row of the matrix-free FP64 product, same tile structure and lane order as
  * ppcgRowFused (own_i over j >= i0; transposed contribution into t for the nr columns after the diagonal tile).
@@ -338,14 +278,18 @@ C1_NOINLINE double phase2FreeRowFused(int i, int i0, int nd, int nr, const doubl
     double acc[8] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
     alignas(64) double v[8];
     const int nd8 = nd & ~7;
-    for (int j = 0; j < nd8; j += 8) {
+    const curcuma_eeq_rows::FreeRow row { X, Y, Z, alpha, i, diag_i, EEQ_FARFIELD_X2, phase2NearLanes };
+    // Vector form for the open-boundary case without cutoff; needs a whole diagonal tile (nd multiple of 8 unless nr == 0)
+    const bool done = farfield && !(cutoff_sq > 0.0) && (nd8 == nd || nr == 0)
+        && curcuma_eeq_rows::freeRow(row, i0, nd8, nr & ~7, xd, xv, t, acc);
+    for (int j = 0; j < (done ? 0 : nd8); j += 8) {
         phase2Elements8(i, i0 + j, X, Y, Z, alpha, diag_i, cutoff_sq, farfield, v);
         for (int l = 0; l < 8; ++l) acc[l] = std::fma(v[l], xd[j + l], acc[l]);
     }
     const double* xr = xd + nd;
     const int c0 = i0 + nd;
     const int nr8 = nr & ~7;
-    for (int j = 0; j < nr8; j += 8) {
+    for (int j = 0; j < (done ? 0 : nr8); j += 8) {
         phase2Elements8(i, c0 + j, X, Y, Z, alpha, diag_i, cutoff_sq, farfield, v);
         for (int l = 0; l < 8; ++l) {
             acc[l] = std::fma(v[l], xr[j + l], acc[l]);
