@@ -58,6 +58,10 @@ plugin's own DF (same grid, `energy_df` in `reference.json`): H2O, CH3Cl, NH4+, 
 so the DF numbers of the plugin are reproduced, not the paper's (not compared). `-qm.ri j` (fitted J, exact K incl. erf) also works.
 The gradient with `-qm.ri jk` (stage 3) differentiates the erf-fitted energy: `derivBlock` and the metric derivative carry the erf operator (`Pair::omega`, rho -> rho w^2/(w^2+rho), prefactor sqrt(w^2/(w^2+rho))); `QMEngine::riGradientErf` forms D_erf(P, a_LR) - D_erf(P, 0). FD gate with `-qm.ri jk`: H2O (6e-11 Eh/Bohr) and CH3 UKS (`qm_gqc_fd_ri`, `qm_gqc_fd_ri_uks`); not compared with PySCF DF forces. With `-qm.ri j` it is the exact-K one.
 
+## Comparison with published numbers (MOR41, Dec 30, 2026)
+
+The authors' repository ships per-reaction predictions of v1.3 for MOR41 (`manifests/v13/MOR41_v13.json`, MIT licence, plugin with grid level 3 and density fitting). `scripts/gqc_mor41_compare.py` computes the same reaction energies with `-qm.ri jk` (sg3, closed shell, TM complexes with def2-ECP from Rb on) and compares. 22 of the 41 reactions (all with structures of up to 39 atoms: ids 1-6, 10-13, 15, 18-21, 23, 29, 32, 36, 37, 39, 40): curcuma minus published MAE **0.019 kcal/mol**, max 0.052, mean difference +0.008. Against the DLPNO reference both give 1.97 kcal/mol MAE on this subset (the paper's full-set MAE is 1.98). Not computed: the 19 reactions with structures of 46-120 atoms (30-60 min per structure at 6 threads in the native code); full-set MAE, maximum and the open-shell sets (ROST61) are not compared. Published MAEs of other sets (BH9, GMTKN55, CYCLO70, MOBH28) were not reproduced. The data in the repository are the authors' own results, so this checks the implementation against the plugin on 22 more reactions, not the plugin against experiment.
+
 ## What was not tested
 
 - Other grids than sg3 (99,590); molecules beyond these four; elements beyond Cl and I; Z 57-72 (guarded); anions; larger systems and timings.
