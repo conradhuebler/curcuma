@@ -2400,7 +2400,7 @@ Vector EEQSolver::dispatchSolve(
             for (auto& f : futures) f.get();
         } else if (T > 1) {
             std::vector<std::thread> threads(T - 1);
-            for (int t = 1; t < T; ++t) threads[t - 1] = std::thread(fragment_worker, t, T);
+            for (int t = 1; t < T; ++t) threads[t - 1] = curcuma::serialThread(fragment_worker, t, T);
             fragment_worker(0, T);
             for (auto& th : threads) th.join();
         } else {
@@ -2956,7 +2956,7 @@ std::shared_ptr<LocalInversePreconditioner> EEQSolver::buildLocalInverse(
         for (auto& f : futures) f.get();
     } else if (T > 1) {
         std::vector<std::thread> threads;
-        for (int t = 1; t < T; ++t) threads.emplace_back(worker);
+        for (int t = 1; t < T; ++t) threads.push_back(curcuma::serialThread(worker));
         worker();
         for (auto& th : threads) th.join();
     } else {
@@ -3368,7 +3368,7 @@ Vector EEQSolver::solveWithProjectedPCG(
             for (auto& f : futures) f.get();
         } else {
             std::vector<std::thread> threads;
-            for (int t = 1; t < T; ++t) threads.emplace_back(fn, t);
+            for (int t = 1; t < T; ++t) threads.push_back(curcuma::serialThread(fn, t));
             fn(0);
             for (auto& th : threads) th.join();
         }
@@ -5775,7 +5775,7 @@ Vector EEQSolver::calculateFinalCharges(
             for (auto& f : futures) f.get();
         } else {
             std::vector<std::thread> threads(T - 1);
-            for (int t = 1; t < T; ++t) threads[t - 1] = std::thread(dist_worker, t);
+            for (int t = 1; t < T; ++t) threads[t - 1] = curcuma::serialThread(dist_worker, t);
             dist_worker(0);
             for (auto& th : threads) th.join();
         }
@@ -6190,7 +6190,7 @@ Vector EEQSolver::calculateFinalCharges(
                 for (auto& f : futures) f.get();
             } else if (T > 1) {
                 std::vector<std::thread> threads(T - 1);
-                for (int t = 1; t < T; ++t) threads[t - 1] = std::thread(tile_worker, t, T);
+                for (int t = 1; t < T; ++t) threads[t - 1] = curcuma::serialThread(tile_worker, t, T);
                 tile_worker(0, T);
                 for (auto& th : threads) th.join();
             } else {

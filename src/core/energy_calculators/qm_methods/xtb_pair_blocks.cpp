@@ -331,7 +331,7 @@ static const double kFarIntegral = [] { const char* e = std::getenv("CURCUMA_FAR
 /// Integrals and H0 of a geometry as blocks of atom pairs, S as a dense matrix too (for the eigensolver). false = not possible, S unchanged.
 bool XTB::buildPairBlocks(const Vector& se, Matrix& S)
 {
-    m_pair_blocks.valid = false;
+    m_pair_blocks.valid = m_s_pairs = false;
     m_pair_blocks.fock = nullptr;
     if (!shellpair::available() || m_fast_icut || m_gpu_scf) return false;
     if (spinPolActive() && (!splitEigensolveAllowed() || m_pseudo_cpu || std::min(m_nalpha, m_nbeta) < 1.0)) return false;   // no solveSpinPairs()
@@ -432,6 +432,9 @@ bool XTB::buildPairBlocks(const Vector& se, Matrix& S)
         }
     });
     if (!finite) return false;   // the caller makes dense matrices and finds the reason
+    B.valid = true;
+    m_s_pairs = m_local_wanted > 0.0 && !B.cell;   // nobody reads m_S while localDensityStep() makes the density
+    if (m_s_pairs) { S.resize(0, 0); m_S_space.resize(0, 0); return true; }
     S = std::move(m_S_space);
     S.resize(m_basis.nao, m_basis.nao);
     parallelStripes(threads, [&](int tid, int nth) { for (int mu = tid; mu < m_basis.nao; mu += nth) S.row(mu).setZero(); });
@@ -672,8 +675,17 @@ void XTB::completeFock()
     scatterPairBlocks(&PairBlocks::Column::f, false, m_F);
 }
 
+void XTB::completeOverlap()
+{
+    if (!m_s_pairs) return;
+    m_s_pairs = false;
+    m_S = Matrix::Zero(m_basis.nao, m_basis.nao);
+    scatterPairBlocks(m_pair_blocks.integrals ? &PairBlocks::Column::data : &PairBlocks::Column::s, m_pair_blocks.integrals, m_S);
+}
+
 void XTB::completeH0()
 {
+    completeOverlap();
     if (!m_h0_pairs) return;
     m_h0_pairs = false;
     m_H0 = Matrix::Zero(m_basis.nao, m_basis.nao);

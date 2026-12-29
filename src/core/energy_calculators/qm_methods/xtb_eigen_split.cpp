@@ -17,10 +17,10 @@
  */
 
 #include "xtb_native.h"
-#include "avx512_divide_conquer.h"
 #include "avx512_inverse_factor.h"
-#include "avx512_tridiagonal.h"
+#include "symmetric_eigensolver.h"
 #include "xtb_eigen_split.h"
+#include "xtb_local_density.h"
 
 #include "src/core/units.h"
 
@@ -38,15 +38,8 @@
 #include <omp.h>
 #endif
 
-#if defined(CURCUMA_AVX512_KERNEL) && (defined(EIGEN_USE_BLAS) || defined(USE_BLAS) || defined(USE_MKL))
+#ifdef CURCUMA_SYMMETRIC_EIGENSOLVER
 #define CURCUMA_EIGEN_SPLIT 1
-extern "C" {
-#define CURCUMA_LAPACK(p, T) \
-    void p##larft_(const char* direct, const char* storev, const int* n, const int* k, const T* v, const int* ldv, const T* tau, T* t, const int* ldt);
-CURCUMA_LAPACK(d, double)
-CURCUMA_LAPACK(s, float)
-#undef CURCUMA_LAPACK
-}
 #endif
 
 namespace curcuma::xtb {
@@ -54,20 +47,10 @@ namespace curcuma::xtb {
 #ifdef CURCUMA_EIGEN_SPLIT
 namespace {
 using avx512::Packed;
+using eig::onThreads;
+using eig::run;
 using avx512::Shape;
 template <class T> using Mat = EigenSplit::Mat<T>;
-
-/// f(tid, nth) on the threads of the eigensolve (count and placement set by the caller).
-template <class F> void onThreads(F&& f)
-{
-#ifdef _OPENMP
-#pragma omp parallel
-    f(omp_get_thread_num(), omp_get_num_threads());
-#else
-    f(0, 1);
-#endif
-}
-const auto run = [](auto&& f) { onThreads(f); };
 
 int maxThreads()
 {
@@ -78,82 +61,6 @@ int maxThreads()
 #endif
 }
 
-template <class T, class Out> void mirrorUpper(const Mat<T>& U, Out& out)
-{
-    const int n = static_cast<int>(U.rows()), nb = 64, blocks = (n + nb - 1) / nb;
-    onThreads([&](int tid, int nth) {
-        for (int bj = tid; bj < blocks; bj += nth)
-            for (int bi = 0; bi <= bj; ++bi)
-                for (int j = bj * nb; j < std::min(n, (bj + 1) * nb); ++j)
-                    for (int i = bi * nb; i < std::min(j + 1, (bi + 1) * nb); ++i) out(i, j) = out(j, i) = U(i, j);
-    });
-}
-
-/// Z <- Q Z on m columns of n rows, Q = H(0) H(1) .. of sytrd('L'): vector i starts with 1 in row i + 1, the rest is below the subdiagonal of A.
-/// Blocks Q = 1 - V H V^T: the factors first, one block per thread, then the products on all threads.
-template <class T> bool applyQ(EigenSplit::Part<T>& p, T* Z, int m)
-{
-    const int n = static_cast<int>(p.A.cols()), k = n - 1, nb = 96, count = (k + nb - 1) / nb;
-    if (m <= 0) return true;
-    p.blocks.resize(count);
-    std::atomic<bool> ok { true };
-    const auto alone = [](auto&& f) { f(0, 1); };
-    onThreads([&](int tid, int nth) {   // fixed threads: MKL rounds differently on different threads
-        std::vector<T> V(static_cast<std::size_t>(k) * nb), H(nb * nb);
-        for (int q = tid; q < count; q += nth) {
-            const int i0 = q * nb, b = std::min(nb, k - i0), r = k - i0;
-            T* v = V.data();
-            for (int j = 0; j < b; ++j, v += r) {
-                std::fill(v, v + j, T(0));
-                v[j] = T(1);
-                if (r > j + 1) std::memcpy(v + j + 1, &p.A(i0 + j + 2, i0 + j), sizeof(T) * (r - j - 1));
-            }
-            std::fill(H.begin(), H.end(), T(0));
-            if constexpr (std::is_same_v<T, double>) dlarft_("F", "C", &r, &b, V.data(), &r, p.tau.data() + i0, H.data(), &nb);
-            else slarft_("F", "C", &r, &b, V.data(), &r, p.tau.data() + i0, H.data(), &nb);
-            auto& [vt, h, vn] = p.blocks[q];
-            if (!vt.set(V.data(), r, true, b, r, alone) || !h.set(H.data(), nb, false, b, b, alone) || !vn.set(V.data(), r, false, r, b, alone)) ok = false;
-        }
-    });
-    if (!ok) return false;
-    Mat<T>&W = p.W, &HW = p.HW;
-    W.resize(nb, m);
-    HW.resize(nb, m);
-    for (int q = count - 1; q >= 0; --q) {
-        auto& [vt, h, vn] = p.blocks[q];
-        T* z = Z + q * nb + 1;
-        if (!vt.multiply(z, n, false, m, W.data(), nb, run) || !h.multiply(W.data(), nb, false, m, HW.data(), nb, run)
-            || !vn.multiply(HW.data(), nb, false, m, z, n, run, false, T(-1), true)) return false;
-    }
-    return true;
-}
-
-/// part.Z = upper triangle of C diag(w) C^T for the first m columns; tiles: see Packed::multiply.
-template <class T> bool upperSquare(EigenSplit::Part<T>& part, int m, const Eigen::VectorXd& w, const unsigned char* tiles = nullptr)
-{
-    const Mat<T>& C = part.C;
-    const int n = static_cast<int>(C.rows());
-    Mat<T>&Cw = part.Y, &U = part.Z;
-    U.resize(n, n);
-    const bool given = w.size() == 0;   // C G is in Cw already
-    const bool twice = !given && (w.head(m).array() == 2.0).all();   // the usual density: factor 2 is exact, no weighted copy of C
-    if (!twice && !given) {
-        if (Cw.rows() != n || Cw.cols() < m) Cw.resize(n, m);
-        onThreads([&](int tid, int nth) { for (int j = tid; j < m; j += nth) Cw.col(j) = static_cast<T>(w(j)) * C.col(j); });
-    }
-    Packed<T>& left = part.left;
-    return left.set(twice ? C.data() : Cw.data(), n, false, n, m, run)
-        && left.multiply(C.data(), n, true, n, U.data(), n, run, true, twice ? T(2) : T(1), false, Shape::Full, Shape::Full, tiles);
-}
-template <class T, class Out> bool weightedSquare(EigenSplit::Part<T>& part, int m, const Eigen::VectorXd& w, Out& out)
-{
-    if (!upperSquare(part, m, w)) return false;
-    const Mat<T>& U = part.Z;
-    const int n = static_cast<int>(U.rows());
-    out.resize(n, n);
-    mirrorUpper(U, out);
-    return true;
-}
 double since(std::chrono::steady_clock::time_point& t)
 {
     const auto now = std::chrono::steady_clock::now();
@@ -178,6 +85,7 @@ bool XTB::splitFactorOverlap()
 {
     const int n = m_basis.nao;
     if (m_split && m_split->inv.rows() == n) return true;
+    completeOverlap();
     auto state = std::make_shared<EigenSplit>();
     MklThreadScope threads(splitThreads(maxThreads()));
     state->inv.resize(n, n);
@@ -216,7 +124,7 @@ template <typename T> bool XTB::splitPairDensityT(int m, const Eigen::VectorXd& 
         p.tiles_part = std::accumulate(p.tiles.begin(), p.tiles.end(), 0.0, [](double s, unsigned char v) { return s + __builtin_popcount(v); }) / (3.0 * all);
     }
     static const double limit = [] { const char* e = std::getenv("CURCUMA_DENSITY_TILES"); return e ? std::atof(e) : 0.8; }();   // diagnostic, 0: off
-    if (!upperSquare(p, m, occ, p.tiles_part > limit ? nullptr : p.tiles.data())) return false;
+    if (!p.upperSquare(m, occ, p.tiles_part > limit ? nullptr : p.tiles.data())) return false;
     const Mat<T>& U = p.Z;
     onThreads([&](int tid, int nth) {
         for (int jat = tid; jat < nat; jat += nth) {
@@ -241,9 +149,10 @@ void XTB::completeDensity()
     if (!m_density_pairs) return;
     if (m_channels) { completeSpinDensity(); return; }
     m_density_pairs = false;
+    if (m_local_last) { completeLocalDensity(); return; }
     MklThreadScope threads(effectiveIntraThreads(m_atomcount));
-    const bool ok = m_split->pending_f ? weightedSquare(m_split->f, m_split->ncol, m_wfn.focc, m_wfn.P)
-                                       : weightedSquare(m_split->d, m_split->ncol, m_wfn.focc, m_wfn.P);
+    const bool ok = m_split->pending_f ? m_split->f.weightedSquare(m_split->ncol, m_wfn.focc, m_wfn.P)
+                                       : m_split->d.weightedSquare(m_split->ncol, m_wfn.focc, m_wfn.P);
     if (!ok) throw std::runtime_error("density of the last SCF iteration: no memory");
 }
 
@@ -264,14 +173,9 @@ template <typename T> bool XTB::splitEigensolveT(const Matrix& F, const std::fun
     }
     if (!p.ready) {
         if constexpr (std::is_same_v<T, double>) s.f = {};   // FP32 iterations are over
-        const Mat<T> inv = s.inv.template cast<T>();
-        if (!p.inv.set(inv.data(), n, false, n, n, run) || !p.inv_t.set(inv.data(), n, true, n, n, run)) { s.newOverlap(); return false; }
-        p.ready = true;
+        if (!p.setInverseFactor(s.inv)) { s.newOverlap(); return false; }
     }
-    // F = T + T^T, T lower triangular with half the diagonal: A = Y + Y^T with Y = L^-1 (L^-1 T)^T, n^3 operations instead of 4/3 n^3
-    const int lda = avx512::paddedRows<T>(n);
-    p.A.resize(lda, n);
-    p.Z.resize(n, n);
+    p.resize(n);   // the lower triangle of F with half the diagonal goes to p.A
     if (m_fock_pairs) {
         const PairBlocks& B = m_pair_blocks;
         onThreads([&](int tid, int nth) { for (int j = tid; j < n; j += nth) std::fill_n(&p.A(0, j), n, T(0)); });
@@ -295,48 +199,31 @@ template <typename T> bool XTB::splitEigensolveT(const Matrix& F, const std::fun
             for (int i = j + 1; i < n; ++i) p.A(i, j) = static_cast<T>(f[i]);
         }
     });
-    if (!p.inv.multiply(p.A.data(), lda, false, n, p.Z.data(), n, run, false, T(1), false, Shape::Lower, Shape::Lower)
-        || !p.inv.multiply(p.Z.data(), n, true, n, p.A.data(), lda, run, false, T(1), false, Shape::Lower, Shape::Upper)) return false;
-    onThreads([&](int tid, int nth) {   // upper triangle of the sum; the lower one is only read
-        const int nb = 64, blocks = (n + nb - 1) / nb;
-        for (int bj = tid; bj < blocks; bj += nth)
-            for (int bi = 0; bi <= bj; ++bi)
-                for (int j = bj * nb; j < std::min(n, (bj + 1) * nb); ++j)
-                    for (int i = bi * nb; i < std::min(j + 1, (bi + 1) * nb); ++i) p.A(i, j) += p.A(j, i);
-    });
+    if (!p.standardForm()) return false;
     m_t_xfx += since(t);
 
-    p.d.assign(n, T(0));
-    p.e.assign(n, T(0));
-    p.tau.assign(n, T(0));
     bool reduced = false;
-    placed([&] { reduced = avx512::reduceToTridiagonal(n, p.A.data(), lda, p.d.data(), p.e.data(), p.tau.data()); });
+    placed([&] { reduced = p.reduce(); });
     if (!reduced) return false;
     // how many orbitals have electrons is known with the eigenvalues only: a guess with margin, all of them if it does not suffice
-    static thread_local avx512::DivideConquer<T> dc;
-    Mat<T>& Y = p.Y;
     Vector eps(n);
     Eigen::VectorXd occ;
     int m = 0;
     const int homo = static_cast<int>(std::ceil(m_wfn.nocc / 2.0));
     for (int want = std::min(n, homo + 8 + n / 50);; want = n) {
-        std::vector<T> d = p.d;
-        Y.resize(n, want);
-        if (!dc.solve(n, d.data(), p.e.data(), want, p.Z.data(), Y.data())) return false;
-        for (int i = 0; i < n; ++i) eps(i) = d[i];
+        if (!p.vectors(want, eps, p.Y)) return false;
         occupationsFromEps(eps, occ, m);
         if (m <= want) break;
     }
     m_t_diag += since(t);
     if (s.energies_only) { m_wfn.eps = eps; return true; }
     if (m <= 0) return false;
-    p.C.resize(n, m);
-    if (!applyQ(p, Y.data(), m) || !p.inv_t.multiply(Y.data(), n, false, m, p.C.data(), n, run, false, T(1), false, Shape::Upper)) return false;
+    if (!p.orbitals(m)) return false;
     m_t_back += since(t);
 
     if (s.eigen_only) { m_wfn.eps = eps; s.ncol = m; return true; }
     m_density_pairs = m_density_pairs_ok && splitPairDensityT<T>(m, occ, &PairBlocks::Column::p);
-    if (!m_density_pairs && !weightedSquare(p, m, occ, m_wfn.P)) return false;
+    if (!m_density_pairs && !p.weightedSquare(m, occ, m_wfn.P)) return false;
     m_wfn.eps = eps;
     m_wfn.focc = occ;
     m_wfn.C.resize(0, 0);
@@ -385,7 +272,7 @@ bool XTB::splitSpinSolve(const Matrix& Fa, const Matrix& Fb)
         if (m > m_split->ncol) return false;
         if (m == 0) { P[s] = Matrix::Zero(n, n); W[s] = P[s]; continue; }
         const auto form = [&](auto& part) {
-            return weightedSquare(part, m, occ[s], P[s]) && (fp32 || weightedSquare(part, m, occ[s].cwiseProduct(m_wfn.eps), W[s]));
+            return part.weightedSquare(m, occ[s], P[s]) && (fp32 || part.weightedSquare(m, occ[s].cwiseProduct(m_wfn.eps), W[s]));
         };
         if (!(fp32 ? form(m_split->f) : form(m_split->d))) return false;
     }
@@ -414,12 +301,13 @@ bool XTB::splitWeightedDensity(Matrix& W) const
 {
     if (!m_split || !m_split->valid || m_split->pending_f || m_split->r.last) return false;
     MklThreadScope threads(effectiveIntraThreads(m_atomcount));
-    return weightedSquare(m_split->d, m_split->ncol, m_wfn.focc.cwiseProduct(m_wfn.eps), W);
+    return m_split->d.weightedSquare(m_split->ncol, m_wfn.focc.cwiseProduct(m_wfn.eps), W);
 }
 
 /// The gradient has the same cutoff for its shell pairs as the blocks (S < 1e-19 elsewhere).
 bool XTB::splitWeightedPairs()
 {
+    if (m_local_last) return localWeightedPairs();
     if (m_channels) return spinWeightedPairs();
     if (!m_split || !m_split->valid || (m_split->pending_f && !m_split->r.last) || !m_pair_blocks.valid) return false;
     MklThreadScope threads(effectiveIntraThreads(m_atomcount));
@@ -456,7 +344,7 @@ void XTB::completeOrbitals()
         Mat<T> Y(n, n), C(n, n);   // every column from one solution: the occupied ones may differ from p.C within a degenerate level
         std::vector<T> d = p.d;
         avx512::DivideConquer<T> dc;
-        if (!dc.solve(n, d.data(), p.e.data(), n, p.Z.data(), Y.data()) || !applyQ(p, Y.data(), n)
+        if (!dc.solve(n, d.data(), p.e.data(), n, p.Z.data(), Y.data()) || !p.applyQ(Y.data(), n)
             || !p.inv_t.multiply(Y.data(), n, false, n, C.data(), n, run, false, T(1), false, Shape::Upper)) throw std::runtime_error("orbitals of the last SCF iteration");
         m_wfn.C = C.template cast<double>();
     };
@@ -500,6 +388,27 @@ template <int NA> CURCUMA_AVX512 void rowsTimesOrbitals(int nc, const int* at, c
     }
     for (int a = 0; a < 2 * NA; ++a)
         for (int l = 0; l < 2; ++l) _mm512_store_ps((a < NA ? FX + 32 * a : SX + 32 * (a - NA)) + 16 * l, v[a][l]);
+}
+/// The same with AVX2, one vector of orbitals after the other: 2 NA sums, the row of X and a factor fit into 16 registers.
+template <int NA, typename T> CURCUMA_AVX2 void rowsTimesOrbitalsAvx2(int nc, const int* at, const T* coeff, const T* X, T* FX, T* SX)
+{
+    using R = simd::Reg2<T>;
+    constexpr int L = 128 / static_cast<int>(sizeof(T));
+    for (int l = 0; l < L; l += R::W) {
+        typename R::V v[2 * NA];
+        _Pragma("GCC unroll 8") for (int a = 0; a < 2 * NA; ++a) v[a] = R::zero();
+        const T* k = coeff;
+        for (int c = 0; c < nc; ++c, k += 2 * NA) {
+            const typename R::V x = R::load(X + L * static_cast<std::size_t>(at[c]) + l);
+            _Pragma("GCC unroll 8") for (int a = 0; a < 2 * NA; ++a) v[a] = R::fma(R::all(k[a]), x, v[a]);
+        }
+        for (int a = 0; a < NA; ++a) { R::store(FX + L * a + l, v[a]); R::store(SX + L * a + l, v[NA + a]); }
+    }
+}
+template <int NA, typename T> void rowProducts(int nc, const int* at, const T* coeff, const T* X, T* FX, T* SX)
+{
+    if (simd::level() == simd::Level::Avx2) rowsTimesOrbitalsAvx2<NA>(nc, at, coeff, X, FX, SX);
+    else rowsTimesOrbitals<NA>(nc, at, coeff, X, FX, SX);
 }
 } // namespace
 
@@ -560,9 +469,9 @@ template <typename Real, class M, class Done> void XTB::pairProducts(const M& C,
                     const std::size_t at = L * static_cast<std::size_t>(B.first_ao[iat] + a);
                     for (int w = 0; w < wide; ++w) {
                         Real *x = X + w * N, *fx = FX + w * N + at, *sx = SX + w * N + at;
-                        if (step == 4) rowsTimesOrbitals<4>(nc, from.data(), coeff.data(), x, fx, sx);
-                        else if (step == 2) rowsTimesOrbitals<2>(nc, from.data(), coeff.data(), x, fx, sx);
-                        else rowsTimesOrbitals<1>(nc, from.data(), coeff.data(), x, fx, sx);
+                        if (step == 4) rowProducts<4>(nc, from.data(), coeff.data(), x, fx, sx);
+                        else if (step == 2) rowProducts<2>(nc, from.data(), coeff.data(), x, fx, sx);
+                        else rowProducts<1>(nc, from.data(), coeff.data(), x, fx, sx);
                     }
                     a += step;
                 }
@@ -878,7 +787,7 @@ bool XTB::refineStep()
         p.Y.resize(n, n);
         if (!dc.solve(n, d.data(), p.e.data(), n, p.Z.data(), p.Y.data())) return refuse();
         r.Cv.resize(n, nv);
-        if (!applyQ(p, p.Y.data() + static_cast<std::size_t>(n) * own, nv)
+        if (!p.applyQ(p.Y.data() + static_cast<std::size_t>(n) * own, nv)
             || !p.inv_t.multiply(p.Y.data() + static_cast<std::size_t>(n) * own, n, false, nv, r.Cv.data(), n, run, false, 1.0f, false, Shape::Upper)) return refuse();
         r.ev.assign(d.begin() + m, d.end());
         s.d.C.resize(n, m);
@@ -1064,13 +973,18 @@ bool XTB::splitSpinSolve(const Matrix&, const Matrix&) { return false; }
 bool XTB::splitFactorOverlap() { return false; }
 bool XTB::splitEigensolve(const Matrix&, const std::function<void(const std::function<void()>&)>&) { return false; }
 bool XTB::splitWeightedDensity(Matrix&) const { return false; }
-bool XTB::splitWeightedPairs() { return false; }
+bool XTB::splitWeightedPairs() { return m_local_last && localWeightedPairs(); }
 void XTB::completeOrbitals() {}
 bool XTB::refineStep() { return false; }
 bool XTB::refineCarry() { return false; }
 bool XTB::refineEigenvectors(bool) { return false; }
-void XTB::completeDensity() {}
-void XTB::splitNewOverlap() { m_channels = false; m_pair_blocks.valid = false; }
+void XTB::completeDensity()
+{
+    if (!m_density_pairs) return;
+    m_density_pairs = false;
+    if (m_local_last) completeLocalDensity();
+}
+void XTB::splitNewOverlap() { m_channels = false; m_pair_blocks.valid = m_density_pairs = m_fock_pairs = false; }
 void XTB::splitDrop() {}
 #endif
 

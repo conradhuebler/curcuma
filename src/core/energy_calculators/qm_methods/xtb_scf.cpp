@@ -628,12 +628,13 @@ int XTB::splitThreads(int all) const
 
 bool XTB::solveEigen(const Matrix& F, const Matrix& S)
 {
-    ensureHostIntegrals(__func__);   // Claude Generated (Oct 2026): host copies of S/H0/L/gamma are lazy
+    if (!m_s_pairs) ensureHostIntegrals(__func__);   // Claude Generated (Oct 2026): host copies of S/H0/L/gamma are lazy
     const int nao = m_basis.nao;
     m_wfn.W_valid = false;            // only the purification path supplies W directly
     m_carry_pending = false;
     m_density_pairs = false;          // every solver but the split one writes the whole P
     splitDrop();
+    m_local_last = false;
     if (m_carry_active) {             // orbitals of the previous geometry (xtb_orbital_carry.cpp, Claude Generated, Dec 2026)
         const auto t0 = std::chrono::steady_clock::now();
         const bool done = carryStep(F, S);
@@ -657,7 +658,7 @@ bool XTB::solveEigen(const Matrix& F, const Matrix& S)
         }
     }
 
-    // Processors with the AVX-512 products (xtb_eigen_split.cpp, Claude Generated, Dec 2026)
+    // Processors with the own matrix products (xtb_eigen_split.cpp, Claude Generated, Dec 2026)
     const auto split = [&] {
         if (!m_split_ok || !splitEigensolveAllowed()) return false;
 #ifdef CURCUMA_XTB_FAST_EIG
@@ -692,6 +693,8 @@ bool XTB::solveEigen(const Matrix& F, const Matrix& S)
         m_pseudo_c_valid = false;
         return true;
     };
+    if (m_fock_pairs && m_local_reach > 0.0 && localDensityStep()) return true;
+    completeOverlap();   // every other solver reads m_S
     if (m_fock_pairs) {   // F is given as blocks of atom pairs, only the split solve reads them
         if (m_x_pending && split()) return true;
         completeFock();

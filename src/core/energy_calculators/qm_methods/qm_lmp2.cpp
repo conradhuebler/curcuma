@@ -20,6 +20,7 @@
  */
 
 #include "qm_lmp2.h"
+#include "src/core/blas_threads.h"
 #include "src/core/gpu_fallback.h"
 
 #include "qm_engine.h"
@@ -900,6 +901,7 @@ bool activeDipoleMatrices(const std::vector<GTO::Orbital>& basis, const Matrix& 
 // Claude Generated (Oct 2026, WP15). Needs a converged closed-shell RHF (Calculation() first).
 bool QMEngine::computeLMP2(const qmint::LMP2Options& opt, qmint::LMP2Result& res)
 {
+    const curcuma::ScopedBlasThreads blas_threads(m_threads);   // BLAS and Eigen on -threads, not on every core
     res = qmint::LMP2Result();
     if (cosxActive()) {  // Nov 2026: correlated methods need the exact-exchange reference
         CurcumaLogger::error("QM: LMP2 is not implemented with -qm.exchange_method cosx (use -qm.exchange_method exact)");

@@ -16,8 +16,12 @@
  * Layout as in BLIS/GotoBLAS: A in panels of 3 vectors of rows, B in panels of 8 columns, blocks of KC columns of A; a block of
  * MC rows of A stays in the L2 cache. The inner kernel holds 3 vectors x 8 columns of C in 24 registers. bf16: columns k and
  * k + 1 of A next to each other, the same for the rows of B.
+ *
+ * Without AVX-512 the same layout with AVX2 and FMA (kernelAvx2): the 24 x 8 tile (FP64) in four parts of 3 vectors x 4 columns. No bf16.
  */
 #pragma once
+
+#include "simd_level.h"
 
 #include <algorithm>
 #include <atomic>
@@ -46,6 +50,8 @@ template <class K> bool available()
     static const bool ok = [] {
         const char* e = std::getenv("CURCUMA_AVX512_PRODUCT");   // 0 = always the BLAS
         if (e && *e == '0') return false;
+        if (simd::level() == simd::Level::Avx2) return !std::is_same_v<K, BF16>;
+        if (simd::level() != simd::Level::Avx512) return false;
         const bool base = __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("avx512dq");
         if constexpr (std::is_same_v<K, BF16>) return base && __builtin_cpu_supports("avx512bf16");
         else return base && __builtin_cpu_is("amd");
@@ -79,30 +85,95 @@ CURCUMA_AVX512_BF16 inline void toBF16(const float* x, BF16* y, int n)
     }
 }
 
-/// Packs W rows (fewer at the end: zeros) and kc columns of op(X): element (r, k) to out[W k + r], bf16: out[W k + 2 r + (0|1)] for the pair k, k + 1.
-template <class K, int W> CURCUMA_AVX512_BF16 void pack(const typename Traits<K>::Real* X, std::int64_t ld, bool trans, int rows, int kc, K* out)
+/// Packs W rows (fewer at the end: zeros) and kc columns of op(X): element (r, k) to out[W k + r].
+template <class K, int W> CURCUMA_AVX2 void packReal(const K* X, std::int64_t ld, bool trans, int rows, int kc, K* out)
 {
-    using Real = typename Traits<K>::Real;
-    constexpr int step = Traits<K>::step;
     rows = std::min(rows, W);
-    alignas(64) Real t[W * 16];
     for (int k0 = 0; k0 < kc; k0 += 16) {
-        const int nk = std::min(16, kc - k0), full = (nk + step - 1) / step * step;
+        const int nk = std::min(16, kc - k0);
+        K* const t = out + static_cast<std::size_t>(k0) * W;
+        if (rows < W) std::memset(t, 0, sizeof(K) * W * nk);
+        if (trans)
+            for (int r = 0; r < rows; ++r) { const K* x = X + k0 + r * ld; for (int k = 0; k < nk; ++k) t[k * W + r] = x[k]; }
+        else
+            for (int k = 0; k < nk; ++k) std::memcpy(t + k * W, X + (k0 + k) * ld, sizeof(K) * rows);
+    }
+}
+/// The same rounded to bf16, two columns next to each other: out[W k + 2 r + (0|1)] for the pair k, k + 1.
+template <int W> CURCUMA_AVX512_BF16 void packHalf(const float* X, std::int64_t ld, bool trans, int rows, int kc, BF16* out)
+{
+    rows = std::min(rows, W);
+    alignas(64) float t[W * 16];
+    for (int k0 = 0; k0 < kc; k0 += 16) {
+        const int nk = std::min(16, kc - k0), full = (nk + 1) / 2 * 2;
         if (rows < W || nk < full) std::memset(t, 0, sizeof(t));
         if (trans)
-            for (int r = 0; r < rows; ++r) { const Real* x = X + k0 + r * ld; for (int k = 0; k < nk; ++k) t[k * W + r] = x[k]; }
+            for (int r = 0; r < rows; ++r) { const float* x = X + k0 + r * ld; for (int k = 0; k < nk; ++k) t[k * W + r] = x[k]; }
         else
-            for (int k = 0; k < nk; ++k) std::memcpy(t + k * W, X + (k0 + k) * ld, sizeof(Real) * rows);
-        if constexpr (step == 1) std::memcpy(out + static_cast<std::size_t>(k0) * W, t, sizeof(Real) * W * nk);
-        else {
-            alignas(64) BF16 b[W * 16];
-            toBF16(t, b, W * full);
-            for (int k = 0; k < full; k += 2) {
-                BF16* o = out + static_cast<std::size_t>(k0 + k) * W;
-                const BF16 *u = b + k * W, *v = u + W;
-                for (int r = 0; r < W; ++r) { o[2 * r] = u[r]; o[2 * r + 1] = v[r]; }
-            }
+            for (int k = 0; k < nk; ++k) std::memcpy(t + k * W, X + (k0 + k) * ld, sizeof(float) * rows);
+        alignas(64) BF16 b[W * 16];
+        toBF16(t, b, W * full);
+        for (int k = 0; k < full; k += 2) {
+            BF16* o = out + static_cast<std::size_t>(k0 + k) * W;
+            const BF16 *u = b + k * W, *v = u + W;
+            for (int r = 0; r < W; ++r) { o[2 * r] = u[r]; o[2 * r + 1] = v[r]; }
         }
+    }
+}
+template <class K, int W> void pack(const typename Traits<K>::Real* X, std::int64_t ld, bool trans, int rows, int kc, K* out)
+{
+    if constexpr (std::is_same_v<K, BF16>) packHalf<W>(X, ld, trans, rows, kc, out);
+    else packReal<K, W>(X, ld, trans, rows, kc, out);
+}
+
+/// NV vectors of rows (first rows at[..]) times NC columns of the tile, AVX2: at most 3 x 4, all that 16 registers can hold.
+template <class T, int NV, int NC> CURCUMA_AVX2 inline void partAvx2(const int* at, int kc, const T* a, const T* b, T* c, std::int64_t ldc, int rows, T alpha)
+{
+    using R = simd::Reg2<T>;
+    constexpr int step = 3 * 64 / static_cast<int>(sizeof(T));
+    typename R::V s[NC][NV];
+    const T* av[NV];
+    _Pragma("GCC unroll 3") for (int i = 0; i < NV; ++i) av[i] = a + at[i];
+    _Pragma("GCC unroll 4") for (int j = 0; j < NC; ++j) _Pragma("GCC unroll 3") for (int i = 0; i < NV; ++i) s[j][i] = R::zero();
+    for (int k = 0; k < kc; ++k, b += 8) {
+        typename R::V x[NV];
+        _Pragma("GCC unroll 3") for (int i = 0; i < NV; ++i) x[i] = R::load(av[i] + step * static_cast<std::ptrdiff_t>(k));
+        _Pragma("GCC unroll 4") for (int j = 0; j < NC; ++j) {
+            const typename R::V y = R::all(b[j]);
+            _Pragma("GCC unroll 3") for (int i = 0; i < NV; ++i) s[j][i] = R::fma(x[i], y, s[j][i]);
+        }
+    }
+    const typename R::V f = R::all(alpha);
+    for (int j = 0; j < NC; ++j)
+        for (int i = 0; i < NV; ++i) {
+            const int left = std::min(rows - at[i], R::W);
+            T* p = c + j * ldc + at[i];
+            if (left == R::W) { R::store(p, R::fma(s[j][i], f, R::load(p))); continue; }
+            T t[R::W] = {};   // with FMA like the full vectors: the bits must not depend on the place in the tile
+            for (int l = 0; l < left; ++l) t[l] = p[l];
+            R::store(t, R::fma(s[j][i], f, R::load(t)));
+            for (int l = 0; l < left; ++l) p[l] = t[l];
+        }
+}
+template <class T, int NV> CURCUMA_AVX2 inline void columnsAvx2(const int* at, int kc, const T* a, const T* b, T* c, std::int64_t ldc, int rows, int cols, T alpha)
+{
+    for (int j = 0; j < cols; j += 4) switch (cols - j) {
+        case 1: partAvx2<T, NV, 1>(at, kc, a, b + j, c + j * ldc, ldc, rows, alpha); break;
+        case 2: partAvx2<T, NV, 2>(at, kc, a, b + j, c + j * ldc, ldc, rows, alpha); break;
+        case 3: partAvx2<T, NV, 3>(at, kc, a, b + j, c + j * ldc, ldc, rows, alpha); break;
+        default: partAvx2<T, NV, 4>(at, kc, a, b + j, c + j * ldc, ldc, rows, alpha);
+        }
+}
+/// kernel() for the rows in mask (bits 0 to 2, 64 bytes of rows each) with AVX2.
+template <class T> CURCUMA_AVX2 void kernelAvx2(unsigned mask, int kc, const T* a, const T* b, T* c, std::int64_t ldc, int rows, int cols, T alpha)
+{
+    constexpr int W = simd::Reg2<T>::W;
+    int at[6], nv = 0;
+    for (int h = 0; h < 6; ++h) if ((mask >> (h / 2) & 1u) && h * W < rows) at[nv++] = h * W;
+    for (int v = 0; v < nv; v += 3) {
+        if (nv - v >= 3) columnsAvx2<T, 3>(at + v, kc, a, b, c, ldc, rows, cols, alpha);
+        else if (nv - v == 2) columnsAvx2<T, 2>(at + v, kc, a, b, c, ldc, rows, cols, alpha);
+        else columnsAvx2<T, 1>(at + v, kc, a, b, c, ldc, rows, cols, alpha);
     }
 }
 
@@ -183,13 +254,16 @@ template <int V> CURCUMA_AVX512 inline void kernelRows(const int* at, int kc, co
 /// The vectors of rows in mask (bits 0 to 2).
 template <class K, class Real> void kernelMasked(unsigned mask, int kc, const K* a, const K* b, Real* c, std::int64_t ldc, int rows, int cols, Real alpha)
 {
-    if constexpr (Traits<K>::step == 1)
+    if constexpr (Traits<K>::step == 1) {
+        static const bool avx2 = simd::level() == simd::Level::Avx2;
+        if (avx2) { kernelAvx2(mask, kc, a, b, c, ldc, rows, cols, alpha); return; }
         if (mask != 7u) {
             static constexpr int at[7][2] = { { 0, 0 }, { 0, 0 }, { 1, 1 }, { 0, 1 }, { 2, 2 }, { 0, 2 }, { 1, 2 } };
             if (mask == 3u || mask == 5u || mask == 6u) kernelRows<2>(at[mask], kc, a, b, c, ldc, rows, cols, alpha);
             else kernelRows<1>(at[mask], kc, a, b, c, ldc, rows, cols, alpha);
             return;
         }
+    }
     kernel(kc, a, b, c, ldc, rows, cols, alpha);
 }
 #endif

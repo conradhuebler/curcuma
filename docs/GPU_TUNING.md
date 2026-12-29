@@ -138,7 +138,7 @@ The profile's `eig FP32 / eig FP64 / density P` rows say how much of the run is 
 
 | Option | Default | Effect / when to change |
 |---|---|---|
-| `-gpu_density_devices all\|0,1,2\|solver\|none` | **all visible devices** under the same condition as the eigensolve above, else off | Helper devices for the density (the calculation's own device is always one of the workers and is skipped in the list). `solver` reuses `-gpu_eigensolver_devices`, `none` switches it off. Needs the screened storage (`-gpu_sparse_integrals`, automatic for large systems). |
+| `-gpu_density_devices all\|0,1,2\|solver\|none` | **all visible devices** under the same condition as the eigensolve above, else off; Intel GPUs: off | Helper devices for the density (the calculation's own device is always one of the workers and is skipped in the list). `solver` reuses `-gpu_eigensolver_devices`, `none` switches it off. Needs the screened storage (`-gpu_sparse_integrals`, automatic for large systems). |
 | `-gpu_density_min_nao N` | 4000 | Below N basis functions the single-device kernel is used (polymer, nao 2975: the split is 10 % slower). |
 | `CURCUMA_GPU_OCC_STEP=0` | unset = on | CUDA: full FP64 pseudo steps instead of the occupied orbitals only; for comparison. MD step at 2910 atoms gfn2 2.9 s with it, full steps 9.3 s ([SQM_SYCL.md](SQM_SYCL.md#fp64-pseudo-steps-for-the-occupied-orbitals-on-cuda)). |
 | `-gpu_pair_kernels auto\|on\|off` | auto = on | gfn1/gfn2 without a cell: faster integral, gradient and pair kernels of Dec 2026, FP32 D4 three-body term, pair list kept over geometries. On CUDA measured Dec 27, 2026 (RTX A4500): MD step 1.3 to 2.3 times shorter from 231 to 2910 atoms; `off` = former kernels ([SQM_SYCL.md](SQM_SYCL.md#pair-kernels-on-cuda)). |

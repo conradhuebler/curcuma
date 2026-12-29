@@ -50,6 +50,7 @@ enum class LargeSystemMode {
     Fragments,  // disconnected-fragment SCF
     DC,         // divide-and-conquer overlapping fragments
     Sparse,     // sparse build + non-orthogonal purification
+    Local,      // localised occupied orbitals in the SCF of XTB itself (xtb_local_density.h), no driver
 };
 
 /// Parse a user string to a LargeSystemMode. Unknown / empty -> None (dense).
@@ -59,6 +60,7 @@ inline LargeSystemMode parseLargeSystemMode(const std::string& s)
     if (s == "fragments" || s == "frag" || s == "fragment") return LargeSystemMode::Fragments;
     if (s == "dc" || s == "divide-conquer" || s == "divide_and_conquer") return LargeSystemMode::DC;
     if (s == "sparse") return LargeSystemMode::Sparse;
+    if (s == "local") return LargeSystemMode::Local;
     return LargeSystemMode::None;
 }
 
@@ -69,6 +71,7 @@ inline const char* largeSystemModeName(LargeSystemMode m)
     case LargeSystemMode::Fragments: return "fragments";
     case LargeSystemMode::DC:        return "dc";
     case LargeSystemMode::Sparse:    return "sparse";
+    case LargeSystemMode::Local:     return "local";
     }
     return "none";
 }

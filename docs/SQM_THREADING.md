@@ -492,7 +492,7 @@ that need two digits, products with factors rounded to bf16 (`vdpbf16ps`). GFLOP
 | bf16 | 143 (falls back) | 589 | 422 | 2090 |
 
 If only the upper triangle is needed, half of that time is saved as well. Used by `-scf_carry_orbitals` and by the eigensolve in parts below; bf16 only
-for the rotation angles. FP64 and FP32 only on AMD processors with AVX-512, bf16 on every processor that has it; else MKL.
+for the rotation angles. FP64 and FP32 with AVX-512 on AMD, with AVX2 on processors without AVX-512 ([below](#avx2-kernels-dec-28-2026)), bf16 on every processor that has it; else MKL.
 `CURCUMA_AVX512_PRODUCT=0`: always MKL. Test: ctest `avx512_product` (1152 cases). Not measured: Zen 4 (AVX-512 in two halves,
 probably no gain in FP64 and FP32), Intel processors, more than one CCD.
 
@@ -565,7 +565,7 @@ D4 part per iteration incl. the set-up of the geometry, 1410 atoms: 35.7 to 6.1 
 
 ## Eigensolve in parts (Dec 25, 2026, AI-generated, machine-tested)
 
-`xtb_eigen_split.cpp`, default on AMD processors with AVX-512 from 200 basis functions, closed shell, no cell, `-eigensolver` not changed.
+`xtb_eigen_split.cpp`, default on AMD processors with AVX-512 and on every x86-64 processor with AVX2 and without AVX-512 (Dec 28, 2026), from 200 basis functions, closed shell, no cell, `-eigensolver` not changed.
 `CURCUMA_AVX512_PRODUCT=0` restores the LAPACK path; other processors always use it.
 
 - L^-1 once per geometry, without L ([setup](#setup-of-a-geometry-dec-26-2026)); reduction and back transformation are triangular products with it. F is split into a lower triangle and its
@@ -802,7 +802,7 @@ The first version of this section (Dec 25) named larger errors: the script had r
 ### FP64 iterations without an eigensolve (Dec 27, 2026)
 
 AI-generated, machine-tested. `XTB::refineStep` in `xtb_eigen_split.cpp`, default on where the eigensolve in parts and the blocks of atom pairs are used
-(AMD with AVX-512, molecules, no spin polarisation, from 200 basis functions); `-scf_refine_max_angle 0` switches it off.
+(AVX-512 on AMD or AVX2, molecules, no spin polarisation, from 200 basis functions); `-scf_refine_max_angle 0` switches it off.
 
 The last FP32 solution gives all orbitals. An FP64 iteration then rotates the occupied ones, C_o in FP64, C_v in FP32:
 
@@ -966,7 +966,9 @@ MD, ms for the whole run, Ryzen 9 9950X3D:
 - The first row is the case of a batch system that gives a job as many cores as threads.
 - 173 atoms, gfn1 and gfn2 alone: about 3 % slower. 1410 atoms, gfn2: no difference (measured with 2000).
 - Fully passive waiting (0) costs a single gfn2 run about 40 %; 5000 and 20000 are slower than 1000 for a single run and for two.
-- Not tested: other processors, native HF/DFT, GPU runs, macOS and Windows (unchanged there), start through `ld.so` (no restart, default of libgomp).
+- Native HF/DFT (Dec 29, 2026; caffeine, RI-JK, 8 threads, s, best of 3): hf alone 0.92 with 1000 and with 300000, 0.97 passive; b3lyp 3.22, 3.22, 3.27. Three
+  hf runs at once on 8 cores with SMT (n = 1): 2.25 with 1000, 2.22 passive, stopped after 20 s with 300000. The default stays 1000.
+- Not tested: other processors, GPU runs, macOS and Windows (unchanged there), start through `ld.so` (no restart, default of libgomp).
 - Test programs of their own do not restart; `xtb_fp64_refine_*`, `xtb_carry_orbitals_*` and `lobpcg` get the variable from ctest.
 
 ### More than eight threads, several molecules (Dec 27, 2026)
@@ -1077,7 +1079,7 @@ Checks: gradients against LAPACK at 1e-9: at most 1.3e-9 Eh/A (cation, triplet, 
 **Blocks of atom pairs and rotation steps with two sets of orbitals** (`xtb_spin_channels.cpp`, `solveSpinPairs`). The density of spin s is half of that of a closed shell with
 2 n_s electrons in F_s. Each spin runs as such a closed shell through the existing eigensolve in parts, rotation steps and densities on atom pairs;
 P, Pm and the entropy are the half sum and the half difference. The spin term of the gradient is part of W: W' = (W_a + W_b)/2 - Pm (u_a + u_b)/2.
-Fewer than one electron of one spin (H atom), processors without AVX-512 and `-scf_pseudo_diag_cpu` keep the former path.
+Fewer than one electron of one spin (H atom), processors without the own products and `-scf_pseudo_diag_cpu` keep the former path.
 
 | MD, ms per step, cation, 8 threads | before | now | without polarisation |
 |---|---|---|---|
@@ -1089,6 +1091,118 @@ atoms, cation and triplet, both methods, at most 2.2e-9 Eh/A, 1 against 8 thread
 24 Mn complexes with gfn1 do not converge in 150 iterations on either path. Differences: 3.4e-7 Eh/A, all of it the error of the difference formula at one atom
 (16 times larger at twice the step). ctest `xtb_spin_split_*` fails when no rotation step runs. Not tested: optimisations, NVE, more than 336 atoms.
 Intel GPUs do the same: [SQM_SYCL.md](SQM_SYCL.md), "Spin polarisation". CUDA and ROCm keep two eigensolves per iteration.
+
+## AVX2 kernels (Dec 28, 2026)
+
+AI-generated, machine-tested. The eigensolve in parts, the rotation steps and the spin channels needed AVX-512 (on AMD); a processor with AVX2 only took the
+LAPACK path. Now the kernels exist for AVX2 with FMA as well, chosen at run time (`simd_level.h`): the matrix products (the packed layout is the same, a
+tile is computed in parts of 3 vectors x 4 columns), the loops of the tridiagonal reduction (`avx512_tridiagonal_kernels.h`, compiled twice, 4 instead of 8 columns
+at a time) and F C / S C of the rotation steps. Everything else is shared. Single point with gradient, wall time, 8 threads, best of 2 or 3 (3000 atoms: 1),
+all three on the same Ryzen 9 9950X3D:
+
+| atoms | LAPACK (MKL), the path before on AVX2 | own, AVX2 | own, AVX-512 |
+|---|---:|---:|---:|
+| 231, gfn2 | 0.16 s | 0.11 s | 0.08 s |
+| 648, gfn2 | 0.51 s | 0.28 s | 0.18 s |
+| 1410, gfn2 / gfn1 | 6.67 / 9.18 s | 2.39 / 3.27 s | 1.50 / 2.05 s |
+| 1500, gfn2 | 5.04 s | 1.89 s | 1.22 s |
+| 3000, gfn2 | 37.1 s | 12.4 s | 7.9 s |
+
+- The energies are equal to all printed digits (1e-8 Eh). The AVX-512 path is unchanged (same gradient files, same time).
+- Tests: the kernel tests and the tests of the eigensolve, of the rotation steps and of spin polarisation run a second time as `*_avx2*` with `CURCUMA_SIMD=avx2`.
+- **Forced with `CURCUMA_SIMD=avx2` on a processor with AVX-512; not run on one without it** (Intel Core, Zen 2, Zen 3). Intel processors with AVX-512 keep MKL,
+  because it uses AVX-512 there; not measured.
+- LAPACK is still needed for small parts (`dpotrf`, `dtrtri`, `dlarft`, `dlaed4`, `dstedc` of the leaves). With OpenBLAS instead of MKL: next section.
+
+## OpenBLAS instead of MKL (Dec 28, 2026)
+
+AI-generated measurement. Two builds of the same source, `USE_MKL=ON` and `USE_MKL=OFF -DBLA_VENDOR=OpenBLAS` (OpenBLAS 0.3.34, OpenMP build, its Cooperlake
+kernels; BLAS and LAPACK symbols checked with `LD_DEBUG=bindings`), Ryzen 9 9950X3D, 8 threads, runs of the two alternating, best of 1 to 3, whole program:
+
+| calculation | MKL | OpenBLAS |
+|---|---:|---:|
+| gfn2, 231 / 1500 atoms, gradient | 0.08 / 1.18 s | 0.08 / 1.17 s |
+| gfn2, 1500 atoms, `CURCUMA_SIMD=avx2` | 1.82 s | 1.83 s |
+| gfn1, 1410 atoms, gradient | 1.99 s | 2.01 s |
+| gfn2, 3000 atoms, `-large_system_mode local` | 3.78 s | 3.77 s |
+| gfn2, 1500 atoms, LAPACK path (`CURCUMA_AVX512_PRODUCT=0`) | 4.78 s | 3.43 s |
+| gfn1, 1410 atoms, LAPACK path | 9.03 s | 7.15 s |
+| GFN-FF, 1500 atoms / 3000 atoms `cholesky` / 3000 atoms `sytrf` | 0.10 / 0.52 / 0.62 s | 0.10 / 0.49 / 0.72 s |
+| hf, caffeine, gradient: exact / `-qm.ri jk` | 11.27 / 2.65 s | 11.31 / 2.40 s |
+| b3lyp, caffeine, `-qm.ri jk`, gradient | 6.10 s | 5.44 s |
+| ri-mp2, caffeine, def2-SVP / def2-TZVP | 1.34 / 5.30 s | 1.05 / 4.08 s |
+| mp2 / ccsd, benzene | 0.57 / 11.95 s | 0.51 / 9.56 s |
+| lmp2, caffeine | 12.21 s | 11.20 s |
+
+- With the own kernels gfn1/gfn2 do not depend on the library any more. Of the rest only `sytrf` is slower with OpenBLAS (16 %).
+- Energies equal to all printed digits (`local`: 1e-8 Eh). Gradients: GFN-FF 1e-12, HF/DFT 3e-12, gfn1/gfn2 2e-6, LAPACK path 2e-5 Eh/A. The last two are the
+  convergence of the SCF: 1410 atoms differ by 0.9e-5 (own kernels) and 1.3 to 3.2e-5 (LAPACK path) from a run with `-scf_threshold 1e-9`, with either library.
+- Three runs each of gfn2 (231 and 1500 atoms, also the LAPACK path), GFN-FF and hf with OpenBLAS: bit-identical gradient files.
+- **Not tested:** an Intel processor (MKL is made for those), other thread counts, OpenBLAS with its own thread pool (pthreads).
+- **Fixed: with the OpenMP build of OpenBLAS GFN-FF crashed or hung at some `-threads`** (Dec 29, 2026; 1410 atoms: 4, 6 and 7 in every run). The workers of
+  `CxxThreadPool` started with the OpenMP default (all cores), the main thread with `-threads`; OpenBLAS resizes its process-wide state whenever this count changes between
+  calls. Workers now start with one OpenMP thread (CxxThreadPool `c514139`; without a pool `curcuma::serialThread`): 68 of 68 runs with 1 to 16 threads pass
+  (1410, 1500 and 2910 atoms). MKL was not affected.
+- ctest on the OpenBLAS build without `OMP_NUM_THREADS`: GFN-FF, EEQ, ConfSearch 142, MD 43 and gfn1/gfn2 43 tests pass; of the native QM 9 of 1011 fail. They
+  demand equal bits for different thread counts, the gradients differ by at most 5e-13 Eh/Bohr. Not tested: a sequential or pthread OpenBLAS, Intel processors.
+- The eigensolver test program timed out when three copies ran on 16 logical cores (0.45 s alone, over 12 s, MKL and OpenBLAS alike): waiting threads of libgomp spin. The
+  program curcuma limits this itself (section "Waiting threads"), test programs do not; ctest sets `OMP_WAIT_POLICY=passive` for these tests now.
+
+## One eigensolver for all methods (Dec 28, 2026)
+
+AI-generated, machine-tested. The eigensolve in parts was a set of member functions of the native xTB class. Its general part is now
+`curcuma::eig::SymmetricSolver<double|float>` (`symmetric_eigensolver.h`): matrices in, eigenvalues, orbitals and density out, no knowledge of a method.
+
+| caller | uses |
+|---|---|
+| gfn1/gfn2, `xtb_eigen_split.cpp` | FP64 and FP32, F C = S C eps with L^-1, wanted orbitals only, density on atom pairs |
+| `eigsolver::solveSymmetric` (`native_eigensolver.cpp`): HF/DFT, NDDO, EHT, `-eigensolver native` | FP64, A C = C eps, all orbitals, from 100 functions on; below, and without own kernels, the code before |
+
+`solveSymmetric` alone, random symmetric matrix, FP64, Ryzen 9 9950X3D, best of 2 to 5:
+
+| functions | 1 thread, before / now | 8 threads, before / now | 8 threads, AVX2 forced |
+|---|---:|---:|---:|
+| 200 | 4.2 / 2.3 ms | 2.8 / 1.1 ms | 1.1 ms |
+| 400 | 18.3 / 8.5 ms | 14.4 / 2.6 ms | - |
+| 800 | 112 / 45 ms | 79 / 9.0 ms | 11.6 ms |
+| 1600 | 692 / 214 ms | 584 / 43 ms | 60 ms |
+
+- Whole calculations: J/K dominates in HF/DFT (caffeine def2-TZVP with RI-JK 10.5 to 10.2 s, one run each); pm3/am1/mndo of PEO8 0.07 to 0.05 s.
+- gfn1/gfn2 bit-identical to before: 8 cases (231 to 1500 atoms, AVX2, FP64 only, spin polarisation, `local`). HF/DFT, NDDO, EHT: same printed energies, HF gradients
+  within 3e-13 Eh/A.
+- Accuracy: reconstruction of A 5e-15 instead of 1e-12 (relative) for a spectrum with deep core levels.
+- `solveSymmetric` gives the same bits for every number of threads: its sums are made in 16 fixed parts (`reduceToTridiagonal`, `DivideConquer::solve`), at most 7 % slower
+  from 400 functions on. The code before did not (100 to 1500 functions); the thread tests of the QM gradients passed with it by the size of their molecules. gfn1/gfn2 keep one
+  part per thread.
+- `CURCUMA_EIG_TRED2=eigen|blocked|scalar` still selects the code before.
+- Tests: 1011 native QM tests, 96 CPU, 43 MD, 16 on two Intel cards. Three thread tests of the native QM fail here for reasons outside this solver (TODO.md); four tests that failed
+  under load pass alone.
+- **Not done:** the FP64 steps without an eigensolve (`refineStep`), FP32 iterations and `local` for HF/DFT; the smaller eigensolves in `qm_ri.cpp` and `qm_scf.cpp` that call Eigen directly.
+- **Not tested:** an Intel processor with AVX-512 (keeps the code before), macOS and Windows.
+
+## Native QM: thread count of BLAS (Dec 29, 2026)
+
+AI-generated, machine-tested. With the default `-threads 1` native HF/DFT of small molecules spent nearly all its time on starting threads, one water molecule up to 17 s;
+several such processes at once stood nearly still. Two causes:
+
+- `ScopedBlasThreads` left MKL at the OpenMP maximum (every core) when it went out of scope, instead of the value before (1, set in `main.cpp`).
+- The products of small matrices then ran inside `omp parallel num_threads(1)`. MKL does not count that as parallel and opened a nested team, for which libgomp
+  starts new threads in every call: 271859 teams and 1.9 million threads for the Hessian of one water molecule.
+
+Now the guard saves and restores every counter (OpenMP, MKL global and per thread, OpenBLAS pool; ctest `blas_threads`), and the entry points of `QMEngine` (SCF and
+gradient, Hessian, MP2, RI-MP2, CCSD, LMP2, double hybrids) hold BLAS and Eigen at `-threads`. Ryzen 9 9950X3D, 8 cores allowed:
+
+| calculation | before | now |
+|---|---:|---:|
+| hf, analytic Hessian, H2O | 17.0 s | 0.18 s |
+| the same, 7 processes at once | not finished after 25 s | 0.21 s each |
+| b3lyp, `-opt`, H2O | 4.5 s | 1.9 s |
+| tpss / b2plyp, gradient, H2O | 1.13 / 1.12 s | 0.29 / 0.45 s |
+| hf, `-qm.ri jk`, gradient, caffeine | 32.0 s | 17.5 s |
+
+- With `-threads 8` nothing changes (hf, b3lyp, ri-mp2, lmp2, pm3, gfn2, GFN-FF). Energies equal to all printed digits, gradients within 5e-13 Eh/A.
+- Tests: 1011 native QM (7 CUDA tests skipped, two thread tests fail as before, TODO.md), 97 CPU, 43 MD, 16 on two Intel cards; the native QM suite takes 42 instead of 127 minutes.
+- A build with Eigen's own products (no BLAS) has the second cause as well and is covered by the same guards; not measured. Not run: OpenBLAS with these guards, CUDA.
 
 ## Tested / not tested
 

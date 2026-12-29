@@ -145,6 +145,14 @@ per-step check ("Simulation got unstable, exiting!"); measured on C+ with a He 2
 then the abort — but the MD still exits with 0 and prints the failed step as Epot = 0.0. That MD
 behaviour predates this change and is not fixed here.
 
+**Third start by cooling (Dec 27, 2026, AI-generated, machine-tested).** When the bare-H0 start fails as well, `scfFromHigherTemperature` converges the SCF at 5 times the
+electronic temperature and cools in steps (3, 2, 1.5, 1.25, 1.1), each stage starting from the charges of the last converged one. The last stage has the requested temperature, FP64 only
+and a quarter of the damping; its failure is the hard error as before. The result belongs to the requested temperature. Not at 0 K; nothing changes for an SCF that converges.
+Case: gfn1, triplet with spin polarisation, 231 atoms (`macrocycle-bgal`, MD at 298 K, sixth geometry): the SCF stops at max|dq| 1e-4 to 1e-1 from both starts, also with less
+damping, in FP64 only and with the former eigensolver, and converges at 1000 K. Why it fails at 300 K is not known (printed gap 2.4 eV). With cooling the MD goes on, the later geometries take 11 to 28
+iterations; CPU and Intel GPU agree in every printed energy of 17 steps,
+and at a geometry that needs the third start on both in energy (1e-8 Eh) and gradient (1e-9). Not tested: gfn2, other molecules, solvation, a cell, CUDA, ROCm.
+
 ## The `complex` (231 atoms) — converged
 
 The default (`broyden`) converges it from the bare guess with no flags; all of the

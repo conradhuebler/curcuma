@@ -208,7 +208,8 @@ FetchContent_Declare(CxxThreadPool
     # 8b38c00: lost wakeup in the worker pool - m_wp_pending was decremented and
     # notified without m_wp_mutex, hanging StartAndWait() forever. See AIChangelog
     # 2026-08-03; ConfScan's threaded reorder was the reproducer.
-    GIT_TAG        8b38c0019f67f5efa33ffd773e132d2c8857adc4
+    # c514139: worker threads start with one OpenMP thread; before, GFN-FF crashed or hung with an OpenMP OpenBLAS (docs/SQM_THREADING.md)
+    GIT_TAG        c514139d4dcd456de67c3b38ced562bdd9107c9e
     SOURCE_DIR     ${CMAKE_SOURCE_DIR}/external/CxxThreadPool
 )
 # ripser: header-only, no CMakeLists.txt at root — use Populate to avoid add_subdirectory
@@ -598,6 +599,8 @@ set(curcuma_core_SRC
         src/core/energy_calculators/qm_methods/xtb_orbital_carry.cpp
         src/core/energy_calculators/qm_methods/xtb_pair_blocks.cpp
         src/core/energy_calculators/qm_methods/xtb_eigen_split.cpp
+        src/core/energy_calculators/qm_methods/xtb_local_density.cpp
+        src/core/energy_calculators/qm_methods/xtb_pieces.cpp
         src/core/energy_calculators/qm_methods/xtb_spin_channels.cpp
         src/core/energy_calculators/qm_methods/xtb_precond.cpp
         src/core/energy_calculators/qm_methods/xtb_wavefunction_io.cpp
@@ -1690,7 +1693,7 @@ if(USE_SYCL)
     # make does not rebuild a custom command when its options change: the objects depend on this file
     file(GENERATE OUTPUT ${_gen}/flags.txt CONTENT "${_sy_flags}")
     set(_sy_objs "")
-    foreach(_s syclrt syclrt_mkl syclrt_warmup gfnff_sycl gfnff_sycl_method xtb_sycl xtb_sycl_method gpu_plugin_entry_sycl)
+    foreach(_s syclrt syclrt_mkl syclrt_warmup gfnff_sycl gfnff_sycl_method xtb_split xtb_sycl xtb_sycl_method gpu_plugin_entry_sycl)
         set(_o ${CMAKE_CURRENT_BINARY_DIR}/${_s}.sycl.o)
         add_custom_command(OUTPUT ${_o}
             COMMAND ${ICPX_EXECUTABLE} ${_sy_flags} ${_sy_incs} -MD -MF ${_o}.d -c ${_sy}/${_s}.cpp -o ${_o}

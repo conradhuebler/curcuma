@@ -157,7 +157,7 @@ corrections after the last SCF step, so the gradient changes by up to 1.8e-8 Eh/
 
 Three products per SCF step are cut down once the rotation is small (Dec 24, 2026; `CURCUMA_GPU_STEP_SHORT` is a bit mask, default 7, 0 = off):
 
-- **1, F C in FP32**: only the occupied columns below max|dq| = 1e-2. The virtual Rayleigh quotients only divide in theta; those of an earlier
+- **1, F C in FP32**: only the occupied columns below max|dq| = 5e-2 (`CURCUMA_GPU_GV_DQ`; 1e-2 until Dec 28, 2026: same number of steps at 2820 and 7320 atoms, F C 4 to 7 % shorter). The virtual Rayleigh quotients only divide in theta; those of an earlier
   step are taken. HOMO and LUMO are computed as eigenvalues in the last step.
 - **2, orthonormalisation**: after a rotation theta below 3e-3 the overlap of the occupied orbitals is 1 + theta^T theta, no product with L.
 - **4, density**: P changes by D S^T + S D^T with D = C - C_old, S = C + C_old. D is small, so FP32 is enough. One FP64 density per
@@ -314,6 +314,9 @@ the same values with 5 blocks decide whether carried orbitals may be used. Since
 (`CURCUMA_GPU_CARRY`): 1410 atoms, 90 MD steps gfn2 386 to 370 ms per step (7.3 to 6.9 iterations), gfn1 288 to 276 ms, last energies within 9e-7 Eh. The other orbital energies are still quotients, so a list of all orbitals from
 such a run is not a list of eigenvalues.
 
+Tried and dropped (Dec 27, 2026): starting the search from the vectors of the last call. LUMO: up to 2.8e-3 Eh wrong, the start can miss the lowest orbital and the last block does not show it.
+HOMO alone: within 1e-5 Eh, 2 of 260 ms per MD step at 1410 atoms (n = 2); not worth the same risk.
+
 ## Charge prediction per atom
 
 `-scf_extrapolation local` ([SQM_SCF_EXTRAPOLATION.md](SQM_SCF_EXTRAPOLATION.md)), opt-in, last column above. Largest gradient deviation per
@@ -411,7 +414,7 @@ scatter of the total energy as without the skin and the new thresholds (n = 1). 
 AI-generated, machine-tested, Dec 27, 2026, two Arc Pro B70. The rotation steps knew only doubly occupied orbitals: with `-spin` > 0 every iteration was a full
 eigensolve, 8 of 13 in FP64, 80 % of the time. `fractionalStep()` is the device form of the CPU steps ([SQM_THREADING.md](SQM_THREADING.md), "Rotation steps with
 fractional occupations"): the orbitals next to the gap are solved exactly (host), the others turned. Used on the resident loop from 250 basis functions and
-max|dq| = 0.05 on, without a cell and without spin polarisation; once begun, every iteration is such a step.
+max|dq| = 0.05 on (0.5 since the [fewer full solves](#fewer-full-solves-with-an-open-shell)), without a cell and without spin polarisation; once begun, every iteration is such a step.
 
 - In the FP32 phase F C_o is a split FP32 product; S C_o is formed once per phase and follows the rotations.
 - C_v is made orthogonal to C_o again when the squared angles add up to 1e-7 (FP64 phase). Without it the gradient was off by up to 2e-7 Eh/A at an SCF threshold of 1e-9.
@@ -447,12 +450,36 @@ steps for doubly occupied orbitals, else `fractionalStep()`. P, Pm and W are put
 | 231 atoms | 260 / 324 | 100 / 72 | 45 / 43 | 107 / 133 |
 | 325 atoms | 455 / 584 | 140 / 103 | 64 / 55 | 107 / 133 |
 
-gfn2 is not faster than the CPU at 173 and 325 atoms. Left at 231 atoms: 3 FP32 eigensolves per spin and SCF (46 of about 100 ms).
+gfn2 is not faster than the CPU at 173 and 325 atoms. Newer times: [below](#fewer-full-solves-with-an-open-shell).
 Gradient against the CPU at a threshold of 1e-9, 173, 231 and 325 atoms, cation and triplet, both methods: at most 2.3e-9 Eh/A; screened and dense storage, FP64 only, ALPB: 2.4e-9; O2, OH
 (former path): 1.1e-10; default threshold 2.0e-5. Differences of the printed energy: 1.1e-6 at a resolution of 1.5e-6. The central
 differences of the ctest are off by 5.5e-6 at h = 0.002 A, growing with h^2 and the same on the CPU (error of the formula). ctest `xtb_sycl_spin` fails when no rotation step runs; it also compares the gradient made on the host
 from the density and orbitals of the card (`CURCUMA_GPU_HOST_GRADIENT=1`). nvcc 13.5: no error.
 Not tested: more than 325 atoms, more than two unpaired electrons, d elements, NVE, optimisations, two GPUs.
+
+### Fewer full solves with an open shell
+
+AI-generated, machine-tested, Dec 27, 2026, one Arc Pro B70. Three changes of the rotation steps:
+- `fractionalStep()` begins at max|dq| <= 0.5 instead of 0.05, also without spin polarisation. Some geometries never came below 0.05 early and took 10 to 34 full solves.
+  A series begun above 0.05 is renewed by one full solve below it: without that an anion of 173 atoms stopped at max|dq| = 1.7e-9 (threshold 1e-9).
+- Spin polarisation, spin with a gap: at most 40 rotation steps between full solves instead of 12 (a `-scf_pseudo_diag_max_steps` below 12 is taken as it is).
+- Spin polarisation: C_o^T S C_o is measured again when max|dq| has fallen to a tenth. Predicted from the angles alone its error grew to 2e-4 within 20 steps; the FP64 step
+  removed it at once, which moved the charges and cost some SCFs 20 more iterations. Now about 5e-6, no SCF above 26 iterations in 40 geometries (two seeds).
+
+| ms per MD step (14 to 44), n = 2, before / now | gfn2 | gfn1 |
+|---|---|---|
+| 231 atoms, cation, spin polarisation | 88 / 80 | 72 / 60 |
+| 231 atoms, triplet, spin polarisation | 136 / 96 | - |
+| 325 atoms, cation, spin polarisation | 131 / 125 | 103 / 107 |
+| 231 atoms, cation | 44 / 43 | 44 / 36 |
+| 231 atoms, triplet | 70 / 58 | 64 / 45 |
+| 325 atoms, cation | 66 / 65 | 57 / 57 |
+| 173 atoms, anion | 24 / 24 | 22 / 20 |
+
+Left: one full solve per spin at the start of an SCF. **Tried and dropped:** carrying the orbitals of the previous geometry over, as for closed shells. The orbitals mix among
+themselves, `fractionalStep()` takes its angles from the diagonals and then converges slowly (up to 150 iterations); for the spin with a gap alone one SCF in 40 took more than 50
+iterations, coupled angles in every step doubled its time, a limit of 5 geometries gained nothing.
+gfn1, triplet of 231 atoms with spin polarisation: the SCF of the sixth geometry failed on the CPU too, solved by [cooling](SCF_MODES.md#failure-handling-sep-27-2026).
 
 ### Potential of the card with terms of the host
 
@@ -538,7 +565,7 @@ does not enter in first order (Dec 25, 2026). Only at the default SCF threshold;
 (one run each.) Energy of a single point against the FP64 products: 1e-8 Eh. Gradient against the CPU at 1410 atoms: 4.3e-7 (gfn2) and 3.4e-7 Eh/A
 (gfn1, 1.7e-7 before) at the default threshold, 4.6e-10 and 9.4e-10 at 1e-9. 40 MD steps without thermostat: total energy equal to 1e-6 Eh.
 
-MD step since then, mean of two seeds (Dec 25, 2026), `aspc` (default) / `-scf_extrapolation local`: 1410 atoms gfn2 454 / 420 ms, gfn1 371 / 354;
+MD step since then, mean of two seeds (Dec 25, 2026), `aspc` (default until Dec 28, 2026) / `-scf_extrapolation local`: 1410 atoms gfn2 454 / 420 ms, gfn1 371 / 354;
 2910 atoms gfn2 1497 / 1399 ms, gfn1 2051 / 1916. With the Cholesky factor on demand: 434 / 401, 345 / 329, 1405 / 1308, 1877 / 1742.
 
 ## After the SCF
@@ -605,8 +632,162 @@ FP32 steps with rotations below 1e-2 orthonormalise only the occupied orbitals, 
 
 ## Two cards
 
+**Wrong default until Dec 27, 2026:** with two visible cards and at least 4000 basis functions the density was spread over both (`-gpu_density_devices`, made for CUDA). That path uses the
+FP64 pattern kernel, about 130 ms per density at 2820 atoms, the block products of one card take 11 to 14. Now only on request. MD step, 2820 atoms (two 1410-atom molecules), 10 steps, 8 threads:
+gfn2 1556 to 956 ms, gfn1 2117 to 1141. The large systems of this document may have been measured with it; not repeated. The setting of the eigensolver makes no difference.
+
+Largest parts of a geometry there (gfn2 / gfn1, mean of 5, profile with synchronisation, 819 / 1010 ms): F C of the rotation step 174 / 249, orthonormalisation 104 / 94,
+carried orbitals 69 / 119, rotation 61 / 89. MD hardly
+runs full eigensolves any more, so the estimate below only holds for the first geometry.
+
 Measured, not built: one column of the reduction with half of the product on each card, exchange 17 to 40 us, pays from about 3000 rows on.
 Estimate for gfn1 at 2910 atoms with full solves: 1.3 to 1.7 s of 13.9 s. A shared SYCL context of the two cards fails (out of device memory).
+
+Exchange through pinned host memory included (7320 atoms gfn2: n = 15444, 9626 occupied, ms, FP32 products alone, best of 3, bf16 parts as in the SCF):
+
+| product | n = 6000, one / two cards | n = 15444, one / two cards |
+|---|---|---|
+| density, lower triangle, 3 parts | 6.0 / 8.9 | 100 / 87 |
+| F C_occ, 3 parts | 9.5 / 10.3 | 171 / 117 |
+| F C_occ, 2 parts | not measured | 96 / 81 |
+
+So the second card begins to pay between these sizes, for F C first. Not built.
+
+## 7320 atoms on one card (Dec 27, 2026)
+
+**gfn2 did not converge at this size before**, two causes:
+
+- oneMKL's FP32 `trsm` (2026.2, Arc Pro B70) returns wrong results when B has about 14000 rows or more and their number is not a multiple of 32, for a lower factor with left/transposed
+  and right/plain: right up to 13500, errors up to 100 % at 14000, 14500, 18000, 3 % at 15444, right at 14336, 15200, 16000. The orbitals after a full solve were wrong, the SCF ended
+  with an error, no wrong energy was returned in the case seen. `trsm` in `syclrt_mkl.cpp` now splits into at most 8192 rows; 6000 to 20001 rows: at most 1e-7 in all eight variants.
+  FP64 `trsm` (14500, 15444), FP32 `potrf`, `trmm`, `syrk` are right. No ctest covers this size.
+- Not an error, only slow: above 16384 electrons empty orbitals got occupations just above 1e-12 from the rounding of the electron count, and the density was computed in FP64. The limit now
+  grows with the number of electrons (Intel GPUs only).
+
+`polymer_2x`: single point -11784.87804495 Eh in 20 s of SCF, CPU reference -11784.87804452 ([MULTI_GPU.md](MULTI_GPU.md)). MD, 5 geometries, 1 fs: 9 to 10 iterations and 9 to 10 s per SCF (16 to 20 s before the second change),
+card memory 20.5 GB, host 1.6 GB. Largest parts of one geometry (9.7 s with profile): F C of the rotation step 2.3,
+orthonormalisation 1.5, carried orbitals 0.7, rotation 0.7, FP32 density 0.7.
+
+Near the memory limit of one card (32 GB), one run of two geometries each, no reference at these sizes:
+
+| | basis functions | card, GB | SCF, first geometry | SCF, second geometry |
+|---|---|---|---|---|
+| gfn2, 7320 atoms | 15444 | 20.5 | 12 iterations, 20 s | 10 iterations, 10 s |
+| gfn2, 9000 atoms (cut from bulk water, 3000 molecules) | 18000 | 28.3 | 11, 32 s | 10, 16 s |
+| gfn1, 7320 atoms | 20056 | 28.8 | 10, 36 s | 8, 15 s |
+
+Host memory 1.6 to 2.7 GB. Less card memory since Dec 28: [below](#less-card-memory-near-the-limit-dec-28-2026). F C of the rotation step is the largest part: gfn1, 7320 atoms 4.6 of 16 s per geometry, gfn2,
+9000 atoms 4.3 of 17.4 s.
+
+### Products on the pair pattern in spatial order (Dec 27, 2026)
+
+F and S vanish outside the screened pair pattern (6.9 % of the pairs at 7320 atoms), but the products with the orbitals were full ones. `buildPatternBlocks` sorts the basis functions
+by place (recursive bisection of the atoms) and lists, per block of 512 rows, the spans of columns it couples to (gaps up to 256 are filled: many short products are slower).
+`patternTimes` (F C, S C) multiplies these spans only, `patternOuter` (densities, W) forms only the pairs of blocks with stored entries, each once. Exact up to rounding and the pattern.
+
+| | share of F C | share of the density (triangle: 50 %) | geometry with profile, before / after |
+|---|---|---|---|
+| gfn2, 7320 atoms | 50 % | 26 % | 9.8 / 8.5 s |
+| gfn1, 7320 atoms | 51 % | 26 % | 16.2 / 14.2 s (second geometry) |
+| gfn2, 9000 water atoms | 67 % | 35 % | 17.4 / 16.6 s |
+
+Without profile: MD step gfn2, 7320 atoms 9.8 to 8.6 s (run of 3 minus run of 1 step, n = 1). Energies equal to all printed digits (1e-6 Eh). The FP32 density at 9000 atoms does not gain (1.10 / 1.18 s).
+Used from 8000 basis functions on and for at most 80 % (F C) or 42 % (density) of the full square; at 6222 functions there is no gain. Scratch up to about 1 GB, without that memory the
+full product runs. `CURCUMA_GPU_PATTERN_PRODUCTS=0` switches it off, `=1` uses it at any size.
+The ctests `xtb_sycl_pattern_gfn2|gfn1` (2910 atoms) force it and fail when it does not run: energies within 5e-8 Eh, gradients within 1e-10 Eh/A of the full products. The other
+`xtb_sycl_*` tests have dense patterns except one and say nothing about it (the commit message of 81be5629 claims more).
+Not used in `splitProduct` (FP64 step, blocks of 1024 rows for the rounding), open shell and FP64 products. Not on CUDA/ROCm (candidate).
+
+### Norms instead of the series below the rounding (Dec 28, 2026)
+
+After the third iteration theta^T theta is 1e-8 to 1e-11, below the FP32 rounding of the orbitals (6e-8), and still the full series 1 - E/2 + 3/8 E^2 ran in each step because its limit
+falls with max|dq|. It knows the angles of the running step only and cannot remove an older rest. Below 3e-8 (`CURCUMA_GPU_ORTH_FLOOR`, 0 = as before) `normaliseOccF` now always
+restores the norms only.
+
+| 1 fs steps, 1410 / 2820 / 7320 atoms | before | now |
+|---|---|---|
+| SCF steps gfn2, 20 / 6 geometries | 190 / 70 | 190 / 70 |
+| SCF steps gfn1 | 160 / 56 | 159 / 57 |
+| of them with the series, gfn2 | 86 / 39 | 4 / 4 |
+| largest abs(C^T S C - 1) in the FP64 step, gfn2 | 1.0e-5 / 8.7e-6 | 9.0e-6 / 8.7e-6 |
+| MD step gfn2, 7320 atoms (n = 1) | 8.6 s | 7.5 s |
+
+Energies at the end of the runs equal within 1e-6 Eh (1410, 2820) and 2e-8 Eh (7320 atoms). Longer trajectories were not compared.
+
+### Second card for one molecule (Dec 28, 2026, opt-in)
+
+Matrices split over the cards, no dense matrix, 12900 atoms (`CURCUMA_GPU_SPLIT=2`): [SQM_DISTRIBUTED_2026-12.md](SQM_DISTRIBUTED_2026-12.md).
+
+`CURCUMA_GPU_TWO_CARDS=1` (two cards visible, pattern products in use). The second card holds the orbitals too and repeats rotation and norms, so per FP32 rotation step only the
+stored entries of F, half of G_ov = C_v^T F C_o, the quotients and the angles cross the bus (`twoStart`, `twoRotate`); the FP32 density is split by blocks of the pattern (`twoDensity`).
+The orbitals are copied only after a step the second card did not follow. Copies: `syclrtPeerCopy`, pieces of 8 MB through one pinned buffer.
+
+| | one card | two cards |
+|---|---|---|
+| F C_o + G_ov, n = 15444, products alone with exchange | 191 ms | 98 ms |
+| the same, n = 18000 / 6222 | 361 / 16 ms | 179 / 10 ms |
+| MD step gfn2, 7320 atoms | 7.3 s | 6.8 s |
+| run of 1 step (2 geometries and start) gfn1, 7320 atoms | 50.7 s | 48.6 s |
+| the same, gfn2, 9000 water atoms | 49.4 s | 47.1 s |
+| run of 4 steps, gfn2, 2820 atoms | 6.94 s | 6.95 s |
+
+One run each. A gain of 7 % for a whole card: two independent calculations use it better, hence off by default. The rest of a step runs on one card: carried orbitals, FP64 step, density
+change, W, series, integrals, gradient. Memory per card is not reduced by the second card. A second card that fails is reported on stderr and left out.
+ctest `xtb_sycl_pattern_*` tests it when two cards are visible.
+
+With two visible cards curcuma also asked for the multi-GPU eigensolver of CUDA by default, a counted fallback and an error with `-gpu_strict true`; on Intel GPUs now only on request.
+
+### Less card memory near the limit (Dec 28, 2026)
+
+The peak was in the FP64 step of the occupied orbitals: 11 matrices of n^2 or n x n_occ next to the pair lists. For molecules whose full set (about 100 bytes per n^2) exceeds half of
+the card (`tightMemory`; `CURCUMA_GPU_TIGHT_MEMORY=1|0` always|never)
+
+- the scaled density columns and FP32 density factors are released before the FP64 step, its own scratch after it;
+- the Cholesky factor (8 n^2 bytes) is dropped after the first full solve: the FP32 steps take S from the pair list (`factorOrOverlapF`), as they already did with carried orbitals. A
+  full solve or a full FP64 rotation step builds the factor again; the scratch of the rotation steps is released first.
+
+| | before | now |
+|---|---|---|
+| gfn2, 9000 water atoms, MD step | 29.5 GB, 50.1 s | 23.2 GB, 50.1 s |
+| gfn1, 7320 atoms | 29.5 GB (MD step) | 23.0 GB (single point with gradient) |
+| gfn2, 10200 water atoms (n = 20400), single point with gradient | - | 28.0 GB, 49 s |
+| gfn2, 10800 water atoms (n = 21600), single point with gradient | - | 57 s, two cards 55 s, same energy to 1e-8 Eh |
+
+Times are whole program runs (MD with 1 step: 2 geometries), one run each. No reference at these sizes; energies at 9000 atoms equal to the old path within 2e-8 Eh. 10800 atoms are close to
+the limit of 32 GB (memory not recorded there; 31 GB by scaling); MD at that size not run. ctest `xtb_sycl_tight` (648 atoms, both paths, also with forced full solves): energies within 2e-8 Eh,
+gradients within 1e-10 Eh/Angstrom.
+
+### First SCF step from the orbitals of the single molecules (Dec 28, 2026)
+
+The full solve of the first step took 20 of 47 s at 10200 atoms. A system of this size is a set of molecules: atoms closer than 1.3 (r_i + r_j) belong together, each molecule is
+diagonalised in its block of F and S (up to 400 basis functions on the host, larger ones on the card), all occupied orbitals come first (`fragmentOrbitals`). They then take the way of
+the carried orbitals: orthonormalisation, one rotation with coupled angles, the same tests of gap and angle (limit 0.15 here); a refusal leads to the full solve as before.
+
+- The empty orbitals are far from eigenvectors; F is diagonalised among them once (`canonicalVirtuals`). Without it the later angles were poor: 14 instead of 10 steps (648 atoms).
+- S among the rotated orbitals is measured, not taken from the angles: the diagonalised empty orbitals are orthonormal to 1e-5 only, which left 1e-5 between occupied and empty ones;
+  FP32 and FP64 steps then had different fixed points and the SCF took 13 to 39 steps.
+- From 2000 basis functions on (`CURCUMA_GPU_FRAG_START=n`, 0 = off), closed shell, no cell, every molecule neutral with an even number of electrons, none above 60 % of all functions.
+- Molecules above 400 functions are cut into pieces first ([SQM_DISTRIBUTED_2026-12.md](SQM_DISTRIBUTED_2026-12.md)); the limit of 60 % holds only where that is not possible.
+  Not used for a single molecule, ions, or water cut into pieces.
+
+| single point, s (program run) | full solve | from molecules | SCF steps |
+|---|---|---|---|
+| 3000 water atoms, gfn2 / gfn1 | 2.7 / 3.9 | 1.9 / 2.7 | 11 / 10, both |
+| peo201-water500, 2910 atoms | 3.2 / 4.1 | 2.9 / 3.6 | 12 / 10, both |
+| peo201x2-water1500, 7320 atoms | 20.6 / 37.2 | 13.2 / 23.0 | 12 / 10, both |
+| 10800 water atoms with gradient, gfn2 | 57 | 34 | 11, 12 |
+
+One run each. Energies equal within 2.1e-7 Eh. Later geometries of an MD are not faster, they started from the previous orbitals already. urea400-water1000: the gap closes during the SCF, full
+solves are needed with either start (not finished within 25 s). ctest `xtb_sycl_molecules`.
+
+### Fix: HOMO and LUMO of water (Dec 28, 2026)
+
+The last step without a full solve printed Rayleigh quotients as HOMO and LUMO when G_oo did not fit into the scratch space (more than about 62 % of the orbitals occupied, as in water) or when a
+second FP64 step followed. gfn2, 1500 water atoms: gap 4.91 instead of 4.37 eV, 3000 atoms 4.95 instead of 4.12 eV. Energy and gradient were right. Now both are always
+eigenvalues (`edgeEigenvalue`), within 3e-3 eV of the CPU (648 and 1500 atoms). Present since the FP64 step of the occupied orbitals was added; Intel GPUs only.
+
+Two calculations at the same time on one card: once in one attempt `UR_RESULT_ERROR_DEVICE_LOST` (gfn1, 2910 atoms, while a gfn2 run used the same card; the xe driver logged an engine reset). The
+same runs alone on a card passed. Cause not established.
 
 ## Density
 
@@ -647,6 +828,6 @@ transposed `gemv` repeated bitwise.
 
 ## Not tested, not implemented
 
-- Two cards for one molecule, large-system modes, long MD, `-gpu_eigen_strategy`, NPT.
+- Large-system modes, long MD, `-gpu_eigen_strategy`, NPT.
 - Builds without a host LAPACK, periodic cells above 192 atoms.
 - Native ab-initio QM. The CUDA source got three explicit `nullptr` arguments and other include paths, not compiled with nvcc.

@@ -440,6 +440,7 @@ bool QMEngine::setXCFunctional(const qmxc::XCFunctional& f)
 
 bool QMEngine::InitialiseMolecule()
 {
+    const curcuma::ScopedBlasThreads blas_threads(m_threads);   // BLAS and Eigen on -threads, not on every core
     // Geometry/atoms/charge are already loaded by QMInterface::InitialiseMolecule(Mol).
     if (m_atoms.empty()) {
         CurcumaLogger::error("QM: no atoms in molecule for initialization");
@@ -747,6 +748,7 @@ int QMEngine::frozenCoreCount() const
 // geometry's integrals and SCF -- m_integrals_ready was never cleared.
 bool QMEngine::UpdateMolecule()
 {
+    const curcuma::ScopedBlasThreads blas_threads(m_threads);   // BLAS and Eigen on -threads, not on every core
     m_integrals_ready = false;
     m_eri_ready = false;
     m_eri_active_ready = false;
@@ -793,6 +795,7 @@ void QMEngine::resetForNewMolecule()
 
 double QMEngine::Calculation(bool gradient)
 {
+    const curcuma::ScopedBlasThreads blas_threads(m_threads);   // BLAS and Eigen on -threads, not on every core
     // Build the 1e integrals if not done yet (the SCF uses them).
     if (!m_integrals_ready) InitialiseMolecule();
 

@@ -128,5 +128,6 @@ cufftResult cufftDestroy(cufftHandle);
 
 /// Threads of the host part of the eigensolver (syclrt_eig.h); 0 = default.
 void syclrtSetHostThreads(int n);
+int syclrtHostThreads();
 int syclrtHostLimit();   // largest matrix factorised or diagonalised by the host LAPACK
 void syclrtWarmUp(int nao, int nocc, int host_limit);   // syclrt_warmup.cpp, returns at once

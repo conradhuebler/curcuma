@@ -1,18 +1,18 @@
 #!/bin/bash
-# Test: -md with native gfn1/gfn2 uses ASPC charge extrapolation by default; an explicit flag wins
+# Test: -md with native gfn1/gfn2 uses charge extrapolation with weights per atom ('local') by default; an explicit flag wins
 # Copyright (C) 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
 # Claude Generated (Nov 2026). AI-generated, machine-tested only.
 #
-#   (a) -md -method gfn2 / gfn1: the SCF log reports "aspc extrapolation" (default since Nov 18, 2026)
+#   (a) -md -method gfn2 / gfn1: the SCF log reports "local extrapolation" (default since Dec 28, 2026, before: aspc)
 #   (b) -scf_extrapolation none: no extrapolation line (explicit choice wins, also via -xtb.scf_extrapolation)
-#   (c) -scf_extrapolation gauss: the log names gauss (explicit choice wins)
+#   (c) -scf_extrapolation gauss or aspc: the log names it (explicit choice wins)
 #   (d) -sp has no history: no extrapolation line
 #   (e) the final energy of the MD with the default equals the one with 'none' within 1e-6 Eh (same fixpoint)
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../../test_utils.sh"
 
-TEST_NAME="sqm - 17: MD default SCC extrapolation (aspc)"
+TEST_NAME="sqm - 17: MD default SCC extrapolation (local)"
 TEST_DIR="$SCRIPT_DIR"
 
 strip() { sed 's/\x1b\[[0-9;]*m//g' "$1"; }
@@ -29,7 +29,9 @@ main() {
         md "${METHOD}_none.log" -method "$METHOD" -scf_extrapolation none
         md "${METHOD}_dot.log" -method "$METHOD" -xtb.scf_extrapolation none
         md "${METHOD}_gauss.log" -method "$METHOD" -scf_extrapolation gauss
-        assert_string_in_file "aspc extrapolation over" ${METHOD}_def.log "$METHOD: MD uses aspc by default"
+        md "${METHOD}_aspc.log" -method "$METHOD" -scf_extrapolation aspc
+        assert_string_in_file "local extrapolation over" ${METHOD}_def.log "$METHOD: MD uses local by default"
+        assert_string_in_file "aspc extrapolation over" ${METHOD}_aspc.log "$METHOD: -scf_extrapolation aspc is respected"
         assert_string_not_in_file "extrapolation over" ${METHOD}_none.log "$METHOD: -scf_extrapolation none switches it off"
         assert_string_not_in_file "extrapolation over" ${METHOD}_dot.log "$METHOD: -xtb.scf_extrapolation none switches it off"
         assert_string_in_file "gauss extrapolation over" ${METHOD}_gauss.log "$METHOD: -scf_extrapolation gauss is respected"

@@ -61,6 +61,7 @@
  */
 
 #include "qm_hessian.h"
+#include "src/core/blas_threads.h"
 #include "qm_citations.h"
 #include "qm_engine.h"
 
@@ -893,6 +894,7 @@ Matrix nuclearRepulsionHessian(const std::vector<int>& Z, const Matrix& pos)
 // =========================================================================================================
 bool QMEngine::computeHessian(const qmhess::HessianOptions& opt, Matrix& hessian_bohr, qmhess::HessianInfo& info)
 {
+    const curcuma::ScopedBlasThreads blas_threads(m_threads);   // BLAS and Eigen on -threads, not on every core
     qmcite::hessian();
     using clk = std::chrono::steady_clock;
     auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };

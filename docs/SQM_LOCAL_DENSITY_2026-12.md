@@ -1,0 +1,210 @@
+# gfn1/gfn2 on the CPU with localised occupied orbitals (`-large_system_mode local`)
+
+Dec 28, 2026. 🤖 AI-generated, ⚙️ machine-tested on one machine; human production testing is pending.
+Code: `xtb_local_density.{h,cpp}`, `xtb_pieces.{h,cpp}` in `src/core/energy_calculators/qm_methods/`. Test: `ctest -R xtb_local_density`.
+
+```
+curcuma -sp big.xyz -method gfn2 -large_system_mode local                                # reach 12 Bohr
+curcuma -sp big.xyz -method gfn2 -large_system_mode local -large_system_reach_bohr 14    # closer to the full result
+```
+
+## Idea
+
+Divide-and-conquer after Yang (`-large_system_mode dc`) takes the density of each core from its own sub-system and adds the parts up.
+The result is not idempotent, and its error falls only slowly with the buffer. Here the sub-systems give the start only:
+
+1. The molecule is cut at single bonds into pieces of about 80 functions; the occupied orbitals of the pieces are the first guess of C.
+2. For each Fock matrix of the SCF the first-order correction X of all occupied orbitals together is solved by conjugate gradients,
+   `F X - S X G + sigma S C (C^T S X) = -(F C - S C G)`, `G = C^T F C`, with the orbitals of the pieces as the preconditioner.
+3. The density is `P = 2 C (C^T S C)^-1 C^T`, idempotent up to the cut of the orbitals.
+
+Each orbital has coefficients only on blocks of about 100 functions that come closer than the reach to its own block. This reach is the
+one approximation. Error of the band energy at a fixed Fock matrix (1410 atoms, numpy prototype):
+
+| reach or buffer | Yang | + coupled second order | one coupled rotation, orbitals not cut |
+|---:|---:|---:|---:|
+| 6 Bohr | 41 mEh | -0.12 mEh | 0.0005 mEh |
+| 10 Bohr | 4.5 mEh | -0.00002 mEh | 0 |
+| 14 Bohr | 0.16 mEh | 0 | 0 |
+
+Details that were needed:
+
+- Orbitals cut at the reach are not orthonormal at the minimum of the energy. The metric is kept (`Inv`) instead of orthonormalising them.
+- Mixing occupied orbitals with each other leaves a small force because of the cut, and the orbitals drifted for hundreds of steps. Once
+  the corrections are small (below 3e-4, or no longer falling) the reference orbitals stay, and the density depends on F only.
+- Residuals are made in FP64, the conjugate-gradient steps run in FP32 (2910 atoms: 12.1 s to 6.6 s, together with the looser limit of the
+  steps, 0.02 to 0.1).
+
+## Accuracy
+
+gfn2 unless noted, against the eigensolves of the same binary. dG: largest difference of a gradient component, Eh/Angstrom.
+
+| system | reach 8: dE / dG | reach 12: dE / dG |
+|---|---|---|
+| 1410 atoms, polymer | -222 uEh / 1.9e-4 | 3.4 uEh / 6.7e-6 |
+| 2910 atoms, polymer in water | -220 uEh / 1.7e-4 | 3.5 uEh / 6.4e-6 |
+| 648 atoms, water (0 K) | 0.1 uEh / 2.5e-7 | 0.2 uEh / 2.5e-7 |
+| polypeptide, 20 units | 6.0 uEh / 7.4e-5 | 0.2 uEh / 2.0e-6 |
+| polystyrene, 20 units | -45 uEh / 1.4e-4 | 0.0 uEh / 6.0e-6 |
+| `complex`, 231 atoms (0 K) | 0.0 uEh / 2.3e-7 | 0.0 uEh / 2.3e-7 |
+
+- 1410 atoms by reach 6, 7, 8, 9, 10, 12 Bohr: -980, -612, -222, -96, -39, 3.4 uEh. The energy is not variational: it can lie below the full one.
+- 3000 atoms of water at the default thresholds: 0.6 uEh, dG 1.6e-5 (SCF threshold, not the reach).
+- gfn1, 1410 atoms, reach 12: 14.6 uEh, dG 6.3e-6.
+- **The orbitals are filled as at 0 K.** The normal SCF smears at 300 K, which matters for a small gap: `complex` (0.32 eV) differs by
+  12.8 uEh and dG 4.9e-4 from the run at 300 K and by 0.02 uEh and 2.3e-7 from the run with `-electronic_temperature 0`.
+- **The gradient is not the exact derivative of the approximate energy where the reach cuts.** Difference quotients, 1410 atoms, three
+  components: up to 1.4e-5 Eh/Angstrom off at 12 Bohr, 2.1e-4 at 7 Bohr; below 4e-6 where nothing is cut. Energy conservation in long NVE runs is therefore open.
+
+## Time
+
+gfn2, 8 threads, single point with gradient, one run each, wall time.
+
+| atoms | eigensolves | local, reach 12, before | local, reach 12, now | peak memory now |
+|---:|---:|---:|---:|---:|
+| 1410 (polymer) | 1.6 s | 2.6 s | 1.1 s | 0.60 GB |
+| 1500 (water) | 1.3 s | - | 1.9 s | 0.69 GB |
+| 2910 (polymer in water) | 8.5 s | 6.6-7.7 s | 3.3 s | 1.25 GB |
+| 3000 (water) | 7.8 s | 8.4 s | 3.9 s | 1.54 GB |
+| 10200 (water) | not measured | 46 s | 20 s | 6.9 GB |
+| 11280 (polymer) | not measured | 22.5 s | 10.7 s | 4.9 GB |
+| 12900 (water) | not measured | 62 s | 27 s | 9.2 GB |
+| 15000 (water) | not measured | 82 s | 35 s | 11.6 GB |
+
+It pays from about 1400 (polymer) to 2000 atoms (water). Below that the eigensolves are faster and exact. "Before" = the state before the
+changes of the next section (Dec 28, 2026). In water 12 Bohr is still a large part of the box at 3000 atoms: 5 times the atoms take 9 times as long.
+
+### Time per SCF step (Dec 28, 2026)
+
+The block products ran at 400 (FP64) and 900 Gflop/s (FP32) on 8 cores, about half of what the cores can do. What was changed:
+
+- **Own kernel for the block products** (`tile_products.h`) instead of Eigen's: a block is copied to aligned panels once and multiplied with all
+  blocks that meet it. This needs the products ordered by the rows of the result; ordered by columns, every block of the left factor is
+  loaded again for each column. FP64 400 to 1050, FP32 900 to 2000 Gflop/s, the density 2.1 times as fast.
+- **The shift of the occupied orbitals acts on the rows within the reach only** (`apply()`): C^T S D and S C (..) take half the time or less. The operator
+  stays symmetric, the solution of the linear equations is the same, the number of steps too.
+- **S C after a step from S C before it plus S X in FP32**, X = the small correction, instead of a new FP64 product.
+- **Start charges by conjugate gradients on an FP32 matrix** (`D4ChargeModel::startCharges`), only with `local`: 2300 to 540 ms before the SCF at 11280
+  atoms, charges within 1.3e-5 e of the factorisation, which is still used when the steps fail.
+
+Energies agree with the state before within 1e-7 Eh, gradients within 1e-8 Eh/Angstrom (3000 and 11280 atoms), same number of SCF steps.
+
+**Processors without AVX-512**: `local` ran only where the eigensolve in parts runs (then AVX-512 on AMD). It now runs on every x86-64 Linux build and picks the kernel at
+run time: AVX-512, AVX2 with FMA, or plain loops. Measured on the same processor (Ryzen 9 9950X3D, 8 threads) with the other kernels switched on by
+`CURCUMA_AVX512_PRODUCT=0 CURCUMA_SIMD=avx2|plain`; **not run on a processor that has no AVX-512**:
+
+| atoms | eigensolves, LAPACK | local, AVX2 | local, plain loops | local, AVX-512 |
+|---:|---:|---:|---:|---:|
+| 648 (water) | 0.5 s | 1.1 s | - | - |
+| 1410 (polymer) | 6.8 s | 2.5 s | - | 1.1 s |
+| 1500 (water) | 4.9 s | 4.8 s | - | 1.9 s |
+| 3000 (water) | 36.9 s | 9.2 s | 15.1 s | 3.9 s |
+| 11280 (polymer) | not measured | 20.1 s | 30.7 s | 10.6 s |
+
+The eigensolve in parts runs with AVX2 too since the same day (1410 atoms 2.4 s, 1500: 1.9 s, 3000: 12.4 s, [SQM_THREADING.md](SQM_THREADING.md#avx2-kernels-dec-28-2026)): with
+AVX2 `local` pays from about 2500 atoms.
+
+AVX2 and AVX-512 gave the same gradient to the last printed digit. macOS and Windows builds have no kernel for the blocks of atom pairs
+(`xtb_gradient_shellpair.h` is Linux only): there `local` still falls back to the eigensolves with a warning.
+
+Peak memory, first version and after the changes of Dec 28, 2026 (energies and gradient files are the same to the last digit, in both modes):
+
+| atoms | first version | now |
+|---:|---:|---:|
+| 1410 | 0.93 GB | 0.60 GB |
+| 5640 | 6.05 GB | 2.53 GB |
+| 11280 | not measured | 5.2 GB |
+| 10200 (water) | more than 12 GB | 7.4 GB |
+| 15000 (water) | more than 12 GB | 11.6 GB |
+
+The figures for 11280 and 10200 atoms were taken before the last of the steps below.
+
+- The overlap is made as a full matrix only when an eigensolve needs it (`m_s_pairs`, `completeOverlap()`).
+- The pair table of the three-body dispersion comes from `calloc` without huge pages: pages without a pair inside the cutoff take no memory.
+- `H0Data::hscale`, a full matrix of zeros that nobody read, is gone; this saves its memory in every mode and on the GPU path as well.
+- Of the shell-resolved Coulomb matrix only the upper triangle is stored (`m_gamma_upper`), all that `gammaTimes()` reads: 1.6 GB at 15000
+  atoms. The other matrix that grows with the square of the size is that of the EEQ start charges (8 bytes per pair of atoms), freed before the SCF.
+- Matrices of the solver that are not needed at the same time share their memory (`TilesT::shape`, argument `with`).
+- After the SCF the solver keeps only what the energy-weighted density needs (`LocalDensity::release()`).
+
+**Molecular dynamics: `-scf_extrapolation local` saves SCF steps, orbitals of the geometry before would not.** 1410 atoms, gfn2, 8 threads,
+14 steps of 1 fs without a thermostat, one run each, whole run:
+
+| density | `-scf_extrapolation` | SCF steps per geometry (from the 5th) | time |
+|---|---|---:|---:|
+| local | none | 9 | 29.5 s |
+| local | gauss | 7 to 10 | 30.9 s |
+| local | aspc | 7 to 8 | 28.0 s |
+| local | local | 6 to 7 | 25.1 s |
+| eigensolves | local | 5 to 6 | 15.9 s |
+
+- With the default settings `local` and the eigensolves take the same number of SCF steps at each of 11 geometries (1410 and 231 atoms): the
+  charges decide it, not the orbitals. A start from the orbitals of the geometry before could save only the orbitals of the pieces and the
+  first orthonormalisation, 76 of 1600 ms per geometry (5 %), and the drift of the cut orbitals could add up. Not built.
+- Total energy after 14 fs: the four extrapolations agree within 0.03 mEh; the eigensolves are 0.2 mEh lower. All of them lose 88 mEh in these
+  14 fs, from an unrelaxed start with a step of 1 fs. No long run was made.
+- `CURCUMA_LOCAL_ACCURACY` 0.2 and 0.35 instead of 0.1 take more SCF steps and save no time (25.1 and 26.7 s).
+
+Threads, before the changes of the time per step (gfn2, energy only, one thread per core, one run each, wall time; speed-up against the fewest threads of the row):
+
+| system | 1 | 2 | 4 | 8 |
+|---|---:|---:|---:|---:|
+| 1410 atoms, local | 15.6 s | 8.0 s | 4.3 s | 2.4 s (6.6x) |
+| 1410 atoms, eigensolves | 9.1 s | 4.9 s | 2.7 s | 1.7 s (5.4x) |
+| 2910 atoms, local | 46.4 s | 23.8 s | 12.6 s | 7.2 s (6.5x) |
+| 2910 atoms, eigensolves | - | 29.9 s | 16.8 s | 10.4 s (2.9x of 4x; local 3.3x) |
+
+## Charged systems
+
+Dec 28, 2026. The solver needs to know how many electron pairs belong to each piece (`planPieces()`):
+
+- Ammonium and carboxylate are known by their bonds. For everything else an odd number of electrons marks a charged piece, the EEQ start
+  charges give the sign, and what is then missing to the total charge goes in pairs to the pieces whose start charge fits best (Mg2+).
+- A wrong place would leave an occupied level above an empty one. This is tested at the start and once more near convergence; the
+  eigensolves take over then, with a warning.
+- With formal charges the solver takes orbital pairs up to 2 Bohr beyond the reach. Without them Mg2+ with OH- in water was off by -220 uEh and
+  1.6e-4 Eh/A. Neutral molecules do not gain from them.
+- The density now contains every pair of the metric (`density()`); before, the rows of the product C W were cut at the reach. This also
+  changes neutral molecules, by less than 0.4 uEh in the systems tested.
+
+Against eigensolves, both filled as at 0 K, reach 12 Bohr:
+
+| system | charge | method | energy | largest difference in the gradient, Eh/A |
+|---|---:|---|---:|---:|
+| Na+ and Cl- in 214 H2O | 0 | gfn2 | -15 uEh | 2.1e-5 |
+| Mg2+ in 215 H2O | +2 | gfn2 | -24 uEh | 1.3e-5 |
+| Mg2+ and OH- in water, 645 atoms | +1 | gfn2 | 25 uEh | 2.3e-5 |
+| the same | +1 | gfn1 | 15 uEh | 1.6e-5 |
+| OH- in 215 H2O | -1 | gfn2 | 10 uEh | 1.1e-5 |
+| H3O+ in 215 H2O | +1 | gfn2 | 9 uEh | 9.1e-6 |
+| two trioses, one proton less each | -2 | gfn2 | 0.01 uEh | 5.6e-7 |
+| two trioses with a proton on an ether or hydroxyl oxygen | +1 | gfn2 | 0.00 uEh | 4.7e-7 |
+| polymer with ammonium groups, 108 atoms | +2 | gfn2 | 0.17 uEh | 6.0e-7 |
+| polymer, 1410 atoms, with a proton on an ether oxygen | +1 | gfn2 | 5.1 uEh | 6.0e-6 |
+| polymer in water, 2910 atoms, the same | +1 | gfn2 | 5.9 uEh | 7.4e-6 |
+| H3O+ in 999 H2O | +1 | gfn2 | 1.4 uEh | 8.3e-7 |
+
+- The additional pairs cost time: with a threshold of 1e-8 and 8 threads 13.0 s against 14.4 s with eigensolves for the 2910 atoms, but 16.5
+  against 12.6 s for the 3001 atoms of water. With ions the gain starts above 3000 atoms.
+- Difference quotients of the energy (Mg2+ and OH-, 6 components, among them the ion and its first shell): within 7.4e-6 Eh/A.
+- Not usable as a test, because the eigensolves do not converge either: a peptide (309 atoms) with a protonated or deprotonated amide in vacuum,
+  and 18 ions in a droplet of 3002 atoms that was hardly relaxed.
+- Not tested: transition metal ions, long molecular dynamics with ions, proton transfer (the pieces change with the bonds).
+
+## Limits
+
+- CPU (Linux, x86-64), closed shell, no unit cell, Broyden SCF, at least 200 basis functions. Everything else gives a warning
+  and the eigensolves; the result is then the normal one. The same holds when the steps fail (gap too small, no bond to cut).
+- No orbital energies, no HOMO-LUMO gap, no orbitals: the getters return nothing, the output says so.
+- A small gap is noticed only when the steps fail. For a system with an unknown gap compare a smaller piece with the normal SCF.
+- Only started, not validated: two trioses (132 atoms), geometry optimisation ends 2 uEh from that with eigensolves; 100 steps of NVE ran
+  without a refusal. Each geometry starts again from the pieces.
+- Not tested: transition metals, solvation, long molecular dynamics, optimisation of a molecule larger than the reach by much, conjugated or
+  metallic systems, more than 15000 atoms.
+- Diagnostics: `CURCUMA_LOCAL_TRACE=1` (times and steps), `CURCUMA_LOCAL_PIECE`, `CURCUMA_LOCAL_EXTRA`, `CURCUMA_LOCAL_ACCURACY`, `CURCUMA_SIMD=avx2|plain`.
+
+## Checks
+
+`xtb_local_density` (energy and gradient against the eigensolves for gfn2 and gfn1, kernels for AVX2 and without vectors, difference quotients, open shell, charge, wrong reach),
+`large_system_modes`, `gpu_plugin_abi*` (ABI 62), all 16 `xtb_sycl_*` tests on two Arc Pro B70 after the move of `xtb_pieces`, `nvcc` compiles
+`xtb_gpu_context.cu`. Not run: CUDA and ROCm devices.
