@@ -1275,16 +1275,17 @@ bool QMEngine::computeGradient(bool defer_cpu_two_electron, bool& two_electron_d
     }
     if (ks && m_xc.omega > 0.0 && m_xc.exact_exchange_lr != 0.0 && !two_electron_deferred) {
         // range-separated functional (GQC-Rxn-3c): the erf part of the exchange, CPU; refused where it has no path
-        if ((ri && m_ri_mode == "jk") || on_device) {
+        if (on_device) {
             m_gradient = Matrix::Zero(m_atomcount, 3);
             m_gradient_failed = true;
-            m_gradient_error = "range-separated exchange (gqc-rxn-3c): the gradient exists for the exact CPU path only "
-                               "(no -qm.ri jk, no -gpu)";
+            m_gradient_error = "range-separated exchange (gqc-rxn-3c): the gradient exists for the CPU only (no -gpu)";
             CurcumaLogger::error("QM: " + m_gradient_error);
             return false;
         }
-        g2 += qmint::gradientTwoElectronErfExchange(m_gto_basis, Pc, m_xc.exact_exchange_lr, m_xc.omega, m_atomcount,
-                                                    m_threads, m_eri_screening, m_Q.size() != 0 ? &m_Q : nullptr);
+        // -qm.ri jk: the erf part was added by riGradientTwoElectron (erf-fitted); otherwise exact erf integrals
+        if (!(ri && m_ri_mode == "jk"))
+            g2 += qmint::gradientTwoElectronErfExchange(m_gto_basis, Pc, m_xc.exact_exchange_lr, m_xc.omega, m_atomcount,
+                                                        m_threads, m_eri_screening, m_Q.size() != 0 ? &m_Q : nullptr);
     }
     const auto t2 = std::chrono::steady_clock::now();
     const Matrix gn = calculateCoreRepulsionGradient();

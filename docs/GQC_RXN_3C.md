@@ -43,7 +43,11 @@ Reference: PySCF 2.15.1 with the plugin of the repository, density fitting repla
 
 Finite-difference gate on the fully assembled surface (H2O, `-dump_gradient` vs central differences of `-sp` energies, two
 step sizes, Richardson): O z and H y agree to better than 1e-7 Eh/Bohr (test `qm_gqc_fd`).
-Refused with an error (test `qm_gqc_refuse`): `-qm.exchange_method cosx`, `-gpu`, open shell (`-spin > 0`), periodic cell, the gradient with `-qm.ri jk`.
+Refused with an error (test `qm_gqc_refuse`): `-qm.exchange_method cosx`, `-gpu`, periodic cell.
+
+## Open shell (UKS, stage 3)
+
+`-spin N` runs UKS: spin-resolved point kernel `evaluatePointSpinMeta` (`qm_xc_spin.cpp`) after `evaluate_b97m_rsh_xc_vxc` of the reference repository (variables rho_a, rho_b, sigma_aa, sigma_bb, tau_a, tau_b; exchange and same-spin correlation per spin channel, opposite-spin part from PW92 with zeta and the mean of the reduced variables). Meta V_xc and gradient (tau term, second AO derivatives) extend `buildVxcSpin`/`buildXCGradientSpin`; the erf exchange is added per spin (`buildJKSpin`; gradient with P = 2 P_s). Against PySCF with the plugin (same grid, exact integrals): planar CH3 doublet and O2 triplet, energies and forces (`qm_gqc_energy_ch3`, `_o2`, `qm_gqc_gradient_*`); FD gate for CH3 (`qm_gqc_fd_uks`). CPU only. OH (degenerate Pi state) is not used as a test: its SCF lands in different symmetry-broken states at neighbouring geometries. Not tested: other multiplicities, charged radicals, GPU (refused).
 
 ## Density fitting (stage 2)
 
@@ -52,7 +56,7 @@ separately: 3-index integrals (P|mn) and metric (P|Q) both of erf(omega r)/r (`R
 `pairBlock`; plain stored setup, reference 3-index kernel), as PySCF's range-separated DF does. Energies with `-qm.ri jk` against the
 plugin's own DF (same grid, `energy_df` in `reference.json`): H2O, CH3Cl, NH4+, HI within 3e-8 Eh (limit = the 8 printed decimals);
 so the DF numbers of the plugin are reproduced, not the paper's (not compared). `-qm.ri j` (fitted J, exact K incl. erf) also works.
-The gradient with `-qm.ri jk` is **refused** (derivative integrals of the erf fit not written); with `-qm.ri j` it is the exact-K one.
+The gradient with `-qm.ri jk` (stage 3) differentiates the erf-fitted energy: `derivBlock` and the metric derivative carry the erf operator (`Pair::omega`, rho -> rho w^2/(w^2+rho), prefactor sqrt(w^2/(w^2+rho))); `QMEngine::riGradientErf` forms D_erf(P, a_LR) - D_erf(P, 0). FD gate with `-qm.ri jk`: H2O (6e-11 Eh/Bohr) and CH3 UKS (`qm_gqc_fd_ri`, `qm_gqc_fd_ri_uks`); not compared with PySCF DF forces. With `-qm.ri j` it is the exact-K one.
 
 ## What was not tested
 
@@ -61,9 +65,9 @@ The gradient with `-qm.ri jk` is **refused** (derivative integrals of the erf fi
 - RI-JK on larger systems, timings and memory of the erf fit (it is a second, unoptimised tensor).
 - Geometry optimisation, MD, Hessian with this method.
 
-## Not implemented (stage 1)
+## Not implemented
 
-Open shell (UKS), the gradient of the erf-fitted RI-K, CUDA/ROCm/Vulkan, periodic cells, COSX, the exchange part on the
+CUDA/ROCm/Vulkan, periodic cells, COSX, the exchange part on the
 reference kernel `quartetGradient` (only the Hermite-matrix kernel carries the erf operator), the `qm_xc_fxc` second-derivative
 jets (no double-hybrid or response use).
 

@@ -1197,6 +1197,7 @@ private:
     /// J[Pa + Pb], K[Pa], K[Pb] on every J/K path (stored tensor, integral-direct, RI-J, RI-JK); a pure density
     /// functional builds J only (Ka = Kb = 0).
     void buildJKSpin(const Matrix& Pa, const Matrix& Pb, Matrix& J, Matrix& Ka, Matrix& Kb) const;
+    void buildJKSpinBase(const Matrix& Pa, const Matrix& Pb, Matrix& J, Matrix& Ka, Matrix& Kb) const;
     /// Stage 6a: one device two-density build (QMGpuJK::buildSpin); false + counted fallback `tag` on a device error.
     bool gpuBuildJKSpin(qmint::QMGpuJK* dev, const Matrix& Pa, const Matrix& Pb, Matrix& J, Matrix& Ka, Matrix& Kb,
                         const char* tag) const;
@@ -1218,5 +1219,7 @@ private:
     bool riGradientTwoElectronUHF(const Matrix& Pac, const Matrix& Pbc, Matrix& g2, std::string& info) const;
     /// RI part of the gradient of 1/2 Tr(P J[P]) - kx/4 Tr(P K[P]) for an active-basis density P (mode j: Coulomb only, the
     /// caller adds the exact exchange); shared by riGradientTwoElectron and riGradientTwoElectronUHF.
-    bool riGradientForDensity(const Matrix& P, double kx, Matrix& g2, std::string& info) const;
+    bool riGradientForDensity(const Matrix& P, double kx, Matrix& g2, std::string& info,
+                              const std::shared_ptr<qmri::RIJK>& fit = nullptr) const;
+    bool riGradientErf(const Matrix& P, double weight, Matrix& g, std::string& info) const;
 };

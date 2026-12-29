@@ -7,7 +7,8 @@ Claude Generated (Dec 2026). AI-generated, machine-tested.
   gradient <case>  analytic gradient (-dump_gradient, Eh/Angstrom -> Eh/Bohr) vs PySCF forces, 5e-8 Eh/Bohr
   fd               fully assembled gradient of H2O (z of O, y of H) vs central differences at h = 0.002 and 0.001 A,
                    Richardson-extrapolated, 2e-7 Eh/Bohr
-  refuse           -qm.ri jk and -spin 2 (triplet) are errors, not wrong numbers
+  fd_ri            as fd with -qm.ri jk (erf-fitted exchange gradient)
+  refuse           cosx and -gpu are errors, not wrong numbers
 Usage: check_qm_gqc.py CURCUMA_EXE REFERENCE_JSON <check> [case]
 """
 import json, os, re, subprocess, sys, tempfile
@@ -19,13 +20,15 @@ ref = json.load(open(ref_file))["cases"]
 work = tempfile.mkdtemp(prefix="qm_gqc_")
 
 
-def run(atoms, charge=0, extra=(), tag="x", gradient=True):
+def run(atoms, charge=0, extra=(), tag="x", gradient=True, spin=0):
     xyz = os.path.join(work, tag + ".xyz")
     with open(xyz, "w") as f:
         f.write("%d\nx\n" % len(atoms) + "".join("%s %.12f %.12f %.12f\n" % tuple(a) for a in atoms))
     dump = os.path.join(work, tag + ".grad")
     cmd = [exe, "-sp", xyz, "-method", "gqc-rxn-3c", "-qm.grid", "sg3", "-qm.scf_threshold", "1e-12",
            "-verbosity", "0", "-no_bmt", "-charge", str(charge)]
+    if spin:
+        cmd += ["-spin", str(spin)]
     if gradient:
         cmd += ["-gradient", "-dump_gradient", dump]
     r = subprocess.run(list(cmd) + list(extra), capture_output=True, text=True, cwd=work)
@@ -50,7 +53,7 @@ def fail(msg):
 
 if check in ("energy", "gradient"):
     c = ref[case]
-    r, dump = run(c["atoms"], c["charge"], tag=case)
+    r, dump = run(c["atoms"], c["charge"], tag=case, spin=c.get("spin", 0))
     if not os.path.exists(dump):
         fail("no gradient dump; stdout tail: " + r.stdout[-400:])
     e, g = energy_and_gradient(dump)
@@ -64,7 +67,7 @@ if check in ("energy", "gradient"):
 
 if check == "energy_ri":
     c = ref[case]
-    r, _ = run(c["atoms"], c["charge"], ["-qm.ri", "jk", "-verbosity", "1"], tag=case + "_ri", gradient=False)
+    r, _ = run(c["atoms"], c["charge"], ["-qm.ri", "jk", "-verbosity", "1"], tag=case + "_ri", gradient=False, spin=c.get("spin", 0))
     m = re.search(r"gqc-rxn-3c Final Energy: (\S+) Eh", r.stdout)
     if not m:
         fail("no energy; stdout tail: " + r.stdout[-400:])
@@ -72,19 +75,22 @@ if check == "energy_ri":
     print("%s RI-JK energy %s reference %.10f diff %.2e (8 printed decimals)" % (case, m.group(1), c["energy_df"], d))
     sys.exit(0 if d < 3e-8 else 1)
 
-if check == "fd":
-    base = ref["h2o"]["atoms"]
-    r, dump = run(base, tag="a")
+if check in ("fd", "fd_ri"):
+    case = case or "h2o"
+    fd_extra = ["-qm.ri", "jk"] if check == "fd_ri" else []
+    base, spin = ref[case]["atoms"], ref[case].get("spin", 0)
+    r, dump = run(base, extra=fd_extra, tag="a", spin=spin)
     _, g = energy_and_gradient(dump)
     worst = 0.0
-    for (i, k, name) in [(0, 3, "O z"), (1, 2, "H1 y")]:
+    picks = [(0, 3, "O z"), (1, 2, "H1 y")] if case == "h2o" else [(0, 1, "atom 0 x"), (1, 1, "atom 1 x")]
+    for (i, k, name) in picks:
         fd = {}
         for h in (0.002, 0.001):
             en = []
             for sgn in (+1, -1):
                 at = [list(a) for a in base]
                 at[i][k] += sgn * h
-                _, d2 = run(at, tag="fd")
+                _, d2 = run(at, extra=fd_extra, tag="fd", spin=spin)
                 en.append(energy_and_gradient(d2)[0])
             fd[h] = (en[0] - en[1]) / (2 * h) * BOHR
         rich = fd[0.001] + (fd[0.001] - fd[0.002]) / 3.0  # error ~ h^2
@@ -95,15 +101,15 @@ if check == "fd":
 
 if check == "refuse":
     h2o = ref["h2o"]["atoms"]
-    for label, extra, atoms in [("-qm.exchange_method cosx", ["-qm.exchange_method", "cosx"], h2o), ("-spin 2", ["-spin", "2"], h2o)]:
+    for label, extra, atoms in [("-qm.exchange_method cosx", ["-qm.exchange_method", "cosx"], h2o), ("-gpu cuda", ["-gpu", "cuda"], h2o)]:
         r, dump = run(atoms, 0, extra, tag="ref", gradient=False)
         if r.returncode == 0 and "ERROR" not in r.stdout + r.stderr:
             fail(label + " was accepted")
         print("%s refused" % label)
-    r, dump = run(h2o, 0, ["-qm.ri", "jk"], tag="ref")
+    r, dump = run(h2o, 0, ["-gpu", "cuda"], tag="ref")
     if os.path.exists(dump):
-        fail("the gradient with -qm.ri jk was accepted")
-    print("gradient with -qm.ri jk refused")
+        fail("the gradient with -gpu was accepted")
+    print("gradient with -gpu refused")
     sys.exit(0)
 
 fail("unknown check " + check)

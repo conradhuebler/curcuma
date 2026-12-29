@@ -201,7 +201,94 @@
     ]
    ],
    "energy_df": -298.9338061101
+  },
+  "ch3": {
+   "charge": 0,
+   "spin": 1,
+   "atoms": [
+    [
+     "C",
+     0,
+     0,
+     0
+    ],
+    [
+     "H",
+     1.079,
+     0,
+     0
+    ],
+    [
+     "H",
+     -0.5395,
+     0.9344,
+     0
+    ],
+    [
+     "H",
+     -0.5395,
+     -0.9344,
+     0
+    ]
+   ],
+   "energy": -40.3356305329,
+   "energy_df": -40.335652749,
+   "forces": [
+    [
+     2.14926139e-05,
+     -9.42407294e-17,
+     4.85417219e-17
+    ],
+    [
+     0.00101690228,
+     4.5349297e-17,
+     -4.83051628e-17
+    ],
+    [
+     -0.000519197449,
+     0.000905250523,
+     -8.81946869e-17
+    ],
+    [
+     -0.000519197449,
+     -0.000905250523,
+     8.91739881e-17
+    ]
+   ]
+  },
+  "o2": {
+   "charge": 0,
+   "spin": 2,
+   "atoms": [
+    [
+     "O",
+     0,
+     0,
+     0
+    ],
+    [
+     "O",
+     0,
+     0,
+     1.21
+    ]
+   ],
+   "energy": -151.9193392433,
+   "energy_df": -151.9193537941,
+   "forces": [
+    [
+     -1.98194174e-16,
+     1.23574541e-16,
+     0.01018083
+    ],
+    [
+     1.98194174e-16,
+     -1.23574541e-16,
+     -0.01018083
+    ]
+   ]
   }
  },
- "_provenance_df": "energy_df: same plugin with its density fitting (PySCF DF, def2-universal-jkfit, erf-fitted long-range exchange), unpruned grid (99,590); scripts/qm_gqc_pyscf_reference.py df <mol> 3"
+ "_provenance_df": "energy_df: same plugin with its density fitting (PySCF DF, def2-universal-jkfit, erf-fitted long-range exchange), unpruned grid (99,590); scripts/qm_gqc_pyscf_reference.py df <mol> 3",
+ "_note_uks": "ch3 (planar CH3, doublet) and o2 (triplet) = UKS with the same reference; OH (degenerate Pi) is not used: SCF lands in different symmetry-broken states (curcuma energies differ by 1e-5 between neighbouring geometries)."
 }

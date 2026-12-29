@@ -6392,11 +6392,17 @@ void derivBlock(const Pair& bra, const Pair& ket, const double* W, bool wantB, d
         const double alpha = A.exps[pb.ia], beta = B.exps[pb.ib];
         std::fill(G.begin(), G.end(), 0.0);
         for (const PrimPair& pk : ket.prims) {
-            const double p = pb.p, q = pk.p, rho = p * q / (p + q);
+            const double p = pb.p, q = pk.p;
+            double rho = p * q / (p + q), att = 1.0;
+            if (ket.omega > 0.0) {  // erf(omega r)/r (GQC-Rxn-3c long-range fit, as pairBlock)
+                const double o2 = ket.omega * ket.omega, f = o2 / (o2 + rho);
+                rho *= f;
+                att = std::sqrt(f);
+            }
             const double Wx = pb.Px - pk.Px, Wy = pb.Py - pk.Py, Wz = pb.Pz - pk.Pz;
             qmint::boysFunction(Ltot, rho * (Wx * Wx + Wy * Wy + Wz * Wz), F);
             coulombR0(Ltot, Wx, Wy, Wz, rho, F, R, lvl);
-            const double pref = 2.0 * std::pow(PI, 2.5) / (p * q * std::sqrt(p + q));
+            const double pref = 2.0 * std::pow(PI, 2.5) / (p * q * std::sqrt(p + q)) * att;
             for (int cc = 0; cc < nC; ++cc) {
                 const auto& lc = C.lmn[cc];
                 const double wc = pref * C.coef[cc][pk.ia];
@@ -6757,6 +6763,7 @@ Matrix RIJK::threeIndexGradient(const std::vector<GTO::Orbital>& basis, const Ma
     const int threads = std::max(1, m_opt.threads);
     GradSetup gs;
     buildGradSetup(basis, Q, m_aux, m_opt.spherical_aux, gs);
+    for (Pair& ap : gs.apairs) ap.omega = m_opt.omega;  // erf-attenuated fit (0 = Coulomb)
     const int n = m_n, naux_sh = (int)m_aux.size(), npairs = (int)gs.oidx.size();
     // The derivative integrals are not bounded by the Schwarz factors of the undifferentiated ones
     // (factors 2 alpha), so the density-weighted screen runs two orders below the RI screening.
@@ -6963,6 +6970,7 @@ Matrix RIJK::metricGradient(const Eigen::MatrixXd& M2, int natoms) const
     apairsR.reserve(ns);
     for (int s = 0; s < ns; ++s) {
         apairs.push_back(makePair(m_aux[s], units[s]));
+        apairs.back().omega = m_opt.omega;  // erf-attenuated metric (0 = Coulomb)
         apairsR.push_back(makePairRaised(m_aux[s], units[s]));
     }
     const int nchunk = std::max(1, std::min(256, ns));  // Oct 2026 (WP8): thread-count independent sum
@@ -7237,12 +7245,34 @@ void installDeviceExchange(const std::shared_ptr<qmri::RIJK>& ri, const std::str
 // exact path, exchange density only). Pc: cartesian density for the exact part.
 // On failure `info` holds the reason. The gradient needs the stored FP64 tensor: after a batched or FP32 SCF a
 // separate stored setup is made for it (same aux basis and options; error if it does not fit, Oct 2026).
+// Long-range exchange of a range-separated hybrid (GQC-Rxn-3c, Claude Generated, Dec 2026): E = -(a_LR/4) Tr(P K_erf[P]) with
+// the erf-fitted K, so its gradient is D_erf(P, a_LR) - D_erf(P, 0) (D as in riGradientTwoElectronUHF); `weight` 1 for the
+// closed-shell density, 1/2 with P = 2 Ps per spin. Adds to g; no-op without a range-separated functional.
+bool QMEngine::riGradientErf(const Matrix& P, double weight, Matrix& g, std::string& info) const
+{
+    if (!(m_ri_mode == "jk" && isKohnSham() && m_xc.omega > 0.0 && m_xc.exact_exchange_lr != 0.0)) return true;
+    if (!ensureRIErf()) {
+        info = "RI gradient: erf-fitted long-range exchange setup failed";
+        return false;
+    }
+    Matrix gk, g0;
+    std::string ik;
+    if (!riGradientForDensity(P, m_xc.exact_exchange_lr, gk, ik, m_ri_erf) || !riGradientForDensity(P, 0.0, g0, ik, m_ri_erf)) {
+        info = ik;
+        return false;
+    }
+    g += weight * (gk - g0);
+    info += ", erf-fitted long-range exchange";
+    return true;
+}
+
 bool QMEngine::riGradientTwoElectron(const Matrix& Pc, Matrix& g2, std::string& info) const
 {
     // WP8 (Oct 2026): Kohn-Sham weights the exchange part with a_x (0 for LDA/GGA, 0.2 for B3LYP)
     const double kx = isKohnSham() ? m_xc.exact_exchange : 1.0;
     Matrix g;
     if (!riGradientForDensity(m_density, kx, g, info)) return false;
+    if (!riGradientErf(m_density, 1.0, g, info)) return false;
     if (m_ri_mode == "j" && kx != 0.0) {
         const auto tk = std::chrono::steady_clock::now();
         if (kx == 1.0)
@@ -7275,6 +7305,8 @@ bool QMEngine::riGradientTwoElectronUHF(const Matrix& Pac, const Matrix& Pbc, Ma
         return false;
     }
     info = "J: " + i0;
+    for (const Matrix* Ps : { &m_density_a, &m_density_b })
+        if (!riGradientErf(Matrix(2.0 * (*Ps)), 0.5, g, info)) return false;
     if (kx == 0.0) {
         g2 = g;
         return true;
@@ -7307,9 +7339,9 @@ bool QMEngine::riGradientTwoElectronUHF(const Matrix& Pac, const Matrix& Pbc, Ma
 // caller adds the exact exchange). On failure `info` holds the reason. The gradient needs the stored FP64 tensor: after
 // a batched or FP32 SCF a separate stored setup is made for it (same aux basis and options; error if it does not fit,
 // Oct 2026). Body of the former riGradientTwoElectron (Oct 2026), split out unchanged in Nov 2026 (stage 5b).
-bool QMEngine::riGradientForDensity(const Matrix& P, double kx, Matrix& g2, std::string& info) const
+bool QMEngine::riGradientForDensity(const Matrix& P, double kx, Matrix& g2, std::string& info, const std::shared_ptr<qmri::RIJK>& fit) const
 {
-    if (!ensureRI()) {
+    if (!fit && !ensureRI()) {
         info = "RI gradient: density fitting setup failed (-qm.ri " + m_ri_mode + ")";
         return false;
     }
@@ -7336,7 +7368,7 @@ bool QMEngine::riGradientForDensity(const Matrix& P, double kx, Matrix& g2, std:
     // Not applied when the selection was found not worth it and every build was dense (the energy is the dense RI energy).
     // CURCUMA_QM_RI_LOCALK_GRAD_FORCE=1 lifts the refusal: only for measuring that error (doc section 11.2).
     const char* lk_gf = std::getenv("CURCUMA_QM_RI_LOCALK_GRAD_FORCE");
-    if (m_ri_k_local && m_ri_mode == "jk" && m_ri->localKActive() && !m_ri_lk_polish_now) {
+    if (!fit && m_ri_k_local && m_ri_mode == "jk" && m_ri->localKActive() && !m_ri_lk_polish_now) {
         if (m_ri_k_tau > 1.0e-6 && !(lk_gf && lk_gf[0] == '1')) {
             info = fmt::format("RI gradient refused with -qm.ri_k_local true and -qm.ri_k_tau {:g} > 1e-6 without -qm.ri_k_polish true: the "
                                "gradient would be that of the dense RI energy at the density of the truncated exchange, measured up to "
@@ -7364,9 +7396,13 @@ bool QMEngine::riGradientForDensity(const Matrix& P, double kx, Matrix& g2, std:
                "that of the projected tensor, not the dense RI energy; run the gradient with -qm.ri_qcomp_threshold 0";
         return false;
     }
-    std::shared_ptr<qmri::RIJK> ri = m_ri;
+    std::shared_ptr<qmri::RIJK> ri = fit ? fit : m_ri;
     std::string rebuilt;
-    if (!m_ri->storedFP64()) {
+    if (fit && !fit->storedFP64()) {
+        info = "RI gradient of the erf-fitted exchange needs the stored FP64 tensor";
+        return false;
+    }
+    if (!fit && !m_ri->storedFP64()) {
         const auto tr = std::chrono::steady_clock::now();
         std::string why;
         try {
@@ -7407,7 +7443,7 @@ bool QMEngine::riGradientForDensity(const Matrix& P, double kx, Matrix& g2, std:
     Matrix g3;
     std::string dev_info;
     bool on_device = false;
-    const std::string be = gpuGradBackend(m_gpu_ri_grad, "gpu_ri_grad", "qm_ri_grad", m_gpu_ri_grad_failed);
+    const std::string be = fit ? std::string() : gpuGradBackend(m_gpu_ri_grad, "gpu_ri_grad", "qm_ri_grad", m_gpu_ri_grad_failed);
     if (!be.empty()) {
         std::string dwhy;
         on_device = ri->threeIndexGradientDevice(m_gto_basis, Q, c, P, G, m_atomcount, be, m_gpu_device, g3, dev_info, dwhy);
