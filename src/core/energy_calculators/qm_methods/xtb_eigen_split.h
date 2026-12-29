@@ -19,9 +19,17 @@
 
 namespace curcuma::xtb {
 
+// Claude Generated (Dec 29, 2026): eig::SymmetricSolver exists only with BLAS and the AVX-512 kernels (CURCUMA_SYMMETRIC_EIGENSOLVER);
+// without them the state is an empty base, so builds with USE_BLAS=OFF compile.
+#ifdef CURCUMA_SYMMETRIC_EIGENSOLVER
+template <class T> using EigenSplitBase = eig::SymmetricSolver<T>;
+#else
+template <class T> struct EigenSplitBase {};
+#endif
+
 struct EigenSplit {
     template <class T> using Mat = Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic>;
-    template <class T> struct Part : eig::SymmetricSolver<T> {
+    template <class T> struct Part : EigenSplitBase<T> {
         std::vector<unsigned char> tiles;   // tiles of the density with a pair of near atoms, empty: not made
         double tiles_part = 1.0;            // their part of all tiles
     };
