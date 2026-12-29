@@ -208,7 +208,8 @@ FetchContent_Declare(CxxThreadPool
     # 8b38c00: lost wakeup in the worker pool - m_wp_pending was decremented and
     # notified without m_wp_mutex, hanging StartAndWait() forever. See AIChangelog
     # 2026-08-03; ConfScan's threaded reorder was the reproducer.
-    GIT_TAG        8b38c0019f67f5efa33ffd773e132d2c8857adc4
+    # c514139: worker threads start with one OpenMP thread; before, GFN-FF crashed or hung with an OpenMP OpenBLAS (docs/SQM_THREADING.md)
+    GIT_TAG        c514139d4dcd456de67c3b38ced562bdd9107c9e
     SOURCE_DIR     ${CMAKE_SOURCE_DIR}/external/CxxThreadPool
 )
 # ripser: header-only, no CMakeLists.txt at root — use Populate to avoid add_subdirectory

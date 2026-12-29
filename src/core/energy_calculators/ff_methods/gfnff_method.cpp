@@ -1299,7 +1299,7 @@ void GFNFF::computeSharedDistances() const
         for (auto& f : futures) f.get();
     } else if (T > 1) {
         std::vector<std::thread> threads(T - 1);
-        for (int t = 1; t < T; ++t) threads[t - 1] = std::thread(worker, t, T);
+        for (int t = 1; t < T; ++t) threads[t - 1] = curcuma::serialThread(worker, t, T);
         worker(0, T);
         for (auto& th : threads) th.join();
     } else {
@@ -7765,7 +7765,7 @@ CNDerivStore GFNFF::calculateCoordinationNumberDerivatives(const Vector& cn, con
         } else {
             std::vector<std::thread> threads(T - 1);
             for (int t = 1; t < T; ++t)
-                threads[t - 1] = std::thread(cn_worker, t);
+                threads[t - 1] = curcuma::serialThread(cn_worker, t);
             cn_worker(0);
             for (auto& th : threads) th.join();
         }
@@ -7983,7 +7983,7 @@ CNDerivStore GFNFF::calculateCoordinationNumberDerivatives(const Vector& cn, con
         } else {
             std::vector<std::thread> threads(T - 1);
             for (int t = 1; t < T; ++t)
-                threads[t - 1] = std::thread(dcn_worker, t);
+                threads[t - 1] = curcuma::serialThread(dcn_worker, t);
             dcn_worker(0);
             for (auto& th : threads) th.join();
         }
@@ -8252,7 +8252,7 @@ GFNFF::CNAndDerivResult GFNFF::computeCNAndDerivativesFused(
         } else {
             std::vector<std::thread> threads(T - 1);
             for (int t = 1; t < T; ++t)
-                threads[t - 1] = std::thread(worker, t);
+                threads[t - 1] = curcuma::serialThread(worker, t);
             worker(0);
             for (auto& th : threads) th.join();
         }

@@ -966,7 +966,9 @@ MD, ms for the whole run, Ryzen 9 9950X3D:
 - The first row is the case of a batch system that gives a job as many cores as threads.
 - 173 atoms, gfn1 and gfn2 alone: about 3 % slower. 1410 atoms, gfn2: no difference (measured with 2000).
 - Fully passive waiting (0) costs a single gfn2 run about 40 %; 5000 and 20000 are slower than 1000 for a single run and for two.
-- Not tested: other processors, native HF/DFT, GPU runs, macOS and Windows (unchanged there), start through `ld.so` (no restart, default of libgomp).
+- Native HF/DFT (Dec 29, 2026; caffeine, RI-JK, 8 threads, s, best of 3): hf alone 0.92 with 1000 and with 300000, 0.97 passive; b3lyp 3.22, 3.22, 3.27. Three
+  hf runs at once on 8 cores with SMT (n = 1): 2.25 with 1000, 2.22 passive, stopped after 20 s with 300000. The default stays 1000.
+- Not tested: other processors, GPU runs, macOS and Windows (unchanged there), start through `ld.so` (no restart, default of libgomp).
 - Test programs of their own do not restart; `xtb_fp64_refine_*`, `xtb_carry_orbitals_*` and `lobpcg` get the variable from ctest.
 
 ### More than eight threads, several molecules (Dec 27, 2026)
@@ -1137,12 +1139,14 @@ kernels; BLAS and LAPACK symbols checked with `LD_DEBUG=bindings`), Ryzen 9 9950
   convergence of the SCF: 1410 atoms differ by 0.9e-5 (own kernels) and 1.3 to 3.2e-5 (LAPACK path) from a run with `-scf_threshold 1e-9`, with either library.
 - Three runs each of gfn2 (231 and 1500 atoms, also the LAPACK path), GFN-FF and hf with OpenBLAS: bit-identical gradient files.
 - **Not tested:** an Intel processor (MKL is made for those), other thread counts, OpenBLAS with its own thread pool (pthreads).
-- **OpenMP build of OpenBLAS: GFN-FF crashes or hangs when `-threads` differs from the OpenMP default** (Dec 29, 2026; 1410 atoms, 8 cores allowed: `-threads 4`, `6`
-  and `7` fail in every one of 4 runs, `1`, `2`, `8` and `16` run; MKL runs always). With `OMP_NUM_THREADS` equal to `-threads` or 1 it runs, with `OPENBLAS_NUM_THREADS=1`
-  not. Presumed cause: the workers of `CxxThreadPool` call OpenBLAS with another OpenMP thread count than the main thread, and OpenBLAS changes its global count in each
-  call. gfn2 with `-threads 2` and `4` (231 and 1500 atoms) runs. A sequential or pthread OpenBLAS is not tested here. Until this is solved OpenBLAS is no default.
-- ctest on the OpenBLAS build: with `OMP_NUM_THREADS=1` the failed tests of native QM (9 thread comparisons) and GFN-FF pass, except `cli_confsearch_05_seed_cold_bias`,
-  which fails with MKL as well.
+- **Fixed: with the OpenMP build of OpenBLAS GFN-FF crashed or hung at some `-threads`** (Dec 29, 2026; 1410 atoms: 4, 6 and 7 in every run). The workers of
+  `CxxThreadPool` started with the OpenMP default (all cores), the main thread with `-threads`; OpenBLAS resizes its process-wide state whenever this count changes between
+  calls. Workers now start with one OpenMP thread (CxxThreadPool `c514139`; without a pool `curcuma::serialThread`): 68 of 68 runs with 1 to 16 threads pass
+  (1410, 1500 and 2910 atoms). MKL was not affected.
+- ctest on the OpenBLAS build without `OMP_NUM_THREADS`: GFN-FF, EEQ, ConfSearch 142, MD 43 and gfn1/gfn2 43 tests pass; of the native QM 9 of 1011 fail. They
+  demand equal bits for different thread counts, the gradients differ by at most 5e-13 Eh/Bohr. Not tested: a sequential or pthread OpenBLAS, Intel processors.
+- The eigensolver test program timed out when three copies ran on 16 logical cores (0.45 s alone, over 12 s, MKL and OpenBLAS alike): waiting threads of libgomp spin. The
+  program curcuma limits this itself (section "Waiting threads"), test programs do not; ctest sets `OMP_WAIT_POLICY=passive` for these tests now.
 
 ## One eigensolver for all methods (Dec 28, 2026)
 

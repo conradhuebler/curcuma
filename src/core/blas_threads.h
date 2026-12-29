@@ -8,6 +8,7 @@
 #pragma once
 
 #include <algorithm>
+#include <thread>
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -82,6 +83,20 @@ inline void setOpenblasPoolThreads(int n)
         set(n < 1 ? 1 : n);
 }
 } // namespace blas
+
+/// std::thread that runs f(args...) with one OpenMP (and so BLAS) thread. A plain std::thread starts with the OpenMP default, all
+/// cores, and an OpenMP OpenBLAS crashes when threads with different counts call it at once. The workers of CxxThreadPool set it themselves.
+/// Claude Generated (Dec 2026).
+template <typename F, typename... Args>
+std::thread serialThread(F f, Args... args)
+{
+    return std::thread([f, args...]() mutable {
+#ifdef _OPENMP
+        omp_set_num_threads(1);
+#endif
+        f(args...);
+    });
+}
 
 /**
  * @brief RAII override of the BLAS/LAPACK thread count for a heavy dense-linear-algebra region.

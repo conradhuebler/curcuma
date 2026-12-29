@@ -50,7 +50,7 @@ The eigensolve in parts, the rotation steps, the atom pair blocks and the fast s
 | P1 | Intel with AVX-512: `avx512_product` against MKL (FP64, FP32); then lift the vendor test in `avx512_product.h` or call MKL from the split solver | widen `splitSolverUsable()` |
 | P2 | AVX2 only (Zen 2/3, Intel desktop): split solver on top of MKL or OpenBLAS products; the pair blocks have run-time variants already | same |
 | P3 | Zen 4: `sqm_bench.sh`, MD step at 173, 325, 1410 atoms, 4 to 16 threads | thread rules of `splitThreads` |
-| P4 | `GOMP_SPINCOUNT=1000` (`src/openmp_wait.cpp`) with native HF/DFT and with a GPU | keep the default |
+| P4 | `GOMP_SPINCOUNT=1000` (`src/openmp_wait.cpp`) with a GPU (native HF/DFT on the CPU: done Dec 29, 2026, 1000 is right) | keep the default |
 
 ## Intel (this machine), left
 
