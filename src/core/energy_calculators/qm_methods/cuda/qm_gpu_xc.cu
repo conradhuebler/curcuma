@@ -91,10 +91,12 @@ constexpr int kChunk = 256;       // points per energy-reduction chunk (fixed, i
 // Share of the free device memory for AO values kept between V_xc builds; 0 = off (CUDA, ROCm: not measured yet, see TODO.md)
 #ifdef USE_SYCL
 constexpr double kAOCacheShare = 0.3;
-constexpr bool kFP32Products = true;   // V_xc block products in FP32 while the J/K builds are FP32
+constexpr bool kFP32Products = true;   // V_xc block products in FP32 in the early SCF steps (setFP32)
+constexpr double kWgradPairsPerLaunch = 4.0e6;   // natoms^2 x points per block and launch of weightGradKernel
 #else
 constexpr double kAOCacheShare = 0.0;
 constexpr bool kFP32Products = false;
+constexpr double kWgradPairsPerLaunch = 0.0;     // 0 = all points in one launch
 #endif
 constexpr int kScreenGroupPoints = 2048;  // AO screening: points per streamed group (measured, QM_GPU_ROADMAP section 4)
 
@@ -482,10 +484,12 @@ __global__ void atomPointSumKernel(const double* __restrict__ spoint, const int*
 /// slice v of bgrad (natoms x 3), no atomics. S(i, j) = 1/2 (1 - h), S(j, i) = 1/2 (1 + h), dS = -h'/2 both ways,
 /// mu(A, D) recomputed as the CPU stores it (j < i: 1/R_ij (d_i - d_j), mu(j, i) = -mu(i, j)): the same bits as the
 /// previous kernel with stored matrices. Claude Generated (Oct 2026).
+/// One launch handles the points r0 <= r < r1 of every block (p = v + r G); consecutive ranges add up in the same order as one
+/// launch over all points, so the result has the same bits (Dec 2026).
 __global__ void weightGradKernel(const double* __restrict__ pts, const double* __restrict__ quadw, const int* __restrict__ patom,
                                  const double* __restrict__ f, int npts, int na, const double* __restrict__ axyz,
                                  const double* __restrict__ invd, const double* __restrict__ aadj, int stratmann, int G, int v0,
-                                 size_t per_block, double* __restrict__ scratch, double* __restrict__ bgrad)
+                                 int r0, int r1, size_t per_block, double* __restrict__ scratch, double* __restrict__ bgrad)
 {
     __shared__ double zsum;
     const int v = v0 + blockIdx.x;
@@ -497,7 +501,9 @@ __global__ void weightGradKernel(const double* __restrict__ pts, const double* _
     double* dist = DH + nt;
     double *ux = dist + na, *uy = ux + na, *uz = uy + na, *Pv = uz + na, *dwA = Pv + na;
     double* bg = bgrad + (size_t)v * na * 3;
-    for (int p = v; p < npts; p += G) {
+    for (int r = r0; r < r1; ++r) {
+        const int p = v + r * G;
+        if (p >= npts) break;
         if (f[p] == 0.0) continue;  // uniform over the block
         const int B = patom[p];
         for (int A = threadIdx.x; A < na; A += blockDim.x) {
@@ -1139,13 +1145,14 @@ public:
         return cudaGetLastError() == cudaSuccess;
     }
 
-    void setFP32(bool on) override
+    bool setFP32(bool on) override
     {
         m_low = false;
-        if (!on || !kFP32Products || m_groups.empty()) return;
+        if (!on || !kFP32Products || m_groups.empty()) return false;
         const size_t plane = std::max((size_t)m_B, (size_t)m_sub_max) * m_sub_max;
-        if (!m_fA && !(alloc(&m_fA, plane) && alloc(&m_fB, plane) && alloc(&m_fC, plane))) return;
+        if (!m_fA && !(alloc(&m_fA, plane) && alloc(&m_fB, plane) && alloc(&m_fC, plane))) return false;
         m_low = m_fA && m_fB && m_fC;
+        return m_low;
     }
 
     std::string stats() const override
@@ -1725,9 +1732,14 @@ private:
         }
         cudaMemset(bg, 0, (size_t)G * m_na * 3 * sizeof(double));
         int waves = 0;
+        const int rounds = (m_npts + G - 1) / G;
+        // Intel: a kernel that runs for seconds cannot be preempted, and the xe driver resets the engine (640 ms) as soon as a
+        // second process uses the card. 1410 atoms: about 50 ms per point of a block, so launches of at most 2 points there.
+        const int step = kWgradPairsPerLaunch > 0 ? (int)std::max(1.0, std::min((double)rounds, kWgradPairsPerLaunch / (double)nn)) : rounds;
         for (int v0 = 0; v0 < G; v0 += Gw, ++waves)
-            weightGradKernel<<<std::min(Gw, G - v0), 128>>>(m_pts, m_qw, m_patom, m_edens, m_npts, m_na, m_axyz, m_invd, m_aadj,
-                                                            m_stratmann, G, v0, per_block, scratch, bg);
+            for (int r0 = 0; r0 < rounds; r0 += step)
+                weightGradKernel<<<std::min(Gw, G - v0), 128>>>(m_pts, m_qw, m_patom, m_edens, m_npts, m_na, m_axyz, m_invd, m_aadj,
+                                                                m_stratmann, G, v0, r0, std::min(rounds, r0 + step), per_block, scratch, bg);
         std::vector<double> h((size_t)G * m_na * 3);
         const bool ok = cudaGetLastError() == cudaSuccess
             && cudaMemcpy(h.data(), bg, h.size() * sizeof(double), cudaMemcpyDeviceToHost) == cudaSuccess;

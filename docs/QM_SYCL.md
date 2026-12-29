@@ -18,12 +18,20 @@ the resident SCF loop, one- and two-electron gradients, V_xc and its gradient, R
   before the Hermite recursion, each unordered class pair once. Formulas at the head of the file. Used up to d functions; f and g
   functions and the MP2 gradient keep the shared kernels.
 - **V_xc** (`qm_gpu_xc.cu`): the AO values stay on the card between the SCF steps (at most 30 % of the free memory, less with
-  `-qm.gpu_xc_max_memory_mb`); while the integrals are FP32 (`-qm.gpu_eri_precision`) the matrix products of V_xc are FP32 too.
+  `-qm.gpu_xc_max_memory_mb`); in the early SCF steps (until `||dP|| < -qm.gpu_fp32_switch`, from 150 functions on, no warm start)
+  the matrix products of V_xc are FP32, with direct, stored and RI J/K. The last steps are FP64; `-qm.gpu_eri_precision fp64` switches it off.
   Closed shell with AO screening only.
 - **Integral-direct from 110 functions on** (`-qm.gpu_direct auto`, s, p, d shells): faster than filling the stored tensor. Basis sets
   with f functions keep the stored tensor as long as it fits. `-qm.gpu_direct off` or `-qm.scf_direct off` restores the tensor.
 - `eriThreadKernel` (thread per quartet, stored tensor) gives wrong integrals on SYCL, cause not found; it is switched off there and the
   block kernel does its classes (benzene: 234 against 210 ms in total).
+- **Short launches**: the `xe` driver resets the engine when a kernel does not yield within 640 ms and a second process wants the
+  card. The weight derivative of peo201 (1410 atoms) ran 13 s in one launch and failed that way when other tests shared the card.
+  It is now split by points (`kWgradPairsPerLaunch`, Intel only); the summation order, and so the result, is unchanged. Other
+  long kernels were not checked for this.
+- **Open: occasional engine resets.** The kernel log shows single `xe` engine resets since Dec 26, 2026 also with short kernels and one
+  process per card; cause unknown. 903 short test runs on Dec 30 gave 6 resets and no failure, but one test
+  (`qm_gpu_dft_xc_nh3_lda_vwn5`) failed once in a full group run at the time of a reset and passed 50 repeats.
 
 ## Measurements
 
@@ -38,14 +46,17 @@ Dec 29, 2026, def2-SVP, whole `-sp` run in seconds, one run each, 8 threads. CPU
 | | b3lyp | 9.3 | 4.7 | 2.2 |
 | | b3lyp, gradient | 15.1 | 12.1 | 3.7 |
 | | hf, `-qm.ri jk` | 0.92 | 0.75 | 0.76 |
-| | pbe, `-qm.ri j` | 3.0 | 4.1 | 1.6 |
+| | pbe, `-qm.ri j` | 3.0 | 4.1 | 1.3 |
 | | ri-mp2 | 7.8 | 3.6 | 1.8 |
 | C18H32O16 (636 functions) | hf | 53.5 | 7.6 | 7.7 |
 | | hf, gradient | - | - | 16.2 |
 | | pbe | - | - | 16.6 |
-| | pbe, `-qm.ri j` | 16.0 | 14.5 | 12.3 |
+| | pbe, `-qm.ri j` | 16.0 | 14.5 | 7.9 |
 | | b3lyp | - | - | 15.0 |
-| | b3lyp, `-qm.ri jk` | - | 23.5 | 21.7 |
+| | b3lyp, `-qm.ri jk` | - | 23.5 | 18.9 |
+
+FP32 products in V_xc against FP64 throughout (pbe, tpss, b3lyp with RI, both molecules): same energy in all 8 printed decimals, same
+number of iterations (one more at a threshold of 1e-9).
 
 Two-electron gradient of caffeine alone: 7.57 s with the shared kernel, 0.82 s with the new one (12.1 million quartets), largest
 difference 2.4e-12 Eh/A. HF on 117 atoms (1080 functions): 47 s.

@@ -767,6 +767,7 @@ private:
     std::string m_gpu_eri_precision = "auto";  // fp64 | fp32 | mixed | auto
     double m_gpu_fp32_switch = 1.0e-3;         // ||dP|| that ends the FP32 phase
     mutable bool m_direct_fp32_now = false;    // next device direct build in FP32 (host loop)
+    mutable bool m_xc_fp32_now = false;        // next device V_xc with FP32 products (host loop)
     // Warm start (Sep 2026): occupied MOs of the last converged SCF and the atoms
     // they belong to; used as the guess for the next geometry of the same molecule.
     bool m_scf_warm_start = true;
@@ -1141,6 +1142,7 @@ private:
     // fractionally occupied atomic RHF densities (one small SCF per element in its own basis).
     Matrix buildAtomicHFGuess() const;
     bool useEarlyScreening() const;
+    bool useGpuFP32XC() const;                // start with FP32 products in the device V_xc, J/K builds FP64
     bool useGpuFP32Phase(bool direct) const;  // -qm.gpu_eri_precision: start this SCF with FP32 builds
     double gpuFP32Switch() const;             // ||dP|| that ends the FP32 phase           // -qm.scf_early_screening applies to this SCF
     // Density the SCF starts from, selected by m_scf_guess.

@@ -464,6 +464,7 @@ bool QMEngine::runSCF()
     // (DirectFockCadence).
     Matrix J_acc, K_acc, P_ref;
     DirectFockCadence cadence(direct, useEarlyScreening(), useGpuFP32Phase(direct));
+    DirectFockCadence xc_low(true, false, !cadence.fp32 && useGpuFP32XC());   // only its FP32 phase is used
     // Verified stop (Claude Generated, Oct 27 2026; -qm.scf_verified_stop): see ScfVerifiedStop.
     ScfVerifiedStop vstop(m_scf_verified_stop && use_diis && !conv.density_only && !m_scf_tight_now && m_ri_mp_stage == 0);
     // Level shift (Claude Generated, Nov 2026; -qm.scf_level_shift): see ScfLevelShift. `shifted_prev`: the current
@@ -475,6 +476,7 @@ bool QMEngine::runSCF()
         vstop.force_full = false;
         m_direct_thr_now = cadence.early ? m_scf_early_screening : -1.0;
         m_direct_fp32_now = cadence.fp32;
+        m_xc_fp32_now = cadence.fp32 || xc_low.fp32;
         if (cadence.fp32) ++cadence.fp32_builds;
         if (full) {
             buildJKForSCF(P, J_acc, K_acc);
@@ -535,12 +537,12 @@ bool QMEngine::runSCF()
         // Verified stop: this full build of P_n meets every condition -> P_n, F(P_n) and the orbitals C_(n-1)
         // that P_n was built from are the result; no further diagonalisation and no final build.
         if (!shifted_prev
-            && vstop.accept(conv, cadence.since_full == 0 && !cadence.early && !cadence.fp32 && !riLowPrecision() && !riLocalKApprox())) {
+            && vstop.accept(conv, cadence.since_full == 0 && !cadence.early && !cadence.fp32 && !xc_low.fp32 && !riLowPrecision() && !riLocalKApprox())) {
             riLocalKAccepted();  // -qm.ri_k_polish: later builds of this geometry stay dense
             m_scf_last_dE = conv.dE;
             m_scf_last_grad = conv.grad;
             m_direct_thr_now = -1.0;
-            m_direct_fp32_now = false;
+            m_direct_fp32_now = m_xc_fp32_now = false;
             finishConvergedSCF(vstop.C_prev, vstop.eps_prev, n_occ, iter + 1, vstop.dP_prev, direct,
                                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_scf0).count(),
                                t_fock_ms, t_eig_ms, std::string(), &J_acc, &K_acc);
@@ -596,7 +598,7 @@ bool QMEngine::runSCF()
                                               shifted_now ? fmt::format(", level shift {:.2f}", lshift.b) : std::string()));
 
         // Never converged on an FP32 RI build (mixed precision): the FP32 noise floor is not the FP64 fixed point
-        if (conv.converged(delta_P) && !cadence.early && !cadence.fp32 && !riLowPrecision() && !riLocalKApprox()) {
+        if (conv.converged(delta_P) && !cadence.early && !cadence.fp32 && !xc_low.fp32 && !riLowPrecision() && !riLocalKApprox()) {
             riLocalKAccepted();  // -qm.ri_k_polish: the final build and later ones of this geometry are dense
             if (shifted_now) {
                 // Level shift (ScfLevelShift): the returned orbitals, orbital energies and density come from the
@@ -619,7 +621,7 @@ bool QMEngine::runSCF()
             riRequestExactBuild();  // mixed-precision RI: the final J/K build is exact FP64
             m_density = density_new;
             m_direct_thr_now = -1.0;
-            m_direct_fp32_now = false;
+            m_direct_fp32_now = m_xc_fp32_now = false;
             finishConvergedSCF(C, eps, n_occ, iter + 1, delta_P, direct,
                                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_scf0).count(),
                                t_fock_ms, t_eig_ms, std::string());
@@ -647,11 +649,12 @@ bool QMEngine::runSCF()
             diis.dropIncrementalEntries();
             conv.resetEnergy();  // the energy of the truncated exchange is not comparable with the dense one
         }
+        if (xc_low.endFP32(delta_P, gpuFP32Switch())) conv.resetEnergy();   // the Fock matrices stay in the DIIS subspace
         if (cadence.observe(delta_P)) {
             reportIncrementalStall(iter, cadence.best_dP, m_eri_screening);
             diis.dropIncrementalEntries();  // keep only Fock matrices from full builds
         }
-        vstop.afterStep(conv, delta_P, direct && !cadence.early && !cadence.fp32 && !riLowPrecision());
+        vstop.afterStep(conv, delta_P, direct && !cadence.early && !cadence.fp32 && !xc_low.fp32 && !riLowPrecision());
         vstop.C_prev = std::move(C);
         vstop.eps_prev = std::move(eps);
         shifted_prev = shifted_now;
@@ -675,7 +678,7 @@ bool QMEngine::runSCF()
     // Ran out of iterations: keep the last density/Fock for diagnostics.
     if (!m_wf_save.empty()) wfWrite(m_scf_iterations, false, &m_density, nullptr, nullptr, false);
     m_direct_thr_now = -1.0;
-    m_direct_fp32_now = false;
+    m_direct_fp32_now = m_xc_fp32_now = false;
     m_fock = buildFock(m_density);
     m_e_elec = scfEnergy(m_density, m_fock);
     return false;
@@ -828,13 +831,14 @@ int QMEngine::runSCFDevice(int n_occ, bool direct, bool use_diis, double damping
     m_scf_converged = false;
     m_scf_iterations = 0;
     DirectFockCadence cadence(direct, useEarlyScreening(), useGpuFP32Phase(direct));
+    DirectFockCadence xc_low(true, false, !cadence.fp32 && useGpuFP32XC());   // only its FP32 phase is used
     ScfConvergence conv = makeConvergence(m_scf_convergence == "density", m_scf_threshold, m_scf_energy_threshold,
                                           m_scf_tight_now ? m_scf_gradient_threshold_tight : m_scf_gradient_threshold);
     // screening of the device direct builder (early phase / eri_screening, primitive mode) and the
     // integral precision (Q-G5: FP32 phase / FP64)
     auto setJKScreening = [&](bool early) {
         if (direct && !jk->setFP32(cadence.fp32)) cadence.fp32 = false;  // builder without FP32: FP64 throughout
-        if (m_gpu_xc_obj) m_gpu_xc_obj->setFP32(cadence.fp32);
+        if (m_gpu_xc_obj) m_gpu_xc_obj->setFP32(cadence.fp32 || xc_low.fp32);
         if (direct && !jk->setScreening(early ? m_scf_early_screening : m_eri_screening, m_eri_prim_density)) {
             cadence.early = false;  // builder without the hook: final threshold throughout
             return false;
@@ -898,7 +902,7 @@ int QMEngine::runSCFDevice(int n_occ, bool direct, bool use_diis, double damping
         }
         // Verified stop (host loop: the same test): the current device P, its J/K and the orbitals of the last
         // eigensolve are the result.
-        if (vstop.accept(conv, cadence.since_full == 0 && !cadence.early && !cadence.fp32)) {
+        if (vstop.accept(conv, cadence.since_full == 0 && !cadence.early && !cadence.fp32 && !xc_low.fp32)) {
             m_scf_last_dE = conv.dE;
             m_scf_last_grad = conv.grad;
             cadence.fp32 = false;
@@ -942,7 +946,7 @@ int QMEngine::runSCFDevice(int n_occ, bool direct, bool use_diis, double damping
                                              direct ? fmt::format(", {} quartets", jk->lastQuartets()) : std::string(),
                                              diis_ms, eig_ms));
 
-        if (conv.converged(delta_P) && !cadence.early && !cadence.fp32) {
+        if (conv.converged(delta_P) && !cadence.early && !cadence.fp32 && !xc_low.fp32) {
             m_scf_last_dE = conv.dE;
             m_scf_last_grad = conv.grad;
             cadence.fp32 = false;
@@ -967,11 +971,12 @@ int QMEngine::runSCFDevice(int n_occ, bool direct, bool use_diis, double damping
             diis.dropIncrementalEntries();  // Fock matrices of FP32 builds leave the subspace
             conv.resetEnergy();
         }
+        if (xc_low.endFP32(delta_P, gpuFP32Switch())) conv.resetEnergy();   // the Fock matrices stay in the DIIS subspace
         if (cadence.observe(delta_P)) {
             reportIncrementalStall(iter, cadence.best_dP, m_eri_screening);
             diis.dropIncrementalEntries();  // keep only Fock matrices from full builds
         }
-        vstop.afterStep(conv, delta_P, direct && !cadence.early && !cadence.fp32);
+        vstop.afterStep(conv, delta_P, direct && !cadence.early && !cadence.fp32 && !xc_low.fp32);
         if (!dev.acceptDensity(damping)) return fail("density update");
 
         // Wavefunction I/O (Claude Generated, Dec 2026): the density that the next iteration starts from is downloaded only
@@ -1619,7 +1624,7 @@ const qmxc::XCResult& QMEngine::xcFor(const Matrix& P) const
         qmint::QMGpuXCScalars sc;
         Matrix V(m_nbf, m_nbf);
         const Matrix Pc = P;  // contiguous row-major
-        m_gpu_xc_obj->setFP32(m_direct_fp32_now);
+        m_gpu_xc_obj->setFP32(m_xc_fp32_now);
         if (m_gpu_xc_obj->vxc(Pc.data(), V.data(), sc)) {
             m_xc_last.V = V;
             m_xc_last.ex = sc.ex;
@@ -1769,6 +1774,19 @@ bool QMEngine::useGpuFP32Phase(bool direct) const
         CurcumaLogger::info(fmt::format("QM: FP32 integrals until ||dP|| < {:.1e} (-qm.gpu_eri_precision {}, FP32:FP64 rate {} on {})",
                                         gpuFP32Switch(), mode, m_gpu_djk->fp32Ratio(), m_gpu_djk->name()));
     return true;
+}
+
+// Claude Generated (Dec 2026): FP32 matrix products in the early V_xc builds of a Kohn-Sham SCF whose J/K builds are FP64 (RI, stored
+// tensor). Same rules as the FP32 integrals (-qm.gpu_eri_precision, ends at gpuFP32Switch); V_xc is built from the whole density
+// every time, so nothing of these builds is carried into the FP64 ones.
+bool QMEngine::useGpuFP32XC() const
+{
+    constexpr int kFP32AutoMinNbf = 150;
+    if (!isKohnSham() || m_open_shell || !gpuRequested() || m_gpu_eri_precision == "fp64" || m_last_warm_start) return false;
+    if (m_nbf < kFP32AutoMinNbf || !ensureGpuXC()) return false;
+    const bool can = m_gpu_xc_obj->setFP32(true);
+    m_gpu_xc_obj->setFP32(false);
+    return can;
 }
 
 double QMEngine::gpuFP32Switch() const
