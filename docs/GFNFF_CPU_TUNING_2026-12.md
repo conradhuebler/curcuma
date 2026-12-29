@@ -38,6 +38,31 @@ Ryzen 9 9950X3D, water, 7320 atoms, `-threads 8`, build without `-march` flags, 
 
 Not measured: Intel, processors without AVX-512 (AVX2 only forced for the comparison of bits), builds with `-march=native`, more than 8 threads.
 
+## EEQ product in FP32 without a stored matrix (Dec 29, 2026)
+
+`-gfnff.eeq_matrix_free true -gfnff.eeq_fp32 true` together (before: `eeq_matrix_free` won): the CG products form 1/r in FP32, one residual is formed in FP64
+without a matrix and corrects the CG, as with `eeq_fp32` alone (class `EEQSolver::FreeProduct32`, kernel `farBlock`). Coordinates are rounded relative to the
+first atom of a block of 64 rows; the pairs inside the exact far field (erf) are a short list, built once per geometry. The same product serves the plausibility
+test, and the list build finds atoms on top of each other. Ryzen 9 9950X3D, water, MD step from two run lengths:
+
+| atoms, threads | default (FP64 matrix) | both options |
+|---|---:|---:|
+| 1410, 8 | 5.8 ms | 5.5 ms |
+| 7320, 8 | 104 ms | 56 ms |
+| 14640, 8 | 288 ms | 169 ms |
+| 7320, 1 | 436 ms | 335 ms |
+
+- EEQ part at 7320 atoms: 60 to 12 ms per step (18 products 41 to 5.9 ms, plausibility test 5 to 0.7 ms, matrix 10 to 1.6 ms); 200 MB less memory.
+- Gradient against the default: 7e-13 (1410 atoms), 1.6e-11 (7320), 2.2e-11 Eh/A (peo201 in water). One more CG iteration.
+- MD without thermostat, 1410 atoms, 2 ps at 0.5 fs, `hb_update_force_every 1`: total energy equal to the default in all printed digits (1e-6 Eh) at 5 of 5 output times;
+  both lose 15 mEh, so the new path neither adds nor removes drift.
+- Without vector instructions, AVX2 and AVX-512 agree within the same limits, not bit by bit (estimate of the square root). Test: `gfnff_eeq_matrix_free`.
+- Structure library, `-solve_method ppcg`, 164 cases (3 to 7320 atoms, metals, peptide, 52 with an artificial charge of +2 or -2): 159 within 1e-10 Eh/A, all
+  converged, no fallback. The other 5 (up to 0.4 Eh/A) are clusters of equal molecules with such a charge: the older solvers differ from each other there too, because
+  `frag_charge_model ensemble` evaluates 6 of many equivalent placements; with `reference` all agree within 1.3e-11.
+- Optimisations of a macrocycle and PEO end within 1e-6 and 6e-6 Eh of the default. MD with thermostat, 2910 atoms, 1.5 ps: mean energy within 0.003 Eh, 36 to 30 s.
+- Opt-in: results change within the tolerance of the solver. Not used with a cutoff, a periodic cell or solvation. Intel processors, more than 8 threads, MOR41 and GMTKN55: not tested.
+
 ## 16-bit numbers in the EEQ solver: no gain (Dec 29, 2026)
 
 The bf16 products of gfn1/gfn2 on Intel GPUs multiply matrices ([SQM_SYCL.md](SQM_SYCL.md)); GFN-FF needs matrix times vector, which the matrix units do not
@@ -55,7 +80,7 @@ FP16 and 3 in FP32 instead of 17 in FP32 at 7320 atoms: it pays below 0.64 of th
 
 - GPU: the FP32 product without a stored matrix, used from 3200 atoms on, is faster than any 16-bit form.
 - CPU: stored FP16 is faster per product up to about 12000 atoms, about even with FP32 on the fly after the extra products, and the matrix must be built for every geometry.
-- Candidate from the same numbers: FP32 formed on the fly for the CG on the CPU (4 to 7 times faster than the stored FP64 matrix, no matrix memory). CUDA, ROCm not measured.
+- FP32 formed on the fly for the CG on the CPU: built, section before. CUDA, ROCm not measured.
 
 ## Load balance of the force-field terms
 

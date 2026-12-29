@@ -1396,9 +1396,11 @@ private:
     double m_fp32_free_ms = 0.0;            ///< their wall time
     /// Claude Generated (Dec 2026, C2-2): -gfnff.eeq_matrix_free (default false). On the projected-PCG path the
     /// Phase-2 matrix is not stored at all (neither FP64 nor FP32): every CG product, the Jacobi diagonal, the
-    /// local-inverse blocks and the plausibility quadratic forms form the elements from m_fp32_free_in. Wins over
-    /// m_eeq_fp32. A direct-solver fallback forms the full (N+nfrag)^2 FP64 matrix once (expandPackedPhase2).
+    /// local-inverse blocks and the plausibility quadratic forms form the elements from m_fp32_free_in. With
+    /// m_eeq_fp32 the CG products are formed in FP32 (FreeProduct32). A direct-solver fallback forms the full (N+nfrag)^2 FP64 matrix once (expandPackedPhase2).
     bool   m_eeq_matrix_free = false;
+    class FreeProduct32;                    ///< Dec 29, 2026: matrix-free FP32 product, eeq_matrix_free with eeq_fp32
+    std::shared_ptr<FreeProduct32> m_free_product32;   ///< of the current geometry, null in every other mode
     mutable bool m_phase2_free_active = false;  ///< C2-2: the current Phase-2 solve has no stored matrix
     mutable long m_free_fallbacks = 0;          ///< C2-2: direct-solver fallbacks that formed the full matrix
     bool   m_matrix_free_skip_reported = false; ///< C2-2: "not used on this path" printed once

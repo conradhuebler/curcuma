@@ -20,6 +20,7 @@
 #include "src/core/energy_calculators/qm_methods/simd_level.h"
 
 #include <cmath>
+#include <vector>
 
 namespace curcuma_eeq_rows {
 
@@ -188,6 +189,138 @@ inline bool freeRow(const FreeRow& w, int j0, int nd, int nr, const double* x, d
     }
 #endif
     return false;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Claude Generated (Dec 29, 2026): block row of the matrix-free FP32 product, element 1/r for every pair (r > 0). The difference
+// to erf(gamma r)/r of the near pairs and the diagonal are added by the caller. kBlock32 rows i0.., all columns j >= i0:
+//   own[i - i0] = sum_{j >= i0} x_j / r_ij        (fixed lanes, independent of the thread count)
+//   t[j]       += sum_i x_i / r_ij  for j >= i0 + kBlock32
+// Arrays are padded to a multiple of kBlock32 with x = 0 and far coordinates; coordinates relative to the block (small numbers,
+// so near distances keep their digits). 1/sqrt: estimate plus one Newton step, so the last bit depends on the instruction set.
+// ---------------------------------------------------------------------------------------------------------------------------
+inline constexpr int kBlock32 = 64;
+
+inline void farBlockPlain(const float* X, const float* Y, const float* Z, const float* x, int i0, int npad, float* t, float* own)
+{
+    for (int i = i0; i < i0 + kBlock32; ++i) {
+        float sum[16] = {};
+        for (int j = i0; j < npad; j += 16) {
+            float a[16];
+            for (int l = 0; l < 16; ++l) {
+                const float dx = X[i] - X[j + l], dy = Y[i] - Y[j + l], dz = Z[i] - Z[j + l];
+                const float r2 = dx * dx + dy * dy + dz * dz;
+                a[l] = r2 > 0.0f ? 1.0f / std::sqrt(r2) : 0.0f;
+            }
+            for (int l = 0; l < 16; ++l) sum[l] += a[l] * x[j + l];
+            if (j >= i0 + kBlock32) for (int l = 0; l < 16; ++l) t[j + l] += a[l] * x[i];
+        }
+        float s = 0.0f;
+        for (int l = 0; l < 16; ++l) s += sum[l];
+        own[i - i0] = s;
+    }
+}
+
+#ifdef CURCUMA_SIMD_X86
+CURCUMA_ROW_LOAD inline __m512 inverseR(__m512 dx, __m512 dy, __m512 dz)
+{
+    const __m512 r2 = _mm512_fmadd_ps(dx, dx, _mm512_fmadd_ps(dy, dy, _mm512_mul_ps(dz, dz)));
+    const __m512 y = _mm512_maskz_rsqrt14_ps(_mm512_cmp_ps_mask(r2, _mm512_setzero_ps(), _CMP_GT_OQ), r2);
+    const __m512 e = _mm512_fnmadd_ps(_mm512_mul_ps(r2, y), y, _mm512_set1_ps(1.0f));
+    return _mm512_fmadd_ps(_mm512_mul_ps(y, _mm512_set1_ps(0.5f)), e, y);
+}
+CURCUMA_ROW_AVX512 inline void farBlockAvx512(const float* X, const float* Y, const float* Z, const float* x, int i0, int npad, float* t, float* own)
+{
+    constexpr int R = 4;
+    for (int i = i0; i < i0 + kBlock32; i += R) {
+        __m512 xi[R], yi[R], zi[R], qi[R], sum[R];
+        for (int r = 0; r < R; ++r) {
+            xi[r] = _mm512_set1_ps(X[i + r]); yi[r] = _mm512_set1_ps(Y[i + r]); zi[r] = _mm512_set1_ps(Z[i + r]);
+            qi[r] = _mm512_set1_ps(x[i + r]); sum[r] = _mm512_setzero_ps();
+        }
+        for (int j = i0; j < npad; j += 16) {
+            const __m512 xj = _mm512_loadu_ps(X + j), yj = _mm512_loadu_ps(Y + j), zj = _mm512_loadu_ps(Z + j), qj = _mm512_loadu_ps(x + j);
+            const bool both = j >= i0 + kBlock32;
+            __m512 tj = both ? _mm512_loadu_ps(t + j) : _mm512_setzero_ps();
+#pragma GCC unroll 4
+            for (int r = 0; r < R; ++r) {
+                const __m512 a = inverseR(_mm512_sub_ps(xi[r], xj), _mm512_sub_ps(yi[r], yj), _mm512_sub_ps(zi[r], zj));
+                sum[r] = _mm512_fmadd_ps(a, qj, sum[r]);
+                tj = _mm512_fmadd_ps(a, qi[r], tj);
+            }
+            if (both) _mm512_storeu_ps(t + j, tj);
+        }
+        for (int r = 0; r < R; ++r) own[i + r - i0] = _mm512_reduce_add_ps(sum[r]);
+    }
+}
+CURCUMA_ROW_AVX2 inline void farBlockAvx2(const float* X, const float* Y, const float* Z, const float* x, int i0, int npad, float* t, float* own)
+{
+    constexpr int R = 2;
+    const __m256 one = _mm256_set1_ps(1.0f), half = _mm256_set1_ps(0.5f);
+    for (int i = i0; i < i0 + kBlock32; i += R) {
+        __m256 xi[R], yi[R], zi[R], qi[R], sum[R];
+        for (int r = 0; r < R; ++r) {
+            xi[r] = _mm256_set1_ps(X[i + r]); yi[r] = _mm256_set1_ps(Y[i + r]); zi[r] = _mm256_set1_ps(Z[i + r]);
+            qi[r] = _mm256_set1_ps(x[i + r]); sum[r] = _mm256_setzero_ps();
+        }
+        for (int j = i0; j < npad; j += 8) {
+            const bool both = j >= i0 + kBlock32;
+            __m256 tj = both ? _mm256_loadu_ps(t + j) : _mm256_setzero_ps();
+#pragma GCC unroll 2
+            for (int r = 0; r < R; ++r) {
+                const __m256 dx = _mm256_sub_ps(xi[r], _mm256_loadu_ps(X + j)), dy = _mm256_sub_ps(yi[r], _mm256_loadu_ps(Y + j));
+                const __m256 dz = _mm256_sub_ps(zi[r], _mm256_loadu_ps(Z + j));
+                const __m256 r2 = _mm256_fmadd_ps(dx, dx, _mm256_fmadd_ps(dy, dy, _mm256_mul_ps(dz, dz)));
+                const __m256 y = _mm256_and_ps(_mm256_rsqrt_ps(r2), _mm256_cmp_ps(r2, _mm256_setzero_ps(), _CMP_GT_OQ));
+                const __m256 a = _mm256_fmadd_ps(_mm256_mul_ps(y, half), _mm256_fnmadd_ps(_mm256_mul_ps(r2, y), y, one), y);
+                sum[r] = _mm256_fmadd_ps(a, _mm256_loadu_ps(x + j), sum[r]);
+                tj = _mm256_fmadd_ps(a, qi[r], tj);
+            }
+            if (both) _mm256_storeu_ps(t + j, tj);
+        }
+        for (int r = 0; r < R; ++r) {
+            alignas(32) float v[8];
+            _mm256_store_ps(v, sum[r]);
+            own[i + r - i0] = ((v[0] + v[4]) + (v[2] + v[6])) + ((v[1] + v[5]) + (v[3] + v[7]));
+        }
+    }
+}
+/// Columns of row i that may lie outside the exact far field (test with a margin, the caller decides).
+CURCUMA_ROW_AVX2 inline void nearCandidates(const FreeRow& w, int j_begin, int j_end, std::vector<int>& out)
+{
+    const __m256d xi = _mm256_set1_pd(w.X[w.i]), yi = _mm256_set1_pd(w.Y[w.i]), zi = _mm256_set1_pd(w.Z[w.i]);
+    const __m256d ai = _mm256_set1_pd(w.alpha[w.i]), x2 = _mm256_set1_pd(w.far_x2 * (1.0 + 1e-9));
+    int j = j_begin;
+    for (; j + 4 <= j_end; j += 4) {
+        const __m256d dx = _mm256_sub_pd(xi, _mm256_loadu_pd(w.X + j)), dy = _mm256_sub_pd(yi, _mm256_loadu_pd(w.Y + j));
+        const __m256d dz = _mm256_sub_pd(zi, _mm256_loadu_pd(w.Z + j));
+        const __m256d r2 = _mm256_fmadd_pd(dz, dz, _mm256_fmadd_pd(dy, dy, _mm256_mul_pd(dx, dx)));
+        unsigned m = static_cast<unsigned>(_mm256_movemask_pd(_mm256_cmp_pd(r2, _mm256_mul_pd(x2, _mm256_add_pd(ai, _mm256_loadu_pd(w.alpha + j))), _CMP_LE_OQ)));
+        for (; m; m &= m - 1) out.push_back(j + __builtin_ctz(m));
+    }
+    for (; j < j_end; ++j) out.push_back(j);
+}
+#endif
+
+inline void farBlock(const float* X, const float* Y, const float* Z, const float* x, int i0, int npad, float* t, float* own)
+{
+#ifdef CURCUMA_SIMD_X86
+    switch (curcuma::simd::level()) {
+    case curcuma::simd::Level::Avx512: farBlockAvx512(X, Y, Z, x, i0, npad, t, own); return;
+    case curcuma::simd::Level::Avx2: farBlockAvx2(X, Y, Z, x, i0, npad, t, own); return;
+    default: break;
+    }
+#endif
+    farBlockPlain(X, Y, Z, x, i0, npad, t, own);
+}
+
+/// Appends the columns j_begin <= j < j_end of row i that may be near (a superset; every column without vector instructions).
+inline void nearColumns(const FreeRow& w, int j_begin, int j_end, std::vector<int>& out)
+{
+#ifdef CURCUMA_SIMD_X86
+    if (curcuma::simd::level() != curcuma::simd::Level::Plain) { nearCandidates(w, j_begin, j_end, out); return; }
+#endif
+    for (int j = j_begin; j < j_end; ++j) out.push_back(j);
 }
 
 } // namespace curcuma_eeq_rows

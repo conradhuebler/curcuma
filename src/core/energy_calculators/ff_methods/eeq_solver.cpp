@@ -738,6 +738,116 @@ inline Vector solveSchurLDLT(const EEQSolver::MatrixCRef& A_nn, const Vector& rh
 }
 }  // namespace
 
+/**
+ * @brief Claude Generated (Dec 29, 2026): product y = A x with the Phase-2 matrix, 1/r formed in FP32, no stored matrix.
+ *
+ * A_ij = erf(gamma_ij r)/r, equal to 1/r in the exact far field. build(): once per geometry, lists the pairs outside the far field with
+ * the difference erf(gamma r)/r - 1/r (formed in FP64). apply(): 1/r of all pairs (curcuma_eeq_rows::farBlock), that list and the
+ * diagonal; the block rows are summed in FP64 in a fixed order, so the result does not depend on the thread count.
+ * Relative error about 1e-6: for the CG with a residual check in FP64 and for the plausibility test.
+ */
+class EEQSolver::FreeProduct32 {
+public:
+    using Team = std::function<void(int, const std::function<void(int)>&)>;   ///< runs f(t) for t = 0..T-1
+    bool too_close = false;   ///< a pair with r < 1e-10 Bohr (test of the matrix build)
+
+    void build(const Matrix& geometry, const double* alpha, const double* gam, int natoms, int threads, const Team& team)
+    {
+        constexpr double kTsqrt2pi = 0.797884560802866;   // TSQRT2PI of calculateFinalCharges
+        n = natoms;
+        nb = (n + kB - 1) / kB;
+        x.resize(n); y.resize(n); z.resize(n); diag.resize(n);
+        for (int i = 0; i < n; ++i) {
+            x[i] = geometry(i, 0); y[i] = geometry(i, 1); z[i] = geometry(i, 2);
+            diag[i] = gam[i] + kTsqrt2pi / std::sqrt(alpha[i]);
+        }
+        near.resize(nb);
+        x32.assign(static_cast<size_t>(nb) * kB, 0.0f);
+        std::atomic<bool> close { false };
+        std::atomic<int> next(0);
+        team(std::max(1, std::min(threads, nb)), [&](int) {
+            std::vector<int> cand;
+            for (int I = next.fetch_add(1); I < nb; I = next.fetch_add(1)) {
+                Near& c = near[I];
+                c.col.clear(); c.val.clear(); c.end.clear();
+                for (int i = I * kB; i < std::min(n, (I + 1) * kB); ++i) {
+                    const curcuma_eeq_rows::FreeRow row { x.data(), y.data(), z.data(), alpha, i, 0.0, EEQ_FARFIELD_X2, nullptr };
+                    cand.clear();
+                    curcuma_eeq_rows::nearColumns(row, i + 1, n, cand);
+                    for (const int j : cand) {
+                        const double r = phase2Distance(x.data(), y.data(), z.data(), i, j), a_sum = alpha[i] + alpha[j];
+                        if (r < 1e-10) { close = true; continue; }
+                        if (r * r >= EEQ_FARFIELD_X2 * a_sum) continue;
+                        c.col.push_back(j);
+                        c.val.push_back(static_cast<float>(phase2ElementFromR(r, a_sum, 0.0, true) - 1.0 / r));
+                    }
+                    c.end.push_back(static_cast<int>(c.col.size()));
+                }
+            }
+        });
+        too_close = close;
+    }
+
+    void apply(const Vector& q, Vector& out, int threads, const Team& team)
+    {
+        const int T = std::max(1, std::min(threads, nb)), npad = nb * kB;
+        if (static_cast<int>(scratch.size()) < T) scratch.resize(T);
+        if (part.rows() != n) part.resize(n, nb);
+        out.resize(n);
+        for (int i = 0; i < n; ++i) x32[i] = static_cast<float>(q(i));
+        std::atomic<int> next(0), next_col(0);
+        team(T, [&](int t) {
+            Scratch& w = scratch[t];
+            if (static_cast<int>(w.t.size()) != npad) { w.X.assign(npad, 1e6f); w.Y.assign(npad, 1e6f); w.Z.assign(npad, 1e6f); w.t.resize(npad); }
+            for (int I = next.fetch_add(1); I < nb; I = next.fetch_add(1)) {
+                const int i0 = I * kB, i1 = std::min(n, i0 + kB);
+                const double cx = x[i0], cy = y[i0], cz = z[i0];
+                for (int j = i0; j < n; ++j) {   // relative to the first atom of the block, then rounded
+                    w.X[j] = static_cast<float>(x[j] - cx); w.Y[j] = static_cast<float>(y[j] - cy); w.Z[j] = static_cast<float>(z[j] - cz);
+                }
+                std::fill(w.t.begin() + i0, w.t.end(), 0.0f);
+                alignas(64) float own[kB];
+                curcuma_eeq_rows::farBlock(w.X.data(), w.Y.data(), w.Z.data(), x32.data(), i0, npad, w.t.data(), own);
+                const Near& c = near[I];
+                int k = 0;
+                for (int i = i0; i < i1; ++i) {
+                    float s = 0.0f;
+                    const float xi = x32[i];
+                    for (; k < c.end[i - i0]; ++k) {
+                        const int j = c.col[k];
+                        s += c.val[k] * x32[j];
+                        (j < i1 ? own[j - i0] : w.t[j]) += c.val[k] * xi;
+                    }
+                    own[i - i0] += s;
+                }
+                double* p = part.col(I).data();   // rows of the block: its own sums, rows after it: the transposed part
+                for (int i = i0; i < i1; ++i) p[i] = static_cast<double>(own[i - i0]) + diag[i] * q(i);
+                for (int j = i1; j < n; ++j) p[j] = static_cast<double>(w.t[j]);
+            }
+        });
+        team(T, [&](int) {
+            for (int J = next_col.fetch_add(1); J < nb; J = next_col.fetch_add(1)) {
+                const int j0 = J * kB, m = std::min(kB, n - j0);
+                auto s = out.segment(j0, m);
+                s = part.col(J).segment(j0, m);
+                for (int I = 0; I < J; ++I) s += part.col(I).segment(j0, m);
+            }
+        });
+    }
+
+private:
+    static constexpr int kB = curcuma_eeq_rows::kBlock32;
+    struct Near { std::vector<int> col, end; std::vector<float> val; };   ///< pairs i < j of one block row, by rows; end per row
+    struct Scratch { std::vector<float> X, Y, Z, t; };
+    int n = 0, nb = 0;
+    std::vector<double> x, y, z, diag;
+    std::vector<Near> near;
+    std::vector<Scratch> scratch;
+    std::vector<float> x32;
+    Eigen::MatrixXd part;
+};
+
+
 // ===== Element Group Classification (XTB Compatible) =====
 // Based on XTB param%group classification in gfnff_ini2.f90
 // Claude Generated - December 2025 (Phase 2: Complete Element-Specific Hybridization)
@@ -1472,7 +1582,7 @@ EEQSolver::EEQSolver(const ConfigManager& config)
     // Claude Generated (Dec 2026, C2-2): matrix-free FP64 Phase-2 projected PCG (opt-in); wins over eeq_fp32.
     m_eeq_matrix_free = m_config.get<bool>("eeq_matrix_free", false);
     if (m_eeq_matrix_free && m_eeq_fp32 && m_config.get<int>("verbosity", 0) >= 1)
-        CurcumaLogger::info("EEQ: eeq_matrix_free and eeq_fp32 both set; eeq_matrix_free wins (no FP32 matrix is stored)");
+        CurcumaLogger::info("EEQ: eeq_matrix_free and eeq_fp32 both set: no stored matrix, CG products in FP32, residual check in FP64");
     if (m_config.get<int>("verbosity", 0) >= 2)
         CurcumaLogger::info(fmt::format("EEQ solver config: solve_method={}, ppcg auto at nfrag>={} & N>={}, tol={:.0e}, max_iter={}",
             m_config.get<std::string>("solve_method", "auto"), m_ppcg_min_nfrag, m_ppcg_min_atoms, m_ppcg_tol, m_ppcg_max_iter));
@@ -3305,7 +3415,9 @@ Vector EEQSolver::solveWithProjectedPCG(
     // field), the FP64 matrix is never stored. Same block rows, lane order and column reduction as matvec_kernel,
     // so the result is independent of the thread count. Cost: N^2/2 distances, sqrt and divisions (erf only inside
     // the exact far-field radius).
-    const bool fp32_mode = PKF != nullptr;
+    // Dec 29, 2026: eeq_matrix_free with eeq_fp32: the CG products form 1/r in FP32 (FreeProduct32), nothing is stored
+    const bool free32 = FREE && m_free_product32;
+    const bool fp32_mode = PKF != nullptr || free32;
     const bool fp32_free_cg = fp32_mode && m_fp32_variant == 4 && m_fp32_free_in.geometry && m_fp32_free_in.alpha;
     const bool fp32_refine = fp32_mode && (m_fp32_variant == 2 || m_fp32_variant == 3) && m_fp32_free_in.geometry && m_fp32_free_in.alpha;
     std::vector<double> fx, fy, fz;
@@ -3353,7 +3465,9 @@ Vector EEQSolver::solveWithProjectedPCG(
         ++m_fp32_free_matvecs;
         m_fp32_free_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tf).count();
     };
-    if (fp32_free_cg || FREE) free_all = matvec_free;   // C2-2 (Dec 2026): FREE = -gfnff.eeq_matrix_free
+    if (free32)
+        free_all = [&](const Vector& x, Vector& y) { m_free_product32->apply(x, y, m_ppcg_threads, run_team); };
+    else if (fp32_free_cg || FREE) free_all = matvec_free;   // C2-2 (Dec 2026): FREE = -gfnff.eeq_matrix_free
 
     std::vector<double> s(nfrag);
     // P v = v - C^T (C C^T)^{-1} C v : subtract the per-fragment mean.
@@ -5783,6 +5897,12 @@ Vector EEQSolver::calculateFinalCharges(
             ? eeq_dist_cutoff * eeq_dist_cutoff : 0.0;
         const bool farfield = m_farfield_shortcut;
 
+        const FreeProduct32::Team phase2_team = [&](int T, const std::function<void(int)>& f) {
+            std::vector<std::future<void>> futures;
+            for (int t = 1; t < T && pool; ++t) futures.push_back(pool->enqueue([&f](int tt, int) { f(tt); }, t, T));
+            f(0);
+            for (auto& u : futures) u.get();
+        };
         bool show_coulomb_progress = (m_verbosity >= 3 && natoms >= 200 && iteration == 0);
         if (show_coulomb_progress && !reuse_offdiag) {
             fmt::print(stderr, "[EEQ] Phase 2: Coulomb matrix ({} atoms):", natoms);
@@ -5792,7 +5912,12 @@ Vector EEQSolver::calculateFinalCharges(
         if (matrix_free) {
             // C2-2 (Dec 2026): nothing to build; the solver forms the elements on the fly (m_fp32_free_in below).
             // The atoms-too-close test of the inline build is made here in O(N^2) without storage.
-            if (use_inline_r) {
+            m_free_product32.reset();
+            if (m_eeq_fp32 && (m_fp32_variant == 2 || m_fp32_variant == 3) && farfield && !(EEQ_CUTOFF_SQ > 0.0)) {
+                m_free_product32 = std::make_shared<FreeProduct32>();   // Dec 29, 2026: with eeq_fp32, CG products in FP32
+                m_free_product32->build(geometry_bohr, alpha_corrected.data(), gam_corrected.data(), natoms, num_threads, phase2_team);
+                if (m_free_product32->too_close) inline_too_close.store(true);
+            } else if (use_inline_r) {
                 const double* g = geometry_bohr.data();
                 std::atomic<bool> close{ false };
                 auto scan = [&](int t_id, int T) {
@@ -6262,7 +6387,13 @@ Vector EEQSolver::calculateFinalCharges(
             // Dec 2026 (H6): large gas-phase systems read only the upper triangle of tiles, bitwise the same
             // two numbers (quadFormsSymmetricTiled). The reaction field is added to A without a symmetry
             // guarantee in the last bit, so solvated runs keep the full-row pass.
-            if (free_now) {
+            if (free_now && m_free_product32) {   // Dec 29, 2026: two FP32 products; ratio test and dump file only
+                Vector Aq;
+                m_free_product32->apply(topology_charges, Aq, num_threads, phase2_team);
+                quad_p1 = topology_charges.dot(Aq);
+                m_free_product32->apply(new_charges, Aq, num_threads, phase2_team);
+                quad_p2 = new_charges.dot(Aq);
+            } else if (free_now) {
                 // C2-2 (Dec 2026): no stored matrix; the same two numbers from elements formed on the fly (another
                 // summation order than the stored passes: last bits; ratio test and dump file only).
                 phase2FreeQuadForms(geometry_bohr, alpha_corrected.data(), gam_corrected.data(), EEQ_CUTOFF_SQ, farfield,

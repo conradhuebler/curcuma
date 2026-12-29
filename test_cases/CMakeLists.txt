@@ -261,6 +261,9 @@ add_executable(test_eeq_row_kernels unit/test_eeq_row_kernels.cpp)
 target_include_directories(test_eeq_row_kernels PRIVATE ${CMAKE_SOURCE_DIR})
 add_test(NAME eeq_row_kernels COMMAND test_eeq_row_kernels)
 set_tests_properties(eeq_row_kernels PROPERTIES TIMEOUT 60 LABELS "gfnff;eeq;unit")
+add_test(NAME gfnff_eeq_matrix_free COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_eeq_matrix_free.py
+    $<TARGET_FILE:curcuma> ${CMAKE_CURRENT_SOURCE_DIR}/structures/bulk/peo201-water500.xyz)
+set_tests_properties(gfnff_eeq_matrix_free PROPERTIES TIMEOUT 300 LABELS "gfnff;eeq")
 
 # Claude Generated (Oct 2026): -gpu backend vs EEQ solver names (rocm: auto/cholesky/ppcg/sytrf; vulkan: all) - name logic, no device.
 add_executable(test_eeq_gpu_supports unit/test_eeq_gpu_supports.cpp)

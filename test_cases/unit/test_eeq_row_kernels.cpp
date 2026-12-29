@@ -11,6 +11,7 @@
  */
 #include "src/core/energy_calculators/ff_methods/eeq_row_kernels.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -67,6 +68,33 @@ static void freeRows(int i, int nd, int nr, bool v3, bool v4)
     if (v3) { freeRowAvx2(w, 0, nd, nr, x.data(), 0.7, t1.data(), a1); check(!std::memcmp(a0, a1, sizeof a0) && t1 == t0, "matrix-free row AVX2", nd, nr); }
     if (v4) { freeRowAvx512(w, 0, nd, nr, x.data(), 0.7, t2.data(), a2); check(!std::memcmp(a0, a2, sizeof a0) && t2 == t0, "matrix-free row AVX-512", nd, nr); }
 }
+/// 1/r block row in FP32 against FP64 sums: relative error of the sums below 2e-6.
+static void farBlocks(bool v3, bool v4)
+{
+    const int n = 640, i0 = 128;
+    std::vector<float> X(n), Y(n), Z(n), x(n);
+    for (int k = 0; k < n; ++k) { X[k] = 2.1f * (k % 11); Y[k] = 1.9f * ((k / 11) % 13); Z[k] = 2.3f * (k / 143); x[k] = 0.2f + 0.1f * (k % 5); }
+    std::vector<double> t0(n, 0.0), own0(kBlock32, 0.0);
+    for (int i = i0; i < i0 + kBlock32; ++i)
+        for (int j = i0; j < n; ++j) {
+            if (i == j) continue;
+            const double dx = double(X[i]) - X[j], dy = double(Y[i]) - Y[j], dz = double(Z[i]) - Z[j], a = 1.0 / std::sqrt(dx * dx + dy * dy + dz * dz);
+            own0[i - i0] += a * x[j];
+            if (j >= i0 + kBlock32) t0[j] += a * x[i];
+        }
+    const auto run = [&](void (*f)(const float*, const float*, const float*, const float*, int, int, float*, float*), const char* what) {
+        std::vector<float> t(n, 0.0f);
+        float own[kBlock32];
+        f(X.data(), Y.data(), Z.data(), x.data(), i0, n, t.data(), own);
+        double e = 0.0;
+        for (int k = 0; k < kBlock32; ++k) e = std::max(e, std::abs(own[k] / own0[k] - 1.0));
+        for (int j = i0 + kBlock32; j < n; ++j) e = std::max(e, std::abs(t[j] / t0[j] - 1.0));
+        check(e < 2e-6, what, kBlock32, n);
+    };
+    run(farBlockPlain, "FP32 block plain");
+    if (v3) run(farBlockAvx2, "FP32 block AVX2");
+    if (v4) run(farBlockAvx512, "FP32 block AVX-512");
+}
 #endif
 
 int main()
@@ -78,6 +106,7 @@ int main()
         for (int nr : { 0, 5, 8, 1003 })
             if (nd % 8 == 0 || nr == 0) { stored<double>(nd, nr, v3, v4); stored<float>(nd, nr, v3, v4); }
     for (int i : { 0, 13, 63 }) { freeRows(i, 64, 0, v3, v4); freeRows(i, 64, 1400, v3, v4); }
+    farBlocks(v3, v4);
     std::printf("AVX2 %s, AVX-512 %s\n", v3 ? "checked" : "not available", v4 ? "checked" : "not available");
 #endif
     if (!s_failed) std::printf("ALL EEQ ROW KERNEL CHECKS PASSED\n");
