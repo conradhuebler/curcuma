@@ -42,7 +42,8 @@ namespace curcuma::eigsolver {
 /**
  * @brief Eigenvalues (ascending) and eigenvectors of a real symmetric matrix.
  *
- * Self-contained (no MKL/LAPACK). On success fills `evals` (length n, ascending) and
+ * From 100 rows on, where the processor has own kernels (AVX2, AVX-512 on AMD), by symmetric_eigensolver.h, which needs
+ * LAPACK for small blocks; else self-contained (no MKL/LAPACK). On success fills `evals` (length n, ascending) and
  * `evecs` (n×n, columns = orthonormal eigenvectors) so that A ≈ evecs·diag(evals)·evecsᵀ.
  * Only the lower triangle of A is read (A is assumed symmetric). Returns false on a
  * non-square/empty matrix or a convergence failure.

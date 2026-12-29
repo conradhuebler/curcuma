@@ -20,6 +20,68 @@ of which the CG product 66 against 26 ms; the force-field terms 42 against 45 ms
 matrix at 61 GB/s (FP64, 9 products of 168 MiB in 26 ms): bandwidth bound, derived from bytes and time, not a STREAM
 measurement; the FP32 rate was not derived. Energies of both builds agree to the 10 printed decimals.
 
+**Since Dec 29, 2026 the EEQ product no longer needs these flags** (next section); the SIMD Coulomb loop still does.
+
+## EEQ product: vector instructions chosen at run time (Dec 29, 2026)
+
+Without `-march` flags every `std::fma` of the row kernels was a call into the math library: the same loop takes 16.9 ms, with AVX2 1.0 ms (1 thread, 6 million
+elements). `eeq_row_kernels.h` compiles the rows for AVX-512, AVX2 and the flags of the build and chooses at run time (`simd_level.h`). All sums are explicit
+fused multiply-adds in a fixed order, so the results are bit-identical: test `eeq_row_kernels`, and the mean energies of 40 MD steps in full precision (1410 atoms, old and new program, AVX-512, AVX2, plain).
+
+Ryzen 9 9950X3D, water, 7320 atoms, `-threads 8`, build without `-march` flags, MD step from runs of 10 and 50 steps, n = 3 (spread below 3 %):
+
+| setting | before | now |
+|---|---:|---:|
+| default (FP64 matrix) | 173 ms | 104 ms |
+| `-gfnff.eeq_matrix_free true` | 337 ms | 100 ms |
+| `-gfnff.eeq_fp32 true` | 198 ms | 79 ms |
+
+Not measured: Intel, processors without AVX-512 (AVX2 only forced for the comparison of bits), builds with `-march=native`, more than 8 threads.
+
+## EEQ product in FP32 without a stored matrix (Dec 29, 2026)
+
+`-gfnff.eeq_matrix_free true -gfnff.eeq_fp32 true` together (before: `eeq_matrix_free` won): the CG products form 1/r in FP32, one residual is formed in FP64
+without a matrix and corrects the CG, as with `eeq_fp32` alone (class `EEQSolver::FreeProduct32`, kernel `farBlock`). Coordinates are rounded relative to the
+first atom of a block of 64 rows; the pairs inside the exact far field (erf) are a short list, built once per geometry. The same product serves the plausibility
+test, and the list build finds atoms on top of each other. Ryzen 9 9950X3D, water, MD step from two run lengths:
+
+| atoms, threads | default (FP64 matrix) | both options |
+|---|---:|---:|
+| 1410, 8 | 5.8 ms | 5.5 ms |
+| 7320, 8 | 104 ms | 56 ms |
+| 14640, 8 | 288 ms | 169 ms |
+| 7320, 1 | 436 ms | 335 ms |
+
+- EEQ part at 7320 atoms: 60 to 12 ms per step (18 products 41 to 5.9 ms, plausibility test 5 to 0.7 ms, matrix 10 to 1.6 ms); 200 MB less memory.
+- Gradient against the default: 7e-13 (1410 atoms), 1.6e-11 (7320), 2.2e-11 Eh/A (peo201 in water). One more CG iteration.
+- MD without thermostat, 1410 atoms, 2 ps at 0.5 fs, `hb_update_force_every 1`: total energy equal to the default in all printed digits (1e-6 Eh) at 5 of 5 output times;
+  both lose 15 mEh, so the new path neither adds nor removes drift.
+- Without vector instructions, AVX2 and AVX-512 agree within the same limits, not bit by bit (estimate of the square root). Test: `gfnff_eeq_matrix_free`.
+- Structure library, `-solve_method ppcg`, 164 cases (3 to 7320 atoms, metals, peptide, 52 with an artificial charge of +2 or -2): 159 within 1e-10 Eh/A, all
+  converged, no fallback. The other 5 (up to 0.4 Eh/A) are clusters of equal molecules with such a charge: the older solvers differ from each other there too, because
+  `frag_charge_model ensemble` evaluates 6 of many equivalent placements; with `reference` all agree within 1.3e-11.
+- Optimisations of a macrocycle and PEO end within 1e-6 and 6e-6 Eh of the default. MD with thermostat, 2910 atoms, 1.5 ps: mean energy within 0.003 Eh, 36 to 30 s.
+- Opt-in: results change within the tolerance of the solver. Not used with a cutoff, a periodic cell or solvation. Intel processors, more than 8 threads, MOR41 and GMTKN55: not tested.
+
+## 16-bit numbers in the EEQ solver: no gain (Dec 29, 2026)
+
+The bf16 products of gfn1/gfn2 on Intel GPUs multiply matrices ([SQM_SYCL.md](SQM_SYCL.md)); GFN-FF needs matrix times vector, which the matrix units do not
+speed up. A matrix kept in FP16 and corrected with FP32 and FP64 residuals reaches the same charges (7e-12 e) in a prototype of the CG, but needs 22 products in
+FP16 and 3 in FP32 instead of 17 in FP32 at 7320 atoms: it pays below 0.64 of the time of an FP32 product. Prototype products (1/r only, no erf), ms:
+
+| product | Arc Pro B70, 7320 / 20736 atoms | 8 cores with AVX-512, 7320 / 12000 / 20736 atoms |
+|---|---:|---:|
+| FP64, stored | not measured | 2.05 / 7.99 / 27.0 |
+| FP32, stored | 0.200 / 1.526 | 0.41 / 3.25 / 12.7 |
+| FP16, stored | 0.107 / 0.806 | 0.24 / 0.94 / 5.6 |
+| FP64, formed on the fly | not measured | 1.03 / 2.32 / 7.6 |
+| FP32, formed on the fly | 0.051 / 0.369 | 0.48 / 1.31 / 3.7 |
+| FP16, formed on the fly | 0.058 / 0.426 | not measured |
+
+- GPU: the FP32 product without a stored matrix, used from 3200 atoms on, is faster than any 16-bit form.
+- CPU: stored FP16 is faster per product up to about 12000 atoms, about even with FP32 on the fly after the extra products, and the matrix must be built for every geometry.
+- FP32 formed on the fly for the CG on the CPU: built, section before. CUDA, ROCm not measured.
+
 ## Load balance of the force-field terms
 
 The terms were cut into one partition per thread. Busy time per thread at 10 threads: 26 to 44 ms (largest 42.5, mean 31.9),

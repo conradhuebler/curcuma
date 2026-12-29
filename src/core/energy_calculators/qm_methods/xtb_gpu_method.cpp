@@ -1094,7 +1094,11 @@ XtbGpuComputationalMethod::XtbGpuComputationalMethod(MethodType method, const js
         }
         if (leased < 0 && (config.contains("gpu_eigensolver_devices") || several_devices)) {
             std::vector<int> devs;
+#ifdef USE_SYCL
+            std::string spec = "none";   // no such solver for Intel GPUs: asked for by default it was a counted fallback, an error with -gpu_strict
+#else
             std::string spec = "all";
+#endif
             if (config.contains("gpu_eigensolver_devices")) {
                 const auto& v = config["gpu_eigensolver_devices"];
                 spec = v.is_string() ? v.get<std::string>() : std::string();
@@ -1210,7 +1214,14 @@ XtbGpuComputationalMethod::XtbGpuComputationalMethod(MethodType method, const js
         // splits the screened-pattern density of the resident SCF over several GPUs (exact, see
         // XtbGpuContext::densityPatternDistributed). "solver" reuses the eigensolver's devices.
         // Defaults to all visible devices under the same condition as the eigensolve above.
-        if (leased < 0 && (config.contains("gpu_density_devices") || several_devices)) {
+        // Intel GPUs (Claude Generated, Dec 27, 2026): only on request. The split uses the FP64 pattern kernel; the block products of one card
+        // (densityPatternBlocks) are ten times as fast, and the default made MD steps of 2820 atoms 58 (gfn2) to 85 % (gfn1) longer.
+#ifdef USE_SYCL
+        const bool density_split = config.contains("gpu_density_devices");
+#else
+        const bool density_split = config.contains("gpu_density_devices") || several_devices;
+#endif
+        if (leased < 0 && density_split) {
             std::vector<int> devs;
             std::string spec = "all";
             if (config.contains("gpu_density_devices")) {

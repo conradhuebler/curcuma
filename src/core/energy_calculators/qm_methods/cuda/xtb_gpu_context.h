@@ -782,6 +782,8 @@ private:
     bool rotatedWeightedDensity(int n, const double* we, int ncol, bool multipole);
 #ifdef USE_SYCL
     const double* fockTimesC(int n, int no, bool multipole);
+    bool splitSolve(bool fp32);                          // orbitals split over several cards, sycl/xtb_split.h
+    bool splitWeightedDensity(int n, bool multipole);
 #endif
     bool populationsAndBand(int n, double* band_out);
     bool multipoleMomentsResident(int n, int nat);

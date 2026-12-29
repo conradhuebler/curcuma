@@ -7,6 +7,7 @@
  */
 
 #include "src/tools/bmt_utils.h"
+#include "src/core/blas_threads.h"
 #include "src/core/element_tables.h"
 #include "src/core/units.h"
 #include "d4param_generator.h"
@@ -1084,7 +1085,7 @@ void D4ParameterGenerator::precomputeGaussianWeights(CxxThreadPool* pool, int nu
         } else {
             std::vector<std::thread> threads(T - 1);
             for (int t = 1; t < T; ++t)
-                threads[t - 1] = std::thread(gw_worker, t, T);
+                threads[t - 1] = curcuma::serialThread(gw_worker, t, T);
             gw_worker(0, T);
             for (auto& th : threads) th.join();
         }
@@ -1222,7 +1223,7 @@ void D4ParameterGenerator::precomputeC6HalfContraction(CxxThreadPool* pool, int 
         } else {
             std::vector<std::thread> threads(T - 1);
             for (int t = 1; t < T; ++t)
-                threads[t - 1] = std::thread(worker, t, T);
+                threads[t - 1] = curcuma::serialThread(worker, t, T);
             worker(0, T);
             for (auto& th : threads) th.join();
         }
@@ -1715,7 +1716,7 @@ void D4ParameterGenerator::computeGaussianWeightDerivatives(CxxThreadPool* pool,
         } else {
             std::vector<std::thread> threads(T - 1);
             for (int t = 1; t < T; ++t)
-                threads[t - 1] = std::thread(gwd_worker, t, T);
+                threads[t - 1] = curcuma::serialThread(gwd_worker, t, T);
             gwd_worker(0, T);
             for (auto& th : threads) th.join();
         }
@@ -1833,7 +1834,7 @@ void D4ParameterGenerator::computeDC6DCN(CxxThreadPool* pool, int num_threads)
         } else {
             std::vector<std::thread> threads(T - 1);
             for (int t = 1; t < T; ++t)
-                threads[t - 1] = std::thread(pl_worker, t, T);
+                threads[t - 1] = curcuma::serialThread(pl_worker, t, T);
             pl_worker(0, T);
             for (auto& th : threads) th.join();
         }

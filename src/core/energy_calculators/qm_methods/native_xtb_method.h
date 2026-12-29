@@ -75,7 +75,7 @@ BEGIN_PARAMETER_DEFINITION(xtb)
     PARAM(scf_pseudo_diag_cpu, Bool, false, "CPU SCF: replace the eigensolve of middle iterations by one first-order orbital rotation (closed shell, same gates as scf_pseudo_diag); the final steps are full solves. Opt-in, experimental.", "Eigensolver", {})
     PARAM(scf_pseudo_diag_cpu_min_nao, Int, 1500, "Smallest number of basis functions for which scf_pseudo_diag_cpu is used; below it the extra full solve costs more than the rotation steps save.", "Eigensolver", {})
     PARAM(scf_carry_orbitals, Bool, false, "CPU, MD and optimisation: start from the orbitals of the previous geometry and rotate them in every SCF iteration instead of solving the eigenvalue problem (occupied orbitals FP64, virtual ones and angles FP32). Same SCF fixed point; an eigensolve every 200 geometries, without a gap and after a rejected step. Closed shell, molecules, -scf_mode broyden. Opt-in, experimental.", "Eigensolver", {})
-    PARAM(scf_refine_max_angle, Double, 0.02, "CPU with AVX-512 on AMD, molecules, closed shell, s and p shells: after the FP32 iterations of the SCF the FP64 iterations rotate the occupied orbitals of the last FP32 solution (first order, residual in FP64) instead of solving the eigenvalue problem, as long as no rotation angle is larger than this. 0 = always the eigensolver.", "Eigensolver", {})
+    PARAM(scf_refine_max_angle, Double, 0.02, "CPU with AVX2 or, on AMD, AVX-512, molecules, closed shell, s and p shells: after the FP32 iterations of the SCF the FP64 iterations rotate the occupied orbitals of the last FP32 solution (first order, residual in FP64) instead of solving the eigenvalue problem, as long as no rotation angle is larger than this. 0 = always the eigensolver.", "Eigensolver", {})
     PARAM(scf_carry_min_nao, Int, 400, "Smallest number of basis functions for which scf_carry_orbitals is used.", "Eigensolver", {})
     PARAM(scf_pseudo_diag_max_dq, Double, 0.3, "Largest max|dq| of the previous step at which a pseudo-diagonalisation step may replace the eigensolve (GPU and CPU). Smaller values start the rotation steps later.", "Eigensolver", {})
     PARAM(scf_pseudo_diag_max_steps, Int, 12, "Most consecutive pseudo-diagonalisation steps before a full eigensolve refreshes the orbitals (GPU and CPU).", "Eigensolver", {})
@@ -160,16 +160,11 @@ BEGIN_PARAMETER_DEFINITION(xtb)
     // Combination with -eigensolver: 'none' uses the chosen -eigensolver as usual.
     // 'fragments' PROPAGATEs -eigensolver to every sub-system (each fragment is a
     // small dense SCF; -eigensolver=purify forces T=0 per fragment).
-    // 'dc' propagates -eigensolver per sub-block, BUT purify and lobpcg fall back
-    // to the dense GES because DC needs the full spectrum for Fermi occupation /
-    // chemical-potential bisection (purify gives projector eigenvalues 0/1, lobpcg
-    // gives only a partial spectrum). Only 'native'/'mkl' apply directly.
     // 'sparse' IS the 0-K density-purification path — -eigensolver is ignored.
-    // For 'fragments' or 'dc' with -eigensolver=purify, -electronic_temperature
+    // For 'fragments' with -eigensolver=purify, -electronic_temperature
     // MUST be 0 (hard error otherwise: purification is 0-K only by construction).
-    PARAM(large_system_mode, String, "none", "Approximate large-system path: 'none' (exact dense), 'fragments' (one SCF per disconnected molecule), 'dc' (divide-and-conquer) or 'sparse' (O(N) purification, -electronic_temperature 0). See SQM_LARGE_SYSTEMS.md.", "LargeSystem", {})
-    PARAM(large_system_buffer_bohr, Double, 10.0, "dc mode: buffer radius (Bohr) around the atoms of each cell. Larger converges to the dense energy at higher cost.", "LargeSystem", {})
-    PARAM(large_system_cell_bohr, Double, 12.0, "dc mode: edge length (Bohr) of the spatial cells; smaller cells give more, smaller fragments.", "LargeSystem", {})
+    PARAM(large_system_mode, String, "none", "Approximate large-system path: 'none' (exact dense), 'fragments' (one SCF per disconnected molecule), 'sparse' (O(N) purification, -electronic_temperature 0) or 'local' (localised occupied orbitals, with gradient; CPU, closed shell, needs a gap). See SQM_LARGE_SYSTEMS.md.", "LargeSystem", {})
+    PARAM(large_system_reach_bohr, Double, 12.0, "local mode: distance (Bohr) from its own atoms up to which an occupied orbital may extend. Larger converges to the energy without the approximation at higher cost.", "LargeSystem", {})
     PARAM(large_system_sparse_threshold, Double, 1.0e-6, "sparse mode: matrix elements below this magnitude are dropped. Smaller converges to the dense result at higher cost.", "LargeSystem", {})
 END_PARAMETER_DEFINITION
 
@@ -276,7 +271,7 @@ private:
 
     // Read large_system_mode / eigensolver / electronic_temperature from the
     // controller ("xtb" scope, top-level fallback). Used by the T=0 hard-error
-    // on -eigensolver=purify when large_system_mode=fragments|dc.
+    // on -eigensolver=purify when large_system_mode=fragments.
     std::string largeSystemModeString() const;
     std::string eigensolverString() const;
     double      electronicTemperature() const;

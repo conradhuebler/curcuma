@@ -17,7 +17,7 @@
  * Oct 2026 (Claude Generated): the device Schur variants (WP5-A solveWithDeviceRHSAndGPUSchur,
  * WP7-A solveWithDeviceRHSAndGPUSchurGeneral) run for small systems only (N <= ~120, at most 8
  * fragments; one-workgroup Cholesky in LDS, k_eeq_small_chol_schur_hip). For larger systems they,
- * and the PCG / batched variants, return false: the host wrapper then takes solveWithDeviceRHS()
+ * and the PCG variants, return false: the host wrapper then takes solveWithDeviceRHS()
  * and applies its own exact CPU Schur complement to z1/Z2 (nfrag==1 and nfrag>1).
  *
  * Included once into gfnff_rocm.hip (single TU). CudaBuffer<T>/hip helpers come from
@@ -1440,7 +1440,7 @@ bool EEQSolverHip::solveAndComputeCharges(int, int, const double*, const double*
     return false;  // not used in production (CUDA marks it deprecated too)
 }
 
-// Device-resident GPU-Schur variants: small systems only (below); PCG / batched: not ported.
+// Device-resident GPU-Schur variants: small systems only (below); PCG: not ported.
 // Returning false routes the host wrapper to solveWithDeviceRHS()/solve() + its own exact CPU
 // Schur complement. The projected PCG (WP7-E, below) and the small-system Schur path leave their
 // charges in d_rhs[0..N-1].
@@ -3621,11 +3621,6 @@ bool EEQSolverHip::consumeDenseResidualRejection()
 
 EEQSolverHip::LocalInverseDeviceStats EEQSolverHip::localInverseDeviceStats() const { return m_impl->m_li_stats; }
 
-bool EEQSolverHip::solveWithDeviceRHSAndGPUSchurBatched(int, int, const double*, const double*, const double*,
-                                                        const double*, const double*, const double*,
-                                                        const std::vector<double>&, double, bool) {
-    return false;
-}
 
 // Stores the fragment list (dense path) and, Claude Generated (Oct 2026), uploads the
 // topology-constant buffers of the projected PCG: 0-based fragment id per atom and 1/N_f.

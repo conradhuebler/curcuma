@@ -14,7 +14,10 @@
 #include "d4_eeq_tables.h"  // EEQ(2019) parameters (WP12 stage 4)
 #include "d4_ncoord.h"      // D3 covalent radii x 4/3 (Bohr), shared with the D4 CN
 
+#include <algorithm>
 #include <cmath>
+#include <memory>
+#include <vector>
 
 namespace curcuma::dispersion {
 
@@ -120,6 +123,90 @@ Vector D4ChargeModel::computeCharges(const std::vector<int>& atoms,
     Vector y = m_lu.solve(c);
     m_q = y.head(N);
     return m_q;
+}
+
+Vector D4ChargeModel::startCharges(const std::vector<int>& atoms, const Matrix& geom_bohr, double total_charge, int threads)
+{
+    const int N = static_cast<int>(atoms.size());
+    std::vector<double> chi, gam, alp, cnf, rcov;
+    resolveParams(atoms, chi, gam, alp, cnf, rcov);
+    std::vector<double> x(3 * static_cast<std::size_t>(N));
+    for (int i = 0; i < N; ++i) for (int k = 0; k < 3; ++k) x[i + static_cast<std::size_t>(k) * N] = geom_bohr(i, k);
+    const double *px = x.data(), *py = px + N, *pz = py + N;
+    const double rmax = N ? *std::max_element(rcov.begin(), rcov.end()) : 0.0, amax = N ? *std::max_element(alp.begin(), alp.end()) : 0.0;
+    std::unique_ptr<float[]> A(new float[static_cast<std::size_t>(N) * N]);
+    Vector b(N), diag(N);
+    // full rows: a product with the matrix is then one independent sum per row
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads) if (threads > 1)
+#endif
+    for (int i = 0; i < N; ++i) {
+        float* row = A.get() + static_cast<std::size_t>(i) * N;
+        for (int j = 0; j < N; ++j) {
+            const double dx = px[i] - px[j], dy = py[i] - py[j], dz = pz[i] - pz[j];
+            row[j] = static_cast<float>(1.0 / std::sqrt(dx * dx + dy * dy + dz * dz + (i == j ? 1.0 : 0.0)));
+        }
+        // erf(4) = 1 - 1.5e-8 is 1 in FP32; the counting function is below 1e-20 at 1.9 times the sum of the radii
+        const double far = 16.0 * (alp[i] + amax), cn_far = 2.0 * (rcov[i] + rmax);
+        const float near = static_cast<float>(1.0 / std::sqrt(std::max(far, cn_far * cn_far)));
+        double cn = 0.0;
+        for (int j = 0; j < N; ++j) {
+            if (row[j] < near || j == i) continue;
+            const double dx = px[i] - px[j], dy = py[i] - py[j], dz = pz[i] - pz[j], r = std::sqrt(dx * dx + dy * dy + dz * dz);
+            row[j] = static_cast<float>(curcuma_erf(r / std::sqrt(alp[i] + alp[j])) / r);
+            if (rcov[i] != 0.0 && rcov[j] != 0.0) { const double rc = rcov[i] + rcov[j]; cn += 0.5 * (1.0 + curcuma_erf(KN * (r - rc) / rc)); }
+        }
+        diag(i) = gam[i] + TSQRT2PI / std::sqrt(alp[i]);
+        row[i] = static_cast<float>(diag(i));
+        cn = curcuma_log(1.0 + curcuma_exp(CNMAX)) - curcuma_log(1.0 + curcuma_exp(CNMAX - cn));
+        b(i) = -chi[i] + cnf[i] * std::sqrt(std::max(cn, 0.0));
+    }
+    if (N == 0 || !(diag.minCoeff() > 0.0)) return Vector();
+    // A u = b and A v = 1 at the same time, then q = u - lambda v with the total charge
+    using Pair = Eigen::Matrix<double, Eigen::Dynamic, 2>;
+    Pair X = Pair::Zero(N, 2), R(N, 2), Z(N, 2), D(N, 2), AD(N, 2);
+    R.col(0) = b;
+    R.col(1).setOnes();
+    const Eigen::RowVector2d start = R.colwise().norm();
+    Z = R.array().colwise() / diag.array();
+    D = Z;
+    Eigen::RowVector2d rz = (R.array() * Z.array()).colwise().sum();
+    std::vector<float> d(2 * static_cast<std::size_t>(N));
+    for (int it = 0; it < 300; ++it) {
+        for (int i = 0; i < N; ++i) { d[i] = static_cast<float>(D(i, 0)); d[i + N] = static_cast<float>(D(i, 1)); }
+        const float *d0 = d.data(), *d1 = d0 + N;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads) if (threads > 1)
+#endif
+        for (int i = 0; i < N; ++i) {
+            constexpr int L = 32;   // fixed lanes, so that the compiler may use vectors of any width
+            const float* row = A.get() + static_cast<std::size_t>(i) * N;
+            float s0[L] = {}, s1[L] = {};
+            int j = 0;
+            for (; j + L <= N; j += L) for (int l = 0; l < L; ++l) { s0[l] += row[j + l] * d0[j + l]; s1[l] += row[j + l] * d1[j + l]; }
+            double t0 = 0.0, t1 = 0.0;
+            for (; j < N; ++j) { t0 += static_cast<double>(row[j]) * d0[j]; t1 += static_cast<double>(row[j]) * d1[j]; }
+            for (int l = 0; l < L; ++l) { t0 += s0[l]; t1 += s1[l]; }
+            AD(i, 0) = t0;
+            AD(i, 1) = t1;
+        }
+        const Eigen::RowVector2d dad = (D.array() * AD.array()).colwise().sum();
+        bool done = true;
+        for (int c = 0; c < 2; ++c) {
+            if (R.col(c).norm() <= 1.0e-6 * start(c)) continue;
+            if (!(dad(c) > 0.0)) return Vector();
+            const double a = rz(c) / dad(c);
+            X.col(c) += a * D.col(c);
+            R.col(c) -= a * AD.col(c);
+            Z.col(c) = R.col(c).array() / diag.array();
+            const double next = R.col(c).dot(Z.col(c));
+            D.col(c) = Z.col(c) + (next / rz(c)) * D.col(c);
+            rz(c) = next;
+            done = false;
+        }
+        if (done) return X.col(0) + (total_charge - X.col(0).sum()) / X.col(1).sum() * X.col(1);
+    }
+    return Vector();
 }
 
 void D4ChargeModel::addChargeResponseGradient(const Vector& dEdq, Matrix& grad_out) const

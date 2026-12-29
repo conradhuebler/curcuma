@@ -32,7 +32,7 @@ int main()
         check(EEQSolver::gpuSupports(m, "vulkan"), std::string("vulkan accepts ") + n);
         check(EEQSolver::gpuSupports(m, "rocm") == low, std::string("rocm ") + (low ? "accepts " : "rejects ") + n);
     }
-    bool refused = false;   // Dec 2026: batched is disabled on every backend (drops the inter-fragment Coulomb)
+    bool refused = false;   // Dec 2026: the former solver batched was removed, its name must not run another one silently
     try { EEQSolver::parseSolveMethod("batched"); } catch (const std::invalid_argument&) { refused = true; }
     check(refused, "batched is refused");
     check(EEQSolver::gpuMethodNames("rocm") == "auto, cholesky, ppcg, sytrf", "rocm names: " + EEQSolver::gpuMethodNames("rocm"));

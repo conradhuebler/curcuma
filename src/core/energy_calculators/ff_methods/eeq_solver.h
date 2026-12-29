@@ -86,7 +86,6 @@ enum class EEQSolveMethod {
     LU,             ///< PartialPivLU on full augmented system (baseline)
     SchurCholesky,  ///< Cholesky on NxN SPD block + Schur complement for constraints
     LDLT,           ///< Bunch-Kaufman LDL^T on NxN block (indefinite-capable) + Schur; LLT-fail fallback
-    Batched,        ///< Per-fragment Cholesky (GPU only); CPU falls back to SchurCholesky
     PCG,            ///< Preconditioned Conjugate Gradient with warm start
     ProjectedPCG,   ///< Constraint-projected PCG on A_nn: ONE iterative solve for any number of fragments
     Sytrf,          ///< Solve of the Fortran reference: LAPACK dsytrf + dsytrs (uplo 'U') on the full augmented (N+nfrag) matrix, one RHS (Claude Generated, Nov 2026)
@@ -334,7 +333,7 @@ public:
         const Vector& cn,
         const std::optional<TopologyInput>& topology = std::nullopt,
         bool use_corrections = false,  // CRITICAL FIX (Jan 4, 2026): default false to match gfnff_final.cpp
-        CxxThreadPool* pool = nullptr,  // Claude Generated (WP2, May 2026): pool forwarded to dispatchSolve for Stage-4 batched parallelisation
+        CxxThreadPool* pool = nullptr,
         int num_threads = 1
     );
 
@@ -477,7 +476,7 @@ public:
      * @brief Parse solve method string to enum (public so GPU dispatch can reuse).
      * Claude Generated - March 2026; moved to public for WP7-B (May 2026).
      *
-     * Canonical names: auto, cholesky, ldlt, lu, sytrf, pcg, ppcg, batched. Aliases: schur_cholesky
+     * Canonical names: auto, cholesky, ldlt, lu, sytrf, pcg, ppcg. Aliases: schur_cholesky
      * (= cholesky), projected_pcg (= ppcg). Oct 2026: an unknown name throws
      * std::invalid_argument listing the valid names (it used to fall back to auto silently).
      */
@@ -497,7 +496,7 @@ public:
     /// (auto resolves to a supported one). Oct 2026: lu (dense augmented LU, cuSOLVER getrf) and ldlt
     /// (cusolverDnDsytrf + Xsytrs on A_nn, Schur) run on CUDA only - requesting an unsupported one with
     /// -gpu is an error, not a silent substitute. ROCm: auto, cholesky, ppcg and sytrf (no device
-    /// pcg/batched/lu/ldlt). sytrf (Nov 2026, augmented reference solve) runs with CUDA and ROCm.
+    /// pcg/lu/ldlt). sytrf (Nov 2026, augmented reference solve) runs with CUDA and ROCm.
     /// Vulkan: GFN-FF runs on the CPU, so every name is accepted.
     static bool gpuSupports(EEQSolveMethod m, const std::string& backend = "cuda");
 
@@ -517,35 +516,12 @@ public:
     static bool hostSytrsUpper(int n, const double* factor, const int* ipiv, double* rhs);
 
     /**
-     * @brief Energy error of the batched solve, estimated to second order. Claude Generated (Oct 2026).
-     *
-     * The batched solver minimises the EEQ functional E(q) = 1/2 q^T A q - x^T q with the
-     * inter-fragment blocks of A set to zero. Its charges q_b leave the residual r = A q_b - x of
-     * the full system; with the per-fragment charge constraints the exact energy excess is
-     * E(q_b) - E(q*) = 1/2 r^T (P A P)^+ r. Replacing A by its fragment-diagonal part gives
-     *   dE ~ 1/2 sum_f r_f^T d_f,   [A_ff 1; 1^T 0] [d_f; mu] = [r_f; 0],
-     * i.e. one block-Jacobi step with the same blocks the batched solve factorised. Exact when
-     * the coupling is weak; it only uses the residual (one O(N^2) matrix-vector product) and
-     * the fragment blocks.
-     *
-     * @param residual        r = A q_b - x over all atoms (A_nn and the atom right-hand side)
-     * @param fragment_atoms  atom indices of each fragment
-     * @param A_elem          element (i, j) of A_nn for atoms of the same fragment
-     * @return estimated E(q_b) - E(q*) in Eh (>= 0)
-     */
-    static double estimateBatchedError(const Vector& residual,
-                                       const std::vector<std::vector<int>>& fragment_atoms,
-                                       const std::function<double(int, int)>& A_elem);
-
-
-    /**
      * @brief Resolve the requested method to the one that runs. Claude Generated (Oct 2026).
      *
      * ONE rule for CPU and GPU. Every explicit method is returned unchanged (the user's choice
      * is never overridden by a size threshold). Auto becomes ProjectedPCG when
      * natoms >= min_atoms and min_nfrag > 0 and nfrag >= min_nfrag (eeq_ppcg_min_atoms /
-     * eeq_ppcg_min_nfrag, default 500 / 1), otherwise SchurCholesky. Auto never picks an
-     * inexact method (batched).
+     * eeq_ppcg_min_nfrag, default 500 / 1), otherwise SchurCholesky.
      */
     static EEQSolveMethod resolveMethod(EEQSolveMethod requested, int natoms, int nfrag,
                                         int min_atoms, int min_nfrag);
@@ -647,7 +623,7 @@ public:
      * dense (EwaldSum::matrix, then cholesky / lu / ldlt through dispatchSolve) for N <= dense_max_atoms
      * under `auto`, else a matrix-free projected conjugate gradient (A x = EwaldSum potentials of x,
      * Jacobi preconditioner, warm start from the previous charges, tolerance eeq_ppcg_tol); `ppcg` is
-     * redirected to it with a warning, `batched` is refused. The same parameters p must be used by the
+     * redirected to it with a warning. The same parameters p must be used by the
      * energy (FFWorkspace::setEwald) so that the charges minimise the evaluated functional.
      * Phase 1 is untouched (topological distances, no geometry between fragments).
      */
@@ -992,8 +968,6 @@ private:
         int natoms,
         int nfrag,
         int total_charge,
-        CxxThreadPool* pool = nullptr,   // Claude Generated (WP2, May 2026): pool for Stage-4 batched parallelisation
-        int num_threads = 1,              // Default 1 keeps existing callers (Phase 1, solveEEQ) serial
         const char* phase = ""            // label for the verbosity-1 "EEQ solver:" line
     );
 
@@ -1345,18 +1319,9 @@ public:
 private:
 
 
-    // WP7-B (May 2026): warn-once flag for CPU "batched" → cholesky fallback
-    mutable bool m_batched_cpu_warned = false;
-
     // F-Q4 (Claude Generated): set by generateFallbackCharges when a solve degrades to
     // uniform/placeholder charges; read via lastSolveFailed(), reset via clearSolveStatus().
     mutable bool m_last_solve_failed = false;
-
-    // Oct 2026: energy criterion for the explicit batched solver (replaces the old minimum
-    // inter-fragment distance, eeq_batched_min_distance, and its per-step O(N^2) contact scan).
-    double m_batched_max_error = 1e-6;                 ///< eeq_batched_max_error_eh (0 = no check)
-    mutable std::vector<std::string> m_batched_checked; ///< "<phase>:<natoms>:<nfrag>" already estimated
-    mutable double m_last_batched_error = -1.0;         ///< last estimate (Eh), -1 = none
 
     // Convergence statistics — accumulate across calls, print summary instead of per-call spam
     // Claude Generated (April 2026)
@@ -1364,17 +1329,6 @@ private:
     mutable int m_pcg_nonconv_calls = 0;    ///< PCG calls that did not converge
     mutable int m_pcg_total_iters = 0;      ///< Total PCG iterations across all calls
     mutable double m_pcg_worst_residual = 0.0; ///< Worst |r| among non-converged calls
-
-    // Claude Generated (Apr 2026, corrected Jul 2026): hint that Phase 2 has previously
-    // produced implausible charges for this system size.
-    //
-    // This used to be a permanent freeze to the Phase-1 charges ("skip Phase 2 forever").
-    // That was removed in Jun 2026 (see docs/GFNFF_POLARIZATION_AUDIT.md) — the flag is
-    // now TRANSIENT: it is cleared on the next plausible Phase-2 solve (:3959), and its
-    // only remaining effect is to steer dispatchSolve to the Batched solver, and only for
-    // nfrag >= 8 (:1468-1478). It no longer suppresses Phase 2.
-    mutable bool m_phase2_historically_implausible = false;
-    mutable int m_phase2_implausible_natoms = 0;
 
     // ===== Pre-allocated Buffers for calculateFinalCharges (Claude Generated Mar 2026) =====
     // Avoid ~26 MB alloc+free per gradient step for large molecules (N=1280).
@@ -1442,9 +1396,11 @@ private:
     double m_fp32_free_ms = 0.0;            ///< their wall time
     /// Claude Generated (Dec 2026, C2-2): -gfnff.eeq_matrix_free (default false). On the projected-PCG path the
     /// Phase-2 matrix is not stored at all (neither FP64 nor FP32): every CG product, the Jacobi diagonal, the
-    /// local-inverse blocks and the plausibility quadratic forms form the elements from m_fp32_free_in. Wins over
-    /// m_eeq_fp32. A direct-solver fallback forms the full (N+nfrag)^2 FP64 matrix once (expandPackedPhase2).
+    /// local-inverse blocks and the plausibility quadratic forms form the elements from m_fp32_free_in. With
+    /// m_eeq_fp32 the CG products are formed in FP32 (FreeProduct32). A direct-solver fallback forms the full (N+nfrag)^2 FP64 matrix once (expandPackedPhase2).
     bool   m_eeq_matrix_free = false;
+    class FreeProduct32;                    ///< Dec 29, 2026: matrix-free FP32 product, eeq_matrix_free with eeq_fp32
+    std::shared_ptr<FreeProduct32> m_free_product32;   ///< of the current geometry, null in every other mode
     mutable bool m_phase2_free_active = false;  ///< C2-2: the current Phase-2 solve has no stored matrix
     mutable long m_free_fallbacks = 0;          ///< C2-2: direct-solver fallbacks that formed the full matrix
     bool   m_matrix_free_skip_reported = false; ///< C2-2: "not used on this path" printed once

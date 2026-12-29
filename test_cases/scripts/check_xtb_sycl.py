@@ -9,6 +9,12 @@ Modes:  sp        closed and open shells, d and heavy elements, charged systems,
         spin      spin polarisation, cation and triplet of 173 atoms; fails when no rotation step runs
         periodic  water box with a cell
         md        short MD, potential energy per step
+        pattern_gfn2, pattern_gfn1    products on the screened pair pattern (2910 atoms) against full ones, single point and MD, with two GPUs also on both
+        tight     buffers released early and no Cholesky factor (default for molecules near the memory limit) against the normal path, 648 atoms
+        molecules first SCF step from the orbitals of the single molecules against a full solve, HOMO-LUMO gap against the CPU, 648 atoms
+        distributed orbitals split over the cards, no dense matrix (CURCUMA_GPU_SPLIT), on one and two cards against the normal path, 648 atoms
+        pieces    start from pieces of one large molecule (divide and conquer), dense and split orbitals, against full solves
+        host_integrals    the integral build of the device fails (fault injection): the result with host integrals against the CPU
         fd        gradient of the device against central differences of its own energy
         series_gfn2, series_gfn1    one calculator over 16 geometries against fresh ones (test_xtb_gpu_series)
 
@@ -16,10 +22,12 @@ Usage: check_xtb_sycl.py <curcuma-binary> <test_cases/structures> <mode> [test_x
 """
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 import check_gfnff_sycl as c
 
@@ -64,6 +72,74 @@ def fd(name, binary, xyz, common, count=6, h=0.002):
     ok = worst <= 1e-5     # the printed energy has 8 decimals: 2.5e-6 from rounding alone
     print(f"FD {name}: max |dE/dx - g| = {worst:.1e} Eh/A {'ok' if ok else 'FAIL'}")
     return ok
+
+
+# Variants of variants(): name, environment, options, trace that must appear on stderr
+PATTERN = [("full", {"CURCUMA_GPU_PATTERN_PRODUCTS": "0"}, [], None),
+           ("pattern", {"CURCUMA_GPU_PATTERN_PRODUCTS": "1"}, [], r"pattern products used()"),
+           ("two cards", {"CURCUMA_GPU_PATTERN_PRODUCTS": "1", "CURCUMA_GPU_TWO_CARDS": "1"}, [], r"second card: (\d+) products")]
+SCREENED = ["-gpu_sparse_integrals", "on"]
+TIGHT_MEMORY = [("full", {"CURCUMA_GPU_TIGHT_MEMORY": "0"}, SCREENED, None),
+                ("tight memory", {"CURCUMA_GPU_TIGHT_MEMORY": "1"}, SCREENED, r"S from the pair list()"),
+                ("tight memory, full solves", {"CURCUMA_GPU_TIGHT_MEMORY": "1"}, SCREENED + ["-scf_pseudo_diag_max_steps", "2"],
+                 r"Cholesky factor built again()")]
+MOLECULES = [("full solve", {"CURCUMA_GPU_FRAG_START": "0"}, [], None),
+             ("start from molecules", {"CURCUMA_GPU_FRAG_START": "500"}, [], r"start from (\d+) molecules")]
+
+SPLIT = [("one card, dense orbitals", {"CURCUMA_GPU_SPLIT": "0"}, SCREENED, None),
+         ("split orbitals, one card", {"CURCUMA_GPU_SPLIT": "1"}, SCREENED, r"split FP64 step()"),
+         ("split orbitals, two cards", {"CURCUMA_GPU_SPLIT": "2"}, SCREENED, r"split card 1: rows (\d+)")]
+
+PIECES = [("full solve", {"CURCUMA_GPU_FRAG_START": "0"}, SCREENED, None),
+          ("start from pieces", {}, SCREENED, r"start from (\d+) pieces"),
+          ("start from pieces, split orbitals", {"CURCUMA_GPU_SPLIT": "2"}, SCREENED, r"split first step()")]
+
+
+def gap(m, binary, xyz):
+    """HOMO-LUMO gap in eV, CPU against the rotation steps of the device with both starts."""
+    out = []
+    for env, args in (({}, []), ({"CURCUMA_GPU_FRAG_START": "0"}, ["-gpu", c.BACKEND]), ({"CURCUMA_GPU_FRAG_START": "500"}, ["-gpu", c.BACKEND])):
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copy(xyz, os.path.join(tmp, "m.xyz"))
+            p = subprocess.run([binary, "-sp", "m.xyz", "-method", m, "-no_bmt", "-verbosity", "3", "-threads", "4"] + args, cwd=tmp, capture_output=True,
+                               text=True, timeout=300, env={**os.environ, **env})
+        found = re.findall(r"HOMO = .*gap = +([0-9.]+) eV", re.sub(r"\x1b\[[0-9;]*m", "", p.stdout))
+        out.append(float(found[-1]) if found else float("nan"))
+    ok = all(abs(x - out[0]) <= 5e-3 for x in out)
+    print(f"{m} gap CPU {out[0]} eV, device {out[1]} (full solve first), {out[2]} (start from molecules) {'ok' if ok else 'FAIL'}")
+    return ok
+
+
+def variants(m, binary, xyz, table):
+    """Single point and MD of each variant against the first one. Fails when the trace of a variant is missing (it did not run)."""
+    ref, good = None, True
+    for name, env, extra, trace in table:
+        with tempfile.TemporaryDirectory() as tmp:
+            t0 = time.time()
+            shutil.copy(xyz, os.path.join(tmp, "m.xyz"))
+            p = subprocess.run([binary, "-md", "m.xyz", "-method", m, "-gpu", c.BACKEND, "-gpu_strict", "true", "-no_bmt", "-verbosity", "2", "-threads", "4",
+                                "-md.max_time", "1", "-md.time_step", "1", "-md.seed", "1"] + extra, cwd=tmp, capture_output=True, text=True, timeout=300,
+                               env={**os.environ, "CURCUMA_PSEUDO_TRACE": "1", **env})
+            if "only one visible" in p.stderr:
+                print("one GPU visible: two cards not tested")
+                break
+            t1 = time.time()
+            keep = {k: os.environ.get(k) for k in env}
+            os.environ.update(env)
+            e1, g = c.run(binary, xyz, ["-gpu", c.BACKEND, "-gpu_strict", "true"] + TIGHT + extra)
+            for k, v in keep.items():
+                os.environ.pop(k) if v is None else os.environ.update({k: v})
+        out = re.sub(r"\x1b\[[0-9;]*m", "", p.stdout)
+        e = [e1] + [float(x) for x in re.findall(r"Final Energy: +(-[0-9.]+)", out)]
+        used = sum(int(x or 1) for x in re.findall(trace, p.stderr)) if trace else 1
+        if ref is None:
+            ref = (e, g)
+        de = max(abs(a - b) for a, b in zip(e, ref[0]))
+        dg = max(abs(x - y) for a, b in zip(g, ref[1]) for x, y in zip(a, b))
+        ok = p.returncode == 0 and len(e) >= 2 and len(e) == len(ref[0]) and de <= 2e-6 and dg <= 2 * c.GRAD_LIMIT and used > 0
+        print(f"{m} {name}: {len(e)} energies, max |dE| = {de:.1e} Eh, max |dG| = {dg:.1e} Eh/A, used {used}, MD {t1 - t0:.0f} s, gradient {time.time() - t1:.0f} s {'ok' if ok else 'FAIL'}")
+        good = good and ok
+    return good
 
 
 def main():
@@ -144,6 +220,29 @@ def main():
             res.append(c.md(f"{m} caffeine", binary, path("medium/caffeine.xyz"), [], 10, TIGHT))
             res.append(c.md(f"{m} jl22-bgal", binary, path("clusters/jl22-bgal.conf6.xyz"), [], 5, TIGHT))
             res.append(c.md(f"{m} jl22-bgal, ALPB water", binary, path("clusters/jl22-bgal.conf6.xyz"), [], 5, TIGHT + ["-solvent", "water"]))
+        elif mode.startswith("pattern"):
+            if m not in mode:
+                continue
+            res.append(variants(m, binary, path("bulk/peo201-water500.xyz"), PATTERN))
+        elif mode == "tight":
+            res.append(variants(m, binary, path("bulk/water216-box.sc-s1.xyz"), TIGHT_MEMORY))
+        elif mode == "distributed":   # one GPU visible: both shares on the same card
+            res.append(variants(m, binary, path("bulk/water216-box.sc-s1.xyz"), SPLIT))
+        elif mode == "pieces":        # one molecule of 1410 atoms
+            res.append(variants(m, binary, path("bulk/peo201-chain.xyz"), PIECES))
+        elif mode == "host_integrals":
+            os.environ["CURCUMA_GPU_FAIL_INTS"] = "1"
+            for f in ("medium/caffeine.xyz", "clusters/jl22-bgal.conf6.xyz"):
+                e0, g0 = c.run(binary, path(f), TIGHT)
+                e1, g1 = c.run(binary, path(f), ["-gpu", c.BACKEND] + TIGHT)     # not strict: the fallback is the subject
+                dg = max(abs(x - y) for a, b in zip(g0, g1) for x, y in zip(a, b))
+                ok = abs(e0 - e1) <= 1e-7 and dg <= c.GRAD_LIMIT
+                print(f"{m} {os.path.basename(f)}, host integrals: dE = {e1 - e0:.1e} Eh, max |dG| = {dg:.1e} Eh/A {'ok' if ok else 'FAIL'}")
+                res.append(ok)
+            del os.environ["CURCUMA_GPU_FAIL_INTS"]
+        elif mode == "molecules":
+            res.append(variants(m, binary, path("bulk/water216-box.sc-s1.xyz"), MOLECULES))
+            res.append(gap(m, binary, path("bulk/water216-box.sc-s1.xyz")))
         elif mode == "fd":
             res.append(fd(f"{m} caffeine", binary, path("medium/caffeine.xyz"), []))
             res.append(fd(f"{m} iodomethane", binary, path("small/iodomethane.xyz"), []))

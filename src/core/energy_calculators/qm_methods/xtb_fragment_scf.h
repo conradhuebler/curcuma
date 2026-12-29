@@ -10,14 +10,11 @@
  * runs the *existing, validated* dense XTB on sub-systems and assembles the
  * result, trading a controlled accuracy loss for tractable large-N runs.
  *
- * Three opt-in modes (default `none` = the normal dense path, untouched):
+ * Two opt-in modes of this driver (default `none` = the normal dense path, untouched):
  *   - fragments: disconnected-fragment SCF. Partition by bond connectivity,
  *     one dense SCF per fragment, sum energies + block-diagonal gradient.
  *     Exact for non-interacting clusters; neglects all inter-fragment coupling.
  *     A connected molecule yields one fragment -> falls back to dense.
- *   - dc: divide-and-conquer overlapping fragments (general large-system
- *     method, connected systems). GLOBAL Fock each outer iter, sub-block
- *     diagonalisation, shared chemical potential, Yang core-projection.
  *   - sparse: sparse build + non-orthogonal density purification, the O(N)
  *     path for gapped systems at 0 K. Replaces the eigensolve.
  *
@@ -48,17 +45,16 @@ namespace curcuma::xtb {
 enum class LargeSystemMode {
     None,       // dense reference (default) — driver not engaged
     Fragments,  // disconnected-fragment SCF
-    DC,         // divide-and-conquer overlapping fragments
     Sparse,     // sparse build + non-orthogonal purification
+    Local,      // localised occupied orbitals in the SCF of XTB itself (xtb_local_density.h), no driver
 };
 
 /// Parse a user string to a LargeSystemMode. Unknown / empty -> None (dense).
-/// Aliases: frag->fragments, divide-conquer/divide_and_conquer->dc.
 inline LargeSystemMode parseLargeSystemMode(const std::string& s)
 {
     if (s == "fragments" || s == "frag" || s == "fragment") return LargeSystemMode::Fragments;
-    if (s == "dc" || s == "divide-conquer" || s == "divide_and_conquer") return LargeSystemMode::DC;
     if (s == "sparse") return LargeSystemMode::Sparse;
+    if (s == "local") return LargeSystemMode::Local;
     return LargeSystemMode::None;
 }
 
@@ -67,8 +63,8 @@ inline const char* largeSystemModeName(LargeSystemMode m)
     switch (m) {
     case LargeSystemMode::None:      return "none";
     case LargeSystemMode::Fragments: return "fragments";
-    case LargeSystemMode::DC:        return "dc";
     case LargeSystemMode::Sparse:    return "sparse";
+    case LargeSystemMode::Local:     return "local";
     }
     return "none";
 }
@@ -105,7 +101,6 @@ private:
     // Per-mode drivers.
     double runDense(bool gradient);          // single dense XTB on the whole system
     double runFragments(bool gradient);      // disconnected-fragment SCF
-    double runDivideConquer(bool gradient);  // DC overlapping fragments
     double runSparse(bool gradient);         // sparse + non-orthogonal purification
 
     // Helpers.
@@ -120,8 +115,6 @@ private:
     Molecule m_molecule;     // same system as a Molecule, for GetFragments()
 
     // large_system_mode knobs (from the xtb config scope; Bohr units for radii).
-    double m_buffer_bohr     = 10.0;  // large_system_mode=dc buffer radius
-    double m_cell_bohr       = 12.0;  // large_system_mode=dc cell size
     double m_sparse_threshold = 1.0e-6; // large_system_mode=sparse drop tolerance
     int    m_intra_threads   = 1;     // forwarded -threads budget
 

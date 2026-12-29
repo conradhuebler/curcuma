@@ -17,6 +17,7 @@
  */
 
 #include "native_eigensolver.h"
+#include "symmetric_eigensolver.h"
 
 #include "external/CxxThreadPool/include/CxxThreadPool.hpp"
 
@@ -685,6 +686,34 @@ bool blockedTridiag(const Eigen::MatrixXd& Ain, Eigen::VectorXd& d,
 
 } // namespace
 
+#ifdef CURCUMA_SYMMETRIC_EIGENSOLVER
+/// solveSymmetric() by the solver of the native GFN1/GFN2 (symmetric_eigensolver.h), the same bits for every nThreads. false: not possible, evals and evecs unchanged.
+/// Claude Generated (Dec 2026).
+static bool solveInParts(const Eigen::MatrixXd& A, Eigen::VectorXd& evals, Eigen::MatrixXd& evecs, int nThreads)
+{
+#ifdef _OPENMP
+    struct Threads {
+        int before = omp_get_max_threads();
+        explicit Threads(int n) { omp_set_num_threads(std::max(1, n)); }
+        ~Threads() { omp_set_num_threads(before); }
+    } threads(nThreads);
+#endif
+    const int n = static_cast<int>(A.rows());
+    curcuma::eig::SymmetricSolver<double> s;
+    s.resize(n);
+    curcuma::eig::onThreads([&](int tid, int nth) {   // reduce() reads the upper triangle
+        for (int j = tid; j < n; j += nth)
+            for (int i = 0; i <= j; ++i) s.A(i, j) = 0.5 * (A(i, j) + A(j, i));
+    });
+    Eigen::VectorXd values(n);
+    constexpr int parts = 16;   // of the sums, whatever the number of threads
+    if (!s.reduce(parts) || !s.vectors(n, values, s.Y, parts) || !s.applyQ(s.Y.data(), n)) return false;
+    evals = std::move(values);
+    evecs = std::move(s.Y);
+    return true;
+}
+#endif
+
 bool solveSymmetric(const Eigen::MatrixXd& A,
                     Eigen::VectorXd& evals,
                     Eigen::MatrixXd& evecs,
@@ -713,6 +742,16 @@ bool solveSymmetric(const Eigen::MatrixXd& A,
         if (std::strcmp(e, "blocked") == 0) return 2;
         return 0; }();
     auto t0 = clk::now();
+
+#ifdef CURCUMA_SYMMETRIC_EIGENSOLVER
+    // The solver with own kernels; CURCUMA_EIG_TRED2 set to anything selects the paths below.
+    static const bool in_parts = std::getenv("CURCUMA_EIG_TRED2") == nullptr;
+    if (in_parts && n >= 100 && avx512::available<double>() && solveInParts(A, evals, evecs, nThreads)) {
+        if (prof) std::fprintf(stderr, "[EIGPROF n=%d th=%d] in parts, total %.2f ms\n", n, nThreads,
+                std::chrono::duration<double, std::milli>(clk::now() - t0).count());
+        return true;
+    }
+#endif
 
     // 1. Householder tridiagonalization: A = Q·T·Qᵀ. Symmetrise a copy first to guard
     //    against tiny input asymmetries.

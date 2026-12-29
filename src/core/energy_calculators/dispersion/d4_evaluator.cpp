@@ -11,6 +11,10 @@
 
 #include "external/CxxThreadPool/include/CxxThreadPool.hpp"
 
+#include <cstdint>
+#ifdef __linux__
+#include <sys/mman.h>
+#endif
 #include <algorithm>
 #include <numeric>
 #include <cassert>
@@ -579,15 +583,27 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms_in,
     // r = rij rik rjk. One std::pow per neighbour pair (pw_pair) instead of one per triple; the product of three
     // table entries differs from the direct pow at rounding level.
     // The pair (a, b) is entry a nat + b of one table, b <= a only. Up to 512 MB it is kept for the next geometry: new pages cost more than the values.
+    // From calloc the zeros come from the system: pages without a pair inside the cutoff take no memory (Dec 28, 2026).
     curcuma::atm::Pair* pairs = nullptr;
+    bool zeros = false;   // new table
     if (fast_pow) {
         const std::size_t size = static_cast<std::size_t>(nat) * nat;
         if (m_atm_pairs_size < size) {
             m_atm_pairs.reset();
-            m_atm_pairs.reset(static_cast<curcuma::atm::Pair*>(::operator new(size * sizeof(curcuma::atm::Pair), std::align_val_t(64))));
+            m_atm_pairs_size = 0;
+            m_atm_pairs.reset(std::calloc(size * sizeof(curcuma::atm::Pair) + 64, 1));
+            if (!m_atm_pairs) throw std::bad_alloc();
             m_atm_pairs_size = size;
+            zeros = true;
+#ifdef __linux__
+            // no huge pages for a large table, they would be mostly zeros
+            if (const std::size_t bytes = size * sizeof(curcuma::atm::Pair); bytes > (std::size_t(512) << 20)) {
+                const std::uintptr_t page = 4096, from = (reinterpret_cast<std::uintptr_t>(m_atm_pairs.get()) + page - 1) / page * page;
+                madvise(reinterpret_cast<void*>(from), bytes - page, MADV_NOHUGEPAGE);
+            }
+#endif
         }
-        pairs = m_atm_pairs.get();
+        pairs = reinterpret_cast<curcuma::atm::Pair*>((reinterpret_cast<std::uintptr_t>(m_atm_pairs.get()) + 63) / 64 * 64);
     } else {
         c6 = Matrix::Zero(nat, nat);
         if (with_gradient) { dc6dcn = Matrix::Zero(nat, nat); dc6dcnT = Matrix::Zero(nat, nat); }
@@ -635,7 +651,7 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms_in,
     auto fillC6 = [&](int a) {
         fillNeighbours(a);
         curcuma::atm::Pair* const row = fast_pow ? pairs + static_cast<std::size_t>(a) * nat : nullptr;
-        if (fast_pow) std::fill_n(row, a + 1, curcuma::atm::Pair {});
+        if (fast_pow && !zeros) std::fill_n(row, a + 1, curcuma::atm::Pair {});
         for (const int b : nb[a]) {
             if (fast_pow) {
                 const double rab = (geometry_bohr.row(a) - geometry_bohr.row(b)).norm();

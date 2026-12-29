@@ -5,7 +5,7 @@
 > Validate against the dense reference before research use.
 
 The native GFN1/GFN2 SCF (`curcuma::xtb::XTB`) is dense: the wall above ~1000
-atoms is the **O(N³) eigensolve**. The three `-large_system_mode` modes trade a
+atoms is the **O(N³) eigensolve**. The `-large_system_mode` modes trade a
 controlled, *measurable* accuracy loss for the ability to run large systems by
 exploiting locality. They are opt-in via `-large_system_mode`; the default
 `none` is the exact dense path and is byte-for-byte unchanged.
@@ -13,11 +13,16 @@ exploiting locality. They are opt-in via `-large_system_mode`; the default
 ```
 -large_system_mode none        # default: exact dense O(N^3) eigensolve
 -large_system_mode fragments   # disconnected-fragment SCF
--large_system_mode dc          # divide-and-conquer overlapping fragments
 -large_system_mode sparse      # sparse + non-orthogonal density purification (0 K, gapped)
+-large_system_mode local       # localised occupied orbitals (Dec 2026), with gradient: SQM_LOCAL_DENSITY_2026-12.md
 ```
 
-All three **reuse the validated dense `XTB` engine** (SCF, gradient, dispersion,
+**For a large connected, closed-shell molecule with a gap use `local`** (faster than the dense SCF from about 1400 to 2000
+atoms, a few uEh off, with gradient): [SQM_LOCAL_DENSITY_2026-12.md](SQM_LOCAL_DENSITY_2026-12.md). The rest of this page is about the
+other two modes. The former `dc` mode (divide and conquer, energy only) was removed on Dec 29, 2026: it was slower than the dense SCF
+(1410 atoms, 8 threads: 7.8 s at buffer 6 Bohr and 29.7 s at 10 Bohr against 1.9-3.1 s). An unknown mode name is an error.
+
+These two **reuse the validated dense `XTB` engine** (SCF, gradient, dispersion,
 energy evaluation); only the partition/assembly or the eigensolve replacement is
 new. Energies are evaluated through the existing, tblite-validated
 `evaluateComponentsAtFixedDensity`, so a large-system mode's correctness reduces
@@ -28,7 +33,7 @@ tables below confirm.
 
 ## Combination with `-eigensolver`
 
-The three modes propagate `-eigensolver` differently. `-eigensolver` itself
+The two modes propagate `-eigensolver` differently. `-eigensolver` itself
 (`mkl` / `native` / `purify` / `lobpcg`, see [SQM_EIGENSOLVE_GPU.md](SQM_EIGENSOLVE_GPU.md))
 governs **how the eigenvalue problem is solved**; `-large_system_mode` governs
 **how the system is partitioned**. They compose like this:
@@ -37,7 +42,6 @@ governs **how the eigenvalue problem is solved**; `-large_system_mode` governs
 |----------------------|----------------------------|-------|
 | `none` (default) | applies to the single dense matrix | unchanged from the default path |
 | `fragments` | applies **per fragment** (each fragment is a small dense SCF) | `-eigensolver=purify` on every fragment forces T=0 |
-| `dc` | `purify` and `lobpcg` **fall back to dense GES** per sub-block; `native` applies directly | purify produces projector eigenvalues (0/1), not orbital energies; lobpcg gives only a partial spectrum; DC needs the full spectrum for Fermi occupation / chemical-potential bisection |
 | `sparse` | **ignored** — sparse IS the eigensolver replacement | `-eigensolver` is consulted for nothing; the driver always runs purification |
 
 **Hard rule (cell):** every `-large_system_mode` other than `none` with a unit cell is an error in `setMolecule`
@@ -47,7 +51,7 @@ governs **how the eigenvalue problem is solved**; `-large_system_mode` governs
 hooks, so the whole calculation runs on the CPU. The GPU adapter (`xtb_gpu_adapter.h`, `setMolecule`) warns once and
 counts it as a GPU fallback, so `-gpu_strict true` stops (Nov 24, 2026; before, the CPU run was silent).
 
-**Hard rule:** `-large_system_mode=fragments|dc + -eigensolver=purify` requires
+**Hard rule:** `-large_system_mode=fragments + -eigensolver=purify` requires
 `-electronic_temperature 0`. Purification is 0-K by construction (integer
 occupation, no Fermi smearing). The wrapper enforces this as a **hard error in
 `setMolecule`** — not a warning, not a silent fallback. Example:
@@ -57,14 +61,9 @@ occupation, no Fermi smearing). The wrapper enforces this as a **hard error in
 ./curcuma -sp cluster.xyz -method gfn2 \
           -large_system_mode fragments -eigensolver purify -electronic_temperature 0
 
-# SOFT FALLBACK: purify in DC falls back to dense GES per sub-block
-# (DC needs full spectrum for Fermi occupation; purify can't provide it)
-./curcuma -sp complex.xyz -method gfn2 \
-          -large_system_mode dc -eigensolver purify -electronic_temperature 0
-
 # HARD ERROR: T=300 incompatible with purify
-./curcuma -sp complex.xyz -method gfn2 \
-          -large_system_mode dc -eigensolver purify -electronic_temperature 300
+./curcuma -sp cluster.xyz -method gfn2 \
+          -large_system_mode fragments -eigensolver purify -electronic_temperature 300
 # NativeXtbMethod: -eigensolver=purify is 0-K only; set -electronic_temperature 0
 ```
 
@@ -94,51 +93,6 @@ neglected inter-water interaction, which vanishes with separation:
 
 Connected molecules (caffeine, triose) reproduce the dense energy **exactly**
 (single-fragment fallback). Optimisation converges (grad norm → 1e-5).
-
----
-
-## `dc` — divide-and-conquer
-
-The general method for **connected** large systems (Yang & Lee, *J. Chem. Phys.*
-**103** (1995) 5674). Spatial cubic-cell core partition
-(`-large_system_cell_bohr`) + a buffer shell (`-large_system_buffer_bohr`); each
-core+buffer is a sub-system. Each outer SCF iteration builds the **global** Fock
-from the current density (so severed covalent bonds still see their real
-neighbours), diagonalises only the **sub-blocks** (using the user-selected
-`-eigensolver` on each), finds a shared chemical potential by global
-electron-count bisection over all sub-spectra, and assembles a global density by
-Yang's core-projection. Broyden charge mixing (the same mixer the dense SCF
-uses for stiff systems). **Energy-only** first cut (no analytic gradient).
-
-**Accuracy knob = `-large_system_buffer_bohr`**: larger buffer → converges
-monotonically to the dense energy.
-
-**Validation** — `complex` (231 atoms), cell 10 Bohr, vs dense -329.52707823 Eh:
-
-| buffer | max sub | dc / Eh | error | mEh/atom |
-|-------:|--------:|--------:|------:|---------:|
-| 6 Bohr | 62 | -329.23565150 | 291.4 mEh | 1.26 |
-| 8 Bohr | 101 | -329.49909519 | 27.98 mEh | 0.121 |
-| 10 Bohr | 145 | -329.51312658 | 13.95 mEh | 0.060 |
-| 12 Bohr | 178 | -329.52373560 | 3.343 mEh | 0.014 |
-| 14 Bohr | 200 | -329.52650459 | 0.574 mEh | 0.0025 |
-| 16 Bohr | 225 | -329.52697970 | 0.099 mEh | 0.0004 |
-
-**Validation** — `polymer` (1410 atoms), cell 10 Bohr, vs dense -2088.25340678 Eh
-(dense single point: 70.3 s):
-
-| buffer | max sub | dc / Eh | error | mEh/atom | time |
-|-------:|--------:|--------:|------:|---------:|-----:|
-| 8 Bohr | 145 | -2088.16258674 | 90.8 mEh | 0.064 | 35.8 s |
-| 12 Bohr | 328 | -2088.25105909 | 2.35 mEh | 0.0017 | 60.1 s |
-| 16 Bohr | 576 | -2088.25330745 | 0.099 mEh | 0.0001 | 175.8 s |
-
-At buffer 8 Bohr DC is **2× faster than the dense SCF** at 0.064 mEh/atom (well
-under a 1 mEh/atom target). The speedup is modest for this *condensed* polymer
-(a small buffer already pulls in ~145 atoms); DC pays off more for elongated /
-sparse systems and for much larger N where the dense O(N³) becomes prohibitive.
-A huge cell+buffer (whole molecule per sub-system) reproduces dense to ~3e-7 Eh
-(machinery check).
 
 ---
 
@@ -188,20 +142,20 @@ purification does **not** converge and `sparse` **falls back to the eigensolver*
 (the energy is still exact, -2088.25340678 Eh): the frontier-orbital gap is too
 small for the first-cut canonical-PM watchdog at that scale, and the dense-storage
 purification is in any case O(N³) per step (~3 min) until true sparse storage
-lands. So `sparse` today is a **validated-but-small-scale** prototype; `dc` is
-the mode to use for the largest connected systems.
+lands. So `sparse` today is a **validated-but-small-scale** prototype; for large
+connected systems see `local`.
 
 ---
 
 ## Out of scope (first-cut prototypes)
 
-- Analytic DC / sparse gradients (`dc` / `sparse` are energy-only).
+- Analytic gradients of `sparse` (energy only).
 - True sparse storage / cell lists / FMM-Ewald long-range Coulomb (the Coulomb
   `gamma·q` stays an O(N²) matvec).
-- Metallic / gapless systems (`dc` smearing helps; `sparse` requires a gap and
+- Metallic / gapless systems (`sparse` requires a gap and
   falls back to the eigensolver).
 - Periodic boundary conditions; inter-fragment electronic polarisation in
-  `fragments` (that is what `dc`'s buffer adds).
+  `fragments`.
 
 ## Reproduce
 
@@ -209,9 +163,6 @@ the mode to use for the largest connected systems.
 cd release
 # dense reference
 ./curcuma -sp ../test_cases/molecules/larger/complex.xyz -method gfn2
-# dc sweep
-./curcuma -sp ../test_cases/molecules/larger/complex.xyz -method gfn2 \
-          -large_system_mode dc -large_system_cell_bohr 10 -large_system_buffer_bohr 12 -verbosity 1
 # sparse sweep (0 K, gapped)
 ./curcuma -sp ../test_cases/molecules/larger/complex.xyz -method gfn2 \
           -large_system_mode sparse -large_system_sparse_threshold 1e-5 -electronic_temperature 0 -verbosity 1

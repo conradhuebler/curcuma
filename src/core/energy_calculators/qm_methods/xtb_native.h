@@ -242,10 +242,6 @@ struct H0Data {
 
     // Per-atom (length BasisMap::nat)
     std::vector<double> rad;         // atomic radius for distance polynomial
-
-    // hscale(jsh, ish, jzp, izp) scaling — flattened row-major by (izp, ish, jzp, jsh)
-    // size: nsh × nsh (molecule-resolved, not element-resolved, for simplicity)
-    Matrix hscale;
 };
 
 /* ------------------------------------------------------------------------- *
@@ -1164,7 +1160,7 @@ public:
                                 std::vector<double>& zeff, std::vector<double>& refcn,
                                 std::vector<double>& refcovcn, std::vector<double>& refq,
                                 std::vector<int>& nref) const;            // xtb_native.cpp
-    Vector  getOrbitalEnergies() const { if (m_carry_pending) const_cast<XTB*>(this)->carryEigenvectors(false); return m_wfn.eps; }
+    Vector  getOrbitalEnergies() const { if (m_carry_pending) const_cast<XTB*>(this)->carryEigenvectors(false); return m_local_last ? Vector() : m_wfn.eps; }
     Matrix  getMOCoefficients() const { const_cast<XTB*>(this)->ensureHostWavefunction(); const_cast<XTB*>(this)->carryEigenvectors(); return m_wfn.C; }
     Matrix  MolecularOrbitals() const { const_cast<XTB*>(this)->ensureHostWavefunction(); const_cast<XTB*>(this)->carryEigenvectors(); return m_mo; }
     Vector  Energies() const { if (m_carry_pending) const_cast<XTB*>(this)->carryEigenvectors(false); return m_energies; }
@@ -1409,8 +1405,9 @@ public:
 
     // Electronic temperature in Kelvin (0 → integer occupation, no Fermi smearing).
     // Propagated by applyXtbScfConfig so that -xtb.electronic_temperature 0 reaches
-    // both the dense solveEigen() path and the per-block sub-block diagonaliser in
-    // large_system_mode=dc.
+    // the dense solveEigen() path.
+    /// Reach (Bohr) of the localised occupied orbitals, 0 = eigensolves (-large_system_mode local, xtb_local_density.h)
+    void setLocalDensityReach(double bohr) { m_local_wanted = bohr; }
     void setElectronicTemperature(double K) { if (K >= 0.0) m_electronic_temp = K; }
     /// Spin polarisation (alpha/beta Fock matrices, tblite spin-polarization); acts only with -spin N > 0.
     void setSpinPolarization(bool on, double scale) { m_spin_pol = on; m_spin_pol_scale = scale; }
@@ -1635,27 +1632,6 @@ public:
     // GFN2 only; no effect on results.
     void auditGfn2GradientTerms();
 
-    // --- large_system_mode=dc divide-and-conquer DC-SCF (Claude Generated, June 2026) -
-    // Energy-only large-system SCF that exploits locality: each outer iteration
-    // builds the GLOBAL potential + Fock from the current density (so severed
-    // covalent bonds still see their real neighbours), diagonalises only the
-    // core+buffer SUB-BLOCKS instead of the full O(N^3) matrix, finds a shared
-    // chemical potential by global electron-count bisection over all sub-spectra
-    // (Fermi smearing at m_electronic_temp), and assembles a global density by
-    // Yang's core-projection. The converged density is fed to
-    // evaluateComponentsAtFixedDensity for the (validated) energy. APPROXIMATE:
-    // the energy converges to the dense SCF result as the buffer grows.
-    // The sub-block diagonaliser honours m_eigensolver (mkl/native/lobpcg/purify),
-    // so combining -large_system_mode=dc with -eigensolver=native/lobpcg gives a
-    // fully GPU-portable (or subspace-recycled) pipeline.
-    //   subsystems[a] : global atom indices of core+buffer for sub-system a
-    //   cores[a]      : global atom indices of the core (subset of subsystems[a]);
-    //                   the cores must tile the molecule (disjoint, covering all).
-    // Fills converged_out / iters_out; returns the total energy (Eh). xtb_dc.cpp.
-    double calculateDivideConquer(const std::vector<std::vector<int>>& subsystems,
-                                  const std::vector<std::vector<int>>& cores,
-                                  bool& converged_out, int& iters_out);
-
     // --- large_system_mode=sparse non-orthogonal density purification (Claude Generated) -
     // Energy-only SCF that replaces the O(N^3) eigensolve with non-orthogonal
     // canonical density-matrix purification (Palser & Manolopoulos, PRB 58
@@ -1721,6 +1697,7 @@ private:
     bool   overlapH0Blocks(const Vector& se, Matrix& S, Matrix& H0) const;
     bool   buildPairBlocks(const Vector& se, Matrix& S);   // S as a dense matrix as well; H0 only in the blocks (completeH0)
     void   completeH0();
+    void   completeOverlap();                             // m_S from the blocks, if m_s_pairs
     Matrix fockFromPairBlocks(const Matrix& H0, const Eigen::VectorXd& v_ao, const Potential& pot, Matrix F) const;
     void   populationsFromPairBlocks(Vector& n_sh);
     /// Download the converged density P and MO coefficients C from the device if a large
@@ -1836,6 +1813,9 @@ private:
     void carryEigenvectors(bool orbitals = true);   // false: the orbital energies are enough
     // Eigensolve in parts, occupied orbitals only (xtb_eigen_split.cpp, Claude Generated, Dec 2026)
     bool splitEigensolveAllowed() const;
+    bool localWeightedPairs();
+    void completeLocalDensity();
+    bool pairSolverAllowed() const;     ///< xtb_local_density.cpp
     bool splitFactorOverlap();
     int  splitThreads(int all) const;   ///< size of the thread team of the SCF, all = threads that may be used
     bool splitEigensolve(const Matrix& F, const std::function<void(const std::function<void()>&)>& placed);
@@ -1858,6 +1838,13 @@ private:
     template <typename T> bool splitPairDensityT(int m, const Eigen::VectorXd& occ, std::vector<double> PairBlocks::Column::*to);   // xtb_eigen_split.cpp
     void completeDensity();   // m_wfn.P of the last split eigensolve outside the pairs of m_pair_blocks as well
     void splitNewOverlap();
+    /// Density of an SCF step from localised occupied orbitals (xtb_local_density.h). Claude Generated (Dec 2026).
+    bool localDensityStep();
+    std::shared_ptr<class LocalDensity> m_local;
+    double m_local_wanted = 0.0;      // Bohr, 0 = off
+    double m_local_reach = 0.0;       // the same, 0 after a refusal for this geometry
+    bool   m_local_new = true;        // the overlap has changed
+    bool   m_local_last = false;      // P of the last solveEigen() is from there
     void splitDrop();   // the orbitals of the last split eigensolve are out of date
     // Diagonalise F in S metric, update wavefunction populations.
     bool solveEigen(const Matrix& F, const Matrix& S);                   // xtb_scf.cpp
@@ -2144,6 +2131,8 @@ private:
     // guess. Empty/size-mismatched → LOBPCG cold-starts. Claude Generated.
     Eigen::MatrixXd m_eig_seed;
     Eigen::MatrixXd m_gamma;    // shell-resolved Coulomb matrix (nsh × nsh)
+    std::vector<double> m_gamma_upper;   // its upper triangle by columns, m_gamma is empty then (-large_system_mode local)
+    void completeGamma();
     PairBlocks m_pair_blocks;   // xtb_pair_blocks.cpp
     std::array<Eigen::MatrixXd, 3> m_dp_int;   // dipole integrals (GFN2), each nao×nao
     std::array<Eigen::MatrixXd, 6> m_qp_int;   // quadrupole integrals (GFN2), each nao×nao
@@ -2307,6 +2296,9 @@ private:
     // of xtb itself, Si = -5.55 e); H0 as the only start fails elsewhere (ALKBDE10/lio, GFN2).
     bool m_force_h0_guess = false;   ///< set by the retry; suppresses the EEQ guess
     bool m_in_scf_retry   = false;   ///< guards against recursing more than once
+    bool m_scf_unconverged = false;  ///< the last Calculation() ran out of iterations
+    bool m_scf_rescue     = false;   ///< an unconverged SCF is reported to scfFromHigherTemperature() without a message
+    double scfFromHigherTemperature(bool gradient);
     std::string m_eigensolver   = "mkl"; // eigensolve backend: "mkl" (dsyevd) | "native"/"dnc"
     // FP32 early-iteration eigensolve (MKL path), ON by default since Jul 2026.
     // The eigensolve is ~58% of native-GFN runtime after the shell-pair-blocked
@@ -2373,6 +2365,7 @@ private:
     bool        m_channels = false;              // the last SCF iteration was solveSpinPairs()
     std::shared_ptr<EigenSplit> m_refine_prev;   // orbitals of the previous geometry for refineCarry()
     bool        m_density_pairs = false;         // P is in PairBlocks::Column::p only, m_wfn.P is not made
+    bool        m_s_pairs = false;               // S is in the blocks only, m_S is empty (-large_system_mode local)
     bool        m_h0_pairs = false;              // H0 is in PairBlocks::Column::h only, m_H0 is empty
     Matrix      m_S_space;                       // storage of the former overlap matrix: new pages cost more than writing it
     bool        m_fock_pairs = false;            // F is in PairBlocks::Column::f only, m_F is empty

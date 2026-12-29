@@ -386,7 +386,7 @@ cudaError_t cudaMemcpyPeerAsync(void* d, int dd, const void* s, int sd, std::siz
         {
             std::lock_guard<std::mutex> l(r.mtx);
             for (auto& x : r.bounces)
-                if (!x->busy && x->src == sd && x->dst == dd && x->size >= b
+                if (!x->busy && x->b && x->src == sd && x->dst == dd && x->size >= b
                     && x->last.get_info<sycl::info::event::command_execution_status>() == sycl::info::event_command_status::complete) {
                     w = x.get();
                     break;
@@ -426,6 +426,56 @@ cudaError_t cudaMemcpyPeerAsync(void* d, int dd, const void* s, int sd, std::siz
             w->busy = false;
         }
         if (isDefault(st)) last.wait_and_throw();
+    });
+}
+cudaError_t syclrtPeerCopy(void* dst, cudaStream_t to, const void* src, cudaStream_t from, std::size_t bytes, bool hold)
+{
+    if (bytes == 0) return cudaSuccess;
+    return guard([&] {
+        Runtime& r = rt();
+        const int sd = from->dev, dd = to->dev;
+        Device &S = *r.devs.at(sd), &D = *r.devs.at(dd);
+        sycl::queue &qs = syclrt::queue_for(from), &qd = syclrt::queue_for(to);
+        Bounce* w = nullptr;
+        {
+            std::lock_guard<std::mutex> l(r.mtx);
+            for (auto& x : r.bounces)
+                if (!x->busy && x->src == sd && x->dst == dd && x->size >= bytes && !x->b
+                    && x->last.get_info<sycl::info::event::command_execution_status>() == sycl::info::event_command_status::complete) {
+                    w = x.get();
+                    break;
+                }
+            if (!w) {
+                r.bounces.push_back(std::make_unique<Bounce>());
+                w = r.bounces.back().get();
+                w->src = sd;
+                w->dst = dd;
+                w->size = bytes;
+                w->a = sycl::malloc_host(bytes, S.ctx);
+                w->b = nullptr;
+                if (!w->a) throw sycl::exception(sycl::make_error_code(sycl::errc::memory_allocation), "peer staging buffer");
+            }
+            w->busy = true;
+        }
+        char* host = static_cast<char*>(w->a);
+        const sycl::event written = qs.ext_oneapi_submit_barrier();
+        // events of one context reach the other one through host tasks
+        const sycl::event unused = qd.ext_oneapi_submit_barrier();
+        std::vector<sycl::event> ups, downs;
+        const std::size_t piece = std::size_t(8) << 20;
+        for (std::size_t o = 0; o < bytes; o += piece) {
+            const std::size_t len = std::min(piece, bytes - o);
+            const char* s = static_cast<const char*>(src) + o;
+            char* d = static_cast<char*>(dst) + o;
+            ups.push_back(S.peer.submit([&](sycl::handler& h) { h.depends_on(written); h.memcpy(host + o, s, len); }));
+            const sycl::event there = D.peer.submit([&](sycl::handler& h) { h.depends_on(ups.back()); h.depends_on(unused); h.host_task([] {}); });
+            downs.push_back(D.peer.submit([&](sycl::handler& h) { h.depends_on(there); h.memcpy(d, host + o, len); }));
+        }
+        const sycl::event last = qd.ext_oneapi_submit_barrier(downs);
+        if (hold) qs.ext_oneapi_submit_barrier(ups);
+        std::lock_guard<std::mutex> l(r.mtx);
+        w->last = last;
+        w->busy = false;
     });
 }
 cudaError_t cudaMemcpyPeer(void* d, int dd, const void* s, int sd, std::size_t b)

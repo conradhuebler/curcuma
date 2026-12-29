@@ -631,7 +631,7 @@ is the emergency exit (plain distances in Coulomb and EEQ, not periodic). Withou
   `fillDeferredConstraintBlock`) and `dispatchSolve`: `cholesky`/`ldlt` = Schur complement over A_nn with the
   constraints as right-hand sides, `lu` = the augmented system, `ppcg` = projected CG on A_nn with the atom -> fragment
   map and the `localinv` preconditioner built from the entries of A_nn within a radius, `pcg` = nfrag+1 block-Jacobi
-  solves, `batched` = per-fragment LU without inter-fragment coupling. `eeq_matrix_rebuild_eps_bohr` caches the N x N
+  solves. `eeq_matrix_rebuild_eps_bohr` caches the N x N
   block, `eeq_refactor_eps_bohr` the Cholesky factor. `alp_i` = `alpeeq_i = (alpha_i + ff q_i^(1))^2` from the
   topology (Phase-1 charge, fixed per topology).
 - **chi(CN)**: Phase 2 right-hand side `x_i = -chi_i + dxi_i (+ amide-H -0.02) + cnf_i sqrt(CN_i)` with the
@@ -686,7 +686,7 @@ preconditioner needs no matrix.
   constraint-preconditioner `z = M^-1 r - M^-1 C^T (C M^-1 C^T)^-1 C M^-1 r`, Jacobi M, warm start from the previous
   charges with the constraints re-enforced, stop `|P r| <= eeq_ppcg_tol (|b|+1)`, cap `eeq_ppcg_max_iter`; a
   breakdown or no convergence falls back to the dense solve for N <= 4 x dense_max, else error). `auto` = dense
-  up to `eeq_ewald_dense_max_atoms` (1000), pcg above; `ppcg` -> pcg with one warning; `batched` refused;
+  up to `eeq_ewald_dense_max_atoms` (1000), pcg above; `ppcg` -> pcg with one warning;
   reaction field, `use_iterative_refinement`, `eeq_distance_cutoff`, `coulomb_r_cut` refused. The periodic path has
   no matrix cache and no cached factor. `GFNFF::Calculation` skips `computeSharedDistances()` (O(N^2) buffer) when
   the EEQ is periodic. One parameter set `m_ewald_params` (chosen from the element-table alpha before the topology
@@ -707,7 +707,7 @@ with H3O+(H2O)2 (Q = +1, 64 atoms, default ensemble charge model); solver tolera
 
 | Test | Result |
 |---|---|
-| (a) dense cholesky vs lu vs matrix-free pcg (tol 1e-13) | charges 3.0e-15 / 1.6e-12 e, energy 5.3e-15 Eh, gradient 2.7e-13 Eh/Bohr; `ppcg` redirected, `batched` refused, `auto` switches at `eeq_ewald_dense_max_atoms`; pcg 4 threads vs 1 thread 3.6e-15 e, 4 threads run-to-run bitwise |
+| (a) dense cholesky vs lu vs matrix-free pcg (tol 1e-13) | charges 3.0e-15 / 1.6e-12 e, energy 5.3e-15 Eh, gradient 2.7e-13 Eh/Bohr; `ppcg` redirected, `auto` switches at `eeq_ewald_dense_max_atoms`; pcg 4 threads vs 1 thread 3.6e-15 e, 4 threads run-to-run bitwise |
 | (b) alpha_E 0.25 / 0.32 / 0.42, r_cut 19 (N_k 10k / 21k / 47k) | neutral: charges 3.8e-12 e, E_tot 3.6e-13 rel, total gradient 1.3e-10 of max; Q = +1: 5.1e-12 e, 9.2e-13, 7.6e-11 |
 | (c) large cell L = 200 / 300 Bohr vs the non-periodic path (charges, E_tot, gradient) | water dimer (no dipole): 8.1e-10 e, 2.3e-10 Eh, 8.1e-11 Eh/Bohr, exponent 5.00; benzene 8.6e-11 e, 1.0e-11 Eh, exponent 5.00; 8-water cluster (M = 2.96 e Bohr): E(pbc) - E = -2.294e-6 / -6.796e-7 Eh against the tin-foil dipole term -2 pi M^2/(3V) = -2.293e-6 / -6.795e-7 (rest 3e-11), charges 4.6e-6 / 1.4e-6 e (exponent 2.99), gradient 1.7e-7 Eh/Bohr at L = 300 |
 | (d) translation, atom-wise wrap (1 / 28 torn coordinates), 2x1x1 supercell (charges per atom, E, gradient), `hb_min_pair_energy_eh 0` | neutral: 1.2e-14 e / 0 / 3.4e-15; 1.3e-14 / 4.1e-16 / 3.6e-15; 1.4e-14 e / 9.5e-16 rel / 6.9e-15 Eh/Bohr. Q = +1: 1.0e-14 / 1.6e-16 / 7.0e-15; 1.1e-14 / 1.6e-16 / 6.3e-15; 1.1e-14 / 1.6e-16 / 1.2e-14. With the default HB candidate filter (1e-9 Eh) the Q = +1 supercell differed by 1.8e-9 Eh (one dropped candidate), independent of the Ewald tolerance |

@@ -44,8 +44,10 @@ template <class T> class DivideConquer {
 public:
     /// Eigenvalues of the tridiagonal matrix (d, e) ascending to d, the eigenvectors of the want lowest to Z (n x want, n). e is kept.
     /// Q: workspace n x n. Runs on the threads of the next OpenMP region. false = LAPACK failure or no memory.
-    bool solve(int n, T* d, const T* e, int want, T* Q, T* Z)
+    /// slots: as parts of reduceToTridiagonal(), > 0 makes the bits independent of the number of threads.
+    bool solve(int n, T* d, const T* e, int want, T* Q, T* Z, int slots = 0)
     {
+        m_slots = slots;
         const int levels = n >= 400 ? 3 : n >= 200 ? 2 : n >= 100 ? 1 : 0, parts = 1 << levels;
         const std::size_t nn = static_cast<std::size_t>(n) * n;
         T* const Q2 = static_cast<T*>(m_q2.get(sizeof(T) * nn));
@@ -95,6 +97,7 @@ public:
 private:
     Buffer m_q2, m_s;
     Packed<T> m_product;
+    int m_slots = 0;
 
     template <class F> static void onThreads(F& f)
     {
@@ -148,19 +151,22 @@ private:
         } else {
             // z recomputed from the roots (Gu and Eisenstat): orthogonal vectors
 #ifdef _OPENMP
-            const int most = omp_get_max_threads();
+            const int most = m_slots > 0 ? m_slots : omp_get_max_threads();
 #else
-            const int most = 1;
+            const int most = std::max(1, m_slots);
 #endif
             const std::size_t stride = K + 16;
             std::vector<double> factor(stride * most, 1.0);
-            run([&](int id, int nth) {
-                double* const f = factor.data() + stride * id;
-                for (int j = id; j < K; j += nth) {
-                    const T *q = Q + j * ld, pj = pole[j];
-                    for (int i = 0; i < j; ++i) f[i] *= static_cast<double>(q[i] / (pole[i] - pj));
-                    f[j] *= q[j];
-                    for (int i = j + 1; i < K; ++i) f[i] *= static_cast<double>(q[i] / (pole[i] - pj));
+            run([&](int tid, int threads) {
+                const int nth = m_slots > 0 ? m_slots : threads;
+                for (int id = tid; id < nth; id += threads) {
+                    double* const f = factor.data() + stride * id;
+                    for (int j = id; j < K; j += nth) {
+                        const T *q = Q + j * ld, pj = pole[j];
+                        for (int i = 0; i < j; ++i) f[i] *= static_cast<double>(q[i] / (pole[i] - pj));
+                        f[j] *= q[j];
+                        for (int i = j + 1; i < K; ++i) f[i] *= static_cast<double>(q[i] / (pole[i] - pj));
+                    }
                 }
             });
             std::vector<T> zn(K);

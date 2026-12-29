@@ -77,6 +77,15 @@ public:
                           double total_charge, int threads = 1);
 
     /**
+     * @brief Start charges for an SCF of a large molecule: conjugate gradients on an FP32 matrix instead of the LU factorisation.
+     *
+     * Same model as computeCharges() (Model::GfnffAngew2020), charges to about 1e-5 e, half the memory of the factorisation. No gradient
+     * afterwards. Same bits for any number of threads. Empty when the matrix is not positive definite or the steps do not converge:
+     * then use computeCharges(). Claude Generated (Dec 2026).
+     */
+    static Vector startCharges(const std::vector<int>& atoms, const Matrix& geom_bohr, double total_charge, int threads);
+
+    /**
      * @brief Accumulate the D4 charge-response gradient into grad_out.
      *
      * grad_out(m,:) += Σ_A dEdq(A) · ∂q_A/∂R_m   (Hartree/Bohr).

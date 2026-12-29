@@ -34,6 +34,7 @@
 #include "src/tools/pbc_utils.h"
 
 #include <Eigen/Dense>
+#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <new>
@@ -276,8 +277,8 @@ private:
     Parallel m_parallel;
     void onThreads(int n, const std::function<void(int, int)>& worker);
     /// Table of the pairs for the three-body term, computeATM() with setFastPow (Claude Generated, Dec 2026).
-    struct AlignedDelete { void operator()(curcuma::atm::Pair* p) const { ::operator delete(p, std::align_val_t(64)); } };
-    std::unique_ptr<curcuma::atm::Pair[], AlignedDelete> m_atm_pairs;
+    struct FreeDelete { void operator()(void* p) const { std::free(p); } };
+    std::unique_ptr<void, FreeDelete> m_atm_pairs;   // from calloc; the table starts at the next multiple of 64 bytes
     std::size_t m_atm_pairs_size = 0;
     double m_last_atm_setup_ms = 0.0;
 };

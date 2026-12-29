@@ -3,22 +3,18 @@
 # Copyright (C) 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
 # Claude Generated (large_system_mode, June 2026)
 #
-# Validates the three opt-in native-GFN large-system modes against the dense
+# Validates the opt-in native-GFN large-system modes against the dense
 # reference on small connected molecules, where each mode has an exact/known
-# limit, AND validates the -eigensolver propagation through fragments/dc.
+# limit, AND validates the -eigensolver propagation through fragments.
 #
 #   - large_system_mode=fragments: connected molecule -> dense fallback (EXACT)
-#   - large_system_mode=dc:        huge cell+buffer -> dense (tight)
 #   - large_system_mode=sparse:    0 K, threshold 0 -> dense-0K (tight)
 #
 # Eigensolver propagation:
 #   - large_system_mode=fragments -eigensolver=native vs -eigensolver=mkl
 #       bit-identical (caffeine = single fragment = dense; -eigensolver choice
 #       is observable only when the mode actually engages a solver)
-#   - large_system_mode=dc -eigensolver=native @full-buffer ~ dense
-#   - large_system_mode=dc -eigensolver=purify -electronic_temperature 0
-#       @full-buffer ~ dense
-#   - large_system_mode=dc -eigensolver=purify -electronic_temperature 300
+#   - large_system_mode=fragments -eigensolver=purify -electronic_temperature 300
 #       must hard-error (T>0 incompatible with purify)
 #
 # Also asserts the default path (large_system_mode=none) is unchanged.
@@ -73,10 +69,6 @@ echo "dense(300K)=$DENSE  dense(0K)=$DENSE0"
 C1C=$(energy -method gfn2 -large_system_mode fragments)
 check "fragments == dense" "$C1C" "$DENSE" 1e-6
 
-# dc: huge cell+buffer -> whole molecule per sub-system -> ~dense.
-C1A=$(energy -method gfn2 -large_system_mode dc -large_system_cell_bohr 200 -large_system_buffer_bohr 200)
-check "dc(full buffer) ~ dense" "$C1A" "$DENSE" 1e-3
-
 # sparse: 0 K, threshold 0 -> dense-0K.
 C1B=$(energy -method gfn2 -large_system_mode sparse -large_system_sparse_threshold 0 -electronic_temperature 0)
 check "sparse(thr 0) ~ dense0K" "$C1B" "$DENSE0" 1e-4
@@ -93,49 +85,30 @@ C_LOBPCG=$(energy -method gfn2 -large_system_mode fragments -eigensolver lobpcg)
 check "fragments+eigensolver=native == dense" "$C_NATIVE" "$DENSE" 1e-6
 check "fragments+eigensolver=lobpcg == dense" "$C_LOBPCG" "$DENSE" 1e-6
 
-# --- -eigensolver propagation in dc (full buffer = single sub-system = dense) -
-DC_NATIVE=$(energy -method gfn2 -large_system_mode dc -large_system_cell_bohr 200 -large_system_buffer_bohr 200 -eigensolver native)
-DC_LOBPCG=$(energy -method gfn2 -large_system_mode dc -large_system_cell_bohr 200 -large_system_buffer_bohr 200 -eigensolver lobpcg)
-check "dc+eigensolver=native@fullbuf ~ dense" "$DC_NATIVE" "$DENSE" 1e-3
-check "dc+eigensolver=lobpcg@fullbuf ~ dense" "$DC_LOBPCG" "$DENSE" 1e-3
-
-# --- dc + purify at T=0: purify falls back to dense GES per sub-block (can't
-#     provide the full spectrum DC needs for Fermi occupation). Verify the
-#     fallback produces a real energy (not a hard-error). Note: DC-SCF at T=0
-#     does not always converge (discontinuous Fermi occupation), so we only
-#     check that the fallback runs without error, not a tight energy match.
-DC_PURIFY0=$(energy -method gfn2 -large_system_mode dc -large_system_cell_bohr 200 -large_system_buffer_bohr 200 -eigensolver purify -xtb.electronic_temperature 0)
-if [ -z "$DC_PURIFY0" ] || [ "$DC_PURIFY0" = "0.00000000" ]; then
-    echo "FAIL  dc+eigensolver=purify+T=0 should compute (fallback to dense GES), got '$DC_PURIFY0'"; fail=1
-else
-    echo "PASS  dc+eigensolver=purify+T=0 computes via dense GES fallback (got $DC_PURIFY0 Eh)"
-fi
-
-# --- dc + purify at T=300 must hard-error (purify is 0-K only) -------------
-assert_hard_error "dc+eigensolver=purify+T=300 hard-errors" \
-    "$CURCUMA" -sp "$MOL" -method gfn2 -large_system_mode dc \
-        -eigensolver purify -xtb.electronic_temperature 300
+# --- purify at T=300 must hard-error (purify is 0-K only) -------------------
 assert_hard_error "fragments+eigensolver=purify+T=300 hard-errors" \
     "$CURCUMA" -sp "$MOL" -method gfn2 -large_system_mode fragments \
         -eigensolver purify -xtb.electronic_temperature 300
 # Sanity: T=0 must NOT trigger the hard-error (purify then runs on the
-# fragments/dc sub-blocks with the regular purify soft-warn fallback).
-DC_PURIFY_T0=$(energy -method gfn2 -large_system_mode fragments \
+# fragments with the regular purify soft-warn fallback).
+FRAG_PURIFY_T0=$(energy -method gfn2 -large_system_mode fragments \
                -eigensolver purify -xtb.electronic_temperature 0)
-if [ -z "$DC_PURIFY_T0" ] || [ "$DC_PURIFY_T0" = "0.00000000" ]; then
-    echo "FAIL  fragments+eigensolver=purify+T=0 should compute, got '$DC_PURIFY_T0'"; fail=1
+if [ -z "$FRAG_PURIFY_T0" ] || [ "$FRAG_PURIFY_T0" = "0.00000000" ]; then
+    echo "FAIL  fragments+eigensolver=purify+T=0 should compute, got '$FRAG_PURIFY_T0'"; fail=1
 else
-    echo "PASS  fragments+eigensolver=purify+T=0 computes (got $DC_PURIFY_T0 Eh)"
+    echo "PASS  fragments+eigensolver=purify+T=0 computes (got $FRAG_PURIFY_T0 Eh)"
 fi
 
-# --- X-L4 (June 2026): dc/sparse are energy-only. -sp is energy-only by default,
+# --- X-L4 (June 2026): sparse is energy-only. -sp is energy-only by default,
 #     so the energy checks above pass; but requesting forces (-gradient, as -opt/-md
 #     do) must hard-error instead of silently returning a zero gradient. -----------
-assert_hard_error "dc + -gradient hard-errors (energy-only)" \
-    "$CURCUMA" -sp "$MOL" -method gfn2 -large_system_mode dc \
-        -large_system_cell_bohr 200 -large_system_buffer_bohr 200 -gradient
 assert_hard_error "sparse + -gradient hard-errors (energy-only)" \
     "$CURCUMA" -sp "$MOL" -method gfn2 -large_system_mode sparse \
         -large_system_sparse_threshold 0 -xtb.electronic_temperature 0 -gradient
+
+# A name that does not exist (also the former dc) must not run the dense SCF silently.
+for M in dc loacl; do
+    assert_hard_error "unknown mode '$M' hard-errors" "$CURCUMA" -sp "$MOL" -method gfn2 -large_system_mode $M
+done
 
 if [ "$fail" -eq 0 ]; then echo "ALL large_system_modes CHECKS PASSED"; exit 0; else echo "large_system_modes CHECKS FAILED"; exit 1; fi
