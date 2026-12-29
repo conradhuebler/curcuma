@@ -271,7 +271,7 @@ FP32→FP64 decision) — only then does the latency region actually shrink.
 - Memory headroom (16 GB): `complex` (231 atoms) is ~tens of MB; the dense path's
   practical ceiling is ~`polymer` (1410 atoms, ~3–4 GB). Larger → large-system
   modes (CPU-orchestrated; the GPU dense kernel is the per-block solver).
-- Large-system modes (`-large_system_mode fragments|dc|sparse`) are **not** wired
+- Large-system modes (`-large_system_mode fragments|sparse`) are **not** wired
   to `-gpu`; with `-gpu` they run the CPU fragment/DC driver, since Nov 24, 2026 with one warning and a counted GPU
   fallback (`-gpu_strict true` exits 3; [ROCM_PARITY_A5.md](ROCM_PARITY_A5.md), run on ROCm only).
 - Screened integral storage (`-gpu_sparse_integrals off|auto|on`): CUDA default `auto`; ROCm since Nov 24, 2026 with the

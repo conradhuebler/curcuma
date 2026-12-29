@@ -6,7 +6,7 @@ One card: [SQM_SYCL.md](SQM_SYCL.md); 10800 atoms (21600 basis functions) fill i
 ## Aim and limit
 
 Dense orbitals need n^2 memory, so two cards give at most sqrt(2) in size, about 15000 instead of 10800 atoms, and the time still grows with n^3.
-Larger systems need divide and conquer (`-large_system_mode dc`, [SQM_LARGE_SYSTEMS.md](SQM_LARGE_SYSTEMS.md)).
+Larger closed-shell systems with a gap: `-large_system_mode local` on the CPU ([SQM_LOCAL_DENSITY_2026-12.md](SQM_LOCAL_DENSITY_2026-12.md)).
 
 ## Prototype: one FP32 rotation step
 

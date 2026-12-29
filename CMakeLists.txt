@@ -595,7 +595,6 @@ set(curcuma_core_SRC
         src/core/energy_calculators/qm_methods/xtb_thirdorder.cpp
         src/core/energy_calculators/qm_methods/xtb_scf.cpp
         src/core/energy_calculators/qm_methods/xtb_fragment_scf.cpp
-        src/core/energy_calculators/qm_methods/xtb_dc.cpp
         src/core/energy_calculators/qm_methods/xtb_orbital_carry.cpp
         src/core/energy_calculators/qm_methods/xtb_pair_blocks.cpp
         src/core/energy_calculators/qm_methods/xtb_eigen_split.cpp

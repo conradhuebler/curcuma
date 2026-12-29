@@ -1405,8 +1405,7 @@ public:
 
     // Electronic temperature in Kelvin (0 → integer occupation, no Fermi smearing).
     // Propagated by applyXtbScfConfig so that -xtb.electronic_temperature 0 reaches
-    // both the dense solveEigen() path and the per-block sub-block diagonaliser in
-    // large_system_mode=dc.
+    // the dense solveEigen() path.
     /// Reach (Bohr) of the localised occupied orbitals, 0 = eigensolves (-large_system_mode local, xtb_local_density.h)
     void setLocalDensityReach(double bohr) { m_local_wanted = bohr; }
     void setElectronicTemperature(double K) { if (K >= 0.0) m_electronic_temp = K; }
@@ -1632,27 +1631,6 @@ public:
     // Prints a per-term analytic-vs-FD table (multipole/AES, ES2 Coulomb, D4).
     // GFN2 only; no effect on results.
     void auditGfn2GradientTerms();
-
-    // --- large_system_mode=dc divide-and-conquer DC-SCF (Claude Generated, June 2026) -
-    // Energy-only large-system SCF that exploits locality: each outer iteration
-    // builds the GLOBAL potential + Fock from the current density (so severed
-    // covalent bonds still see their real neighbours), diagonalises only the
-    // core+buffer SUB-BLOCKS instead of the full O(N^3) matrix, finds a shared
-    // chemical potential by global electron-count bisection over all sub-spectra
-    // (Fermi smearing at m_electronic_temp), and assembles a global density by
-    // Yang's core-projection. The converged density is fed to
-    // evaluateComponentsAtFixedDensity for the (validated) energy. APPROXIMATE:
-    // the energy converges to the dense SCF result as the buffer grows.
-    // The sub-block diagonaliser honours m_eigensolver (mkl/native/lobpcg/purify),
-    // so combining -large_system_mode=dc with -eigensolver=native/lobpcg gives a
-    // fully GPU-portable (or subspace-recycled) pipeline.
-    //   subsystems[a] : global atom indices of core+buffer for sub-system a
-    //   cores[a]      : global atom indices of the core (subset of subsystems[a]);
-    //                   the cores must tile the molecule (disjoint, covering all).
-    // Fills converged_out / iters_out; returns the total energy (Eh). xtb_dc.cpp.
-    double calculateDivideConquer(const std::vector<std::vector<int>>& subsystems,
-                                  const std::vector<std::vector<int>>& cores,
-                                  bool& converged_out, int& iters_out);
 
     // --- large_system_mode=sparse non-orthogonal density purification (Claude Generated) -
     // Energy-only SCF that replaces the O(N^3) eigensolve with non-orthogonal

@@ -1391,11 +1391,6 @@ EEQSolveMethod EEQSolver::parseSolveMethod(const std::string& method_str) {
     if (method_str == "sytrf") return EEQSolveMethod::Sytrf;   // Claude Generated (Nov 2026)
     if (method_str == "pcg") return EEQSolveMethod::PCG;
     if (method_str == "ppcg" || method_str == "projected_pcg") return EEQSolveMethod::ProjectedPCG;
-    // INACTIVE (2026-12-23): operator decision, batched drops the Coulomb coupling between fragments and gives wrong
-    // energies (0.024 Eh for 197 atoms). Switch: none; the code behind EEQSolveMethod::Batched is unreachable (TODO.md, 7).
-    if (method_str == "batched")
-        throw std::invalid_argument("EEQ solver 'batched' is disabled: it drops the Coulomb coupling between fragments and gives "
-                                    "wrong energies; use auto, cholesky or ppcg");
     // "cholesky" (canonical) and "schur_cholesky" (legacy) both map to SchurCholesky
     if (method_str == "cholesky" || method_str == "schur_cholesky")
         return EEQSolveMethod::SchurCholesky;
@@ -1423,13 +1418,12 @@ const char* EEQSolver::methodName(EEQSolveMethod m) {
     case EEQSolveMethod::LU: return "lu";
     case EEQSolveMethod::LDLT: return "ldlt";
     case EEQSolveMethod::Sytrf: return "sytrf";
-    case EEQSolveMethod::Batched: return "batched";
     }
     return "?";
 }
 
 std::string EEQSolver::validMethodNames() {
-    return "auto, cholesky, ppcg, pcg, lu, ldlt, sytrf, batched (aliases: schur_cholesky, projected_pcg)";
+    return "auto, cholesky, ppcg, pcg, lu, ldlt, sytrf (aliases: schur_cholesky, projected_pcg)";
 }
 
 // Claude Generated (Nov 2026): host half of the ROCm sytrf path (rocSOLVER has dsytrf, no dsytrs) and
@@ -1448,30 +1442,6 @@ bool EEQSolver::hostSytrsUpper(int n, const double* factor, const int* ipiv, dou
 #endif
 }
 
-double EEQSolver::estimateBatchedError(const Vector& residual,
-                                      const std::vector<std::vector<int>>& fragment_atoms,
-                                      const std::function<double(int, int)>& A_elem) {
-    double dE = 0.0;
-    Matrix Aug;
-    Vector rhs;
-    for (const auto& ids : fragment_atoms) {
-        const int nf = static_cast<int>(ids.size());
-        if (nf == 0) continue;
-        Aug.resize(nf + 1, nf + 1);
-        rhs.resize(nf + 1);
-        for (int i = 0; i < nf; ++i) {
-            for (int j = 0; j < nf; ++j) Aug(i, j) = A_elem(ids[i], ids[j]);
-            Aug(i, nf) = Aug(nf, i) = 1.0;
-            rhs(i) = residual(ids[i]);
-        }
-        Aug(nf, nf) = 0.0;
-        rhs(nf) = 0.0;
-        const Vector d = Eigen::PartialPivLU<Matrix>(Aug).solve(rhs);
-        dE += 0.5 * rhs.head(nf).dot(d.head(nf));
-    }
-    return dE;
-}
-
 bool EEQSolver::gpuSupports(EEQSolveMethod m, const std::string& backend) {
     // Vulkan: GFN-FF runs on the CPU there (gpu_plugin_entry_vulkan.cpp), so the CPU solves every name.
     if (backend == "vulkan")
@@ -1481,10 +1451,10 @@ bool EEQSolver::gpuSupports(EEQSolveMethod m, const std::string& backend) {
     // on the device + LAPACK dsytrs on the host (hostSytrsUpper).
     // SYCL (Dec 2026): the CUDA device code without Bunch-Kaufman (oneMKL has no sytrs on the device).
     if (backend == "sycl")
-        return m != EEQSolveMethod::Sytrf && m != EEQSolveMethod::LDLT && m != EEQSolveMethod::Batched;
+        return m != EEQSolveMethod::Sytrf && m != EEQSolveMethod::LDLT;
     if (m == EEQSolveMethod::Sytrf)
         return backend == "cuda" || backend == "rocm";
-    // ROCm: no device pcg/batched/lu/ldlt path (has_device_schur=false); the dense Cholesky route and,
+    // ROCm: no device pcg/lu/ldlt path (has_device_schur=false); the dense Cholesky route and,
     // since Oct 2026 (Claude Generated), the projected PCG with the diagonal Jacobi exist.
     if (backend == "rocm")
         return m == EEQSolveMethod::Auto || m == EEQSolveMethod::SchurCholesky
@@ -1531,7 +1501,6 @@ EEQSolver::EEQSolver(const ConfigManager& config)
     m_ppcg_min_atoms = static_cast<int>(m_config.get<double>("eeq_ppcg_min_atoms", 500.0));
     m_ppcg_tol       = m_config.get<double>("eeq_ppcg_tol", 1e-12);
     m_ppcg_max_iter  = static_cast<int>(m_config.get<double>("eeq_ppcg_max_iter", 500.0));
-    m_batched_max_error = m_config.get<double>("eeq_batched_max_error_eh", 1e-6);
     {   // Claude Generated (Oct 2026): local-inverse preconditioner of the projected PCG
         const std::string pc = m_config.get<std::string>("eeq_ppcg_precond", "localinv");
         if (pc == "localinv") m_ppcg_localinv = true;
@@ -1758,8 +1727,7 @@ Vector EEQSolver::calculateCharges(
     // permanently freezes the charges. We always re-attempt Phase-2 so a single transient
     // bad geometry (a close contact during a hot MD or aggressive opt step) does not demote
     // the run to fixed Phase-1 charges forever — the force field stays polarizing. A bad
-    // individual step still falls back to Phase-1 via the per-step plausibility guard, and
-    // m_phase2_historically_implausible is reset on the next plausible solve.
+    // individual step still falls back to Phase-1 via the per-step plausibility guard.
     // See docs/GFNFF_POLARIZATION_AUDIT.md.
 
     // Initialize cache with Phase 1 charges if not yet set.
@@ -2309,13 +2277,10 @@ Vector EEQSolver::dispatchSolve(
     int natoms,
     int nfrag,
     int total_charge,
-    CxxThreadPool* pool,
-    int num_threads,
     const char* phase)
 {
     // Oct 2026: ONE resolution rule shared with the GPU path (resolveMethod). An explicit method
-    // runs as requested; auto picks projected PCG / Cholesky by the size thresholds and never
-    // selects the inexact batched solver.
+    // runs as requested; auto picks projected PCG / Cholesky by the size thresholds.
     // Nov 2026 (B3): the periodic dense path fixes the direct method itself (m_method_override).
     EEQSolveMethod method_to_use = m_method_override ? *m_method_override
         : resolveMethod(m_solve_method, natoms, nfrag, m_ppcg_min_atoms, m_ppcg_min_nfrag);
@@ -2326,120 +2291,6 @@ Vector EEQSolver::dispatchSolve(
             (phase && *phase) ? phase : "charges", methodName(method_to_use),
             m_solve_method == EEQSolveMethod::Auto ? " (auto)" : "", m_solver_line_suffix, natoms, nfrag);
         reportSolverLine(line);
-    }
-
-    if (method_to_use == EEQSolveMethod::Batched) {
-        // Oct 2026: views into the augmented matrix instead of an N x N copy of A_nn and a dense
-        // nfrag x N rebuild of C (same values, read-only below).
-        const MatrixCRef A_nn = A.topLeftCorner(natoms, natoms);
-        Vector rhs_atoms = x.head(natoms);
-        const MatrixCRef C_constraints = A.block(natoms, 0, nfrag, natoms);
-        Vector rhs_constraints = x.tail(nfrag);
-
-        // Claude Generated (WP2, May 2026): Pre-pass — build fragment_ids[f] once.
-        // Saves the inner O(N) constraint scan per iteration of the per-fragment loop.
-        std::vector<std::vector<int>> fragment_ids(nfrag);
-        for (int f = 0; f < nfrag; ++f) {
-            for (int j = 0; j < natoms; ++j) {
-                if (C_constraints(f, j) != 0.0) fragment_ids[f].push_back(j);
-            }
-        }
-
-        // Per-fragment local solves: assemble fragment-local A_ff, augment with one
-        // constraint row, solve via small LU. Each fragment is independent — disjoint
-        // write targets in charges_batched (each atom belongs to exactly one fragment),
-        // all reads from A_nn / C_constraints / rhs_atoms / rhs_constraints are read-only.
-        Vector charges_batched = Vector::Zero(natoms);
-        std::atomic<bool> batched_ok{true};
-
-        // Worker — Per-Thread scratch (Aug, rhs_local, lu, sol) avoids realloc per iteration
-        // and prevents False Sharing because every variable is local to the thread.
-        auto fragment_worker = [&](int t_id, int T) {
-            Eigen::PartialPivLU<Matrix> lu;
-            Matrix Aug;
-            Vector rhs_local, sol;
-            for (int f = t_id; f < nfrag; f += T) {
-                if (!batched_ok.load(std::memory_order_relaxed)) return;
-                const auto& ids = fragment_ids[f];
-                const int nf = static_cast<int>(ids.size());
-                if (nf == 0) continue;
-
-                // Assemble augmented (nf+1)×(nf+1) system: [A_ff c^T; c 0] [q;λ] = [b_f; q_target]
-                Aug.resize(nf + 1, nf + 1);
-                rhs_local.resize(nf + 1);
-                for (int i = 0; i < nf; ++i) {
-                    rhs_local(i) = rhs_atoms(ids[i]);
-                    for (int j = 0; j < nf; ++j) {
-                        Aug(i, j) = A_nn(ids[i], ids[j]);
-                    }
-                    Aug(i, nf) = C_constraints(f, ids[i]);
-                    Aug(nf, i) = C_constraints(f, ids[i]);
-                }
-                Aug(nf, nf) = 0.0;
-                rhs_local(nf) = rhs_constraints(f);
-
-                lu.compute(Aug);
-                sol = lu.solve(rhs_local);
-                if (!sol.allFinite()) {
-                    batched_ok.store(false, std::memory_order_relaxed);
-                    return;
-                }
-                for (int i = 0; i < nf; ++i) charges_batched(ids[i]) = sol(i);
-            }
-        };
-
-        // Pool dispatch — pattern mirrors dist_worker (eeq_solver.cpp:2870-2881).
-        // Threshold nfrag >= 16 matches the auto-select gate above (Z. 1283-1285):
-        // below that, threading overhead exceeds gain.
-        const int T = (num_threads > 1 && nfrag >= 16) ? std::min(num_threads, nfrag) : 1;
-        if (T > 1 && pool) {
-            std::vector<std::future<void>> futures;
-            futures.reserve(T - 1);
-            for (int t = 1; t < T; ++t) futures.push_back(pool->enqueue(fragment_worker, t, T));
-            fragment_worker(0, T);
-            for (auto& f : futures) f.get();
-        } else if (T > 1) {
-            std::vector<std::thread> threads(T - 1);
-            for (int t = 1; t < T; ++t) threads[t - 1] = curcuma::serialThread(fragment_worker, t, T);
-            fragment_worker(0, T);
-            for (auto& th : threads) th.join();
-        } else {
-            fragment_worker(0, 1);
-        }
-
-        if (batched_ok.load(std::memory_order_relaxed)) {
-            // Oct 2026: energy criterion - once per topology and phase (key), not every step.
-            const std::string key = fmt::format("{}:{}:{}", (phase && *phase) ? phase : "charges", natoms, nfrag);
-            // Diagnostic only (charges unchanged): made when its warning can be seen (verbosity >= 1),
-            // otherwise a silent setup call (MD runs it at verbosity 0) would use up the once-per-topology check.
-            if (m_batched_max_error > 0.0 && nfrag > 1 && CurcumaLogger::get_verbosity() >= 1
-                && std::find(m_batched_checked.begin(), m_batched_checked.end(), key) == m_batched_checked.end()) {
-                m_batched_checked.push_back(key);
-                const auto t_est = std::chrono::steady_clock::now();
-                const Vector residual = A_nn * charges_batched - rhs_atoms;
-                m_last_batched_error = estimateBatchedError(residual, fragment_ids,
-                    [&](int i, int j) { return A_nn(i, j); });
-                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_est).count();
-                if (m_last_batched_error > m_batched_max_error)
-                    CurcumaLogger::warn(fmt::format(
-                        "EEQ batched ({}): estimated energy error from the dropped inter-fragment coupling {:.2e} Eh "
-                        "> eeq_batched_max_error_eh {:.1e} Eh; cholesky or ppcg give the exact charges",
-                        (phase && *phase) ? phase : "charges", m_last_batched_error, m_batched_max_error));
-                else if (CurcumaLogger::get_verbosity() >= 2)
-                    CurcumaLogger::info(fmt::format("EEQ batched ({}): estimated energy error {:.2e} Eh ({:.1f} ms)",
-                        (phase && *phase) ? phase : "charges", m_last_batched_error, ms));
-                if (CurcumaLogger::get_verbosity() >= 3)
-                    CurcumaLogger::info(fmt::format("EEQ batched error estimate took {:.1f} ms", ms));
-            }
-            if (m_verbosity >= 2) {
-                fmt::print(stderr, "[EEQ] dispatchSolve: Batched per-fragment solve done (nfrag={}, threads={})\n", nfrag, T);
-            }
-            return charges_batched;
-        }
-
-        if (m_verbosity >= 1)
-            CurcumaLogger::warn("EEQ batched: per-fragment LU produced non-finite charges, falling back to SchurCholesky");
-        method_to_use = EEQSolveMethod::SchurCholesky;
     }
 
     if (CurcumaLogger::get_verbosity() >= 2) {
@@ -5268,7 +5119,6 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
 
     // Claude Generated (March 2026): Use configurable solver dispatch instead of hardcoded LU
     // This allows the user to select solve_method (lu, schur_cholesky, pcg, auto) for Phase 1 too
-    // Claude Generated (WP2, May 2026): forward pool/num_threads so Stage-4 batched LU runs in parallel
     // Sep 2026: same BLAS-thread guard as the Phase-2 solve. Without it the Phase-1 dpotrf/
     // dpotrs ran with OpenBLAS's default thread count (all cores), which made the topology
     // charges differ by ~1e-13 depending on machine load (threaded kernels reassociate) and
@@ -5332,7 +5182,7 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
             };
         }
         try {
-            topology_charges = dispatchSolve(A, x, natoms, nfrag, total_charge, pool, num_threads, "topology charges");
+            topology_charges = dispatchSolve(A, x, natoms, nfrag, total_charge, "topology charges");
         } catch (...) {
             m_ppcg_pool = saved_pool;
             m_ppcg_threads = saved_threads;
@@ -5525,8 +5375,7 @@ Vector EEQSolver::calculateFinalCharges(
     // permanently freezes the charges. We always re-attempt Phase-2 so a single transient
     // bad geometry (a close contact during a hot MD or aggressive opt step) does not demote
     // the run to fixed Phase-1 charges forever — the force field stays polarizing. A bad
-    // individual step still falls back to Phase-1 via the per-step plausibility guard, and
-    // m_phase2_historically_implausible is reset on the next plausible solve.
+    // individual step still falls back to Phase-1 via the per-step plausibility guard.
     // See docs/GFNFF_POLARIZATION_AUDIT.md.
 
     const auto t_p2_start = std::chrono::high_resolution_clock::now();
@@ -5818,9 +5667,6 @@ Vector EEQSolver::calculateFinalCharges(
         }
         return srab[static_cast<size_t>(i) * (i + 1) / 2 + j];   // 64-bit (Dec 2026)
     };
-
-    // Oct 2026: the WP7-D contact scan (minimum inter-fragment distance, O(N^2) per call) is gone:
-    // nothing read it since auto stopped selecting batched; batched now uses an energy estimate.
 
     if (m_verbosity >= 3) {
         CurcumaLogger::info("EEQ Phase 2: Using geometric distances from xyz coordinates (matches Fortran goed_gfnff)");
@@ -6353,9 +6199,6 @@ Vector EEQSolver::calculateFinalCharges(
         }
 
         // 6. Solve system — unified dispatch (March 2026)
-        // Claude Generated (WP2, May 2026): forward pool/num_threads to dispatchSolve so the
-        // Stage-4 batched per-fragment LU loop (eeq_solver.cpp:1294-1387) runs in parallel.
-        //
         // Threaded-LAPACK lever (Jun 2026): the SchurCholesky dpotrf/dpotrs (and any BLAS-backed
         // solve) scale ~4-5x with the BLAS thread count, but curcuma pins OMP/MKL to 1 globally
         // (CxxThreadPool, main.cpp). Give the BLAS the EnergyCalculator's intra-molecule budget
@@ -6375,7 +6218,7 @@ Vector EEQSolver::calculateFinalCharges(
         m_phase2_free_active = matrix_free;   // C2-2 (Dec 2026); reset by expandPackedPhase2 on a fallback
         if ((m_ppcg_packed && m_ppcg_packed->fp32) || matrix_free)   // C1/C2-2 (Dec 2026): inputs of the matrix-free FP64 product
             m_fp32_free_in = Phase2FreeInputs{ &geometry_bohr, alpha_corrected.data(), gam_corrected.data(), EEQ_CUTOFF_SQ, farfield };
-        Vector new_charges = dispatchSolve(A, x, natoms, nfrag, total_charge, pool, num_threads, "final charges");
+        Vector new_charges = dispatchSolve(A, x, natoms, nfrag, total_charge, "final charges");
         const bool free_now = m_phase2_free_active;   // still true: solved without any stored matrix
         m_phase2_free_active = false;
         m_fp32_free_in = Phase2FreeInputs{};
@@ -6411,8 +6254,6 @@ Vector EEQSolver::calculateFinalCharges(
                 "EEQ Phase 2: all solvers failed for N={}, no valid prior charges - using Phase 1 topology charges",
                 natoms));
             // Claude Generated (Apr 2026): Remember that Phase 2 is garbage for this system.
-            m_phase2_historically_implausible = true;
-            m_phase2_implausible_natoms = natoms;
             return topology_charges;
         }
 
@@ -6444,8 +6285,6 @@ Vector EEQSolver::calculateFinalCharges(
             }
             CurcumaLogger::warn("EEQ Phase 2: invalid solution, no valid prior charges - using Phase 1 topology charges");
             // Claude Generated (Apr 2026): Remember that Phase 2 is garbage for this system.
-            m_phase2_historically_implausible = true;
-            m_phase2_implausible_natoms = natoms;
             return topology_charges;
         }
 
@@ -6630,8 +6469,6 @@ Vector EEQSolver::calculateFinalCharges(
                 // Phase 1 topology_charges are used for THIS step but must not poison
                 // the cache for future steps. Transient hint only (reset on the next plausible
                 // solve); no longer a permanent freeze (Claude Generated, Jun 2026).
-                m_phase2_historically_implausible = true;
-                m_phase2_implausible_natoms = natoms;
                 break;
             }
 
@@ -6642,17 +6479,9 @@ Vector EEQSolver::calculateFinalCharges(
                     "EEQ Phase 2: Coulomb energy ratio {:.1f} (P2={:.2e}, P1={:.2e}), using Phase 1",
                     e_diff_ratio, e_coul_p2, e_coul_p1));
                 current_charges = topology_charges;
-                // Per-step fallback only; keep the cache intact. The flag is a transient hint
-                // (drives the Auto many-fragment Batched route) and is reset on the next
-                // plausible solve — it no longer permanently freezes Phase-2 (Jun 2026).
-                m_phase2_historically_implausible = true;
-                m_phase2_implausible_natoms = natoms;
+                // Per-step fallback only; keep the cache intact.
                 break;
             }
-
-            // Plausible Phase-2 this step → clear the transient implausible flag so a single
-            // bad geometry never permanently demotes the run (Claude Generated, Jun 2026).
-            m_phase2_historically_implausible = false;
         }
         if (m_p2prof_on) m_p2prof.plausibility_ms += p2ms(t_p2_plaus, p2clk::now());
 
@@ -7675,8 +7504,6 @@ Vector EEQSolver::calculateFinalChargesPeriodic(const std::vector<int>& atoms, c
         m_periodic_ppcg_warned = true;
         method = EEQSolveMethod::PCG;
     }
-    if (method == EEQSolveMethod::Batched)
-        throw std::runtime_error("EEQ solver 'batched' drops the inter-fragment Coulomb and is not available with a periodic cell; use auto, cholesky, lu, ldlt or pcg");
     for (int f = 0; f < nfrag; ++f)
         if (nfrag_atoms[f] == 0.0 && method == EEQSolveMethod::PCG)
             throw std::runtime_error(fmt::format("EEQ periodic pcg: fragment {} has no atoms", f + 1));
@@ -7873,7 +7700,7 @@ Vector EEQSolver::calculateFinalChargesPeriodic(const std::vector<int>& atoms, c
         m_ppcg_pool = pool;
         m_ppcg_threads = T;
         try {
-            new_charges = dispatchSolve(A, x, natoms, nfrag, total_charge, pool, num_threads, "final charges");
+            new_charges = dispatchSolve(A, x, natoms, nfrag, total_charge, "final charges");
         } catch (...) {
             m_method_override.reset();
             m_solver_line_suffix.clear();
@@ -7896,8 +7723,6 @@ Vector EEQSolver::calculateFinalChargesPeriodic(const std::vector<int>& atoms, c
             return m_last_successful_charges;
         }
         CurcumaLogger::warn(fmt::format("EEQ Phase 2 (periodic): solve failed for N={}, no valid prior charges - using Phase 1 topology charges", natoms));
-        m_phase2_historically_implausible = true;
-        m_phase2_implausible_natoms = natoms;
         return topology_charges;
     }
 
@@ -7909,8 +7734,6 @@ Vector EEQSolver::calculateFinalChargesPeriodic(const std::vector<int>& atoms, c
     if (max_q_p2 > std::max(10.0, 5.0 * max_q_p1)) {
         CurcumaLogger::warn(fmt::format("EEQ Phase 2 (periodic): implausible charges (max |q| = {:.2f}, Phase 1 max = {:.2f}), using Phase 1",
             max_q_p2, max_q_p1));
-        m_phase2_historically_implausible = true;
-        m_phase2_implausible_natoms = natoms;
         return topology_charges;
     }
     if (CurcumaLogger::get_verbosity() >= 2) {
@@ -7931,7 +7754,6 @@ Vector EEQSolver::calculateFinalChargesPeriodic(const std::vector<int>& atoms, c
         CurcumaLogger::info(fmt::format("[EEQ] Phase 2 (periodic, {}): E_EEQ = {:+.10f} Eh, {} ms, max |q| {:.4f}",
             m_periodic_path, 0.5 * new_charges.dot(Aq) - new_charges.dot(rhs), m_periodic_solve_ms, max_q_p2));
     }
-    m_phase2_historically_implausible = false;
     m_last_successful_charges = new_charges;
     m_periodic_last_q = new_charges;
     if (m_ewald_extrapolation != "none") {  // P1: history of the warm-start extrapolation

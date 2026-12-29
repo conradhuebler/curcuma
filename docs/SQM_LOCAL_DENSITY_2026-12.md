@@ -10,7 +10,7 @@ curcuma -sp big.xyz -method gfn2 -large_system_mode local -large_system_reach_bo
 
 ## Idea
 
-Divide-and-conquer after Yang (`-large_system_mode dc`) takes the density of each core from its own sub-system and adds the parts up.
+Divide-and-conquer after Yang (the former `-large_system_mode dc`, removed on Dec 29, 2026) takes the density of each core from its own sub-system and adds the parts up.
 The result is not idempotent, and its error falls only slowly with the buffer. Here the sub-systems give the start only:
 
 1. The molecule is cut at single bonds into pieces of about 80 functions; the occupied orbitals of the pieces are the first guess of C.

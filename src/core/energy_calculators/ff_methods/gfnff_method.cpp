@@ -231,8 +231,7 @@ void printGFNFFEnergyReport(const GFNFFEnergyReport& r)
     if (r.t_cn_eeq_cpu >= 0.0)
         phase_row("CN + EEQ", r.t_cn_eeq_cpu, r.t_cn_eeq_cpu, -1.0);
         // Claude Generated (WP1, May 2026): label corrected. CN uses OpenMP, EEQ A-matrix
-        // and distance matrix use OpenMP/CxxThreadPool. Only the Stage-4 batched LU loop
-        // (eeq_solver.cpp:1305-1335) is still serial — that is WP2.
+        // and distance matrix use OpenMP/CxxThreadPool.
     if (r.t_hbxb >= 0.0)
         phase_row("HB/XB re-detection", r.t_hbxb, r.t_hbxb, -1.0);
     if (r.t_pool_wall >= 0.0) {
@@ -1829,9 +1828,6 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
 
         if (do_eeq && !skip_eeq && !eeq_charges_current) {
             t0 = std::chrono::high_resolution_clock::now();
-            // Claude Generated (WP2, May 2026): pass thread pool through to enable
-            // Stage-4 batched per-fragment LU parallelisation in the energy-only path.
-            // Mirrors the gradient-path call at gfnff_method.cpp:1025-1029.
             auto* pool = threadPool();
             if (pool) pool->setActiveThreadCount(m_threads);
             Vector new_charges = m_eeq_solver->calculateFinalCharges(

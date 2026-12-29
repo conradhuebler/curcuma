@@ -134,9 +134,9 @@ if have_gpu:
               f"steps={n}, max |dq| = {dq:.2e} e")
 else:
     print("SKIP  GPU check (no CUDA plugin or device)")
-# batched is disabled (Dec 23, 2026): it dropped the Coulomb coupling between fragments
+# batched was removed (Dec 2026): it dropped the Coulomb coupling between fragments
 rc, _, _, out = sp("wdimer.xyz", [S, "batched"])
-check("batched: refused with an error", rc != 0 and "'batched' is disabled" in out, f"rc={rc}")
+check("batched: refused with an error", rc != 0 and "unknown EEQ solver 'batched'" in out, f"rc={rc}")
 sys.exit(1 if fails else 0)
 PYEOF
     local rc=$?

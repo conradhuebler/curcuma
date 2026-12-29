@@ -262,8 +262,15 @@ bool NativeXtbMethod::setMolecule(const Mol& mol)
         // fragmentation driver (it owns its own per-fragment XTB instances).
         const std::string mode_str = largeSystemModeString();
         const auto mode = curcuma::xtb::parseLargeSystemMode(mode_str);
+        // An unknown name would otherwise run the dense SCF without a word (Claude Generated, Dec 2026).
+        if (mode == curcuma::xtb::LargeSystemMode::None && !mode_str.empty() && mode_str != "none") {
+            m_has_error = true;
+            m_error_message = fmt::format("unknown -large_system_mode '{}'; valid: none, fragments, sparse, local", mode_str);
+            CurcumaLogger::error(m_error_message);
+            return false;
+        }
         // A cell with a large-system driver (Claude Generated, Nov 23, 2026; GPU_PERIODIC_GAPS A5): the
-        // fragment/dc/sparse drivers own cell-free XTB objects and never call setPeriodicCell, so the result
+        // fragment/sparse drivers own cell-free XTB objects and never call setPeriodicCell, so the result
         // would be a silent vacuum energy. Refuse instead.
         if (mol.m_has_pbc && mode != curcuma::xtb::LargeSystemMode::None) {
             m_has_error = true;
@@ -310,7 +317,7 @@ bool NativeXtbMethod::setMolecule(const Mol& mol)
         }
         m_xtb->setLocalDensityReach(reach);
         if (mode != curcuma::xtb::LargeSystemMode::None && mode != curcuma::xtb::LargeSystemMode::Local) {
-            // Hard-error: large_system_mode=fragments|dc + -eigensolver=purify
+            // Hard-error: large_system_mode=fragments + -eigensolver=purify
             // requires -electronic_temperature 0 (purification is 0-K by
             // construction). large_system_mode=sparse is unaffected (sparse IS
             // the eigensolver replacement, no m_eigensolver involved).
@@ -321,9 +328,7 @@ bool NativeXtbMethod::setMolecule(const Mol& mol)
                 m_error_message = fmt::format(
                     "{}: -eigensolver=purify is 0-K only; set -electronic_temperature 0 "
                     "(currently {:.1f} K) or use -eigensolver={}",
-                    getMethodName(), electronicTemperature(),
-                    mode == curcuma::xtb::LargeSystemMode::Fragments
-                        ? "mkl|native|lobpcg" : "mkl|native|lobpcg");
+                    getMethodName(), electronicTemperature(), "mkl|native|lobpcg");
                 return false;
             }
             // -scf_precond acts on the dense CPU Broyden loop only; the large-system drivers own

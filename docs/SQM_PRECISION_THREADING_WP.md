@@ -99,7 +99,7 @@ GPU idle — that was a broken build, not representative. The 30 s figure is the
 ### WP-5 🟢 IDEAS — bigger GPU levers (newer cards / HPC)
 - **Tensor-core GEMM (TF32/FP16)** for the non-eigensolve BLAS (Fock build, density C·Cᵀ,
   Löwdin) — 10–50× FP32 rate on Ada/Blackwell/Hopper; the eigensolve itself does not use them.
-- **GPU O(N) density purification** (`large_system_mode sparse|dc` is CPU-only today) — avoids
+- **GPU O(N) density purification** (`large_system_mode sparse` is CPU-only today) — avoids
   the O(nao^3) FP64 eigensolve for 1000+ atoms entirely.
 - **Multi-GPU fragment SCF** (`large_system_mode fragments`) — one fragment per card on the HPC.
 - **Reduce per-iteration host syncs** (documented dominant cost beyond the eigensolve).

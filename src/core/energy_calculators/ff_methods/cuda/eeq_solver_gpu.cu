@@ -108,8 +108,8 @@ struct EEQSolverGPUImpl {
     /// streams: they are ordered against the legacy default stream but not against each other. A device-RHS
     /// solve that launches its matrix build as the first operation on `stream` therefore needs this wait; the
     /// paths that start with a blocking cudaMemcpy get it implicitly. Measured before this call was added to
-    /// the lu and batched paths: water dimer MD with a second GPU job on the same card gave 29 and 22 different
-    /// trajectories in 40 runs for `lu` and `batched`, 1 for the others.
+    /// the lu path: water dimer MD with a second GPU job on the same card gave 29 different trajectories in 40
+    /// runs for `lu`, 1 for the others.
     /// `allow_input_event`: use the workspace's input-ready event (K3) instead of the legacy barrier, only valid
     /// for the paths that need nothing the event does not cover (the projected PCG).
     void orderAfterWorkspace(bool allow_input_event)
@@ -320,45 +320,33 @@ struct EEQSolverGPUImpl {
     CudaBuffer<double> d_b_ref;            ///< [N*nrhs] preserved FP64 RHS
     CudaBuffer<double> d_r_ref;            ///< [N*nrhs] FP64 residual
 
-    // ── WP6: Batched per-fragment Cholesky (nfrag > 1) ──────────────────────
+    // ── Per-fragment blocks: block-Jacobi preconditioner of pcg ─────────────
     // Fragment layout (topology-constant, uploaded once per topology build):
     //   d_frag_sizes[f]        = N_f
     //   d_frag_offsets_A[f]    = prefix sum of N_f² (start in d_A_blocks)
-    //   d_frag_offsets_rhs[f]  = prefix sum of N_f*2 (start in d_rhs_blocks)
     //   d_frag_offsets_pair[f] = prefix sum of N_f*(N_f+1)/2 (thread dispatch)
     //   d_frag_atom_offsets[f] = prefix sum of N_f (atom start per fragment)
     //   d_frag_atom_map[k]     = global atom index for sorted position k
     CudaBuffer<double> d_A_blocks;           ///< [sum N_f²] per-fragment Coulomb blocks
-    CudaBuffer<double> d_rhs_blocks;         ///< [sum N_f*2] per-fragment RHS
-    // Claude Generated (Oct 2026): pristine copy of d_rhs_blocks as uploaded (col0 = 0,
-    // col1 = 1). dpotrs overwrites BOTH columns of d_rhs_blocks with the solution, so the
-    // all-ones constraint column must be restored before every solve; it used to be set only
-    // at topology upload, and from the second call on the solver used Z2 of the previous
-    // step as right-hand side (wrong lambda, MD blow-up on polymer_2x at step 2).
-    CudaBuffer<double> d_rhs_blocks_init;    ///< [sum N_f*2] col0 = 0, col1 = 1 per fragment
     CudaBuffer<int>    d_frag_sizes;         ///< [nfrag]
     CudaBuffer<int>    d_frag_offsets_A;     ///< [nfrag]
-    CudaBuffer<int>    d_frag_offsets_rhs;   ///< [nfrag]
     CudaBuffer<int>    d_frag_offsets_pair;  ///< [nfrag+1]
     CudaBuffer<int>    d_frag_atom_offsets;  ///< [nfrag+1]
     CudaBuffer<int>    d_frag_atom_map;      ///< [N]
     CudaBuffer<double> d_frag_workspace;     ///< [max_frag_ws] reused per-fragment dpotrf
     CudaBuffer<int>    d_frag_info;          ///< [1] dpotrf info per fragment
 
-    // CPU mirrors (computed at uploadFragmentTopology, read during batched solve)
+    // CPU mirrors (computed at uploadFragmentTopology, read by the block-Jacobi build)
     std::vector<int>    h_frag_sizes;
     std::vector<int>    h_frag_offsets_A;
-    std::vector<int>    h_frag_offsets_rhs;
     std::vector<int>    h_frag_offsets_pair;
     std::vector<int>    h_frag_atom_offsets;
     std::vector<int>    h_frag_atom_map;
-    std::vector<double> h_charges_global;    ///< [max_natoms] scatter buffer for Schur output
 
-    int    m_nfrag_batched      = 0;
+    int    m_nfrag_topo         = 0;
     int    m_max_frag_N         = 0;
     int    m_frag_ws_size       = 0;
     bool   m_frag_topo_valid    = false;
-    bool   m_frag_refactored    = false;  ///< cached Cholesky factors valid (lazy solve)
 
     // ── WP7-C: GPU PCG (May 2026) ────────────────────────────────────────────
     // Persistent warm-start buffers (survive across solve calls; invalidated on
@@ -1194,8 +1182,6 @@ EEQSolverGPU::EEQSolverGPU(int max_natoms, bool fp32_matrix, bool packed)
     m_impl->m_h_result_size = initial_h_result;
     checkCudaEEQ(cudaMallocHost(&m_impl->h_info, sizeof(int)), "pinned h_info");
 
-    // WP6: pre-size CPU scatter buffer for batched Schur (host vector, not pinned)
-    m_impl->h_charges_global.resize(max_natoms, 0.0);
 }
 
 EEQSolverGPU::~EEQSolverGPU()
@@ -1870,7 +1856,7 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUSchur(
     bool force_refactor)
 {
     if (!denseMatrixFits(*m_impl, natoms)) return false;   // F10
-    // Only nfrag == 1 supported; multi-fragment needs batched Cholesky (future work)
+    // Only nfrag == 1 supported; several fragments: solveWithDeviceRHSAndGPUSchurGeneral
     if (nfrag != 1) return false;
 
     const int N = natoms;
@@ -2117,8 +2103,8 @@ static void ensureSchurBuffers(EEQSolverGPUImpl& impl, int nfrag)
     if (impl.h_S_general.size() < n2) impl.h_S_general.assign(n2, 0.0);
 }
 
-/// Per-fragment dense blocks (sum N_f^2) and the potrf workspace for the largest fragment, on first use by the batched
-/// solver or the block-Jacobi of pcg; the projected PCG reads neither. False: too large for the int offsets.
+/// Per-fragment dense blocks (sum N_f^2) and the potrf workspace for the largest fragment, on first use by the
+/// block-Jacobi of pcg; the projected PCG does not read them. False: too large for the int offsets.
 /// Claude Generated (Dec 2026).
 static bool ensureFragmentBlocks(EEQSolverGPUImpl& impl)
 {
@@ -2276,10 +2262,10 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUSchurGeneral(
         CurcumaLogger::warn("EEQ WP7-A: fragment topo invalid, aborting");
         return false;
     }
-    if (impl.m_nfrag_batched != nfrag) {
+    if (impl.m_nfrag_topo != nfrag) {
         CurcumaLogger::warn(fmt::format(
-            "EEQ WP7-A: nfrag mismatch (batched={}, requested={}), aborting",
-            impl.m_nfrag_batched, nfrag));
+            "EEQ WP7-A: nfrag mismatch (uploaded={}, requested={}), aborting",
+            impl.m_nfrag_topo, nfrag));
         return false;
     }
     if (impl.d_atom_frag.n < natoms) {
@@ -2497,8 +2483,6 @@ static void buildBlockJacobiFactors(EEQSolverGPUImpl& impl, int nfrag,
     if (total_pairs <= 0) return;
 
     // 1. Build per-fragment Coulomb blocks (column-major) into d_A_blocks.
-    //    Overwrites the WP6 batched factor cache → invalidate it.
-    impl.m_frag_refactored = false;
     {
         int block = 256;
         int grid  = (total_pairs + block - 1) / block;
@@ -2567,8 +2551,8 @@ static inline void applyPrecondPCG(EEQSolverGPUImpl& impl, int N,
 {
     if (impl.m_pcg_block_jacobi_valid) {
         size_t shmem = (size_t)impl.m_max_frag_N * sizeof(double);
-        k_eeq_block_jacobi_apply<<<impl.m_nfrag_batched, 256, shmem, impl.stream>>>(
-            impl.m_nfrag_batched, impl.d_A_blocks.ptr,
+        k_eeq_block_jacobi_apply<<<impl.m_nfrag_topo, 256, shmem, impl.stream>>>(
+            impl.m_nfrag_topo, impl.d_A_blocks.ptr,
             impl.d_frag_sizes.ptr, impl.d_frag_offsets_A.ptr,
             impl.d_frag_atom_offsets.ptr, impl.d_frag_atom_map.ptr, d_r, d_z);
     } else {
@@ -2724,7 +2708,7 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUPCG(
     auto& impl = *m_impl;
     if (nfrag < 1) return false;
     if (!impl.m_frag_topo_valid) return false;
-    if (impl.m_nfrag_batched != nfrag) return false;
+    if (impl.m_nfrag_topo != nfrag) return false;
     if (impl.d_atom_frag.n < natoms) return false;
     ensureConstraintCols(impl, natoms, nfrag);   // Dec 2026: built on first use
     if (impl.d_rhs_constraint_cols.n < natoms * nfrag) return false;
@@ -4653,7 +4637,7 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUProjectedPCG(
     auto& impl = *m_impl;
     if (nfrag < 1) return false;
     if (!impl.m_frag_topo_valid) return false;
-    if (impl.m_nfrag_batched != nfrag) return false;
+    if (impl.m_nfrag_topo != nfrag) return false;
     if (impl.d_atom_frag.n < natoms) return false;
     if (impl.d_frag_inv_atoms.n < nfrag) return false;
 
@@ -5060,14 +5044,14 @@ void EEQSolverGPU::deviceMemoryReport(std::vector<std::pair<std::string, std::si
         if (pp) helpers += eeqBufSum(pp->A, pp->x, pp->y, pp->z, pp->alpha, pp->gam, pp->p, pp->yblk, pp->Af, pp->xf, pp->yf);
     out.emplace_back("EEQ split blocks (helper devices, not on this device)", helpers);
     out.emplace_back("EEQ per-atom vectors (alpha, gam, PCG, mixed refine, fragments)",
-                     eeqBufSum(I.d_alpha, I.d_gam, I.d_rhs_f32, I.d_x_ref, I.d_b_ref, I.d_r_ref, I.d_rhs_blocks,
-                               I.d_rhs_blocks_init, I.d_frag_atom_map, I.d_z1_persistent, I.d_pcg_M_inv, I.d_pcg_r,
+                     eeqBufSum(I.d_alpha, I.d_gam, I.d_rhs_f32, I.d_x_ref, I.d_b_ref, I.d_r_ref,
+                               I.d_frag_atom_map, I.d_z1_persistent, I.d_pcg_M_inv, I.d_pcg_r,
                                I.d_pcg_z, I.d_pcg_p, I.d_pcg_Ap, I.d_atom_frag, I.d_frag_idx, I.d_ppcg_q_persistent,
                                I.d_aug_rhs, I.d_aug_piv, I.d_ldlt_piv, I.d_ldlt_piv64, I.d_lu_pivots));
 }
 
 // ============================================================================
-// WP6: uploadFragmentTopology — one-time setup for batched Cholesky (nfrag > 1)
+// uploadFragmentTopology: one-time setup per topology
 // Claude Generated (May 2026)
 // ============================================================================
 
@@ -5079,11 +5063,10 @@ void EEQSolverGPU::uploadFragmentTopology(int nfrag,
     auto& impl = *m_impl;
 
     impl.m_frag_topo_valid       = false;
-    impl.m_frag_refactored       = false;
     impl.m_pcg_warm_valid        = false; // WP7-C: warm-start invalid after topology change
     impl.m_pcg_M_inv_valid       = false; // WP7-C: re-extract M_inv on next solve
     impl.m_pcg_block_jacobi_valid = false; // WP7-D: rebuild block-Jacobi after topology change
-    impl.m_nfrag_batched         = nfrag;
+    impl.m_nfrag_topo            = nfrag;
 
     // --- 1. Count atoms per fragment ---
     impl.h_frag_sizes.assign(nfrag, 0);
@@ -5113,20 +5096,16 @@ void EEQSolverGPU::uploadFragmentTopology(int nfrag,
     // --- 3. Compute prefix sums ---
     int max_frag_N = 0;
     int total_A    = 0;
-    int total_rhs  = 0;
     int total_pair = 0;
     impl.h_frag_offsets_A.resize(nfrag);
-    impl.h_frag_offsets_rhs.resize(nfrag);
     impl.h_frag_offsets_pair.resize(nfrag + 1);
     impl.h_frag_offsets_pair[0] = 0;
 
     for (int f = 0; f < nfrag; ++f) {
         int Nf = impl.h_frag_sizes[f];
         impl.h_frag_offsets_A[f]       = total_A;
-        impl.h_frag_offsets_rhs[f]     = total_rhs;
         impl.h_frag_offsets_pair[f + 1] = total_pair + Nf * (Nf + 1) / 2;
         total_A    += Nf * Nf;
-        total_rhs  += Nf * 2;
         total_pair += Nf * (Nf + 1) / 2;
         if (Nf > max_frag_N) max_frag_N = Nf;
     }
@@ -5135,13 +5114,11 @@ void EEQSolverGPU::uploadFragmentTopology(int nfrag,
     // --- 4. Allocate / upload device buffers ---
     // Claude Generated (Sep 2026, F-4): one fragment is uploaded only for the projected PCG
     // (WP7-E); its per-fragment dense block would be a second N x N matrix (429 MB at 7320 atoms)
-    // that no path reads for nfrag == 1 (the batched solvers run only for nfrag > 1).
+    // that no path reads for nfrag == 1.
     // Dec 2026: d_A_blocks is allocated on first use (ensureFragmentBlocks); released here as alloc() did.
     impl.d_A_blocks.free();
-    if (total_rhs > 0) impl.d_rhs_blocks.alloc(total_rhs);
     impl.d_frag_sizes.alloc(nfrag);
     impl.d_frag_offsets_A.alloc(nfrag);
-    impl.d_frag_offsets_rhs.alloc(nfrag);
     impl.d_frag_offsets_pair.alloc(nfrag + 1);
     impl.d_frag_atom_offsets.alloc(nfrag + 1);
     impl.d_frag_atom_map.alloc(N);
@@ -5149,39 +5126,11 @@ void EEQSolverGPU::uploadFragmentTopology(int nfrag,
 
     impl.d_frag_sizes.upload(impl.h_frag_sizes.data(), nfrag);
     impl.d_frag_offsets_A.upload(impl.h_frag_offsets_A.data(), nfrag);
-    impl.d_frag_offsets_rhs.upload(impl.h_frag_offsets_rhs.data(), nfrag);
     impl.d_frag_offsets_pair.upload(impl.h_frag_offsets_pair.data(), nfrag + 1);
     impl.d_frag_atom_offsets.upload(impl.h_frag_atom_offsets.data(), nfrag + 1);
     impl.d_frag_atom_map.upload(impl.h_frag_atom_map.data(), N);
 
-    // --- 5. Pre-fill col1 (constraint = all-ones per fragment) in d_rhs_blocks ---
-    // Layout: each fragment block is [col0: N_f doubles | col1: N_f doubles]
-    // col1 is the binary indicator (1.0 for every atom in the fragment).
-    {
-        std::vector<double> h_rhs_init(total_rhs, 0.0);
-        for (int f = 0; f < nfrag; ++f) {
-            int Nf     = impl.h_frag_sizes[f];
-            int offset = impl.h_frag_offsets_rhs[f];
-            // col1 starts at offset + Nf
-            for (int k = 0; k < Nf; ++k)
-                h_rhs_init[offset + Nf + k] = 1.0;
-        }
-        checkCudaEEQ(cudaMemcpy(impl.d_rhs_blocks.ptr, h_rhs_init.data(),
-                                 total_rhs * sizeof(double), cudaMemcpyHostToDevice),
-                     "H2D rhs_blocks init");
-        if (total_rhs > 0 && nfrag > 1) {
-            impl.d_rhs_blocks_init.alloc(total_rhs);
-            checkCudaEEQ(cudaMemcpy(impl.d_rhs_blocks_init.ptr, h_rhs_init.data(),
-                                     total_rhs * sizeof(double), cudaMemcpyHostToDevice),
-                         "H2D rhs_blocks_init");
-        }
-    }
-
-    // --- 7. Resize host scatter buffer if needed ---
-    if ((int)impl.h_charges_global.size() < N)
-        impl.h_charges_global.resize(N, 0.0);
-
-    // --- 8. WP7-A: per-atom fragment id + topology-constant indicator columns ---
+    // --- 5. WP7-A: per-atom fragment id + topology-constant indicator columns ---
     // d_atom_frag[i]               = fraglist[i] - 1 (0-indexed)
     // d_rhs_constraint_cols[g·N+i] = 1.0 if fraglist[i]==g+1, else 0.0
     // Dec 2026 (Claude Generated): d_rhs_constraint_cols (N x nfrag doubles) is built on first use by the paths that
@@ -5247,153 +5196,6 @@ void EEQSolverGPU::uploadFragmentTopology(int nfrag,
 bool EEQSolverGPU::isFragmentTopoValid() const
 {
     return m_impl->m_frag_topo_valid;
-}
-
-// ============================================================================
-// WP6: solveWithDeviceRHSAndGPUSchurBatched — batched Cholesky for nfrag > 1
-// Claude Generated (May 2026)
-// ============================================================================
-
-bool EEQSolverGPU::solveWithDeviceRHSAndGPUSchurBatched(
-    int natoms, int nfrag,
-    const double* cx, const double* cy, const double* cz,
-    const double* d_alpha,
-    const double* d_gam,
-    const double* d_rhs_atoms,
-    const std::vector<double>& rhs_constraints,
-    double cutoff_sq,
-    bool force_refactor)
-{
-    auto& impl = *m_impl;
-    if (!impl.m_frag_topo_valid) return false;
-    if (nfrag != impl.m_nfrag_batched) return false;
-    if (nfrag > 1 && !ensureFragmentBlocks(impl)) return false;
-
-    const int N           = natoms;
-    const int total_pairs = impl.h_frag_offsets_pair[nfrag];
-    const int total_rhs   = impl.h_frag_offsets_rhs[nfrag - 1]
-                          + impl.h_frag_sizes[nfrag - 1] * 2;
-
-    const bool do_refactor = force_refactor || !impl.m_frag_refactored;
-
-    impl.orderAfterWorkspace(false);   // parity item 10: no blocking copy before the first kernel on this stream
-
-    // --- 1. Build per-fragment Coulomb blocks (if refactorizing) ---
-    if (do_refactor && total_pairs > 0) {
-        // WP7-D: the batched path overwrites d_A_blocks with Cholesky factors, so any
-        // cached PCG block-Jacobi inverse (also in d_A_blocks) is now stale.
-        impl.m_pcg_block_jacobi_valid = false;
-        int block = 256;
-        int grid  = (total_pairs + block - 1) / block;
-        k_eeq_build_fragment_matrices<<<grid, block, 0, impl.stream>>>(
-            total_pairs, cx, cy, cz, d_alpha, d_gam,
-            impl.d_frag_sizes.ptr, impl.d_frag_offsets_A.ptr,
-            impl.d_frag_offsets_pair.ptr, impl.d_frag_atom_offsets.ptr,
-            impl.d_frag_atom_map.ptr, impl.d_A_blocks.ptr, nfrag, cutoff_sq);
-    }
-
-    // --- 2. Restore col1 = 1 (dpotrs of the previous call overwrote it with Z2), then
-    //        gather the per-step RHS (col0) from global d_rhs_atoms ---
-    if (impl.d_rhs_blocks_init.n < total_rhs) return false;
-    checkCudaEEQ(cudaMemcpyAsync(impl.d_rhs_blocks.ptr, impl.d_rhs_blocks_init.ptr,
-                                  (size_t)total_rhs * sizeof(double),
-                                  cudaMemcpyDeviceToDevice, impl.stream),
-                 "frag D2D rhs_blocks reset");
-    {
-        int block = 256;
-        int grid  = (N + block - 1) / block;
-        k_eeq_gather_rhs_fragments<<<grid, block, 0, impl.stream>>>(
-            N, d_rhs_atoms,
-            impl.d_frag_atom_map.ptr, impl.d_frag_atom_offsets.ptr,
-            impl.d_frag_offsets_rhs.ptr, impl.d_frag_sizes.ptr,
-            impl.d_rhs_blocks.ptr, nfrag);
-    }
-
-    // --- 3. Per-fragment dpotrf + dpotrs (sequential on EEQ stream) ---
-    for (int f = 0; f < nfrag; ++f) {
-        int    Nf      = impl.h_frag_sizes[f];
-        int    A_off   = impl.h_frag_offsets_A[f];
-        int    rhs_off = impl.h_frag_offsets_rhs[f];
-        double* d_Af   = impl.d_A_blocks.ptr + A_off;
-        double* d_Bf   = impl.d_rhs_blocks.ptr + rhs_off;
-
-        if (do_refactor) {
-            checkCusolverEEQ(
-                cusolverDnDpotrf(impl.cusolver_handle,
-                                  CUBLAS_FILL_MODE_LOWER,
-                                  Nf, d_Af, Nf,
-                                  impl.d_frag_workspace.ptr, impl.m_frag_ws_size,
-                                  impl.d_frag_info.ptr),
-                "frag dpotrf");
-
-            checkCudaEEQ(cudaMemcpyAsync(impl.h_info, impl.d_frag_info.ptr, sizeof(int),
-                                          cudaMemcpyDeviceToHost, impl.stream),
-                         "frag download d_info");
-            checkCudaEEQ(cudaStreamSynchronize(impl.stream), "frag sync after potrf");
-
-            if (*impl.h_info != 0) {
-                impl.m_frag_refactored = false;
-                return false;  // fragment not SPD → CPU fallback
-            }
-        }
-
-        // Triangular solve: L·L^T · [z1_f | Z2_f] = [b_f | ones_f]  (2 RHS columns)
-        checkCusolverEEQ(
-            cusolverDnDpotrs(impl.cusolver_handle,
-                              CUBLAS_FILL_MODE_LOWER,
-                              Nf, 2, d_Af, Nf,
-                              d_Bf, Nf,
-                              impl.d_frag_info.ptr),
-            "frag dpotrs");
-    }
-
-    if (do_refactor)
-        impl.m_frag_refactored = true;
-
-    // --- 4. Download all per-fragment solutions (2*N doubles total) ---
-    ensureHResult(impl, total_rhs);
-    checkCudaEEQ(cudaMemcpyAsync(impl.h_result, impl.d_rhs_blocks.ptr,
-                                  total_rhs * sizeof(double),
-                                  cudaMemcpyDeviceToHost, impl.stream),
-                 "frag D2H rhs_blocks");
-    checkCudaEEQ(cudaStreamSynchronize(impl.stream), "frag sync after D2H");
-
-    // --- 5. Host Schur complement per fragment + scatter to global order ---
-    // Each fragment: lambda_f = (sum(z1_f) - rhs_constraints[f]) / sum(Z2_f)
-    //                q_f[k]  = z1_f[k] - Z2_f[k] * lambda_f
-    for (int f = 0; f < nfrag; ++f) {
-        int    Nf      = impl.h_frag_sizes[f];
-        int    rhs_off = impl.h_frag_offsets_rhs[f];
-        double* z1_f   = impl.h_result + rhs_off;
-        double* Z2_f   = impl.h_result + rhs_off + Nf;
-
-        double Cz1 = 0.0, S = 0.0;
-        for (int k = 0; k < Nf; ++k) {
-            Cz1 += z1_f[k];
-            S   += Z2_f[k];
-        }
-
-        double qfrag_f  = (f < (int)rhs_constraints.size()) ? rhs_constraints[f] : 0.0;
-        double lambda_f = (S != 0.0) ? (Cz1 - qfrag_f) / S : 0.0;
-
-        int atom_off = impl.h_frag_atom_offsets[f];
-        for (int k = 0; k < Nf; ++k) {
-            int gi = impl.h_frag_atom_map[atom_off + k];
-            impl.h_charges_global[gi] = z1_f[k] - Z2_f[k] * lambda_f;
-        }
-    }
-
-    // --- 6. Upload global charges to d_rhs[0..N-1] (getDeviceChargesPtr() target) ---
-    if (impl.d_rhs.n < N)
-        impl.d_rhs.alloc(N);
-
-    checkCudaEEQ(cudaMemcpyAsync(impl.d_rhs.ptr, impl.h_charges_global.data(),
-                                  N * sizeof(double),
-                                  cudaMemcpyHostToDevice, impl.stream),
-                 "frag H2D charges");
-    checkCudaEEQ(cudaStreamSynchronize(impl.stream), "frag sync after H2D charges");
-
-    return true;
 }
 
 // ============================================================================
@@ -5466,7 +5268,7 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUAugmentedLU(
     double cutoff_sq)
 {
     auto& impl = *m_impl;
-    if (nfrag < 1 || !impl.m_frag_topo_valid || impl.m_nfrag_batched != nfrag
+    if (nfrag < 1 || !impl.m_frag_topo_valid || impl.m_nfrag_topo != nfrag
         || impl.d_atom_frag.n < natoms) {
         CurcumaLogger::warn("EEQ GPU lu: fragment topology not on the device");
         return false;
@@ -5556,9 +5358,9 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUSchurLDLT(
     double cutoff_sq)
 {
     auto& impl = *m_impl;
-    if (nfrag >= 1 && impl.m_frag_topo_valid && impl.m_nfrag_batched == nfrag && impl.d_atom_frag.n >= natoms)
+    if (nfrag >= 1 && impl.m_frag_topo_valid && impl.m_nfrag_topo == nfrag && impl.d_atom_frag.n >= natoms)
         ensureConstraintCols(impl, natoms, nfrag);   // Dec 2026: built on first use
-    if (nfrag < 1 || !impl.m_frag_topo_valid || impl.m_nfrag_batched != nfrag
+    if (nfrag < 1 || !impl.m_frag_topo_valid || impl.m_nfrag_topo != nfrag
         || impl.d_atom_frag.n < natoms || impl.d_rhs_constraint_cols.n < natoms * nfrag) {
         CurcumaLogger::warn("EEQ GPU ldlt: fragment topology not on the device");
         return false;
@@ -5669,7 +5471,7 @@ bool EEQSolverGPU::solveWithDeviceRHSAndAugmentedSytrf(
     HostSytrsFn /*host_sytrs: the CUDA path solves on the device*/)
 {
     auto& impl = *m_impl;
-    if (nfrag < 1 || !impl.m_frag_topo_valid || impl.m_nfrag_batched != nfrag
+    if (nfrag < 1 || !impl.m_frag_topo_valid || impl.m_nfrag_topo != nfrag
         || impl.d_atom_frag.n < natoms) {
         CurcumaLogger::warn("EEQ GPU sytrf: fragment topology not on the device");
         return false;

@@ -1131,13 +1131,13 @@ __global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_logcn(
 );
 
 // ============================================================================
-// WP6: Batched per-fragment EEQ kernels (nfrag > 1)
+// Per-fragment EEQ blocks (block-Jacobi preconditioner of pcg)
 // Claude Generated (May 2026): Independent N_f×N_f Coulomb blocks per fragment.
 // Cross-fragment Coulomb set to zero (valid for well-separated fragments in MD).
 // ============================================================================
 
 /**
- * @brief Build independent per-fragment N_f×N_f Coulomb blocks for batched EEQ.
+ * @brief Build independent per-fragment N_f×N_f Coulomb blocks.
  *
  * 1 thread per lower-triangle element across ALL fragments (packed).
  * total_pairs = sum_f N_f*(N_f+1)/2 total threads.
@@ -1162,25 +1162,6 @@ __global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_eeq_build_fragment_matrices(
     int           nfrag,
     double        cutoff_sq                      ///< distance cutoff² (0 = no cutoff)
 );
-
-/**
- * @brief Gather per-atom RHS (b_atoms) from global order into per-fragment RHS blocks.
- *
- * 1 thread per sorted atom position k (0..N-1).
- * Reads d_rhs_global[frag_atom_map[k]] and writes to d_rhs_blocks col0.
- * Col1 (constraint = all-ones per fragment) is pre-filled at uploadFragmentTopology.
- */
-__global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_eeq_gather_rhs_fragments(
-    int           N,
-    const double* __restrict__ d_rhs_global,      ///< [N] from k_build_eeq_rhs (global order)
-    const int*    __restrict__ frag_atom_map,      ///< [N] sorted-position → global index
-    const int*    __restrict__ frag_atom_offsets,  ///< [nfrag+1] prefix sum N_f
-    const int*    __restrict__ frag_offsets_rhs,   ///< [nfrag] start in d_rhs_blocks
-    const int*    __restrict__ frag_sizes,         ///< [nfrag] N_f per fragment
-    double*       __restrict__ d_rhs_blocks,       ///< [sum N_f*2] col0 written here
-    int           nfrag
-);
-
 
 // ============================================================================
 // Device-side H-bond detection (Claude Generated, Oct 2026; -gfnff.gpu_hb_detect_on_device)
