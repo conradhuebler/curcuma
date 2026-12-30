@@ -116,3 +116,11 @@ Classes with f/g shells run in the generic kernel, whose number of concurrent qu
 SYCL uses 16 blocks per SM instead of 4 (CUDA unchanged). Caffeine b3lyp/def2-TZVP, one Arc Pro B70, one run each,
 SCF loop with 4 / 8 / 16 / 32: 146 / 86 / 64 / 62 s, scratch 63 / 90 / 143 / 250 MB, energy -680.25624240 Eh in all.
 Before the change the generic kernel took 92 of 98 s of the J/K kernel time (25 % of the quartets).
+
+### Fixed kernels for the classes with one f shell (Dec 30, 2026)
+
+SYCL compiles the McMurchie-Davidson templates for the 54 classes with exactly one f shell and no g shell
+(`cuda/qm_gpu_direct_md_f.cu`, FP64, also in the FP32 phase); g shells and two or more f shells stay generic.
+Same case, one run each: these classes 44.0 -> 13.9 s of kernel time (all 54 faster), SCF loop 64.7 -> 37.4 s,
+energy -680.25624240 Eh with and without (`CURCUMA_QM_GPU_DIRECT_MD_F=0`). The split thresholds (`kMdState1/2`)
+were not tuned for f. CUDA and ROCm keep the generic kernel.
