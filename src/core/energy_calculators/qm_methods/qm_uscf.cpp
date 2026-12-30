@@ -763,7 +763,8 @@ bool QMEngine::computeGradientUHF()
     }
     if (const char* tr = std::getenv("CURCUMA_QM_SCF_TRACE"); tr && tr[0] == '1')
         fmt::print(stderr, "QM gradient trace: uhf 1e={} 2e={} xc={}\n", dev1 ? "device" : "cpu",
-                   info.find("cuda") != std::string::npos || info.find("device") != std::string::npos ? "device" : "cpu",
+                   // device unless the 2e part says CPU ("CPU", or "(CPU)" in the RI text); no backend name assumed (Nov 2026, QM ROCm WP7)
+                   info.find("device") != std::string::npos || (info != "CPU" && info.find("(CPU)") == std::string::npos) ? "device" : "cpu",
                    ks ? (info_xc == "CPU" ? "cpu" : "device") : "none");
     if (CurcumaLogger::get_verbosity() >= 2) {
         auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };

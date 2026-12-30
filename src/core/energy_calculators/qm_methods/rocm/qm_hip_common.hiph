@@ -1,0 +1,351 @@
+/*
+ * < Native QM engine on ROCm/HIP: common helpers for the qm_hip_*.hip translation units >
+ * Copyright (C) 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
+ *
+ * This program is free software under GPL-3.0.
+ *
+ * Claude Generated (Nov 2026, QM ROCm WP0): shared by the HIP mirrors of cuda/qm_gpu_*.cu
+ * (docs/QM_ROCM_WP.md). Only compiled by hipcc into libcurcuma_rocm.so; header-only.
+ *
+ * Contents
+ *   1. error checks (macros for hipError_t and rocblas_status)
+ *   2. device helpers: device name, compute units, memory info, streams, event timer
+ *   3. the cuBLAS/cuSOLVER enums the CUDA QM files use, mapped to rocBLAS/rocSOLVER
+ *   4. thin rocBLAS/rocSOLVER wrappers for exactly the calls the CUDA QM files make:
+ *      gemm (D, S), gemv (D), syrk (D, S), syr2k (D), trsm (D), gemm strided batched (D), syevd (D),
+ *      and the handle-workspace query over several calls (WP3: startWorkspaceQuery ... setWorkspace)
+ *
+ * API names used by cuda/qm_gpu_* (grep, Nov 2026) and their HIP counterparts:
+ *   cudaMalloc/Free/Memcpy(Async)/Memset(Async)/Memcpy2D  -> hipMalloc/... (same arguments)
+ *   cudaMallocHost/cudaFreeHost                            -> hipHostMalloc/hipHostFree (hipMallocHost is deprecated)
+ *   cudaHostRegister(Default)/Unregister                   -> hipHostRegister(Default)/Unregister
+ *   cudaEvent*, cudaEventDisableTiming, cudaStream*        -> hipEvent*, hipEventDisableTiming, hipStream*
+ *   cudaFuncGetAttributes(&a, kernel)                       -> hipFuncGetAttributes(&a, reinterpret_cast<const void*>(kernel))
+ *   cudaDevAttrMultiProcessorCount                          -> hipDeviceAttributeMultiprocessorCount (compute units)
+ *   cudaDevAttrSingleToDoublePrecisionPerfRatio             -> no AMD value: the HIP enum entry is marked "Cuda only";
+ *                                                              qmhip::fp32ToFp64Ratio() below: measured constant
+ *                                                              for gfx1200, else 0 (unknown)
+ *   cublasDgemm/Sgemm/Dgemv/Dsyrk/Ssyrk/Dsyr2k/Dtrsm/DgemmStridedBatched -> qmhip::gemm/gemv/syrk/syr2k/trsm/gemmStridedBatched
+ *   cusolverDnDsyevd_bufferSize + cusolverDnDsyevd          -> qmhip::syevdWorkspace + qmhip::syevd
+ *
+ * Differences to the CUDA side that a port has to respect (from the ROCm 7.2 headers, not measured):
+ *   - Matrices are column-major in both libraries; the fill/side/operation arguments map one to one.
+ *   - cublasSetMathMode(CUBLAS_DEFAULT_MATH) (no TF32, no emulated FP64) maps to rocblas_set_math_mode
+ *     (rocblas_default_math). The only other rocblas_math_mode value, rocblas_xf32_xdl_math_op, accelerates
+ *     single-precision routines (XF32 xDL); the enum has no FP64 option.
+ *   - rocBLAS may use atomics in some kernels (results then differ in the last bits between runs).
+ *     The rocBLAS 5.2 headers contradict each other on the default (rocblas-types.h: allowed,
+ *     rocblas-auxiliary.h: off), so createBlas() sets rocblas_atomics_not_allowed explicitly.
+ *   - rocSOLVER has no handle of its own: it takes the rocblas_handle. It has no bufferSize call either;
+ *     its workspace comes from the handle. By default rocBLAS allocates it on demand inside the call
+ *     (a hipMalloc there synchronises the device). syevdWorkspace() measures the size with
+ *     rocblas_start/stop_device_memory_size_query, the caller allocates it once and hands it over with
+ *     rocblas_set_workspace (user-owned, as the cuSOLVER work array of cuda/qm_gpu_scf.cu).
+ *   - rocsolver_dsyevd needs a second device array E of n doubles (off-diagonal of the tridiagonal
+ *     form) and returns info in a device rocblas_int (int32, as the cuSOLVER devInfo).
+ *     Eigenvalues come out ascending, eigenvectors in A (rocblas_evect_original = CUSOLVER_EIG_MODE_VECTOR).
+ *   - rocblas_stride is int64_t (cuBLAS: long long); rocblas_int is int32.
+ *   - Device names: the CUDA plugin reports "cuda:<prop.name>"; the HIP mirrors report "rocm:<prop.name>"
+ *     (deviceName() below). The test scripts look for "... on <backend>" in the output.
+ *   - Warp size: the plugin accepts only RDNA (gfx10/11/12), wave32. Kernels with __syncwarp or
+ *     32-lane assumptions keep their meaning there; warpSize is still not a compile-time constant.
+ */
+
+#pragma once
+
+#include <hip/hip_runtime.h>
+#include <rocblas/rocblas.h>
+#include <rocsolver/rocsolver.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+
+namespace qmhip {
+
+// ---- 1. error checks --------------------------------------------------------------------------
+
+/// Text of a rocBLAS/rocSOLVER status (rocSOLVER returns rocblas_status as well).
+inline std::string statusText(rocblas_status s) { return rocblas_status_to_string(s); }
+
+/// Text of a HIP runtime error.
+inline std::string errorText(hipError_t e) { return hipGetErrorString(e); }
+
+} // namespace qmhip
+
+// The CUDA QM files report failures in two styles: `why = "..."; return false;` (create/init paths)
+// and `return fail("...")` (MP2, RI-MP2). The macros cover both; `what` is a C string or std::string.
+// Each evaluates `call` exactly once.
+
+/// On a HIP error: why = what + ": " + error text; return false.
+#define QMHIP_CHECK_WHY(call, why, what)                                                    \
+    do {                                                                                     \
+        const hipError_t qmhip_e_ = (call);                                                  \
+        if (qmhip_e_ != hipSuccess) {                                                        \
+            (why) = std::string(what) + ": " + qmhip::errorText(qmhip_e_);                   \
+            return false;                                                                    \
+        }                                                                                    \
+    } while (0)
+
+/// On a rocBLAS/rocSOLVER error: why = what + ": " + status text; return false.
+#define QMHIP_BLAS_WHY(call, why, what)                                                     \
+    do {                                                                                     \
+        const rocblas_status qmhip_s_ = (call);                                              \
+        if (qmhip_s_ != rocblas_status_success) {                                            \
+            (why) = std::string(what) + ": " + qmhip::statusText(qmhip_s_);                  \
+            return false;                                                                    \
+        }                                                                                    \
+    } while (0)
+
+/// On a HIP error: return fail(what + ": " + error text) (fail is a callable in scope).
+#define QMHIP_CHECK_FAIL(call, what)                                                        \
+    do {                                                                                     \
+        const hipError_t qmhip_e_ = (call);                                                  \
+        if (qmhip_e_ != hipSuccess) return fail(std::string(what) + ": " + qmhip::errorText(qmhip_e_)); \
+    } while (0)
+
+/// On a rocBLAS/rocSOLVER error: return fail(what + ": " + status text).
+#define QMHIP_BLAS_FAIL(call, what)                                                         \
+    do {                                                                                     \
+        const rocblas_status qmhip_s_ = (call);                                              \
+        if (qmhip_s_ != rocblas_status_success) return fail(std::string(what) + ": " + qmhip::statusText(qmhip_s_)); \
+    } while (0)
+
+/// Plain boolean form: false on any HIP error (for `ok = ok && QMHIP_OK(...)` chains).
+#define QMHIP_OK(call) ((call) == hipSuccess)
+/// Plain boolean form for rocBLAS/rocSOLVER.
+#define QMHIP_BLAS_OK(call) ((call) == rocblas_status_success)
+
+namespace qmhip {
+
+// ---- 2. device helpers ------------------------------------------------------------------------
+
+/// "rocm:<marketing name>" of a device (the CUDA side: "cuda:" + prop.name).
+inline std::string deviceName(int device)
+{
+    hipDeviceProp_t prop{};
+    if (hipGetDeviceProperties(&prop, device >= 0 ? device : 0) != hipSuccess)
+        return "rocm";
+    return std::string("rocm:") + prop.name;
+}
+
+/// hipDeviceAttributeMultiprocessorCount (CUDA: multiProcessorCount), used to size grids; fallback as the
+/// CUDA files use it. In WGP mode (RDNA default) HIP reports workgroup processors, half the CUs: the
+/// RX 9060 XT gives 16 here, rocminfo lists 32 compute units (measured Nov 2026).
+inline int computeUnits(int device, int fallback = 16)
+{
+    int cu = 0;
+    if (hipDeviceGetAttribute(&cu, hipDeviceAttributeMultiprocessorCount, device >= 0 ? device : 0) != hipSuccess)
+        return fallback;
+    return cu > 0 ? cu : fallback;
+}
+
+/// FP32:FP64 throughput ratio (the CUDA attribute cudaDevAttrSingleToDoublePrecisionPerfRatio). HIP reports
+/// no value on AMD (the HIP enum entry is "Cuda only"), so this is a constant per GPU family, 0 = unknown.
+/// Claude Generated (Nov 2026, QM ROCm WP2): gfx12 = 28 from a measurement on the RX 9060 XT (gfx1200):
+/// FMA loop, 4096 x 256 threads, 8/16 independent chains, best of 5 launches, warm clocks: FP32 11.3 TFLOP/s,
+/// FP64 0.397 TFLOP/s, ratio 28.6 (19.6-25 in the first runs before the clock ramp); hipcc emitted no
+/// dual-issue (VOPD) FP32 instructions, so code that uses them can see up to twice this ratio.
+/// docs/QM_ROCM_STATUS.md, WP2. gfx11 (RDNA3) is NOT measured: the same constant is assumed because both
+/// families have the same FP64 rate per CU in AMD's specifications. Other families: 0.
+/// Used by -qm.gpu_eri_precision auto (qm_scf.cpp: FP32 phase for a ratio >= 16).
+inline int fp32ToFp64Ratio(int device)
+{
+    hipDeviceProp_t prop{};
+    if (hipGetDeviceProperties(&prop, device >= 0 ? device : 0) != hipSuccess) return 0;
+    const std::string arch = prop.gcnArchName;
+    // 28.6 measured on gfx1200 only (WP2); other architectures are not measured: 0 = unknown.
+    if (arch.rfind("gfx1200", 0) == 0) return 28;
+    return 0;
+}
+
+/// Free and total device memory of the current device in bytes (cudaMemGetInfo).
+inline bool memInfo(size_t& free_b, size_t& total_b)
+{
+    free_b = total_b = 0;
+    return hipMemGetInfo(&free_b, &total_b) == hipSuccess;
+}
+
+/// Non-blocking stream (cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking)).
+inline bool createStream(hipStream_t& s) { return hipStreamCreateWithFlags(&s, hipStreamNonBlocking) == hipSuccess; }
+
+/// Kernel timing with one event pair (the cudaEventRecord/ElapsedTime pattern of the CUDA files).
+/// Not copyable; the events are destroyed with the object.
+class EventTimer {
+public:
+    EventTimer() = default;
+    EventTimer(const EventTimer&) = delete;
+    EventTimer& operator=(const EventTimer&) = delete;
+    ~EventTimer()
+    {
+        if (m_e0) (void)hipEventDestroy(m_e0);
+        if (m_e1) (void)hipEventDestroy(m_e1);
+    }
+    bool create() { return hipEventCreate(&m_e0) == hipSuccess && hipEventCreate(&m_e1) == hipSuccess; }
+    bool start(hipStream_t s = nullptr) { return hipEventRecord(m_e0, s) == hipSuccess; }
+    bool stop(hipStream_t s = nullptr) { return hipEventRecord(m_e1, s) == hipSuccess; }
+    /// Milliseconds between start() and stop(); waits for the stop event. -1 on error.
+    float elapsedMs()
+    {
+        float ms = -1.0f;
+        if (hipEventSynchronize(m_e1) != hipSuccess || hipEventElapsedTime(&ms, m_e0, m_e1) != hipSuccess)
+            return -1.0f;
+        return ms;
+    }
+
+private:
+    hipEvent_t m_e0 = nullptr, m_e1 = nullptr;
+};
+
+// ---- 3. cuBLAS/cuSOLVER enums -> rocBLAS/rocSOLVER ----------------------------------------------
+
+constexpr rocblas_operation OP_N = rocblas_operation_none;       ///< CUBLAS_OP_N
+constexpr rocblas_operation OP_T = rocblas_operation_transpose;  ///< CUBLAS_OP_T
+constexpr rocblas_fill FILL_LOWER = rocblas_fill_lower;          ///< CUBLAS_FILL_MODE_LOWER
+constexpr rocblas_fill FILL_UPPER = rocblas_fill_upper;          ///< CUBLAS_FILL_MODE_UPPER
+constexpr rocblas_side SIDE_LEFT = rocblas_side_left;            ///< CUBLAS_SIDE_LEFT
+constexpr rocblas_side SIDE_RIGHT = rocblas_side_right;          ///< CUBLAS_SIDE_RIGHT
+constexpr rocblas_diagonal DIAG_NON_UNIT = rocblas_diagonal_non_unit;  ///< CUBLAS_DIAG_NON_UNIT
+constexpr rocblas_diagonal DIAG_UNIT = rocblas_diagonal_unit;          ///< CUBLAS_DIAG_UNIT
+constexpr rocblas_evect EIG_VECTOR = rocblas_evect_original;     ///< CUSOLVER_EIG_MODE_VECTOR
+constexpr rocblas_evect EIG_NOVECTOR = rocblas_evect_none;       ///< CUSOLVER_EIG_MODE_NOVECTOR
+
+// ---- 4. rocBLAS/rocSOLVER wrappers --------------------------------------------------------------
+// Argument order as in cuBLAS (handle, enums, sizes, alpha, A, lda, ..., beta, C, ldc); the scalars are
+// host pointers (rocblas_pointer_mode_host, the default, as cuBLAS's CUBLAS_POINTER_MODE_HOST).
+
+/// cublasCreate + cublasSetMathMode(CUBLAS_DEFAULT_MATH) (+ cublasSetStream when s is given).
+/// Also switches rocBLAS atomics off (see the header comment).
+inline rocblas_status createBlas(rocblas_handle& h, hipStream_t s = nullptr)
+{
+    rocblas_status st = rocblas_create_handle(&h);
+    if (st != rocblas_status_success) return st;
+    if ((st = rocblas_set_math_mode(h, rocblas_default_math)) != rocblas_status_success) return st;
+    if ((st = rocblas_set_atomics_mode(h, rocblas_atomics_not_allowed)) != rocblas_status_success) return st;
+    if (s) st = rocblas_set_stream(h, s);
+    return st;
+}
+
+/// cublasDestroy; safe on nullptr.
+inline void destroyBlas(rocblas_handle& h)
+{
+    if (h) (void)rocblas_destroy_handle(h);
+    h = nullptr;
+}
+
+/// cublasSetStream.
+inline rocblas_status setStream(rocblas_handle h, hipStream_t s) { return rocblas_set_stream(h, s); }
+
+/// cublasDgemm: C = alpha op(A) op(B) + beta C.
+inline rocblas_status gemm(rocblas_handle h, rocblas_operation ta, rocblas_operation tb, int m, int n, int k,
+    const double* alpha, const double* A, int lda, const double* B, int ldb, const double* beta, double* C, int ldc)
+{
+    return rocblas_dgemm(h, ta, tb, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
+}
+
+/// cublasSgemm (FP32 path of cuda/qm_gpu_ri_lowmem.cu).
+inline rocblas_status gemm(rocblas_handle h, rocblas_operation ta, rocblas_operation tb, int m, int n, int k,
+    const float* alpha, const float* A, int lda, const float* B, int ldb, const float* beta, float* C, int ldc)
+{
+    return rocblas_sgemm(h, ta, tb, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
+}
+
+/// cublasDgemv: y = alpha op(A) x + beta y.
+inline rocblas_status gemv(rocblas_handle h, rocblas_operation ta, int m, int n, const double* alpha,
+    const double* A, int lda, const double* x, int incx, const double* beta, double* y, int incy)
+{
+    return rocblas_dgemv(h, ta, m, n, alpha, A, lda, x, incx, beta, y, incy);
+}
+
+/// cublasDsyrk: C = alpha op(A) op(A)^T + beta C, only the `uplo` triangle of C is written.
+inline rocblas_status syrk(rocblas_handle h, rocblas_fill uplo, rocblas_operation t, int n, int k,
+    const double* alpha, const double* A, int lda, const double* beta, double* C, int ldc)
+{
+    return rocblas_dsyrk(h, uplo, t, n, k, alpha, A, lda, beta, C, ldc);
+}
+
+/// cublasSsyrk (FP32 path of cuda/qm_gpu_ri_lowmem.cu).
+inline rocblas_status syrk(rocblas_handle h, rocblas_fill uplo, rocblas_operation t, int n, int k,
+    const float* alpha, const float* A, int lda, const float* beta, float* C, int ldc)
+{
+    return rocblas_ssyrk(h, uplo, t, n, k, alpha, A, lda, beta, C, ldc);
+}
+
+/// cublasDsyr2k: C = alpha (op(A) op(B)^T + op(B) op(A)^T) + beta C, `uplo` triangle only.
+inline rocblas_status syr2k(rocblas_handle h, rocblas_fill uplo, rocblas_operation t, int n, int k,
+    const double* alpha, const double* A, int lda, const double* B, int ldb, const double* beta, double* C, int ldc)
+{
+    return rocblas_dsyr2k(h, uplo, t, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
+}
+
+/// cublasDtrsm: solves op(A) X = alpha B (side left) or X op(A) = alpha B (side right); X overwrites B.
+inline rocblas_status trsm(rocblas_handle h, rocblas_side side, rocblas_fill uplo, rocblas_operation t,
+    rocblas_diagonal diag, int m, int n, const double* alpha, const double* A, int lda, double* B, int ldb)
+{
+    return rocblas_dtrsm(h, side, uplo, t, diag, m, n, alpha, A, lda, B, ldb);
+}
+
+/// cublasDgemmStridedBatched: C_i = alpha op(A_i) op(B_i) + beta C_i for i < batch (strides in elements).
+inline rocblas_status gemmStridedBatched(rocblas_handle h, rocblas_operation ta, rocblas_operation tb, int m, int n,
+    int k, const double* alpha, const double* A, int lda, int64_t strideA, const double* B, int ldb, int64_t strideB,
+    const double* beta, double* C, int ldc, int64_t strideC, int batch)
+{
+    return rocblas_dgemm_strided_batched(h, ta, tb, m, n, k, alpha, A, lda, strideA, B, ldb, strideB, beta, C, ldc,
+        strideC, batch);
+}
+
+/// cusolverDnDsyevd: eigenvalues D (ascending) and, with EIG_VECTOR, eigenvectors in A of the symmetric
+/// n x n matrix A (`uplo` triangle read). E: device scratch of n doubles; info: device rocblas_int
+/// (0 = converged). Uses the handle's workspace (set it with syevdWorkspace + rocblas_set_workspace).
+inline rocblas_status syevd(rocblas_handle h, rocblas_evect evect, rocblas_fill uplo, int n, double* A, int lda,
+    double* D, double* E, rocblas_int* info)
+{
+    return rocsolver_dsyevd(h, evect, uplo, n, A, lda, D, E, info);
+}
+
+/// cusolverDnDsyevd_bufferSize: device workspace in bytes that syevd() needs for this n (no computation
+/// runs during the query). The pointers must be valid device arrays of the later call's sizes.
+/// Hand the buffer to the handle once: rocblas_set_workspace(h, ptr, bytes).
+inline rocblas_status syevdWorkspace(rocblas_handle h, rocblas_evect evect, rocblas_fill uplo, int n, double* A,
+    int lda, double* D, double* E, rocblas_int* info, size_t& bytes)
+{
+    bytes = 0;
+    rocblas_status st = rocblas_start_device_memory_size_query(h);
+    if (st != rocblas_status_success) return st;
+    const rocblas_status call = rocsolver_dsyevd(h, evect, uplo, n, A, lda, D, E, info);
+    st = rocblas_stop_device_memory_size_query(h, &bytes);
+    // in query mode the call reports rocblas_status_size_unchanged / size_increased instead of success
+    if (call != rocblas_status_success && call != rocblas_status_size_unchanged && call != rocblas_status_size_increased)
+        return call;
+    return st;
+}
+
+// Claude Generated (Nov 2026, QM ROCm WP3): workspace of a handle shared by several calls. A user-owned workspace
+// (rocblas_set_workspace) is used by EVERY rocBLAS/rocSOLVER call on that handle, gemm and syrk included, and a call
+// whose need exceeds it fails (rocblas_status_memory_error) instead of allocating. A handle that runs syevd next to
+// BLAS calls therefore measures all of them in one query: startWorkspaceQuery(h); each call once with its real sizes
+// and valid device pointers, each result checked with queryOk(); stopWorkspaceQuery(h, bytes); allocate; setWorkspace.
+// Nothing is computed in query mode. cuda/qm_gpu_scf.cu has no such step (cuBLAS keeps its own workspace, the
+// cuSOLVER work array is passed per call). syevdWorkspace() above is the single-call form.
+
+/// rocblas_start_device_memory_size_query: the following calls on h only report their workspace size.
+inline rocblas_status startWorkspaceQuery(rocblas_handle h) { return rocblas_start_device_memory_size_query(h); }
+
+/// rocblas_stop_device_memory_size_query: largest workspace (bytes) any call since startWorkspaceQuery() needed.
+inline rocblas_status stopWorkspaceQuery(rocblas_handle h, size_t& bytes)
+{
+    bytes = 0;
+    return rocblas_stop_device_memory_size_query(h, &bytes);
+}
+
+/// Status of a call made inside a size query: success, size_unchanged and size_increased all mean "measured".
+inline bool queryOk(rocblas_status s)
+{
+    return s == rocblas_status_success || s == rocblas_status_size_unchanged || s == rocblas_status_size_increased;
+}
+
+/// rocblas_set_workspace: hand a device buffer of `bytes` to the handle (user-owned: the caller frees it after the
+/// handle is destroyed or has been given another workspace).
+inline rocblas_status setWorkspace(rocblas_handle h, void* ptr, size_t bytes) { return rocblas_set_workspace(h, ptr, bytes); }
+
+} // namespace qmhip
