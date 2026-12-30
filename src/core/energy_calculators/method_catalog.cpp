@@ -119,7 +119,7 @@ const std::vector<MethodParamGroup> kGroups = {
     { "qm_cosx", "Seminumerical exchange (COSX / RIJCOSX)", "qm", { "exchange_method", "cosx_grid", "cosx_fit_overlap", "cosx_threshold" }, {},
       "-qm.exchange_method exact (default) is the reference; cosx is an approximation with a grid error (docs/QM_COSX.md); energy only, closed shell, CPU." },
     { "qm_grid", "Grid / DFT", "qm", { "grid", "grid_radial", "grid_partition", "grid_radii_adjust" }, {}, "" },
-    { "qm_xc", "Grid / DFT", "qm", { "xc_density_threshold", "xc_ao_threshold", "grid_response", "scf_pre_grid", "scf_pre_threshold", "xc_orbital_products", "xc_block_points" }, {}, "" },
+    { "qm_xc", "Grid / DFT", "qm", { "xc_density_threshold", "xc_ao_threshold", "grid_response", "scf_pre_grid", "scf_pre_threshold", "xc_orbital_products", "xc_block_points", "xc_ao_cache_mb" }, {}, "" },
     { "qm_vwn", "Grid / DFT", "qm", { "vwn_variant" }, {}, "VWN fit of LDA and B3LYP only." },
     { "qm_dispersion", "Dispersion", "qm", { "dispersion" }, {},
       "auto = from the method name (-d4 or not), d4 = add native D4 (pbe, b3lyp, tpss, scan only), none = drop it." },

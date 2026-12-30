@@ -402,6 +402,23 @@ QMEngine::QMEngine(QMFunctional functional, const json& config)
         m_xc_orbital_products = config["xc_orbital_products"].get<std::string>();
     m_xc.orbital_products = m_xc_orbital_products == "on" || m_xc_orbital_products == "true"
         || (m_xc_orbital_products == "auto" && m_functional == QMFunctional::GQC);
+    if (config.contains("xc_ao_cache_mb") && config["xc_ao_cache_mb"].is_number()) m_xc_ao_cache_mb = config["xc_ao_cache_mb"].get<double>();
+    m_xc.ao_cache_mb = m_xc_ao_cache_mb;
+    if (m_xc_ao_cache_mb < 0.0) {  // auto: 12 % of MemAvailable, at most 32 GB
+        double avail = 0.0;
+        if (std::FILE* fm = std::fopen("/proc/meminfo", "r")) {
+            char key[64];
+            long kb = 0;
+            char unit[16];
+            while (std::fscanf(fm, "%63s %ld %15s", key, &kb, unit) >= 2)
+                if (std::string(key) == "MemAvailable:") {
+                    avail = kb / 1024.0;
+                    break;
+                }
+            std::fclose(fm);
+        }
+        m_xc.ao_cache_mb = std::min(32000.0, 0.12 * avail);
+    }
     if (config.contains("xc_block_points") && config["xc_block_points"].is_number())
         m_xc_block_points = std::max(0, static_cast<int>(config["xc_block_points"].get<double>()));
     if (config.contains("scf_pre_threshold") && config["scf_pre_threshold"].is_number())

@@ -234,6 +234,12 @@ struct BlockScreen {
     double threshold = 0.0;
     std::vector<int> begin, count, shell_off, shells;
     long long fn_total = 0, fn_kept = 0;  ///< sum over blocks of nbf and of the kept functions (statistics)
+    /// AO values kept between SCF iterations (CPU meta-GGA, qmxc::buildVxcMeta with orbital products): per block the rows
+    /// [phi; d_x phi; d_y phi; d_z phi] (4 count x ns, row-major) and the kept function list. Belongs to the grid: dies with
+    /// this object (QMEngine::invalidateXC). state 0 = undecided, 1 = in use (filled block by block), 2 = off (budget).
+    mutable std::vector<std::vector<double>> ao_stack;
+    mutable std::vector<std::vector<int>> ao_cols;
+    mutable int ao_cache_state = 0;
     bool active() const { return threshold > 0.0 && !begin.empty(); }
     int nblocks() const { return static_cast<int>(begin.size()); }
     BlockScreen();

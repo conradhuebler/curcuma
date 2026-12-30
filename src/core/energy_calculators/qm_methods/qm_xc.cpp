@@ -628,6 +628,25 @@ void buildVxcMeta(const qmgrid::MolecularGrid& grid, const qmgrid::AOEvaluator& 
     Eigen::MatrixXd Wf;  // orbital products: P = Wf diag(sf) Wf^T
     Eigen::VectorXd sf;
     const bool orb = f.orbital_products && factorDensity(Pd, Wf, sf);
+    // AO cache (Dec 30, 2026): decided once per grid from the size of all blocks against -qm.xc_ao_cache_mb
+    bool use_cache = false;
+    if (orb && screened && f.ao_cache_mb > 0.0) {
+        if (screen->ao_cache_state == 0) {
+            double bytes = 0.0;
+            for (int bb = 0; bb < nblocks; ++bb) {
+                long long nf = 0;
+                for (int k = screen->shell_off[bb]; k < screen->shell_off[bb + 1]; ++k) nf += ao.shellFunctions(screen->shells[k]);
+                bytes += 32.0 * double(screen->count[bb]) * double(nf);
+            }
+            if (bytes <= f.ao_cache_mb * 1.0e6) {
+                screen->ao_stack.assign(nblocks, {});
+                screen->ao_cols.assign(nblocks, {});
+                screen->ao_cache_state = 1;
+            } else
+                screen->ao_cache_state = 2;
+        }
+        use_cache = screen->ao_cache_state == 1;
+    }
     std::vector<Eigen::MatrixXd> Vc(nchunks);
     std::vector<double> exc_c(nchunks, 0.0), ec_c(nchunks, 0.0), ne_c(nchunks, 0.0);
     std::vector<long> used_c(nchunks, 0);
@@ -648,12 +667,17 @@ void buildVxcMeta(const qmgrid::MolecularGrid& grid, const qmgrid::AOEvaluator& 
         Eigen::MatrixXd Pphi;
         for (int b = b0; b < b1; ++b) {
             int begin = 0, count = 0;
+            bool cached = false;
             if (screened) {
                 begin = screen->begin[b];
                 count = screen->count[b];
                 const int off = screen->shell_off[b], nsh = screen->shell_off[b + 1] - off;
                 if (nsh == 0) continue;  // no function reaches the block: rho = 0 there
-                ao.evaluateShells(grid.points, begin, count, 1, screen->shells.data() + off, nsh, blk, cols);
+                if (use_cache && !screen->ao_stack[b].empty()) {
+                    cols = screen->ao_cols[b];
+                    cached = true;
+                } else
+                    ao.evaluateShells(grid.points, begin, count, 1, screen->shells.data() + off, nsh, blk, cols);
             } else {
                 begin = b * block;
                 count = std::min(block, npts - begin);
@@ -664,14 +688,23 @@ void buildVxcMeta(const qmgrid::MolecularGrid& grid, const qmgrid::AOEvaluator& 
             const int ns = static_cast<int>(cols.size());
             Eigen::MatrixXd phi;
             Eigen::MatrixXd d[3];
-            RowMat A;  // orbital products: [phi; d_x phi; d_y phi; d_z phi], (4 count) x ns
+            const double* Aptr = nullptr;
+            RowMat Aown;  // orbital products: [phi; d_x phi; d_y phi; d_z phi], (4 count) x ns
             Vector rho, sigma, tau = Vector::Zero(count);
             if (orb) {
-                A.resize(4 * count, ns);
-                A.topRows(count) = blk.phi;
-                A.middleRows(count, count) = blk.dx;
-                A.middleRows(2 * count, count) = blk.dy;
-                A.bottomRows(count) = blk.dz;
+                if (!cached) {
+                    Aown.resize(4 * count, ns);
+                    Aown.topRows(count) = blk.phi;
+                    Aown.middleRows(count, count) = blk.dx;
+                    Aown.middleRows(2 * count, count) = blk.dy;
+                    Aown.bottomRows(count) = blk.dz;
+                    if (use_cache) {
+                        screen->ao_stack[b].assign(Aown.data(), Aown.data() + Aown.size());
+                        screen->ao_cols[b] = cols;
+                    }
+                }
+                Aptr = cached ? screen->ao_stack[b].data() : Aown.data();
+                const Eigen::Map<const RowMat> A(Aptr, 4 * count, ns);
                 Eigen::MatrixXd Ws(ns, Wf.cols());
                 for (int i = 0; i < ns; ++i) Ws.row(i) = Wf.row(cols[i]);
                 const RowMat Psi = A * Ws;  // (4 count) x r
@@ -734,21 +767,36 @@ void buildVxcMeta(const qmgrid::MolecularGrid& grid, const qmgrid::AOEvaluator& 
             if (!any) continue;
             Eigen::MatrixXd X;
             if (orb) {
-                // X = A^T B with B = [Y; wt/2 d_x; wt/2 d_y; wt/2 d_z]: one product with k = 4 count; X + X^T doubles the
-                // (symmetric) tau part, hence the factor 1/2 (wt already holds w v_tau / 2)
-                RowMat B(4 * count, ns);
+                // V block = phi^T Y + Y^T phi + sum_k d_k^T diag(w v_tau / 2) d_k. The tau part is symmetric: two rank updates
+                // (SYRK), one for the points with v_tau >= 0 and one for the others (weight |w v_tau / 2|), k = 3 count in all,
+                // half the flops of a general product; the first part is one product with k = count.
+                const Eigen::Map<const RowMat> A(Aptr, 4 * count, ns);
+                RowMat Yb(count, ns);
+                std::vector<int> pos_q, neg_q;
                 for (int q = 0; q < count; ++q) {
-                    const double wq = 0.5 * wv(q), hq = 0.5 * wt(q);
-                    for (int m = 0; m < ns; ++m) {
-                        const double ph = A(q, m), x = A(count + q, m), y = A(2 * count + q, m), z = A(3 * count + q, m);
-                        B(q, m) = wq * ph + gx(q) * x + gy(q) * y + gz(q) * z;
-                        B(count + q, m) = hq * x;
-                        B(2 * count + q, m) = hq * y;
-                        B(3 * count + q, m) = hq * z;
-                    }
+                    const double wq = 0.5 * wv(q);
+                    for (int m = 0; m < ns; ++m) Yb(q, m) = wq * A(q, m) + gx(q) * A(count + q, m) + gy(q) * A(2 * count + q, m) + gz(q) * A(3 * count + q, m);
+                    if (wt(q) >= 0.0)
+                        pos_q.push_back(q);
+                    else
+                        neg_q.push_back(q);
                 }
-                X = A.transpose() * B;
+                X = A.topRows(count).transpose() * Yb;
                 X += X.transpose().eval();
+                Eigen::MatrixXd T = Eigen::MatrixXd::Zero(ns, ns);
+                for (int sgn = 0; sgn < 2; ++sgn) {
+                    const std::vector<int>& qs = sgn == 0 ? pos_q : neg_q;
+                    if (qs.empty()) continue;
+                    RowMat Dk(3 * qs.size(), ns);
+                    for (size_t j = 0; j < qs.size(); ++j) {
+                        const int q = qs[j];
+                        const double sw = std::sqrt(std::abs(wt(q)));
+                        for (int k = 0; k < 3; ++k) Dk.row(k * qs.size() + j) = sw * A.row((k + 1) * count + q);
+                    }
+                    T.selfadjointView<Eigen::Lower>().rankUpdate(Dk.transpose(), sgn == 0 ? 1.0 : -1.0);
+                }
+                T.triangularView<Eigen::StrictlyUpper>() = T.transpose();
+                X += T;
             } else {
                 Eigen::MatrixXd Y = (0.5 * wv).asDiagonal() * phi;
                 Y.noalias() += gx.asDiagonal() * d[0];

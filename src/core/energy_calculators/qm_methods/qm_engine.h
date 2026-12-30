@@ -129,6 +129,9 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(xc_block_points, Int, 0,
           "Grid points per block of the CPU exchange-correlation build (the blocks are the unit of AO screening and of the matrix products; the block matrices should stay in cache). 0 = auto: 32 with the orbital products (gqc-rxn-3c), else 128. Measured on a 28-atom complex: 64 points 2.0 s, 128 points 2.3 s, 256 points 2.9 s, 32 points 1.7 s per meta-GGA V_xc build. Changes the summation order, so energies agree to rounding only.",
           "XC", {})
+    PARAM(xc_ao_cache_mb, Double, -1.0,
+          "CPU meta-GGA V_xc with the orbital products: keep the AO values and first derivatives of every grid block in memory between SCF iterations instead of recomputing them (equal results, bitwise). Budget in MB for all blocks; the cache is used only when all blocks fit. -1 = auto: 12 % of the available memory at the start, at most 32000 MB; 0 = off. Measured: AO evaluation is about a fifth of a V_xc build.",
+          "XC", {})
     PARAM(scf_pre_threshold, Double, 3.0e-2,
           "||dP||_F at which the -qm.scf_pre_grid stage hands over to the final grid.",
           "XC", {})
@@ -695,6 +698,7 @@ private:
     // energy of one iteration share one grid pass.
     qmxc::XCFunctional m_xc;                 // a_x = 1, no XC for HF
     double m_xc_rho_threshold = 1.0e-12;     // -qm.xc_density_threshold
+    double m_xc_ao_cache_mb = -1.0;              // -qm.xc_ao_cache_mb
     int m_xc_block_points = 0;                   // -qm.xc_block_points (0 = auto)
     std::string m_xc_orbital_products = "auto";  // -qm.xc_orbital_products
     std::string m_scf_pre_grid = "auto";      // -qm.scf_pre_grid (Dec 2026)
