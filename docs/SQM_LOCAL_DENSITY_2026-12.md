@@ -154,6 +154,27 @@ Threads, before the changes of the time per step (gfn2, energy only, one thread 
 | 2910 atoms, local | 46.4 s | 23.8 s | 12.6 s | 7.2 s (6.5x) |
 | 2910 atoms, eigensolves | - | 29.9 s | 16.8 s | 10.4 s (2.9x of 4x; local 3.3x) |
 
+## Correction steps on an NVIDIA GPU (Dec 30, 2026)
+
+`-gpu cuda -large_system_mode local` runs the conjugate-gradient steps (FP32) on one card; integrals, Fock matrix, residuals (FP64), orthonormalisation,
+density and gradient stay on the CPU. No device eigensolver and no resident SCF loop are set up. Code: `cuda/xtb_gpu_local.cu` behind `xtb_local_device.h`,
+plugin ABI 72; it must stay the loop of `LocalDensity::Impl::rotate`. Before this the combination warned "it has no GPU path" and ran the exact solve on the GPU.
+
+gfn2, single point with gradient, 8 threads (i9-10980XE), one RTX A4500, wall seconds of the whole run, median of 3 (spread at most 0.4 s):
+
+| atoms | `-gpu cuda` (exact) | local, CPU | local, `-gpu cuda` |
+|---:|---:|---:|---:|
+| 1410 (polymer) | 2.5 | 2.2 | 2.7 |
+| 2910 (polymer in water) | 7.5 | 12.1 | 6.4 |
+| 7320 (polymer) | fails (one run) | 44.0 | 16.5 |
+
+- Correction steps alone, one run each: 2910 atoms 7.6 to 1.4 s, 7320 atoms 31.5 to 3.4 s; 1410 atoms no gain.
+- GPU against CPU steps: energy within 5e-8 Eh, largest gradient component difference 1.6e-8 Eh/Angstrom (gfn2 1410, 2910, 7320; gfn1 1410: 4.8e-8).
+  `CURCUMA_LOCAL_DEVICE_CHECK=1` runs both on the same input and prints the largest difference of the correction (1410 atoms: 1.5e-8 at most).
+- The blocks are padded with zeros to the largest one and multiplied by `cublasSgemmBatched`.
+- Not done: more than one card, ROCm, SYCL, Vulkan (they warn and use the CPU); residuals, orthonormalisation and density (FP64) on the CPU. No ctest for
+  the device path. Not run: molecular dynamics, charged systems, cards other than the A4500.
+
 ## Charged systems
 
 Dec 28, 2026. The solver needs to know how many electron pairs belong to each piece (`planPieces()`):
