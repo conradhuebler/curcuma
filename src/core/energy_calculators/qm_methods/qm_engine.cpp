@@ -56,6 +56,7 @@ std::string functionalName(QMFunctional f)
         case QMFunctional::B3LYP: return "b3lyp";
         case QMFunctional::TPSS:  return "tpss";
         case QMFunctional::SCAN:  return "scan";
+        case QMFunctional::GQC:   return "gqc-rxn-3c";
         case QMFunctional::DoubleHybrid: return "dh";  // WP12: KS part of a double hybrid, label from m_xc
     }
     return "qm";
@@ -363,7 +364,19 @@ QMEngine::QMEngine(QMFunctional functional, const json& config)
     // WP11 stage 1 (Claude Generated, Oct 2026): meta-GGAs from the table in qm_xc.cpp, no parameters of their own
     if (m_functional == QMFunctional::TPSS || m_functional == QMFunctional::SCAN)
         qmxc::metaGGAFunctional(functionalName(m_functional), m_xc);
-    if (m_xc.needsTau() && CurcumaLogger::get_verbosity() >= 1) {
+    if (m_functional == QMFunctional::GQC) m_xc = qmxc::gqcRxn3cFunctional();
+    if (m_functional == QMFunctional::GQC) {
+        // Claude Generated (Dec 2026): the range-separated exchange exists for exact CPU integrals only (docs/GQC_RXN_3C.md);
+        // every other route would silently drop the erf part of K, so it is an error.
+        auto str = [&](const char* k) { return config.contains(k) && config[k].is_string() ? config[k].get<std::string>() : std::string(); };
+        auto flag = [&](const char* k) { return config.contains(k) && config[k].is_boolean() && config[k].get<bool>(); };
+        const std::string ri = str("ri"), ex = str("exchange_method");
+        if ((!ri.empty() && ri != "off" && ri != "j" && ri != "jk") || (!ex.empty() && ex != "exact") || flag("gpu_jk") || flag("gpu_scf"))
+            throw std::invalid_argument("gqc-rxn-3c: range-separated exchange is implemented on the host only (J/K, SCF loop, "
+                                        "gradient); -gpu runs the XC part on the device (-qm.exchange_method cosx, -qm.gpu_jk, "
+                                        "-qm.gpu_scf are errors); see docs/GQC_RXN_3C.md");
+    }
+    if (m_xc.needsTau() && m_functional != QMFunctional::GQC && CurcumaLogger::get_verbosity() >= 1) {
         // Grid hint from the WP11 measurements (def2-SVP, H2O..benzene, grid table in WP11_meta_gga.md): TPSS needs
         // about 99x974 for 1e-6 Eh (benzene: 2.4e-6 at sg3), SCAN converges slowly and non-monotonically in the
         // radial count (benzene: 4e-5 Eh at 250, 3e-6 at 300, 7e-7 at 400 radial points). No default is changed.
@@ -395,8 +408,36 @@ QMEngine::QMEngine(QMFunctional functional, const json& config)
     }
     if (config.contains("xc_density_threshold") && config["xc_density_threshold"].is_number())
         m_xc_rho_threshold = std::max(0.0, config["xc_density_threshold"].get<double>());
+    if (config.contains("scf_pre_grid") && config["scf_pre_grid"].is_string()) m_scf_pre_grid = config["scf_pre_grid"].get<std::string>();
+    if (config.contains("xc_orbital_products") && config["xc_orbital_products"].is_string())
+        m_xc_orbital_products = config["xc_orbital_products"].get<std::string>();
+    m_xc.orbital_products = m_xc_orbital_products == "on" || m_xc_orbital_products == "true"
+        || (m_xc_orbital_products == "auto" && m_functional == QMFunctional::GQC);
+    if (config.contains("xc_ao_cache_mb") && config["xc_ao_cache_mb"].is_number()) m_xc_ao_cache_mb = config["xc_ao_cache_mb"].get<double>();
+    m_xc.ao_cache_mb = m_xc_ao_cache_mb;
+    if (m_xc_ao_cache_mb < 0.0) {  // auto: 12 % of MemAvailable, at most 32 GB
+        double avail = 0.0;
+        if (std::FILE* fm = std::fopen("/proc/meminfo", "r")) {
+            char key[64];
+            long kb = 0;
+            char unit[16];
+            while (std::fscanf(fm, "%63s %ld %15s", key, &kb, unit) >= 2)
+                if (std::string(key) == "MemAvailable:") {
+                    avail = kb / 1024.0;
+                    break;
+                }
+            std::fclose(fm);
+        }
+        m_xc.ao_cache_mb = std::min(32000.0, 0.12 * avail);
+    }
+    if (config.contains("xc_block_points") && config["xc_block_points"].is_number())
+        m_xc_block_points = std::max(0, static_cast<int>(config["xc_block_points"].get<double>()));
+    if (config.contains("scf_pre_threshold") && config["scf_pre_threshold"].is_number())
+        m_scf_pre_threshold = config["scf_pre_threshold"].get<double>();
     if (config.contains("xc_ao_threshold") && config["xc_ao_threshold"].is_number())  // AO screening (Oct 2026)
         m_xc_ao_threshold = std::max(0.0, config["xc_ao_threshold"].get<double>());
+    // gqc-rxn-3c: the default 1e-12 becomes 1e-10 (ED10: energy changes 2e-11 Eh, gradient 6e-12 Eh/A, V_xc 9 % faster)
+    if (m_functional == QMFunctional::GQC && m_xc_ao_threshold == 1.0e-12) m_xc_ao_threshold = 1.0e-10;
     if (config.contains("scf_early_screening") && config["scf_early_screening"].is_number())
         m_scf_early_screening = config["scf_early_screening"].get<double>();
     if (config.contains("scf_early_switch") && config["scf_early_switch"].is_number())
@@ -770,6 +811,7 @@ bool QMEngine::UpdateMolecule()
     m_eri_ready = false;
     m_eri_active_ready = false;
     m_direct = qmint::DirectJK();
+    m_direct_erf = qmint::DirectJK();
     m_gpu_jk.reset();
     m_gpu_djk.reset();
     m_gpu_jk_checked = false;
@@ -789,6 +831,7 @@ void QMEngine::resetForNewMolecule()
     m_eri_ready = false;
     m_eri_active_ready = false;
     m_direct = qmint::DirectJK();
+    m_direct_erf = qmint::DirectJK();
     m_gpu_jk.reset();
     m_gpu_djk.reset();
     m_gpu_jk_checked = false;
@@ -886,6 +929,29 @@ double QMEngine::Calculation(bool gradient)
         m_scf_tight_now = want_tight;
         m_scf_continue = continue_tight;
         m_scf_tight_done = false;
+        // -qm.scf_pre_grid (Claude Generated, Dec 30, 2026): a first SCF on a coarse grid to a loose density threshold, the
+        // final SCF then continues from that density on the real grid (the same mechanism as tightening a converged SCF)
+        const std::string pre_grid = m_scf_pre_grid != "auto" ? m_scf_pre_grid : (m_functional == QMFunctional::GQC && m_nbf >= 200 ? "sg1" : "off");
+        if (!continue_tight && !m_open_shell && isKohnSham() && pre_grid != "off" && !m_pbc && m_wf_restart.empty()
+            && pre_grid != m_grid_options.level) {
+            const std::string level = m_grid_options.level, convergence = m_scf_convergence;
+            const double threshold = m_scf_threshold;
+            m_grid_options.level = pre_grid;
+            m_scf_convergence = "density";
+            m_scf_threshold = m_scf_pre_threshold;
+            m_scf_tight_now = false;
+            invalidateXC();
+            const bool pre_ok = runSCF();
+            m_grid_options.level = level;
+            m_scf_convergence = convergence;
+            m_scf_threshold = threshold;
+            m_scf_tight_now = want_tight;
+            invalidateXC();
+            if (CurcumaLogger::get_verbosity() >= 2)
+                CurcumaLogger::info(fmt::format("QM: coarse-grid pre-SCF on {}: {} after {} iterations; continuing on {}", pre_grid,
+                                                pre_ok ? "converged" : "not converged", m_scf_iterations, level));
+            m_scf_continue = pre_ok;
+        }
         bool ok = m_open_shell ? runUSCF() : runSCF();  // stage 5b: UHF/UKS in qm_uscf.cpp
         m_scf_continue = false;
         m_stability_report = json::object();
@@ -1090,6 +1156,7 @@ void QMEngine::buildOneElectronIntegrals()
     invalidateXC();  // WP5: DFT grid, AO evaluator (basis centres) and V_xc of the old geometry
     m_eri_active_ready = false;
     m_direct = qmint::DirectJK();
+    m_direct_erf = qmint::DirectJK();
     m_gpu_jk.reset();
     m_gpu_djk.reset();
     m_gpu_jk_checked = false;
@@ -1114,6 +1181,7 @@ void QMEngine::buildOneElectronIntegrals()
     m_Q = Q;
     m_eri_active_ready = false;  // geometry change invalidates the active ERI
     m_direct = qmint::DirectJK();
+    m_direct_erf = qmint::DirectJK();
     m_gpu_jk.reset();
     m_gpu_djk.reset();
     m_gpu_jk_checked = false;
@@ -1273,6 +1341,20 @@ bool QMEngine::computeGradient(bool defer_cpu_two_electron, bool& two_electron_d
                                                        m_Q.size() != 0 ? &m_Q : nullptr)
                     : qmint::gradientTwoElectron(m_gto_basis, Pc, m_atomcount, m_threads, m_eri_screening,
                                                  m_Q.size() != 0 ? &m_Q : nullptr);
+    }
+    if (ks && m_xc.omega > 0.0 && m_xc.exact_exchange_lr != 0.0 && !two_electron_deferred) {
+        // range-separated functional (GQC-Rxn-3c): the erf part of the exchange, CPU; refused where it has no path
+        if (on_device) {
+            m_gradient = Matrix::Zero(m_atomcount, 3);
+            m_gradient_failed = true;
+            m_gradient_error = "range-separated exchange (gqc-rxn-3c): the gradient exists for the CPU only (no -gpu)";
+            CurcumaLogger::error("QM: " + m_gradient_error);
+            return false;
+        }
+        // -qm.ri jk: the erf part was added by riGradientTwoElectron (erf-fitted); otherwise exact erf integrals
+        if (!(ri && m_ri_mode == "jk"))
+            g2 += qmint::gradientTwoElectronErfExchange(m_gto_basis, Pc, m_xc.exact_exchange_lr, m_xc.omega, m_atomcount,
+                                                        m_threads, m_eri_screening, m_Q.size() != 0 ? &m_Q : nullptr);
     }
     const auto t2 = std::chrono::steady_clock::now();
     const Matrix gn = calculateCoreRepulsionGradient();

@@ -10,6 +10,7 @@
  *   def2-SVP               <- basis_set_exchange/tests/sources/def2-svp.1.tm.bz2  (H-Rn)
  *   def2-SV(P)             <- basis_set_exchange/tests/sources/def2-sv(p).1.tm.bz2  (H-Rn)
  *   def2-SVPD              <- basis_set_exchange/tests/sources/def2-svpd.1.tm.bz2  (H-La, Hf-Rn)
+ *   ma-def2-SVP-pol        <- derived from the def2-SV(P) and def2-SVP entries above plus one diffuse s and p primitive (exponent/3, see ma_def2_svp_pol in the generator)  (H-Rn)
  *   def2-TZVP              <- basis_set_exchange/tests/sources/def2-tzvp.1.tm.bz2  (H-Rn)
  *   def2-TZVPP             <- basis_set_exchange/tests/sources/def2-tzvpp.1.tm.bz2  (H-Rn)
  *   def2-TZVPD             <- basis_set_exchange/tests/sources/def2-tzvpd.1.tm.bz2  (H-La, Hf-Rn)
@@ -82,6 +83,15 @@
  *     volume = {133},
  *     pages = {134105},
  *     doi = {10.1063/1.3484283}
+ *   }
+ *   @article{zheng2011madef2,
+ *     author = {Zheng, Jingjing and Xu, Xuefei and Truhlar, Donald G.},
+ *     title = {Minimally augmented {K}arlsruhe basis sets},
+ *     journal = {Theor. Chem. Acc.},
+ *     year = {2011},
+ *     volume = {128},
+ *     pages = {295--305},
+ *     doi = {10.1007/s00214-010-0846-z}
  *   }
  *   @article{pritchard2019bse,
  *     author = {Pritchard, Benjamin P. and Altarawy, Doaa and Didier, Brett and Gibson, Tara D. and Windus, Theresa L.},
@@ -267,6 +277,7 @@ const EmbeddedBasisSet kEmbeddedBasisSets[] = {
     { "def2-SVP", "data", kHeader_def2_SVP, kFooter_def2_SVP, kBlocks_def2_SVP, 86, "H-Rn", "def2-ECP" },
     { "def2-SV(P)", "data", kHeader_def2_SV_P_, kFooter_def2_SV_P_, kBlocks_def2_SV_P_, 86, "H-Rn", "def2-ECP" },
     { "def2-SVPD", "data", kHeader_def2_SVPD, kFooter_def2_SVPD, kBlocks_def2_SVPD, 86, "H-La, Hf-Rn", "def2-ECP" },
+    { "ma-def2-SVP-pol", "data", kHeader_ma_def2_SVP_pol, kFooter_ma_def2_SVP_pol, kBlocks_ma_def2_SVP_pol, 86, "H-Rn", "def2-ECP" },
     { "def2-TZVP", "data", kHeader_def2_TZVP, kFooter_def2_TZVP, kBlocks_def2_TZVP, 86, "H-Rn", "def2-ECP" },
     { "def2-TZVPP", "data", kHeader_def2_TZVPP, kFooter_def2_TZVPP, kBlocks_def2_TZVPP, 86, "H-Rn", "def2-ECP" },
     { "def2-TZVPD", "data", kHeader_def2_TZVPD, kFooter_def2_TZVPD, kBlocks_def2_TZVPD, 86, "H-La, Hf-Rn", "def2-ECP" },
@@ -295,7 +306,7 @@ const EmbeddedBasisSet kEmbeddedBasisSets[] = {
     { "MINIX", "data", kHeader_MINIX, kFooter_MINIX, kBlocks_MINIX, 86, "H-Rn", "MINIX-ECP" },
     { "MINIX-ECP", "ecp", kHeader_MINIX_ECP, kFooter_MINIX_ECP, kBlocks_MINIX_ECP, 86, "Rb-Rn", "" },
 };
-const int kEmbeddedBasisSetCount = 30;
+const int kEmbeddedBasisSetCount = 31;
 
 }  // namespace tables
 }  // namespace qmbasis

@@ -1402,7 +1402,7 @@ bool QMEngine::ensureXCGrid() const
     if (m_xc_ao_threshold > 0.0 && !m_pbc) {  // the Bloch evaluator maps several shells onto one function: no screen
         const auto ts = std::chrono::steady_clock::now();
         std::vector<int> begin, count;
-        qmgrid::sortGridBlocks(m_xc_grid, 128, begin, count);
+        qmgrid::sortGridBlocks(m_xc_grid, xcBlockPoints(), begin, count);
         if (!qmgrid::buildBlockScreen(m_xc_grid, m_xc_ao, m_xc_ao_threshold, begin, count, m_xc_screen, why)) {
             m_xc_screen = qmgrid::BlockScreen();
             if (CurcumaLogger::get_verbosity() >= 1)
@@ -1428,7 +1428,7 @@ bool QMEngine::ensureXCGrid() const
 // functions of the CPU path.
 bool QMEngine::ensureGpuXC() const
 {
-    if (!isKohnSham() || !gpuRequested() || m_gpu_xc_failed || m_pbc) return false;  // K1: no device path with a cell
+    if (!isKohnSham() || !gpuDeviceRequested() || m_gpu_xc_failed || m_pbc) return false;  // K1: no device path with a cell
     if (m_gpu_xc == "off" || m_gpu_xc == "false") return false;
     if (m_gpu_xc != "auto" && m_gpu_xc != "on" && m_gpu_xc != "true") {
         static bool warned = false;
@@ -1884,6 +1884,13 @@ bool QMEngine::gpuRequested() const
 {
     // stage 6a (Nov 2026): open shell uses the device J/K, XC and gradient parts too (qm_uscf.cpp); the host SCF loop
     // of UHF/UKS is counted there (qm_uhf_scf)
+    // GQC-Rxn-3c (Dec 2026): the erf exchange exists on the host only, so J/K, the SCF loop, the 2e gradient and RI stay
+    // there; the XC part alone runs on the device (ensureGpuXC uses gpuDeviceRequested)
+    return gpuDeviceRequested() && !rangeSeparated();
+}
+
+bool QMEngine::gpuDeviceRequested() const
+{
     return !(m_gpu == "none" || m_gpu == "cpu" || m_gpu.empty() || m_gpu_failed);
 }
 
@@ -2178,7 +2185,34 @@ void QMEngine::checkGpuDirectJK(const Matrix& P, const Matrix& J, const Matrix& 
 // J(P), K(P) in the active basis: from the stored tensor (device or host), or
 // integral-direct (device first with -gpu, Q-G3; shell-pair tables built on the first call
 // per geometry).
+// Range-separated exchange (GQC-Rxn-3c, Dec 2026): the HF exchange of the functional is
+//   a_SR K[1/r] + a_LR K[erf(omega r)/r]     (a_SR = exact_exchange, a_LR = exact_exchange_lr).
+// Everything downstream (Fock matrix, energy, SCF loops) multiplies the K it gets by exact_exchange, so K is returned as
+//   K' = K[1/r] + (a_LR / a_SR) K[erf(omega r)/r]
+// and the existing expressions F -= a_SR/2 K', E -= a_SR/4 Tr(P K') are the range-separated ones. Linear in P, so the
+// incremental builds of the direct SCF stay valid. The gradient adds the erf part separately (computeGradient).
 void QMEngine::buildJKExact(const Matrix& P, Matrix& J, Matrix& K) const
+{
+    buildJKExactBase(P, J, K);
+    if (isKohnSham() && m_xc.omega > 0.0 && m_xc.exact_exchange_lr != 0.0 && m_xc.exact_exchange != 0.0) {
+        Matrix Ke;
+        buildKErf(P, Ke);
+        K += (m_xc.exact_exchange_lr / m_xc.exact_exchange) * Ke;
+    }
+}
+
+void QMEngine::buildKErf(const Matrix& P, Matrix& K) const
+{
+    if (!m_direct_erf.ready()) {
+        m_direct_erf = qmint::DirectJK(m_gto_basis, m_eri_screening, m_Q.size() != 0 ? &m_Q : nullptr, m_xc.omega);
+        if (CurcumaLogger::get_verbosity() >= 2)
+            CurcumaLogger::info(fmt::format("QM: erf-attenuated exchange K[erf({:g} r)/r], integral-direct, CPU", m_xc.omega));
+    }
+    Matrix Je;
+    m_direct_quartets += m_direct_erf.build(P, Je, K, m_threads, m_direct_thr_now, m_eri_prim_density);
+}
+
+void QMEngine::buildJKExactBase(const Matrix& P, Matrix& J, Matrix& K) const
 {
     if (!useDirectSCF()) {
         if (ensureGpuJK() && gpuBuildJK(P, J, K)) return;

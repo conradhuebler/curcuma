@@ -53,6 +53,11 @@ bool supportsSpinPolarised(const XCFunctional& f, std::string& why);
 bool evaluatePointSpin(const XCFunctional& f, bool gga, double rho_min, double ra, double rb, double saa, double sab,
                        double sbb, double& ex, double& ec, double v[5]);
 
+/// Spin-polarised meta-GGA point (GQC-Rxn-3c only): ex, ec energy densities, v[0..6] = d/d(rho_a, rho_b, sigma_aa,
+/// sigma_ab (always 0), sigma_bb, tau_a, tau_b). Libxc-like floors: tau >= 1e-20, sigma_ss <= 8 rho_s tau_s. Claude Generated (Dec 2026).
+bool evaluatePointSpinMeta(const XCFunctional& f, double rho_min, double ra, double rb, double saa, double sbb, double ta,
+                           double tb, double& ex, double& ec, double v[7]);
+
 /// Result of one spin-polarised V_xc build.
 struct XCResultSpin {
     Matrix Va, Vb;          ///< V_xc,alpha and V_xc,beta (active AO basis, symmetric)

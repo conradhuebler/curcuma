@@ -90,5 +90,7 @@ private:
     std::string m_method_name;
     std::unique_ptr<curcuma::dispersion::D4DftDispersion> m_d4;  ///< WP12 stage 4, null without D4
     double m_e_disp = 0.0;
+    double m_e_srb = 0.0;       ///< GQC-Rxn-3c 1-SRB term (Eh), 0 for every other method
+    Matrix m_srb_gradient_bohr; ///< its gradient (Eh/Bohr)
     Matrix m_d4_gradient_bohr;
 };

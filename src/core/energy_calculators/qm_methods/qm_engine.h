@@ -87,6 +87,7 @@ enum class QMFunctional {
     B3LYP, ///< B3LYP hybrid (0.2 exact exchange, B88 + LYP, VWN per -qm.vwn_variant) -- WP7
     TPSS,  ///< TPSS meta-GGA (+ tau, rung 3; energy, gradient; CUDA XC) -- WP11 stages 1-3
     SCAN,  ///< SCAN meta-GGA (+ tau, rung 3; energy, gradient; CUDA XC) -- WP11 stages 1-3
+    GQC,   ///< GQC-Rxn-3c range-separated hybrid meta-GGA (closed shell, CPU) -- Dec 2026
     /// Double hybrid (WP12 stage 1, Oct 2026): the KS part only; its XC functional is handed in by
     /// DoubleHybridMethod through setXCFunctional() (table in double_hybrid_method.cpp), the PT2 part is
     /// computeRIMP2/computeMP2 on the KS orbitals.
@@ -116,7 +117,23 @@ BEGIN_PARAMETER_DEFINITION(qm)
           "XC", {})
     // AO screening per block of grid points (Claude Generated, Oct 2026): qmgrid::BlockScreen, CPU and device XC
     PARAM(xc_ao_threshold, Double, 1.0e-12,
-          "AO screening of the Kohn-Sham exchange-correlation part (lda/pbe/b3lyp; CPU and -gpu cuda): the grid points of every atom are sorted into compact blocks, and on each block only the shells whose basis functions or their first or second derivatives can reach this value (a rigorous bound from exponents and coefficients, AOEvaluator::shellRadii) enter density, V_xc and XC gradient. 0 = no screening, every block uses every function (the code path and results of before Oct 2026). Errors and timings: docs/QM_GPU_ROADMAP.md section 4.",
+          "gqc-rxn-3c: the value 1e-12 is replaced by 1e-10 (measured: energy 2e-11 Eh, gradient 6e-12 Eh/Angstrom, V_xc 9 % faster). AO screening of the Kohn-Sham exchange-correlation part (lda/pbe/b3lyp; CPU and -gpu cuda): the grid points of every atom are sorted into compact blocks, and on each block only the shells whose basis functions or their first or second derivatives can reach this value (a rigorous bound from exponents and coefficients, AOEvaluator::shellRadii) enter density, V_xc and XC gradient. 0 = no screening, every block uses every function (the code path and results of before Oct 2026). Errors and timings: docs/QM_GPU_ROADMAP.md section 4.",
+          "XC", {})
+    // Coarse-grid pre-SCF (Claude Generated, Dec 30, 2026)
+    PARAM(scf_pre_grid, String, "auto",
+          "Kohn-Sham closed shell: converge first on this coarse grid (a level name such as sg1 or a RADIALxANGULAR pair such as 35x110) to a loose density threshold, then continue from that density on the grid of -qm.grid until the usual convergence. The final energy and gradient are those of the -qm.grid grid; only the number of expensive iterations drops (the grid is the main cost of a meta-GGA iteration). off = one SCF on -qm.grid. auto (default) = sg1 for gqc-rxn-3c from 200 basis functions on (measured: 144 s to 81 s for a 51-atom Ru complex, same energy to 8 digits), off for every other method. Not used for open shell, periodic cells or a wavefunction restart.",
+          "XC", {})
+    PARAM(xc_orbital_products, String, "auto",
+          "CPU meta-GGA V_xc: form rho, grad rho and tau from the orbital values phi U (U = rank factor of the density matrix, about n_occ columns) instead of phi P (all basis functions): the forward products cost n_occ/n of the full ones and the backward step is one product of k = 4 x points. The result equals the full-product one to rounding (~1e-13), not bitwise. on | off | auto (default: on for gqc-rxn-3c, off for tpss/scan until their PySCF tests have been re-run with it).",
+          "XC", {})
+    PARAM(xc_block_points, Int, 0,
+          "Grid points per block of the CPU exchange-correlation build (the blocks are the unit of AO screening and of the matrix products; the block matrices should stay in cache). 0 = auto: 32 with the orbital products (gqc-rxn-3c), else 128. Measured on a 28-atom complex: 64 points 2.0 s, 128 points 2.3 s, 256 points 2.9 s, 32 points 1.7 s per meta-GGA V_xc build. Changes the summation order, so energies agree to rounding only.",
+          "XC", {})
+    PARAM(xc_ao_cache_mb, Double, -1.0,
+          "CPU meta-GGA V_xc with the orbital products: keep the AO values and first derivatives of every grid block in memory between SCF iterations instead of recomputing them (equal results, bitwise). Budget in MB for all blocks; the cache is used only when all blocks fit. -1 = auto: 12 % of the available memory at the start, at most 32000 MB; 0 = off. Measured: AO evaluation is about a fifth of a V_xc build.",
+          "XC", {})
+    PARAM(scf_pre_threshold, Double, 3.0e-2,
+          "||dP||_F at which the -qm.scf_pre_grid stage hands over to the final grid.",
           "XC", {})
     // WP8 (Claude Generated, Oct 2026): grid response of the Kohn-Sham nuclear gradient
     PARAM(grid_response, Bool, true,
@@ -687,6 +704,11 @@ private:
     // energy of one iteration share one grid pass.
     qmxc::XCFunctional m_xc;                 // a_x = 1, no XC for HF
     double m_xc_rho_threshold = 1.0e-12;     // -qm.xc_density_threshold
+    double m_xc_ao_cache_mb = -1.0;              // -qm.xc_ao_cache_mb
+    int m_xc_block_points = 0;                   // -qm.xc_block_points (0 = auto)
+    std::string m_xc_orbital_products = "auto";  // -qm.xc_orbital_products
+    std::string m_scf_pre_grid = "auto";      // -qm.scf_pre_grid (Dec 2026)
+    double m_scf_pre_threshold = 3.0e-2;      // -qm.scf_pre_threshold
     double m_xc_ao_threshold = 1.0e-12;      // -qm.xc_ao_threshold (AO screening, Oct 2026; 0 = off)
     mutable qmgrid::BlockScreen m_xc_screen; // blocks and kept shells of the current grid (empty: no screening)
     mutable qmgrid::MolecularGrid m_xc_grid;
@@ -811,6 +833,7 @@ private:
     std::string m_scf_direct = "auto";       // auto | on | off
     double m_eri_max_memory_mb = 4000.0;     // auto: largest stored ERI tensor
     mutable qmint::DirectJK m_direct;
+    mutable qmint::DirectJK m_direct_erf;  ///< K[erf(omega r)/r] of a range-separated functional (GQC-Rxn-3c), CPU
     // GPU J/K (Q-G1, Oct 2026): stored tensor resident on the device; -gpu cuda|auto.
     std::string m_gpu = "none";
     mutable std::unique_ptr<qmint::QMGpuJK> m_gpu_jk;
@@ -924,6 +947,10 @@ private:
     qmgrid::AOEvaluator periodicAOEvaluator() const;                                  ///< K1 Bloch AO values
     bool periodicGridWeightGradient(const Vector& edens, Matrix& g, std::string& why) const;  ///< K2
     mutable bool m_ri_failed = false;
+    mutable std::shared_ptr<qmri::RIJK> m_ri_erf;  ///< K of erf(omega r)/r fitted with the erf metric (range-separated hybrids)
+    mutable bool m_ri_erf_failed = false;
+    mutable std::shared_ptr<qmint::QMGpuRI> m_gpu_ri_erf_dev;  ///< device copy of the erf-fit tensor (K only)
+    bool gpuRIBuildErf(const Matrix& P, Matrix& Ke, const Eigen::MatrixXd* Vocc = nullptr) const;
     mutable double m_ri_build_ms = 0.0;
     mutable long m_ri_builds = 0;
     mutable double m_ri_factor_ms = 0.0;
@@ -939,6 +966,7 @@ private:
     void readRIConfig(const json& config);
     void resetRI();                          ///< new geometry / molecule
     bool ensureRI() const;                   ///< setup once per geometry; false = error reported
+    bool ensureRIErf() const;                ///< long-range (erf) fit for a range-separated functional with -qm.ri jk (GQC-Rxn-3c)
     bool gpuRIBuild(const Matrix& P, Matrix& J, Matrix* K, const Eigen::MatrixXd* Vocc = nullptr) const;
     void riDump(const std::string& prefix) const;
     // RI gradient (Claude Generated, Oct 2026): two-electron part of the RI energy gradient (Eh/Bohr);
@@ -1120,11 +1148,18 @@ private:
     void buildJK(const Matrix& P, Matrix& J, Matrix& K) const;
     // Exact J(P), K(P) from the stored tensor or integral-direct (useDirectSCF()).
     void buildJKExact(const Matrix& P, Matrix& J, Matrix& K) const;
+    /// J and K[1/r] exactly as buildJKExact did before the range separation (Dec 2026).
+    void buildJKExactBase(const Matrix& P, Matrix& J, Matrix& K) const;
+    /// K[erf(omega r)/r] of a range-separated functional, integral-direct on the CPU (Dec 2026).
+    void buildKErf(const Matrix& P, Matrix& K) const;
     bool useDirectSCF() const;
     bool basisHasFShells() const;   ///< any shell with l > 2
     // GPU J/K (Q-G1/Q-G2): ensureGpuJK() creates the device builder once per geometry --
     // device-built tensor first, else CPU tensor + upload; gpuBuildJK() runs one Fock build.
-    bool gpuRequested() const;
+    bool gpuRequested() const;  ///< device J/K, SCF loop, 2e gradient, RI: false for a range-separated hybrid (host erf K)
+    bool gpuDeviceRequested() const;
+    int xcBlockPoints() const { return m_xc_block_points > 0 ? m_xc_block_points : (m_xc.orbital_products ? 32 : 128); }  ///< points per AO block of the CPU XC part  ///< -gpu names a usable backend (XC alone may use it for a range-separated hybrid)
+    bool rangeSeparated() const { return m_xc.omega > 0.0 && m_xc.exact_exchange_lr != 0.0; }
     bool hostTensorAllowed() const;
     bool ensureGpuJK() const;
     bool gpuBuildJK(const Matrix& P, Matrix& J, Matrix& K) const;
@@ -1210,6 +1245,7 @@ private:
     /// J[Pa + Pb], K[Pa], K[Pb] on every J/K path (stored tensor, integral-direct, RI-J, RI-JK); a pure density
     /// functional builds J only (Ka = Kb = 0).
     void buildJKSpin(const Matrix& Pa, const Matrix& Pb, Matrix& J, Matrix& Ka, Matrix& Kb) const;
+    void buildJKSpinBase(const Matrix& Pa, const Matrix& Pb, Matrix& J, Matrix& Ka, Matrix& Kb) const;
     /// Stage 6a: one device two-density build (QMGpuJK::buildSpin); false + counted fallback `tag` on a device error.
     bool gpuBuildJKSpin(qmint::QMGpuJK* dev, const Matrix& Pa, const Matrix& Pb, Matrix& J, Matrix& Ka, Matrix& Kb,
                         const char* tag) const;
@@ -1231,5 +1267,7 @@ private:
     bool riGradientTwoElectronUHF(const Matrix& Pac, const Matrix& Pbc, Matrix& g2, std::string& info) const;
     /// RI part of the gradient of 1/2 Tr(P J[P]) - kx/4 Tr(P K[P]) for an active-basis density P (mode j: Coulomb only, the
     /// caller adds the exact exchange); shared by riGradientTwoElectron and riGradientTwoElectronUHF.
-    bool riGradientForDensity(const Matrix& P, double kx, Matrix& g2, std::string& info) const;
+    bool riGradientForDensity(const Matrix& P, double kx, Matrix& g2, std::string& info,
+                              const std::shared_ptr<qmri::RIJK>& fit = nullptr) const;
+    bool riGradientErf(const Matrix& P, double weight, Matrix& g, std::string& info) const;
 };

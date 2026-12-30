@@ -728,6 +728,30 @@ find_package(Python3 COMPONENTS Interpreter)
 add_test(NAME xtb_pair_blocks_d
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_xtb_pair_blocks.py $<TARGET_FILE:curcuma> ${CMAKE_CURRENT_SOURCE_DIR}/structures)
 set_tests_properties(xtb_pair_blocks_d PROPERTIES TIMEOUT 300 LABELS "gfn1;gfn2")
+# Claude Generated (Dec 2026): the gfn1/gfn2 checks written for Intel GPUs on CUDA (docs/SQM_PLATFORM_TASKS_2026-12.md, C1).
+# No "spin" mode: it asks for the rotation steps per spin.
+if(USE_CUDA)
+    find_package(Python3 COMPONENTS Interpreter)
+    foreach(_m sp options open periodic md fd)
+        add_test(NAME xtb_cuda_${_m}
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_xtb_sycl.py $<TARGET_FILE:curcuma>
+                         ${CMAKE_CURRENT_SOURCE_DIR}/structures ${_m})
+        set_tests_properties(xtb_cuda_${_m} PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "xtb_gpu;gpu" SKIP_RETURN_CODE 77
+            ENVIRONMENT "CURCUMA_CHECK_BACKEND=cuda")
+    endforeach()
+    if(NOT USE_SYCL)
+        add_executable(test_xtb_gpu_series test_xtb_gpu_series.cpp)
+        target_include_directories(test_xtb_gpu_series PRIVATE ${CMAKE_SOURCE_DIR})
+        target_link_libraries(test_xtb_gpu_series PRIVATE curcuma_core)
+        foreach(_m gfn2 gfn1)
+            add_test(NAME xtb_cuda_series_${_m}
+                     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_xtb_sycl.py $<TARGET_FILE:curcuma>
+                             ${CMAKE_CURRENT_SOURCE_DIR}/structures series_${_m} $<TARGET_FILE:test_xtb_gpu_series>)
+            set_tests_properties(xtb_cuda_series_${_m} PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "xtb_gpu;gpu" SKIP_RETURN_CODE 77
+                ENVIRONMENT "CURCUMA_PLUGIN_DIR=${CMAKE_BINARY_DIR};CURCUMA_CHECK_BACKEND=cuda")
+        endforeach()
+    endif()
+endif()
 # Claude Generated (Dec 2026): Intel GPUs, docs/GFNFF_SYCL.md. Separate from USE_CUDA/USE_ROCM: only the plugin is tested.
 if(USE_SYCL)
     find_package(Python3 COMPONENTS Interpreter)
@@ -1612,6 +1636,7 @@ add_subdirectory(qm_lmp2)  # Claude Generated (Oct 2026, WP15): local PNO-RI-MP2
 add_subdirectory(qm_grid)  # Claude Generated (Oct 2026, WP4): DFT quadrature grid vs PySCF, Lebedev order, N_el
 add_subdirectory(qm_lda)  # Claude Generated (Oct 2026, WP5): LDA kernels vs libxc, energies vs PySCF on the same grid
 add_subdirectory(qm_pbe)  # Claude Generated (Oct 2026, WP6): PBE kernels vs libxc, V_xc vs FD, energies vs PySCF on the same grid
+add_subdirectory(qm_gqc)  # Claude Generated (Dec 2026): GQC-Rxn-3c vs PySCF + reference plugin, FD gate
 add_subdirectory(qm_b3lyp)  # Claude Generated (Oct 2026, WP7): B88/LYP kernels vs libxc, hybrid energies vs PySCF on the same grid
 add_subdirectory(qm_mgga)  # Claude Generated (Oct 2026, WP11 stage 1): TPSS/SCAN kernels vs libxc, V_xc vs FD, energies vs PySCF
 add_subdirectory(qm_dft_grad)  # Claude Generated (Oct 2026, WP8): Kohn-Sham analytic gradient vs FD and PySCF, -opt

@@ -1970,6 +1970,93 @@ const std::unordered_map<std::string, CitationData>& database()
             "}"
         }},
 
+        // GQC-Rxn-3c (Dec 2026, Claude Generated; title, authors, journal and DOI of each entry checked against Crossref, content NOT read).
+        { "wb97mv", {
+            "omega-B97M-V range-separated hybrid meta-GGA (Mardirossian & Head-Gordon 2016)",
+            "Mardirossian, N.; Head-Gordon, M. J. Chem. Phys. 2016, 144, 214110 (DOI: 10.1063/1.4952647)",
+            "mardirossian2016wb97mv",
+            "@article{mardirossian2016wb97mv,\n"
+            "  author = {Mardirossian, Narbe and Head-Gordon, Martin},\n"
+            "  title = {$\\omega$B97M-V: A combinatorially optimized, range-separated hybrid, meta-GGA density functional with VV10 nonlocal correlation},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {2016},\n"
+            "  volume = {144},\n"
+            "  pages = {214110},\n"
+            "  doi = {10.1063/1.4952647}\n"
+            "}"
+        }},
+
+        { "b97mv", {
+            "B97M-V search (Mardirossian & Head-Gordon 2015)",
+            "Mardirossian, N.; Head-Gordon, M. J. Chem. Phys. 2015, 142, 074111 (DOI: 10.1063/1.4907719)",
+            "mardirossian2015b97mv",
+            "@article{mardirossian2015b97mv,\n"
+            "  author = {Mardirossian, Narbe and Head-Gordon, Martin},\n"
+            "  title = {Mapping the genome of meta-generalized gradient approximation density functionals: The search for {B97M-V}},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {2015},\n"
+            "  volume = {142},\n"
+            "  pages = {074111},\n"
+            "  doi = {10.1063/1.4907719}\n"
+            "}"
+        }},
+
+        { "gill1996erf", {
+            "Coulomb-attenuated exchange energy density functionals (Gill, Adamson, Pople 1996)",
+            "Gill, P. M. W.; Adamson, R. D.; Pople, J. A. Mol. Phys. 1996, 88, 1005-1009 (DOI: 10.1080/00268979609484488)",
+            "gill1996cam",
+            "@article{gill1996cam,\n"
+            "  author = {Gill, Peter M. W. and Adamson, Ross D. and Pople, John A.},\n"
+            "  title = {Coulomb-attenuated exchange energy density functionals},\n"
+            "  journal = {Mol. Phys.},\n"
+            "  year = {1996},\n"
+            "  volume = {88},\n"
+            "  pages = {1005--1009},\n"
+            "  doi = {10.1080/00268979609484488}\n"
+            "}"
+        }},
+
+        { "ma_def2", {
+            "ma-def2 minimally augmented basis sets (Zheng, Xu, Truhlar 2011)",
+            "Zheng, J.; Xu, X.; Truhlar, D. G. Theor. Chem. Acc. 2011, 128, 295-305 (DOI: 10.1007/s00214-010-0846-z)",
+            "zheng2011madef2",
+            "@article{zheng2011madef2,\n"
+            "  author = {Zheng, Jingjing and Xu, Xuefei and Truhlar, Donald G.},\n"
+            "  title = {Minimally augmented {K}arlsruhe basis sets},\n"
+            "  journal = {Theor. Chem. Acc.},\n"
+            "  year = {2011},\n"
+            "  volume = {128},\n"
+            "  pages = {295--305},\n"
+            "  doi = {10.1007/s00214-010-0846-z}\n"
+            "}"
+        }},
+
+        { "libxc2018", {
+            "Libxc (Lehtola et al. 2018): functional constants of PW92 (modified)",
+            "Lehtola, S.; Steigemann, C.; Oliveira, M. J. T.; Marques, M. A. L. SoftwareX 2018, 7, 1-5 (DOI: 10.1016/j.softx.2017.11.002)",
+            "lehtola2018libxc",
+            "@article{lehtola2018libxc,\n"
+            "  author = {Lehtola, Susi and Steigemann, Conrad and Oliveira, Micael J. T. and Marques, Miguel A. L.},\n"
+            "  title = {Recent developments in libxc --- A comprehensive library of functionals for density functional theory},\n"
+            "  journal = {SoftwareX},\n"
+            "  year = {2018},\n"
+            "  volume = {7},\n"
+            "  pages = {1--5},\n"
+            "  doi = {10.1016/j.softx.2017.11.002}\n"
+            "}"
+        }},
+
+        { "gqc_rxn_3c", {
+            "GQC-Rxn-3c v1.3 (jinzhezenggroup/gqc-rxn-3c, MIT licence; parameters taken from the repository, preprint NOT located)",
+            "jinzhezenggroup/gqc-rxn-3c, https://github.com/jinzhezenggroup/gqc-rxn-3c (v1.3; the preprint cited in the repository was not found, reference unchecked)",
+            "gqcrxn3c_repo",
+            "@misc{gqcrxn3c_repo,\n"
+            "  title = {{GQC-Rxn-3c} v1.3 (software and parameters)},\n"
+            "  howpublished = {\\url{https://github.com/jinzhezenggroup/gqc-rxn-3c}},\n"
+            "  note = {MIT licence; the associated preprint was not located, reference unchecked}\n"
+            "}"
+        }},
+
         { "pw92", {
             "PW92 local correlation (Perdew & Wang 1992)",
             "Perdew, J. P.; Wang, Y. Phys. Rev. B 1992, 45, 13244-13249 (DOI: 10.1103/PhysRevB.45.13244)",

@@ -42,6 +42,8 @@ bool supportsSpinPolarised(const XCFunctional& f, std::string& why)
             case XCKernel::PW92_C:
             case XCKernel::PBE_C:
             case XCKernel::LYP_C:
+            case XCKernel::GQC_X:
+            case XCKernel::GQC_C:
                 break;
             default:
                 why = "no spin-polarised form of the kernel " + kernelName(t.kernel)
@@ -60,6 +62,23 @@ bool evaluatePointSpin(const XCFunctional& f, bool gga, double rho_min, double r
                                         sbb, ex, ec, v);
 }
 
+
+// ---------------------------------------------------------------------------------------------------------------
+// GQC-Rxn-3c, spin-polarised (Claude Generated, Dec 2026; the form follows evaluate_b97m_rsh_xc_vxc of the repository
+// jinzhezenggroup/gqc-rxn-3c, rxn3c_model.py, MIT licence). Per spin channel s with n = rho_s, S = sigma_ss, T = tau_s:
+//   x2 = S / n^(8/3),  t = 2 T / n^(5/3),  w = (K - t)/(K + t),  u_c = g_c x2/(1 + g_c x2),
+//   e_x,s  = C_x n^(4/3) F_erf(omega/(2 k_F)) g_x(w, u_x),     e_ss,s = rho_s eps_PW92(rho_s, zeta = 1) g_ss(w, u_ss);
+// opposite spin: e_os = rho eps_PW92(rho, zeta) - sum_s rho_s eps_PW92(rho_s, 1), times g_os(w_os, u_os) with
+//   x2_os = (x2_a + x2_b)/2,  w_os = (K (t_a + t_b) - 2 t_a t_b)/(K (t_a + t_b) + 2 t_a t_b).
+// For rho_a = rho_b it equals the closed-shell kernel of qm_xc_kernels.h (ctest qm_gqc_uks_kernel). Shared with the device (qm_xc_spin_kernels.h).
+// ---------------------------------------------------------------------------------------------------------------
+bool evaluatePointSpinMeta(const XCFunctional& f, double rho_min, double ra, double rb, double saa, double sbb, double ta,
+                           double tb, double& ex, double& ec, double v[7])
+{
+    return kern::evaluatePointSpinMetaTerms(f.terms.data(), static_cast<int>(f.terms.size()), rho_min, ra, rb, saa, sbb, ta, tb,
+                                            ex, ec, v);
+}
+
 void buildVxcSpin(const qmgrid::MolecularGrid& grid, const qmgrid::AOEvaluator& ao, const Matrix& Pa, const Matrix& Pb,
                   const XCFunctional& f, double rho_threshold, int threads, XCResultSpin& out, int block)
 {
@@ -67,6 +86,8 @@ void buildVxcSpin(const qmgrid::MolecularGrid& grid, const qmgrid::AOEvaluator& 
     const int n = ao.nbf();
     const int npts = grid.size();
     const bool gga = f.needsGradient();
+    const bool meta = f.needsTau();  // GQC-Rxn-3c (Dec 2026): tau_a, tau_b and the v_tau term
+    const Eigen::MatrixXd Pad_(Pa), Pbd_(Pb);
     const double rho_min = kern::effectiveThreshold(gga, rho_threshold);
     if (block < 1) block = 128;
     const int nblocks = (npts + block - 1) / block;
@@ -94,7 +115,19 @@ void buildVxcSpin(const qmgrid::MolecularGrid& grid, const qmgrid::AOEvaluator& 
             qmgrid::densityOnBlock(blk, Pa, ra, gga ? &ga : nullptr);
             qmgrid::densityOnBlock(blk, Pb, rb, gga ? &gb : nullptr);
             Eigen::VectorXd wva = Eigen::VectorXd::Zero(count), wvb = Eigen::VectorXd::Zero(count);
+            Eigen::VectorXd wta = Eigen::VectorXd::Zero(count), wtb = Eigen::VectorXd::Zero(count);
             Eigen::MatrixXd ua = Eigen::MatrixXd::Zero(count, 3), ub = Eigen::MatrixXd::Zero(count, 3);
+            Vector taa = Vector::Zero(count), tbb = Vector::Zero(count);
+            if (meta) {  // tau_s = 1/2 sum_k sum_mn P_s,mn d_k phi_m d_k phi_n
+                const Eigen::MatrixXd dk[3] = { Eigen::MatrixXd(blk.dx), Eigen::MatrixXd(blk.dy), Eigen::MatrixXd(blk.dz) };
+                for (int k = 0; k < 3; ++k) {
+                    const Eigen::MatrixXd dPa = dk[k] * Pad_, dPb = dk[k] * Pbd_;
+                    for (int q = 0; q < count; ++q) {
+                        taa(q) += 0.5 * dk[k].row(q).dot(dPa.row(q));
+                        tbb(q) += 0.5 * dk[k].row(q).dot(dPb.row(q));
+                    }
+                }
+            }
             bool any = false;
             for (int q = 0; q < count; ++q) {
                 const double w = grid.weights(begin + q);
@@ -105,8 +138,13 @@ void buildVxcSpin(const qmgrid::MolecularGrid& grid, const qmgrid::AOEvaluator& 
                     sbb = gb.row(q).squaredNorm();
                     sab = ga.row(q).dot(gb.row(q));
                 }
-                double ex = 0.0, ec = 0.0, v[5];
-                if (!evaluatePointSpin(f, gga, rho_min, ra(q), rb(q), saa, sab, sbb, ex, ec, v)) continue;
+                double ex = 0.0, ec = 0.0, v[7] = { 0, 0, 0, 0, 0, 0, 0 };
+                if (meta) {
+                    if (!evaluatePointSpinMeta(f, rho_min, ra(q), rb(q), saa, sbb, taa(q), tbb(q), ex, ec, v)) continue;
+                    wta(q) = 0.5 * w * v[5];
+                    wtb(q) = 0.5 * w * v[6];
+                } else if (!evaluatePointSpin(f, gga, rho_min, ra(q), rb(q), saa, sab, sbb, ex, ec, v))
+                    continue;
                 ex_sum += w * ex;
                 ec_sum += w * ec;
                 ++used;
@@ -141,6 +179,13 @@ void buildVxcSpin(const qmgrid::MolecularGrid& grid, const qmgrid::AOEvaluator& 
             Va.noalias() += Xa.transpose();
             Vb.noalias() += Xb;
             Vb.noalias() += Xb.transpose();
+            if (meta) {
+                const Eigen::MatrixXd dk[3] = { dx, dy, dz };
+                for (int k = 0; k < 3; ++k) {
+                    Va.noalias() += dk[k].transpose() * (wta.asDiagonal() * dk[k]);
+                    Vb.noalias() += dk[k].transpose() * (wtb.asDiagonal() * dk[k]);
+                }
+            }
         }
         Vac[c] = std::move(Va);
         Vbc[c] = std::move(Vb);
@@ -174,6 +219,7 @@ void buildXCGradientSpin(const qmgrid::MolecularGrid& grid, const qmgrid::AOEval
     const int n = ao.nbf();
     const int npts = grid.size();
     const bool gga = f.needsGradient();
+    const bool meta = f.needsTau();
     const double rho_min = kern::effectiveThreshold(gga, rho_threshold);
     if (block < 1) block = 128;
     const int nblocks = (npts + block - 1) / block;
@@ -200,7 +246,18 @@ void buildXCGradientSpin(const qmgrid::MolecularGrid& grid, const qmgrid::AOEval
             qmgrid::densityOnBlock(blk, Pa, ra, gga ? &ga : nullptr);
             qmgrid::densityOnBlock(blk, Pb, rb, gga ? &gb : nullptr);
             Eigen::VectorXd wv[2] = { Eigen::VectorXd::Zero(count), Eigen::VectorXd::Zero(count) };
+            Eigen::VectorXd wt[2] = { Eigen::VectorXd::Zero(count), Eigen::VectorXd::Zero(count) };
             Eigen::MatrixXd u[2] = { Eigen::MatrixXd::Zero(count, 3), Eigen::MatrixXd::Zero(count, 3) };
+            Eigen::MatrixXd dPs[2][3];  // (d_j phi) P_s, meta only
+            Vector tau_s[2] = { Vector::Zero(count), Vector::Zero(count) };
+            if (meta) {
+                const Eigen::MatrixXd dk[3] = { Eigen::MatrixXd(blk.dx), Eigen::MatrixXd(blk.dy), Eigen::MatrixXd(blk.dz) };
+                for (int s = 0; s < 2; ++s)
+                    for (int k = 0; k < 3; ++k) {
+                        dPs[s][k] = dk[k] * (s == 0 ? Pad : Pbd);
+                        for (int q = 0; q < count; ++q) tau_s[s](q) += 0.5 * dk[k].row(q).dot(dPs[s][k].row(q));
+                    }
+            }
             bool any = false;
             for (int q = 0; q < count; ++q) {
                 const double w = grid.weights(begin + q);
@@ -210,8 +267,13 @@ void buildXCGradientSpin(const qmgrid::MolecularGrid& grid, const qmgrid::AOEval
                     sbb = gb.row(q).squaredNorm();
                     sab = ga.row(q).dot(gb.row(q));
                 }
-                double ex = 0.0, ec = 0.0, v[5];
-                if (!evaluatePointSpin(f, gga, rho_min, ra(q), rb(q), saa, sab, sbb, ex, ec, v)) continue;
+                double ex = 0.0, ec = 0.0, v[7] = { 0, 0, 0, 0, 0, 0, 0 };
+                if (meta) {
+                    if (!evaluatePointSpinMeta(f, rho_min, ra(q), rb(q), saa, sbb, tau_s[0](q), tau_s[1](q), ex, ec, v)) continue;
+                    wt[0](q) = 0.5 * w * v[5];
+                    wt[1](q) = 0.5 * w * v[6];
+                } else if (!evaluatePointSpin(f, gga, rho_min, ra(q), rb(q), saa, sab, sbb, ex, ec, v))
+                    continue;
                 out.edens(begin + q) = ex + ec;
                 ++used;
                 any = true;
@@ -251,6 +313,12 @@ void buildXCGradientSpin(const qmgrid::MolecularGrid& grid, const qmgrid::AOEval
                     T[0].noalias() += ((ux * xx) + (uy * xy) + (uz * xz)).cwiseProduct(PhiP);
                     T[1].noalias() += ((ux * xy) + (uy * yy) + (uz * yz)).cwiseProduct(PhiP);
                     T[2].noalias() += ((ux * xz) + (uy * yz) + (uz * zz)).cwiseProduct(PhiP);
+                }
+                if (meta) {  // tau: sum_j (w v_tau/2) d_k d_j phi_m (P_s d_j phi)_m
+                    const auto wtd = wt[s].asDiagonal();
+                    T[0].noalias() += wtd * (xx.cwiseProduct(dPs[s][0]) + xy.cwiseProduct(dPs[s][1]) + xz.cwiseProduct(dPs[s][2]));
+                    T[1].noalias() += wtd * (xy.cwiseProduct(dPs[s][0]) + yy.cwiseProduct(dPs[s][1]) + yz.cwiseProduct(dPs[s][2]));
+                    T[2].noalias() += wtd * (xz.cwiseProduct(dPs[s][0]) + yz.cwiseProduct(dPs[s][1]) + zz.cwiseProduct(dPs[s][2]));
                 }
                 for (int k = 0; k < 3; ++k) {
                     const Eigen::VectorXd colsum = T[k].colwise().sum().transpose();

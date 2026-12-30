@@ -427,6 +427,7 @@ struct Pair {
     const Shell* B = nullptr;
     std::vector<PrimPair> prims;
     double schwarz = 0.0;  ///< sqrt(max_comp |(ab|ab)|)
+    double omega = 0.0;    ///< > 0: the operator is erf(omega r)/r (RIOptions::omega; pairBlock reads it from the bra)
 };
 
 Pair makePair(const Shell& A, const Shell& B)
@@ -496,11 +497,18 @@ void pairBlock(const Pair& bra, const Pair& ket, std::vector<double>& out)
     for (const PrimPair& pb : bra.prims) {
         std::fill(G.begin(), G.end(), 0.0);
         for (const PrimPair& pk : ket.prims) {
-            const double p = pb.p, q = pk.p, rho = p * q / (p + q);
+            const double p = pb.p, q = pk.p;
+            double rho = p * q / (p + q);
+            double att = 1.0;  // erf(omega r)/r: rho -> rho w^2/(w^2 + rho), prefactor times sqrt(w^2/(w^2 + rho)) (docs/GQC_RXN_3C.md)
+            if (bra.omega > 0.0) {
+                const double o2 = bra.omega * bra.omega, f = o2 / (o2 + rho);
+                rho *= f;
+                att = std::sqrt(f);
+            }
             const double Wx = pb.Px - pk.Px, Wy = pb.Py - pk.Py, Wz = pb.Pz - pk.Pz;
             qmint::boysFunction(Ltot, rho * (Wx * Wx + Wy * Wy + Wz * Wz), F);
             coulombR0(Ltot, Wx, Wy, Wz, rho, F, R, lvl);
-            const double pref = 2.0 * std::pow(PI, 2.5) / (p * q * std::sqrt(p + q));
+            const double pref = 2.0 * std::pow(PI, 2.5) / (p * q * std::sqrt(p + q)) * att;
             for (int cc = 0; cc < nC; ++cc) {
                 const auto& lc = C.lmn[cc];
                 const double wc = pref * C.coef[cc][pk.ia];
@@ -1048,7 +1056,7 @@ Eigen::MatrixXd harmonicTransform(int L)
     return svd.matrixV().rightCols(2 * L + 1);
 }
 
-Matrix coulombMetric(const std::vector<Shell>& aux, bool spherical, int threads)
+Matrix coulombMetric(const std::vector<Shell>& aux, bool spherical, int threads, double omega)
 {
     const OutMap o = auxOutMap(aux, spherical);
     std::vector<Shell> units;
@@ -1056,7 +1064,10 @@ Matrix coulombMetric(const std::vector<Shell>& aux, bool spherical, int threads)
     for (const Shell& s : aux) units.push_back(unitShell(s));
     std::vector<Pair> pairs;
     pairs.reserve(aux.size());
-    for (size_t c = 0; c < aux.size(); ++c) pairs.push_back(makePair(aux[c], units[c]));
+    for (size_t c = 0; c < aux.size(); ++c) {
+        pairs.push_back(makePair(aux[c], units[c]));
+        pairs.back().omega = omega;
+    }
     Matrix J = Matrix::Zero(o.n, o.n);
     const int ns = (int)aux.size();
 #pragma omp parallel for schedule(dynamic) num_threads(std::max(1, threads))
@@ -1633,7 +1644,7 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
     // Metric (raw) and the Coulomb normalisation: every aux function scaled to (P|P) = 1. The fit is invariant to
     // it; it only puts the metric eigenvalues on a common scale for the eigen cutoff and the report.
     const auto t2 = std::chrono::steady_clock::now();
-    Matrix Jraw = coulombMetric(aux, opt.spherical_aux, threads);
+    Matrix Jraw = coulombMetric(aux, opt.spherical_aux, threads, opt.omega);
     const double t_2c = msSince(t2);
     Eigen::VectorXd dn(N);
     for (int P = 0; P < N; ++P) {
@@ -1665,13 +1676,17 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
     for (int A = 0; A < (int)osh.size(); ++A)
         for (int B = A; B < (int)osh.size(); ++B) {
             opairs.push_back(makePair(osh[A], osh[B]));
+            opairs.back().omega = opt.omega;
             oidx.push_back({ A, B });
         }
     dd->units.reserve(aux.size());
     for (const Shell& s : aux) dd->units.push_back(unitShell(s));
     std::vector<Pair>& apairs = dd->apairs;
     apairs.reserve(aux.size());
-    for (size_t c = 0; c < aux.size(); ++c) apairs.push_back(makePair(m_aux[c], dd->units[c]));  // m_aux: kept with the object
+    for (size_t c = 0; c < aux.size(); ++c) {
+        apairs.push_back(makePair(m_aux[c], dd->units[c]));  // m_aux: kept with the object
+        apairs.back().omega = opt.omega;
+    }
     // -qm.ri_3c_kernel (Claude Generated, Nov 22 2026): ket tables of the table kernel; without them fillRows runs pairBlock
     if (opt.kernel3c != "tables" && opt.kernel3c != "reference") {
         why = "unknown -qm.ri_3c_kernel '" + opt.kernel3c + "' (use tables|reference)";
@@ -6377,11 +6392,17 @@ void derivBlock(const Pair& bra, const Pair& ket, const double* W, bool wantB, d
         const double alpha = A.exps[pb.ia], beta = B.exps[pb.ib];
         std::fill(G.begin(), G.end(), 0.0);
         for (const PrimPair& pk : ket.prims) {
-            const double p = pb.p, q = pk.p, rho = p * q / (p + q);
+            const double p = pb.p, q = pk.p;
+            double rho = p * q / (p + q), att = 1.0;
+            if (ket.omega > 0.0) {  // erf(omega r)/r (GQC-Rxn-3c long-range fit, as pairBlock)
+                const double o2 = ket.omega * ket.omega, f = o2 / (o2 + rho);
+                rho *= f;
+                att = std::sqrt(f);
+            }
             const double Wx = pb.Px - pk.Px, Wy = pb.Py - pk.Py, Wz = pb.Pz - pk.Pz;
             qmint::boysFunction(Ltot, rho * (Wx * Wx + Wy * Wy + Wz * Wz), F);
             coulombR0(Ltot, Wx, Wy, Wz, rho, F, R, lvl);
-            const double pref = 2.0 * std::pow(PI, 2.5) / (p * q * std::sqrt(p + q));
+            const double pref = 2.0 * std::pow(PI, 2.5) / (p * q * std::sqrt(p + q)) * att;
             for (int cc = 0; cc < nC; ++cc) {
                 const auto& lc = C.lmn[cc];
                 const double wc = pref * C.coef[cc][pk.ia];
@@ -6742,6 +6763,7 @@ Matrix RIJK::threeIndexGradient(const std::vector<GTO::Orbital>& basis, const Ma
     const int threads = std::max(1, m_opt.threads);
     GradSetup gs;
     buildGradSetup(basis, Q, m_aux, m_opt.spherical_aux, gs);
+    for (Pair& ap : gs.apairs) ap.omega = m_opt.omega;  // erf-attenuated fit (0 = Coulomb)
     const int n = m_n, naux_sh = (int)m_aux.size(), npairs = (int)gs.oidx.size();
     // The derivative integrals are not bounded by the Schwarz factors of the undifferentiated ones
     // (factors 2 alpha), so the density-weighted screen runs two orders below the RI screening.
@@ -6948,6 +6970,7 @@ Matrix RIJK::metricGradient(const Eigen::MatrixXd& M2, int natoms) const
     apairsR.reserve(ns);
     for (int s = 0; s < ns; ++s) {
         apairs.push_back(makePair(m_aux[s], units[s]));
+        apairs.back().omega = m_opt.omega;  // erf-attenuated metric (0 = Coulomb)
         apairsR.push_back(makePairRaised(m_aux[s], units[s]));
     }
     const int nchunk = std::max(1, std::min(256, ns));  // Oct 2026 (WP8): thread-count independent sum
@@ -7138,6 +7161,9 @@ void QMEngine::resetRI()
     m_ri_auto_avail_mb = -1.0;
     m_ri.reset();
     m_ri_failed = false;
+    m_ri_erf.reset();
+    m_gpu_ri_erf_dev.reset();
+    m_ri_erf_failed = false;
     m_gpu_ri_dev.reset();
     m_gpu_ri_dev_compact = false;
     m_gpu_ri_checked = false;
@@ -7220,12 +7246,34 @@ void installDeviceExchange(const std::shared_ptr<qmri::RIJK>& ri, const std::str
 // exact path, exchange density only). Pc: cartesian density for the exact part.
 // On failure `info` holds the reason. The gradient needs the stored FP64 tensor: after a batched or FP32 SCF a
 // separate stored setup is made for it (same aux basis and options; error if it does not fit, Oct 2026).
+// Long-range exchange of a range-separated hybrid (GQC-Rxn-3c, Claude Generated, Dec 2026): E = -(a_LR/4) Tr(P K_erf[P]) with
+// the erf-fitted K, so its gradient is D_erf(P, a_LR) - D_erf(P, 0) (D as in riGradientTwoElectronUHF); `weight` 1 for the
+// closed-shell density, 1/2 with P = 2 Ps per spin. Adds to g; no-op without a range-separated functional.
+bool QMEngine::riGradientErf(const Matrix& P, double weight, Matrix& g, std::string& info) const
+{
+    if (!(m_ri_mode == "jk" && isKohnSham() && m_xc.omega > 0.0 && m_xc.exact_exchange_lr != 0.0)) return true;
+    if (!ensureRIErf()) {
+        info = "RI gradient: erf-fitted long-range exchange setup failed";
+        return false;
+    }
+    Matrix gk, g0;
+    std::string ik;
+    if (!riGradientForDensity(P, m_xc.exact_exchange_lr, gk, ik, m_ri_erf) || !riGradientForDensity(P, 0.0, g0, ik, m_ri_erf)) {
+        info = ik;
+        return false;
+    }
+    g += weight * (gk - g0);
+    info += ", erf-fitted long-range exchange";
+    return true;
+}
+
 bool QMEngine::riGradientTwoElectron(const Matrix& Pc, Matrix& g2, std::string& info) const
 {
     // WP8 (Oct 2026): Kohn-Sham weights the exchange part with a_x (0 for LDA/GGA, 0.2 for B3LYP)
     const double kx = isKohnSham() ? m_xc.exact_exchange : 1.0;
     Matrix g;
     if (!riGradientForDensity(m_density, kx, g, info)) return false;
+    if (!riGradientErf(m_density, 1.0, g, info)) return false;
     if (m_ri_mode == "j" && kx != 0.0) {
         const auto tk = std::chrono::steady_clock::now();
         if (kx == 1.0)
@@ -7258,6 +7306,8 @@ bool QMEngine::riGradientTwoElectronUHF(const Matrix& Pac, const Matrix& Pbc, Ma
         return false;
     }
     info = "J: " + i0;
+    for (const Matrix* Ps : { &m_density_a, &m_density_b })
+        if (!riGradientErf(Matrix(2.0 * (*Ps)), 0.5, g, info)) return false;
     if (kx == 0.0) {
         g2 = g;
         return true;
@@ -7290,9 +7340,9 @@ bool QMEngine::riGradientTwoElectronUHF(const Matrix& Pac, const Matrix& Pbc, Ma
 // caller adds the exact exchange). On failure `info` holds the reason. The gradient needs the stored FP64 tensor: after
 // a batched or FP32 SCF a separate stored setup is made for it (same aux basis and options; error if it does not fit,
 // Oct 2026). Body of the former riGradientTwoElectron (Oct 2026), split out unchanged in Nov 2026 (stage 5b).
-bool QMEngine::riGradientForDensity(const Matrix& P, double kx, Matrix& g2, std::string& info) const
+bool QMEngine::riGradientForDensity(const Matrix& P, double kx, Matrix& g2, std::string& info, const std::shared_ptr<qmri::RIJK>& fit) const
 {
-    if (!ensureRI()) {
+    if (!fit && !ensureRI()) {
         info = "RI gradient: density fitting setup failed (-qm.ri " + m_ri_mode + ")";
         return false;
     }
@@ -7319,7 +7369,7 @@ bool QMEngine::riGradientForDensity(const Matrix& P, double kx, Matrix& g2, std:
     // Not applied when the selection was found not worth it and every build was dense (the energy is the dense RI energy).
     // CURCUMA_QM_RI_LOCALK_GRAD_FORCE=1 lifts the refusal: only for measuring that error (doc section 11.2).
     const char* lk_gf = std::getenv("CURCUMA_QM_RI_LOCALK_GRAD_FORCE");
-    if (m_ri_k_local && m_ri_mode == "jk" && m_ri->localKActive() && !m_ri_lk_polish_now) {
+    if (!fit && m_ri_k_local && m_ri_mode == "jk" && m_ri->localKActive() && !m_ri_lk_polish_now) {
         if (m_ri_k_tau > 1.0e-6 && !(lk_gf && lk_gf[0] == '1')) {
             info = fmt::format("RI gradient refused with -qm.ri_k_local true and -qm.ri_k_tau {:g} > 1e-6 without -qm.ri_k_polish true: the "
                                "gradient would be that of the dense RI energy at the density of the truncated exchange, measured up to "
@@ -7347,9 +7397,13 @@ bool QMEngine::riGradientForDensity(const Matrix& P, double kx, Matrix& g2, std:
                "that of the projected tensor, not the dense RI energy; run the gradient with -qm.ri_qcomp_threshold 0";
         return false;
     }
-    std::shared_ptr<qmri::RIJK> ri = m_ri;
+    std::shared_ptr<qmri::RIJK> ri = fit ? fit : m_ri;
     std::string rebuilt;
-    if (!m_ri->storedFP64()) {
+    if (fit && !fit->storedFP64()) {
+        info = "RI gradient of the erf-fitted exchange needs the stored FP64 tensor";
+        return false;
+    }
+    if (!fit && !m_ri->storedFP64()) {
         const auto tr = std::chrono::steady_clock::now();
         std::string why;
         try {
@@ -7390,7 +7444,7 @@ bool QMEngine::riGradientForDensity(const Matrix& P, double kx, Matrix& g2, std:
     Matrix g3;
     std::string dev_info;
     bool on_device = false;
-    const std::string be = gpuGradBackend(m_gpu_ri_grad, "gpu_ri_grad", "qm_ri_grad", m_gpu_ri_grad_failed);
+    const std::string be = fit ? std::string() : gpuGradBackend(m_gpu_ri_grad, "gpu_ri_grad", "qm_ri_grad", m_gpu_ri_grad_failed);
     if (!be.empty()) {
         std::string dwhy;
         on_device = ri->threeIndexGradientDevice(m_gto_basis, Q, c, P, G, m_atomcount, be, m_gpu_device, g3, dev_info, dwhy);
@@ -7631,13 +7685,13 @@ bool QMEngine::ensureRI() const
         opt.k_tau = m_ri_k_tau;
         opt.k_loc = m_ri_k_loc;        // Claude Generated (Nov 21 2026, lever 1)
         opt.k_blocks = m_ri_k_blocks;
-        if (opt.k_local && gpuRequested() && m_gpu_ri != "off" && m_gpu_ri != "false" && !m_gpu_ri_failed) {
+        if (opt.k_local && gpuDeviceRequested() && m_gpu_ri != "off" && m_gpu_ri != "false" && !m_gpu_ri_failed) {
             m_gpu_ri_failed = true;
             curcuma::reportGpuFallback("qm_ri", "-qm.ri_k_local: the local RI-K has no device path, CPU RI builds");
         }
         // -qm.gpu_ri_kernel compact (Claude Generated, Nov 2026): the device takes the column-compact tensor as the CPU
         // builds it, so the setup stores it whenever it applies (as -qm.ri_colcompact true) unless it was switched off
-        const bool ri_dev = gpuRequested() && m_gpu_ri != "off" && m_gpu_ri != "false" && !m_gpu_ri_failed;
+        const bool ri_dev = gpuDeviceRequested() && m_gpu_ri != "off" && m_gpu_ri != "false" && !m_gpu_ri_failed;
         const bool cc_on_dev = ri_dev && m_gpu_ri_kernel == "compact" && m_ri_mode == "jk";
         const bool cc_dev = ri_dev && !cc_on_dev;
         if (cc_dev && m_ri_colcompact != "false") opt.colcompact = "false";
@@ -7666,20 +7720,20 @@ bool QMEngine::ensureRI() const
             !(m_ri_occ_threshold > 0.0) && !(m_ri_qcomp_threshold > 0.0)) {
             const double np = (double)m_nbf * (m_nbf + 1) / 2.0, N = (double)riAuxCount(sh, !m_cartesian_d);
             const double mb64 = N * np * 8.0 / 1.0e6, mb32 = mb64 / 2.0;
-            const bool dev_cap = gpuRequested() && m_gpu_max_memory_mb > 0.0;
+            const bool dev_cap = gpuDeviceRequested() && m_gpu_max_memory_mb > 0.0;
             fp32 = (mb64 > ri_limit && mb32 <= ri_limit) ||
                    (dev_cap && mb64 > m_gpu_max_memory_mb && mb32 <= m_gpu_max_memory_mb && mb32 <= ri_limit);
         }
         opt.fp32 = fp32;
         // host limit only: the setup prefers the column-compact FP64 tensor when that fits (Nov 19 2026)
-        opt.fp32_auto = fp32 && m_ri_mixed_precision == "auto" && !gpuRequested();
+        opt.fp32_auto = fp32 && m_ri_mixed_precision == "auto" && !gpuDeviceRequested();
         // -qm.gpu_ri_fit (Claude Generated, Oct 2026): the B = L^-1 T solve on the device when the RI
         // contractions will run there too. Failure before any write: host solve; after a partial write:
         // setup repeated without the device. Both counted as qm_ri_fit.
         const bool off = [](const std::string& v) { return v == "off" || v == "false"; }(m_gpu_ri_fit);
         const bool ri_off = m_gpu_ri == "off" || m_gpu_ri == "false";
         std::string fit_backend;
-        if (m_ri_mode == "jk" && !off && !ri_off && !m_gpu_ri_fit_failed && !m_gpu_ri_failed && gpuRequested()) {
+        if (m_ri_mode == "jk" && !off && !ri_off && !m_gpu_ri_fit_failed && !m_gpu_ri_failed && gpuDeviceRequested()) {
             fit_backend = m_gpu;
             if (fit_backend == "none" || !gpu_plugin::available(fit_backend)) {
                 curcuma::reportGpuFallback("qm_ri_fit", "no GPU plugin for -gpu " + m_gpu);
@@ -7754,7 +7808,7 @@ bool QMEngine::ensureRI() const
     m_ri_fp32_best = 0.0;
     m_ri_fp32_stall = 0;
     m_ri_fp32_builds = 0;
-    if ((m_ri->batched() || m_ri->fp32()) && gpuRequested() && m_gpu_ri != "off" && m_gpu_ri != "false" && !m_gpu_ri_failed) {
+    if ((m_ri->batched() || m_ri->fp32()) && gpuDeviceRequested() && m_gpu_ri != "off" && m_gpu_ri != "false" && !m_gpu_ri_failed) {
         const std::string backend = m_gpu;
         if (backend == "none" || !gpu_plugin::available(backend))
             curcuma::reportGpuFallback("qm_ri", "no GPU plugin for -gpu " + m_gpu);
@@ -7766,6 +7820,42 @@ bool QMEngine::ensureRI() const
         CurcumaLogger::info("QM: RI " + m_ri->stats());
     }
     if (const char* dump = std::getenv("CURCUMA_QM_RI_DUMP"); dump && dump[0] != '\0') riDump(dump);
+    return true;
+}
+
+// Long-range exchange fit of a range-separated hybrid (Claude Generated, Dec 2026, GQC-Rxn-3c): the same auxiliary set,
+// 3-index integrals (P|mn)_w and metric (P|Q)_w both of erf(w r)/r, as PySCF's DF with omega (df.py range_coulomb sets
+// omega on mol and auxmol). Plain stored setup, reference 3-index kernel; K only is used.
+bool QMEngine::ensureRIErf() const
+{
+    if (m_ri_erf) return true;
+    if (m_ri_erf_failed) return false;
+    std::string why;
+    try {
+        const std::string file = qmri::resolveAuxBasisFile(m_ri_aux, "jk");
+        const std::vector<qmri::Shell> sh = riAuxShells(file, m_atoms, m_geometry);
+        qmri::RIOptions opt;
+        opt.mode = "jk";
+        opt.metric = m_ri_metric;
+        opt.metric_cutoff = m_ri_metric_cutoff;
+        opt.screening = m_eri_screening;
+        opt.max_memory_mb = riMemoryLimitMB();
+        opt.spherical_aux = !m_cartesian_d;
+        opt.threads = m_threads;
+        opt.storage = "stored";
+        opt.kernel3c = "reference";
+        opt.colcompact = "false";
+        opt.omega = m_xc.omega;
+        auto ri = std::make_shared<qmri::RIJK>();
+        if (ri->setup(m_gto_basis, m_Q.size() != 0 ? &m_Q : nullptr, sh, opt, why)) m_ri_erf = ri;
+    } catch (const std::exception& e) {
+        why = e.what();
+    }
+    if (!m_ri_erf) {
+        m_ri_erf_failed = true;
+        CurcumaLogger::error("QM: long-range density fit (erf, -qm.ri jk with " + m_xc.name + ") not possible: " + why);
+        return false;
+    }
     return true;
 }
 
@@ -7812,12 +7902,27 @@ void QMEngine::buildJK(const Matrix& P, Matrix& J, Matrix& K) const
         return;
     }
     const auto t0 = std::chrono::steady_clock::now();
+    const Eigen::MatrixXd* ErfVocc = nullptr;  // occupied factor shared with the erf fit (jk, range-separated)
+    Eigen::MatrixXd Vshared;                   // storage of the shared factor
     if (m_ri_mode == "j") {
         Matrix Jx;
         buildJKExact(P, Jx, K);
         if (!gpuRIBuild(P, J, nullptr)) J = m_ri->coulomb(P);
     } else {
         const Eigen::MatrixXd* Vocc = riOccFactor(P);
+        // range-separated hybrid: one factorisation of P for the main fit and the erf fit (the same bits as each build's own)
+        if (!Vocc && m_xc.omega > 0.0 && m_xc.exact_exchange_lr != 0.0 && isKohnSham()) {
+            int npos_s = 0;
+            const auto tf = std::chrono::steady_clock::now();
+            Eigen::VectorXd sg;
+            if (qmxc::factorDensityRank(Eigen::MatrixXd(P), Vshared, sg))  // pivoted Cholesky: 10x cheaper than the eigensolve
+                npos_s = static_cast<int>(Vshared.cols());
+            else
+                qmri::RIJK::factorDensity(P, Vshared, npos_s);
+            m_ri_factor_ms += msGlue(tf);
+            if (npos_s == static_cast<int>(Vshared.cols())) Vocc = &Vshared;
+        }
+        ErfVocc = Vocc;
         m_ri_mp_last_exact = false;
         if (m_ri_mp_stage == 2 && m_ri_mp_refresh) {
             // mixed precision: exact FP64 build (batched) and the new correction exact - FP32-tensor build at this P
@@ -7840,6 +7945,16 @@ void QMEngine::buildJK(const Matrix& P, Matrix& J, Matrix& K) const
             }
         }
     }
+    if (m_ri_mode == "jk" && isKohnSham() && m_xc.omega > 0.0 && m_xc.exact_exchange_lr != 0.0 && m_xc.exact_exchange != 0.0) {
+        // range-separated hybrid: K' = K + (a_LR/a_SR) K_erf, the erf part from the erf-metric fit
+        if (!ensureRIErf()) {
+            K = Matrix::Constant(m_nbf, m_nbf, std::numeric_limits<double>::quiet_NaN());
+            return;
+        }
+        Matrix Je, Ke;
+        if (!gpuRIBuildErf(P, Ke, ErfVocc)) m_ri_erf->build(P, Je, &Ke, ErfVocc);
+        K += (m_xc.exact_exchange_lr / m_xc.exact_exchange) * Ke;
+    }
     m_ri_build_ms += msGlue(t0);
     ++m_ri_builds;
 }
@@ -7848,9 +7963,46 @@ void QMEngine::buildJK(const Matrix& P, Matrix& J, Matrix& K) const
 // Any device error: counted fallback "qm_ri", CPU from then on. Since Oct 2026 the tensor may also be FP32
 // (ri_mixed_precision) or streamed from host memory (-qm.gpu_ri_stream, qm_gpu_ri_lowmem.cu); batched storage
 // has no tensor, there the device only takes the exchange solve (installDeviceExchange).
+// Long-range exchange of a range-separated hybrid on the device (GQC-Rxn-3c, Claude Generated, Dec 30, 2026): K_erf from
+// the erf-fit tensor B (stored FP64, packed, mode jk) with the same device exchange contraction as the main fit
+// (QMGpuRI::exchange). False = host build (counted fallback "qm_ri" on a device error).
+bool QMEngine::gpuRIBuildErf(const Matrix& P, Matrix& Ke, const Eigen::MatrixXd* Vocc) const
+{
+    if (m_gpu_ri_failed || m_gpu_ri == "off" || m_gpu_ri == "false" || !gpuDeviceRequested() || !m_ri_erf) return false;
+    if (!m_ri_erf->storedFP64() || m_ri_erf->fp32() || m_ri_erf->batched() || m_ri_erf->sparse()) return false;
+    auto fail = [&](const std::string& what) {
+        m_gpu_ri_failed = true;
+        m_gpu_ri_erf_dev.reset();
+        curcuma::reportGpuFallback("qm_ri", what);
+        return false;
+    };
+    if (!m_gpu_ri_erf_dev) {
+        if (m_gpu == "none" || !gpu_plugin::available(m_gpu)) return fail("no GPU plugin for -gpu " + m_gpu);
+        std::string why;
+        const auto t0 = std::chrono::steady_clock::now();
+        m_gpu_ri_erf_dev = gpu_plugin::createQmRI(m_gpu, m_ri_erf->tensor().data(), (int)m_ri_erf->tensor().rows(), m_ri_erf->n(),
+                                                  m_gpu_device, why);
+        if (!m_gpu_ri_erf_dev) return fail("device erf RI setup not possible: " + why);
+        if (CurcumaLogger::get_verbosity() >= 2)
+            CurcumaLogger::info(fmt::format("QM: erf-fitted exchange contractions on {} ({:.1f} MB tensor uploaded in {:.1f} ms)",
+                                            m_gpu_ri_erf_dev->name(), m_ri_erf->tensorMB(), msGlue(t0)));
+    }
+    Eigen::MatrixXd Vown;
+    const Eigen::MatrixXd* Vp = Vocc;
+    int npos = Vocc ? (int)Vocc->cols() : 0;
+    if (!Vp) {
+        qmri::RIJK::factorDensity(P, Vown, npos);
+        Vp = &Vown;
+    }
+    Matrix Kd = Matrix::Zero(m_ri_erf->n(), m_ri_erf->n());
+    if (!m_gpu_ri_erf_dev->exchange(Vp->data(), (int)Vp->cols(), npos, Kd.data())) return fail("device erf exchange build failed");
+    Ke = Kd;
+    return true;
+}
+
 bool QMEngine::gpuRIBuild(const Matrix& P, Matrix& J, Matrix* K, const Eigen::MatrixXd* Vocc) const
 {
-    if (m_gpu_ri_failed || m_gpu_ri == "off" || m_gpu_ri == "false" || !gpuRequested()) return false;
+    if (m_gpu_ri_failed || m_gpu_ri == "off" || m_gpu_ri == "false" || !gpuDeviceRequested()) return false;
     if (m_ri->batched()) return false;
     if (m_ri->sparse()) {  // Claude Generated (Nov 2026): no device path for the sparse tensor, counted once
         m_gpu_ri_failed = true;

@@ -45,7 +45,29 @@
 #include "xtb_gpu_integrals_device.cuh"
 #include "src/core/energy_calculators/qm_methods/parameters/xtb_params_extra.hpp"
 #include "src/core/energy_calculators/qm_methods/cuda/xtb_distributed_eigensolver.h"
-#ifdef USE_SYCL
+// Claude Generated (Dec 2026): the SCF steps written for Intel GPUs on CUDA (C4 of docs/SQM_PLATFORM_TASKS_2026-12.md). The
+// SYCL runtime's triangle products become full GEMMs, and there are no 16-bit product parts (plain FP32).
+#define XTB_CARD_STEPS 1
+#ifndef USE_SYCL
+namespace {
+struct SyclrtParts { explicit SyclrtParts(int) {} void set(int) {} };
+enum Product { P_FC, P_ROTATE, P_ANGLES, P_BLOCKS, P_OVERLAP, P_SERIES, P_DENSITY, P_DENSITY_REST, P_FC_OCC64, P_CORRECT64, P_EXACT_REST, P_W, P_COUNT };
+inline int productParts(Product, int) { return 0; }
+inline cublasStatus_t syclrtDgemmtUpper(cublasHandle_t h, int n, int k, const double* A, int lda, const double* B, int ldb, double* C, int ldc)
+{ const double one = 1.0, zero = 0.0; return cublasDgemm(h, CUBLAS_OP_T, CUBLAS_OP_N, n, n, k, &one, A, lda, B, ldb, &zero, C, ldc); }
+inline cublasStatus_t syclrtDgemmtLowerNT(cublasHandle_t h, int n, int k, const double* A, int lda, const double* B, int ldb, double* C, int ldc)
+{ const double one = 1.0, zero = 0.0; return cublasDgemm(h, CUBLAS_OP_N, CUBLAS_OP_T, n, n, k, &one, A, lda, B, ldb, &zero, C, ldc); }
+inline cublasStatus_t syclrtSsyr2kLower(cublasHandle_t h, int n, int k, const float* A, int lda, const float* B, int ldb, float* C, int ldc)
+{ const float one = 1.0f, zero = 0.0f; return cublasSsyr2k(h, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_N, n, k, &one, A, lda, B, ldb, &zero, C, ldc); }
+inline cublasStatus_t syclrtSgemmtLowerNT(cublasHandle_t h, int n, int k, const float* A, int lda, const float* B, int ldb, float* C, int ldc)
+{ const float one = 1.0f, zero = 0.0f; return cublasSgemm(h, CUBLAS_OP_N, CUBLAS_OP_T, n, n, k, &one, A, lda, B, ldb, &zero, C, ldc); }
+inline cublasStatus_t syclrtSgemmtUpperTN(cublasHandle_t h, int n, int k, const float* A, int lda, const float* B, int ldb, float* C, int ldc)
+{ const float one = 1.0f, zero = 0.0f; return cublasSgemm(h, CUBLAS_OP_T, CUBLAS_OP_N, n, n, k, &one, A, lda, B, ldb, &zero, C, ldc); }
+inline cublasStatus_t syclrtDotF(cublasHandle_t h, size_t n, const float* x, const float* y, double* r)
+{ float f = 0.0f; const cublasStatus_t s = cublasSdot(h, static_cast<int>(n), x, 1, y, 1, &f); *r = f; return s; }
+inline cudaError_t syclrtPeerCopy(void*, cudaStream_t, const void*, cudaStream_t, size_t, bool) { return cudaErrorNotSupported; }
+} // namespace
+#else
 #include "src/core/energy_calculators/qm_methods/host_lapack.h"
 #include "../../sycl/xtb_split.h"
 #include "src/core/energy_calculators/qm_methods/xtb_pieces.h"
@@ -277,11 +299,7 @@ struct XtbGpuContext::Impl {
     double             mp_dmp3 = 3.0, mp_dmp5 = 4.0;
     /// Claude Generated (Dec 2026): integrals and gradient by shell pairs, atom-pair kernels with fewer operations (k_*_short), D4
     /// three-body term in FP32, pair list kept over geometries (setPairKernels, -gpu_pair_kernels). Off: the former kernels.
-#ifdef USE_SYCL
-    bool pair_kernels = true;
-#else
-    bool pair_kernels = false;   // not measured on NVIDIA cards
-#endif
+    bool pair_kernels = true;   // CUDA since Dec 27, 2026 (measured on RTX A4500)
     /// Claude Generated (Dec 2026): D4 three-body term with FP32 triples into dAtmEat, dAtmGrad, dAtmDcn (see k_atm32_triples).
     CudaBuffer<float> dAtmV, dAtmC, dAtmSc6;
     CudaBuffer<double> dAtmPart;
@@ -671,7 +689,7 @@ struct XtbGpuContext::Impl {
     CudaBuffer<double> dCprev64, dPsT64, dPsGov64, dPsWork64;
     void releasePseudoDiag()
     {
-#ifdef USE_SYCL
+#if XTB_CARD_STEPS
         if (cprev_valid && dCprev32.ptr && carry_max > 0 && !loop_open && loop_nao >= pseudoEarlyMinNao()) {
             dCarry = std::move(dCprev32);
             carry_n = loop_nao;
@@ -679,7 +697,7 @@ struct XtbGpuContext::Impl {
         }
 #endif
         dCprev32.free(); dPsT.free(); dPsGov.free(); dPsWork.free(); dPsG.free(); dPsStats.free(); dPsMax.free();
-#ifdef USE_SYCL
+#if XTB_CARD_STEPS
         if (fc_valid && dPsT64.ptr) dFcT = std::move(dPsT64);   // the gradient still needs it
 #endif
         dCprev64.free(); dPsT64.free(); dPsGov64.free(); dPsWork64.free();
@@ -703,7 +721,7 @@ struct XtbGpuContext::Impl {
     /// Claude Generated (Oct 2026, parity item C2): dense density P = Cs Cs^T with Cs(:,k) = sqrt(occ_k) C(:,k) by dsyrk on the
     /// occupied columns (half the flops of the GEMM), lower triangle mirrored. Opt-in: CURCUMA_GPU_DENSITY_SYRK=1.
     bool densitySyrk(int n, int ncol);
-#ifdef USE_SYCL
+#if XTB_CARD_STEPS
     /// Claude Generated (Dec 2026): pattern density as block matrix products, see the definition.
     bool densityPatternBlocks(int n, int ncol, double* Psp, bool fp32, bool converted = false);   ///< converted: dDbCwf, dDbCf are set
     bool exactOverlapTimesC(int n, int no, const double* C, const float* Cf, float* O, float* G, float* W, double* X, double* dS_diag);
@@ -744,18 +762,29 @@ struct XtbGpuContext::Impl {
         const float*     of = nullptr;    ///< the orbitals on the first card that C copies
     } second;
     /// Orbitals split by rows over the cards (xtb_split.h, Claude Generated, Dec 2026): CURCUMA_GPU_SPLIT = number of cards, 0 = off. No dense matrix then: F in dSpF.
+#ifdef USE_SYCL
     std::unique_ptr<XtbSplitOrbitals> split;
+#endif
     std::vector<cudaStream_t> split_streams;
     CudaBuffer<double> dSpF;
     bool split_on = false, split_first = false;
-    static int splitCards() { static const int v = [] { const char* e = std::getenv("CURCUMA_GPU_SPLIT"); return e && *e ? std::atoi(e) : 0; }(); return v; }
+    static int splitCards()
+    {
+#ifndef USE_SYCL   // split orbitals need xtb_split.h (SYCL)
+        return 0;
+#endif
+        static const int v = [] { const char* e = std::getenv("CURCUMA_GPU_SPLIT"); return e && *e ? std::atoi(e) : 0; }(); return v;
+    }
     bool splitWanted() const { return splitCards() > 0 && sparse && !loop_open && !spin_channels && !pot_pbc && !dens_compl; }
     bool splitBegin(int n);
     bool splitMolecules(const std::vector<std::vector<int>>& ao, const std::vector<int>& off, const std::vector<int>& first, const std::vector<int>& place, const std::vector<double>& c,
                         const std::vector<std::vector<float>>& large);
     void splitRelease()
     {
-        split.reset(); split_on = false;
+#ifdef USE_SYCL
+        split.reset();
+#endif
+        split_on = false;
         for (cudaStream_t s : split_streams) cudaStreamDestroy(s);
         split_streams.clear();
         dSpF.free();
@@ -807,7 +836,7 @@ struct XtbGpuContext::Impl {
     int  lprobe_fail_left = -2;                        ///< CURCUMA_GPU_FAIL_LPROBE=k: corrupt the factor k times (-2: not read yet)
     long lprobe_recomputes = 0;                        ///< factors recomputed after a failed probe
     int  pseudoDiagStep64(int n);
-#ifdef USE_SYCL
+#if XTB_CARD_STEPS
     /// Claude Generated (Dec 2026): the FP64 step for the occupied orbitals only, see the definition. 1 = done, 0 = not applicable
     /// (F and the vectors untouched), -1 = failed after the FP32 vectors were changed (F untouched),
     /// -2 = failed while F was overwritten.
@@ -868,6 +897,9 @@ struct XtbGpuContext::Impl {
     bool carryOrbitals(int n);
     static bool fragWanted(int n)   ///< CURCUMA_GPU_FRAG_START: smallest number of basis functions for it (default 2000), 0 = off
     {
+#ifndef USE_SYCL   // the start from the single molecules is not ported to CUDA
+        (void)n; return false;
+#endif
         static const int from = [] { const char* e = std::getenv("CURCUMA_GPU_FRAG_START"); return e && *e ? std::atoi(e) : 2000; }();
         return from > 0 && n >= from;
     }
@@ -883,12 +915,15 @@ struct XtbGpuContext::Impl {
     /// Claude Generated (Dec 2026): dL still holds the full symmetric S of this geometry. With carried orbitals no SCF step needs the
     /// Cholesky factor (gramWithS instead of L^T C); ensureFactor computes it when a full solve or an FP64 step asks for it.
     bool l_pending = false;
-#ifdef USE_SYCL
+#if XTB_CARD_STEPS
     /// Claude Generated (Dec 2026): large molecule for the memory of this card (the FP64 step needs about 100 bytes per n^2). Then buffers are
     /// released as soon as they are idle, and dL is dropped (l_dropped, l_pending): the steps use S from the pair list, ensureFactor builds
     /// the factor again if a full solve asks for it. CURCUMA_GPU_TIGHT_MEMORY=1/0: always/never.
     bool tightMemory(int n) const
     {
+#ifndef USE_SYCL   // CUDA: buffers and the factor are kept, as before
+        (void)n; return false;
+#endif
         static const int wanted = [] { const char* e = std::getenv("CURCUMA_GPU_TIGHT_MEMORY"); return e && *e ? std::atoi(e) : -1; }();
         if (wanted >= 0) return wanted > 0;
         static const double total = [] { size_t f = 0, t = 0; return cudaMemGetInfo(&f, &t) == cudaSuccess ? static_cast<double>(t) : 0.0; }();
@@ -6895,7 +6930,7 @@ inline cusolverStatus_t potrf(cusolverDnHandle_t h, int n, double* M, double* w,
 { return cusolverDnDpotrf(h, CUBLAS_FILL_MODE_UPPER, n, M, n, w, lw, info); }
 } // namespace pseudo_blas
 
-#ifdef USE_SYCL
+#if XTB_CARD_STEPS
 // M += 1 (Claude Generated, Dec 2026).
 __global__ void k_add_unit(float* __restrict__ M, int n)
 {
@@ -6992,23 +7027,23 @@ int XtbGpuContext::Impl::orthonormaliseOccF(int n, int no, const float* L, float
 }
 #endif
 
-#ifdef USE_SYCL
+#if XTB_CARD_STEPS
 // t_i = sum_a theta_ai^2, one block per column, and the largest t_i (bits as in k_pseudo_theta). Claude Generated (Dec 2026).
 __global__ void k_theta_colsq(const float* __restrict__ theta, float* __restrict__ t, int nv, unsigned int* __restrict__ maxbits)
 {
-    extern __shared__ float sred[];
+    extern __shared__ float sredf[];
     const size_t off = static_cast<size_t>(blockIdx.x) * nv;
     float acc = 0.0f;
     for (int a = threadIdx.x; a < nv; a += blockDim.x) acc += theta[off + a] * theta[off + a];
-    sred[threadIdx.x] = acc;
+    sredf[threadIdx.x] = acc;
     __syncthreads();
     for (int s = blockDim.x >> 1; s > 0; s >>= 1) {
-        if (threadIdx.x < s) sred[threadIdx.x] += sred[threadIdx.x + s];
+        if (threadIdx.x < s) sredf[threadIdx.x] += sredf[threadIdx.x + s];
         __syncthreads();
     }
     if (threadIdx.x == 0) {
-        t[blockIdx.x] = sred[0];
-        atomicMax(maxbits, __float_as_uint(sred[0]));
+        t[blockIdx.x] = sredf[0];
+        atomicMax(maxbits, __float_as_uint(sredf[0]));
     }
 }
 
@@ -7144,7 +7179,7 @@ bool XtbGpuContext::Impl::edgeEigenvalue(int m, const double* g, bool highest, i
  * Returns 1 on success, 0 when the step was rejected before C was touched (small gap or a large
  * rotation), -1 on a failure after C was modified.
  */
-#ifdef USE_SYCL
+#if XTB_CARD_STEPS
 __global__ void k_set_diag_f(const double* __restrict__ d, float* __restrict__ O, int n)
 {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -7635,7 +7670,7 @@ bool XtbGpuContext::Impl::ensureFactor(int n)
 #endif
 }
 
-#ifdef USE_SYCL
+#if XTB_CARD_STEPS
 // M_kk = sum_i C_ik T_ik in FP64 (n columns of length len, M with leading dimension ld). Claude Generated (Dec 2026).
 __global__ void k_gram_diag2(const float* __restrict__ C, const float* __restrict__ T, float* __restrict__ M, int nc, int len, int ld)
 {
@@ -7784,6 +7819,9 @@ void XtbGpuContext::Impl::releaseSecond()
 /// Second card wanted and set up for this pattern? A failure switches it off for the rest of the run (Claude Generated, Dec 2026).
 bool XtbGpuContext::Impl::twoReady(int n, int no)
 {
+#ifndef USE_SYCL   // the second card needs copies between the SYCL queues
+    (void)n; (void)no; return false;
+#endif
     static const int wanted = [] { const char* e = std::getenv("CURCUMA_GPU_TWO_CARDS"); return e && *e ? std::atoi(e) : 0; }();
     if (!wanted || second_failed || !patternWanted(n, no, pt_packed, 0.8)) return false;
     SecondCard& h = second;
@@ -8069,6 +8107,7 @@ bool XtbGpuContext::Impl::blockOrbitals(int n, int m, const CudaBuffer<int>& idx
     return true;
 }
 
+#ifdef USE_SYCL
 /**
  * Orbitals of the single molecules as start of the first SCF step (Claude Generated, Dec 2026). A large system is a set of molecules: atoms
  * closer than 1.3 (r_i + r_j) belong together. Each molecule is diagonalised in its block of F and S; all occupied orbitals come first, then
@@ -8501,6 +8540,36 @@ bool XtbGpuContext::splitWeightedDensity(int n, bool multipole)
     return false;
 }
 
+#else
+// Claude Generated (Dec 2026): the start from the single molecules and the split orbitals are not ported to CUDA.
+bool XtbGpuContext::Impl::fragmentOrbitals(int n)
+{
+    return false;
+}
+bool XtbGpuContext::Impl::pieceOrbitals(int n, const std::vector<int>& z, const std::vector<double>& n0, const std::vector<int>& ao2at,
+                                        const std::vector<std::vector<int>>& bonds, std::string& why)
+{
+    return false;
+}
+bool XtbGpuContext::Impl::splitMolecules(const std::vector<std::vector<int>>& ao, const std::vector<int>& off, const std::vector<int>& first,
+                                         const std::vector<int>& place, const std::vector<double>& c, const std::vector<std::vector<float>>& large)
+{
+    return false;
+}
+bool XtbGpuContext::Impl::splitBegin(int n)
+{
+    return false;
+}
+bool XtbGpuContext::splitSolve(bool fp32)
+{
+    return false;
+}
+bool XtbGpuContext::splitWeightedDensity(int n, bool multipole)
+{
+    return false;
+}
+#endif
+
 bool XtbGpuContext::Impl::carryOrbitals(int n)
 {
     if (!dCarry.ptr || carry_n != n || carry_no != loop_nocc_pairs || loop_open || dens_compl) return false;
@@ -8577,7 +8646,7 @@ bool XtbGpuContext::Impl::pseudoDiagStep(int n)
     return true;
 }
 
-#ifdef USE_SYCL
+#if XTB_CARD_STEPS
 // R = T - X diag(g), columns k of length n, in FP64, stored in FP32 (Claude Generated, Dec 2026).
 __global__ void k_pseudo_residual(const double* __restrict__ T, const double* __restrict__ X, const double* __restrict__ g,
                                   float* __restrict__ R, int n, size_t total)
@@ -9522,7 +9591,7 @@ bool XtbGpuContext::Impl::scaleByGoo(const double* C, const double* G, double* C
 }
 #endif
 
-#ifdef USE_SYCL
+#if XTB_CARD_STEPS
 // O = 2 G without its diagonal, full matrix from the upper triangle of G (Claude Generated, Dec 2026).
 __global__ void k_offdiag2_f(const float* __restrict__ G, float* __restrict__ O, int n, size_t total)
 {
@@ -9600,7 +9669,7 @@ int XtbGpuContext::Impl::pseudoDiagStep64(int n)
     const int no = loop_nocc_pairs, nv = n - no;
     if (no <= 0 || nv <= 0) return 0;
     const size_t nn = static_cast<size_t>(n) * n;
-#ifdef USE_SYCL
+#if XTB_CARD_STEPS
     const int occ = pseudoDiagStepOcc64(n);
     if (occ == 1) return 1;
     if (occ == -2) return -1;
@@ -10091,8 +10160,13 @@ void XtbGpuContext::setPseudoDiagonalisation(bool on, double max_dq, int max_ste
 void XtbGpuContext::setPseudoEarlyMaxDq(double dq) { if (m_impl) m_impl->pseudo_early_max_dq = dq; }
 void XtbGpuContext::setPseudoOccupiedOnly(bool on)
 {
+#if XTB_CARD_STEPS
 #ifdef USE_SYCL
     if (m_impl) m_impl->pseudo_occ64 = on;
+#else   // CUDA: on since Dec 28, 2026; CURCUMA_GPU_OCC_STEP=0 = full FP64 pseudo steps
+    static const bool wanted = [] { const char* e = std::getenv("CURCUMA_GPU_OCC_STEP"); return !(e && *e == '0'); }();
+    if (m_impl) m_impl->pseudo_occ64 = on && wanted;
+#endif
 #else
     (void)on;
 #endif
@@ -10141,7 +10215,7 @@ bool XtbGpuContext::eigensolveResidentFock(double* eps_out, bool fp32, int n_eig
 {
     Impl& I = *m_impl;
     const int n = I.resident_n;
-#ifdef USE_SYCL
+#if XTB_CARD_STEPS
     I.fc_valid = false;
     ++I.solve_count;
     if (I.split_on) { ++I.scf_steps; return splitSolve(fp32); }
@@ -10244,7 +10318,7 @@ bool XtbGpuContext::eigensolveResidentFock(double* eps_out, bool fp32, int n_eig
         if (I.pseudo_fp64 && n >= I.pseudo_fp64_min_nao && !fp32) {   // an FP64 solve seeds the FP64 pseudo steps directly
             try {
                 I.dCprev64.ensure(static_cast<int>(nn));
-#ifdef USE_SYCL
+#if XTB_CARD_STEPS
                 I.cprev64_occ_only = false;
 #endif
                 I.cprev64_valid = cudaMemcpyAsync(I.dCprev64.ptr, I.dC.ptr, sizeof(double) * nn,
@@ -10762,7 +10836,7 @@ bool XtbGpuContext::densityPatternDistributed(int n, int ncol, bool for_weighted
     return true;
 }
 
-#ifdef USE_SYCL
+#if XTB_CARD_STEPS
 // Entries [e0, e0 + ne) of the pattern (columns j0 ..) from the block T = Cw(j0:n, :) C(j0:j0+w, :)^T, lower triangle mirrored.
 template <class R>
 __global__ void k_density_gather(int e0, int ne, int j0, int ldt, const int* __restrict__ row, const int* __restrict__ col,
@@ -12768,7 +12842,7 @@ bool XtbGpuContext::buildFockIntoC(int n, bool multipole)
 {
     Impl& I = *m_impl;
     cudaStream_t stream = I.stream;
-#ifdef USE_SYCL
+#if XTB_CARD_STEPS
     I.fc_valid = false;
 #endif
     if (I.sparse) {
@@ -13803,7 +13877,7 @@ bool XtbGpuContext::rotatedWeightedDensity(int n, const double* we, int ncol, bo
     cudaStream_t stream = I.stream;
     const size_t nn = static_cast<size_t>(n) * n;
     const double one = 1.0, zero = 0.0;
-#ifdef USE_SYCL
+#if XTB_CARD_STEPS
     const bool fractional = I.loop_open && I.fr_ready;
     if (fractional && ncol > I.fr_m) return false;
 #else
@@ -13814,7 +13888,7 @@ bool XtbGpuContext::rotatedWeightedDensity(int n, const double* we, int ncol, bo
     CudaBuffer<double> Cbak, Goo, Cw;
     const double* Co = I.dC.ptr;
     const double* T = nullptr;   // F C_o
-#ifdef USE_SYCL
+#if XTB_CARD_STEPS
     if (!fractional) T = fockTimesC(n, no, multipole);
     static const bool w64 = std::getenv("CURCUMA_GPU_W_FP64") != nullptr;   // the FP64 products, for comparison
     if (T && !w64 && I.pseudo_occ64 && no == I.loop_nocc_pairs && I.dP.n >= static_cast<int>(nn)) {
@@ -13839,7 +13913,7 @@ bool XtbGpuContext::rotatedWeightedDensity(int n, const double* we, int ncol, bo
     }
     if (cublasDgemm(I.cublas, CUBLAS_OP_T, CUBLAS_OP_N, no, no, n, &one, Co, n, T, n, &zero, Goo.ptr, no) != CUBLAS_STATUS_SUCCESS) return false;
     double scale = 2.0;
-#ifdef USE_SYCL
+#if XTB_CARD_STEPS
     I.dFcT.free();
     if (fractional) {
         I.dOcc.upload(we, no, stream);
@@ -17334,7 +17408,7 @@ bool XtbGpuContext::computeGradient(const double* P, const double* C, const doub
         // Claude Generated (Dec 2026): the occupied block of the pseudo step, not the caller's count of orbitals with
         // occupation > 1e-12. The step accepts gaps from 30 kT on, where the LUMO still holds up to 3e-7; counted here it would
         // enter W with the full weight 2 (CsI and Cl2, GFN1: gradient wrong by up to 0.27 Eh/A).
-#ifdef USE_SYCL
+#if XTB_CARD_STEPS
         const bool fractional = m_impl->loop_open && m_impl->fr_ready;   // after fractionalStep(): all orbitals with electrons
         if (fractional && nocc_orbs > m_impl->fr_m) return false;
         if (!fractional)
@@ -17344,7 +17418,7 @@ bool XtbGpuContext::computeGradient(const double* P, const double* C, const doub
         CudaBuffer<double> Cbak, Goo;
         const double* Co = m_impl->dC.ptr;
         const double* T = nullptr;    // F C_o
-#ifdef USE_SYCL
+#if XTB_CARD_STEPS
         if (pc_resident && !fractional) T = fockTimesC(nao, no, with_mp);
 #else
         const double two = 2.0;
@@ -17363,7 +17437,7 @@ bool XtbGpuContext::computeGradient(const double* P, const double* C, const doub
             Co = Cbak.ptr;
             T = m_impl->dCw.ptr;
         }
-#ifdef USE_SYCL
+#if XTB_CARD_STEPS
         if (fractional) {   // C_o G, G = 2 C^T F C among the full orbitals, f e on the diagonal of the partly occupied ones (eigenvectors)
             std::vector<double> fe(no);
             for (int k = 0; k < no; ++k) fe[k] = 2.0 * eps[k];
@@ -17401,7 +17475,7 @@ bool XtbGpuContext::computeGradient(const double* P, const double* C, const doub
         if (Cbak.ptr && cudaMemcpyAsync(m_impl->dC.ptr, Cbak.ptr, sizeof(double) * nn, cudaMemcpyDeviceToDevice, stream) != cudaSuccess)
             return false;
         if (cudaStreamSynchronize(stream) != cudaSuccess) return false;
-#ifdef USE_SYCL
+#if XTB_CARD_STEPS
         m_impl->dFcT.free();
         m_impl->fc_valid = false;
 #endif

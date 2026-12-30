@@ -10,6 +10,7 @@
  */
 
 #include "qm_integrals.hpp"
+#include <stdexcept>
 #include "qm_cosx.h"  // GridPotentialIntegrals (COSX, Nov 2026)
 
 #include <algorithm>
@@ -1637,6 +1638,7 @@ struct MDPair {
     int nh = 0;     ///< Hermite simplex size (LAB+1)(LAB+2)(LAB+3)/6
     int nout = 0;   ///< output components wA * wB in the active basis
     bool tabled = false;
+    double omega = 0.0;  ///< > 0: operator erf(omega r)/r instead of 1/r (range-separated exchange, GQC-Rxn-3c, Dec 2026)
     std::vector<double> p, ip, Px, Py, Pz, schwarz;  ///< ip = 1/p
     std::vector<double> E;  ///< [prim][ab'][h]
     ~MDPair();  // out of line: the implicit inline one trips -Winline
@@ -1815,11 +1817,20 @@ void mdQuartet(const MDPair& bra, const MDPair& ket, double prim_thr, double* ou
         for (int ik = 0; ik < npk; ++ik) {
             if (bra.schwarz[ib] * ket.schwarz[ik] < prim_thr) break;
             const double q = ket.p[ik];
-            const double rho = p * q / (p + q);
+            double rho = p * q / (p + q);
+            // erf(omega r)/r (Dec 2026): the Coulomb formulas with rho' = rho omega^2/(omega^2 + rho) in the Boys
+            // argument and the R recursion, times sqrt(omega^2/(omega^2 + rho)) (reference: docs/GQC_RXN_3C.md,
+            // checked against PySCF's erf integrals); omega = 0 leaves every operation unchanged
+            double att = 1.0;
+            if (bra.omega > 0.0) {
+                const double o2 = bra.omega * bra.omega, f = o2 / (o2 + rho);
+                rho *= f;
+                att = std::sqrt(f);
+            }
             const double Wx = bra.Px[ib] - ket.Px[ik], Wy = bra.Py[ib] - ket.Py[ik], Wz = bra.Pz[ib] - ket.Pz[ik];
             double* F = w.F.data();
             boysRaw(Lt, rho * (Wx * Wx + Wy * Wy + Wz * Wz), F);
-            const double pref = pref0 / (p * q * std::sqrt(p + q));
+            const double pref = pref0 / (p * q * std::sqrt(p + q)) * att;
             for (int n = 0; n <= Lt; ++n) F[n] *= pref;  // R is linear in F: R carries the prefactor
             buildR0Raw(Lt, Wx, Wy, Wz, rho, F, w.R.data(), w.tmpR.data());
             const double* R = w.R.data();
@@ -1971,10 +1982,16 @@ void mdQuartetT(const MDPair& bra, const MDPair& ket, double prim_thr, double* o
             if (bra.schwarz[ib] * ket.schwarz[ik] < prim_thr) break;
             const double q = ket.p[ik];
             const double inv = 1.0 / (p + q);
-            const double rho = p * q * inv;
+            double rho = p * q * inv;
+            double att = 1.0;  // erf(omega r)/r: see mdQuartet
+            if (bra.omega > 0.0) {
+                const double o2 = bra.omega * bra.omega, f = o2 / (o2 + rho);
+                rho *= f;
+                att = std::sqrt(f);
+            }
             const double Wx = bra.Px[ib] - ket.Px[ik], Wy = bra.Py[ib] - ket.Py[ik], Wz = bra.Pz[ib] - ket.Pz[ik];
             boysFast(Lt, rho * (Wx * Wx + Wy * Wy + Wz * Wz), F);
-            const double pref = pref0 * ipb * ket.ip[ik] * std::sqrt(inv);  // 2 pi^(5/2) / (p q sqrt(p+q))
+            const double pref = pref0 * ipb * ket.ip[ik] * std::sqrt(inv) * att;  // 2 pi^(5/2) / (p q sqrt(p+q))
             for (int n = 0; n <= Lt; ++n) F[n] *= pref;
             buildR0T<Lt>(Wx, Wy, Wz, rho, F, R, Rl);
             const double* Ek = &ket.E[(size_t)ik * ncd * nhc];
@@ -2654,6 +2671,7 @@ struct DirectJK::Impl {
     std::vector<EriShell> sh;
     ShellOutput out;
     double screening = 0.0;
+    double omega = 0.0;  ///< erf(omega r)/r operator when > 0 (every pair gets tables, see setup)
     // Pair tables, built once by the first build() with its thread count (Oct 2026; the
     // constructor has no thread count, and at 2000 basis functions the tables take seconds).
     mutable std::once_flag once;
@@ -2667,7 +2685,17 @@ struct DirectJK::Impl {
         std::call_once(once, [&] {
             pairs = makeScreeningPairs(sh, threads);
             for (const ShellPair& sp : pairs) max_schwarz = std::max(max_schwarz, sp.schwarz);
-            md = makeMDPairs(sh, out, pairs, screening, threads);
+            // omega > 0: only the Hermite-matrix kernel knows the attenuated operator, so no pair may take the
+            // reference path: tables for every pair (screening 0), refused when the reference kernel is forced
+            md = makeMDPairs(sh, out, pairs, omega > 0.0 ? 0.0 : screening, threads);
+            if (omega > 0.0) {
+                for (MDPair& m : md) {
+                    if (!m.tabled)
+                        throw std::runtime_error("erf-attenuated integrals need the Hermite-matrix kernel "
+                                                 "(CURCUMA_QM_ERI_REFERENCE is set)");
+                    m.omega = omega;
+                }
+            }
             order.resize(pairs.size());
             for (size_t i = 0; i < order.size(); ++i) order[i] = (int)i;
             std::stable_sort(order.begin(), order.end(),
@@ -2678,13 +2706,14 @@ struct DirectJK::Impl {
     }
 };
 
-DirectJK::DirectJK(const std::vector<GTO::Orbital>& basis, double screening, const Matrix* Q)
+DirectJK::DirectJK(const std::vector<GTO::Orbital>& basis, double screening, const Matrix* Q, double omega)
     : m_screening(screening)
 {
     auto impl = std::make_shared<Impl>();
     impl->sh = groupShells(basis);
     impl->out = makeShellOutput(impl->sh, (int)basis.size(), Q);
     impl->screening = screening;
+    impl->omega = omega;
     m_impl = impl;
 }
 
@@ -3408,6 +3437,7 @@ struct GradMDPair {
     int A = 0, B = 0;
     int LAB = 0, nab = 0, nh0 = 0, nh1 = 0;
     bool tabled = false;
+    double omega = 0.0;  ///< > 0: erf(omega r)/r operator (see MDPair::omega)
     std::vector<double> p, ip, Px, Py, Pz, schwarz;
     std::vector<double> E0;  ///< [prim][ab][nh0]
     std::vector<double> EA;  ///< [prim][x][ab][nh1], derivative on the first shell of the pair
@@ -3715,11 +3745,17 @@ void quartetGradientMD(const GradMDPair& bra, const GradMDPair& ket, const doubl
             if (prim_thr > 0.0 && bra.schwarz[ib] * ket.schwarz[ik] * dmax < prim_thr) break;
             const double q = ket.p[ik];
             const double inv = 1.0 / (p + q);
-            const double rho = p * q * inv;
+            double rho = p * q * inv;
+            double att = 1.0;  // erf(omega r)/r: see mdQuartet
+            if (bra.omega > 0.0) {
+                const double o2 = bra.omega * bra.omega, f = o2 / (o2 + rho);
+                rho *= f;
+                att = std::sqrt(f);
+            }
             const double Wx = bra.Px[ib] - ket.Px[ik], Wy = bra.Py[ib] - ket.Py[ik], Wz = bra.Pz[ib] - ket.Pz[ik];
             double* F = w.F.data();
             boysFast(Lt, rho * (Wx * Wx + Wy * Wy + Wz * Wz), F);
-            const double pref = pref0 * ipb * ket.ip[ik] * std::sqrt(inv);
+            const double pref = pref0 * ipb * ket.ip[ik] * std::sqrt(inv) * att;
             for (int n = 0; n <= Lt; ++n) F[n] *= pref;
             buildR0Raw(Lt, Wx, Wy, Wz, rho, F, w.R.data(), w.Rl.data());
             const double* R = w.R.data();
@@ -3849,7 +3885,7 @@ Matrix gradientTwoElectronDriver(const std::vector<GTO::Orbital>& basis, const s
 template <class Fill, class FillAct, class Bound>
 Matrix gradientTwoElectronDriverMD(const std::vector<GTO::Orbital>& basis, const std::vector<EriShell>& sh,
                                    int natoms, int threads, double screening, const ShellOutput* so, Fill fill,
-                                   FillAct fill_act, Bound bound, bool has_bound)
+                                   FillAct fill_act, Bound bound, bool has_bound, double omega = 0.0)
 {
     Matrix grad = Matrix::Zero(natoms, 3);
     const int ns = (int)sh.size();
@@ -3878,8 +3914,10 @@ Matrix gradientTwoElectronDriverMD(const std::vector<GTO::Orbital>& basis, const
         pairs[i] = makeShellPair(sh, pairs[i].A, pairs[i].B, 1, 1);
         // tables only for pairs that can pass the screen (margin 1e-6 as makeMDPairs: any |D| up to 1e6);
         // a quartet with an untabled pair takes quartetGradient, so the result never depends on this cut
-        if (thr > 0.0 && spairs[i].schwarz * qmax < thr * 1.0e-6) continue;
+        // omega > 0: every pair is tabled (the reference kernel quartetGradient knows only 1/r)
+        if (omega <= 0.0 && thr > 0.0 && spairs[i].schwarz * qmax < thr * 1.0e-6) continue;
         md[i] = makeGradMDPair(sh, pairs[i], thr > 0.0 ? &spairs[i] : nullptr, so);
+        md[i].omega = omega;
     }
     const int nchunk = std::max(1, std::min(256, np));
     std::vector<Matrix> gchunk(nchunk, Matrix::Zero(natoms, 3));
@@ -4018,9 +4056,11 @@ Eigen::MatrixXd shellBlockMax(const KernelBasis& kb, const Matrix& P)
 // bit for bit.
 Matrix gradientTwoElectronImpl(const std::vector<GTO::Orbital>& basis, const Matrix& P,
                                int natoms, int threads, bool exchange_only, double kx, double screening,
-                               const Matrix* Q = nullptr)
+                               const Matrix* Q = nullptr, double omega = 0.0)
 {
     if (basis.empty()) return Matrix::Zero(natoms, 3);
+    if (omega > 0.0 && (!exchange_only || !useGradientMD(groupShells(basis))))
+        throw std::runtime_error("erf-attenuated gradient: only the exchange part on the Hermite-matrix kernel");
     const std::vector<EriShell> sh = groupShells(basis);
     auto fill = [&](int sA, int sB, int sC, int sD, std::vector<double>& Dq) {
         const EriShell& A = sh[sA];
@@ -4052,7 +4092,7 @@ Matrix gradientTwoElectronImpl(const std::vector<GTO::Orbital>& basis, const Mat
         makeKernelBasis(sh, (int)basis.size(), Q, kb);
         const Matrix Pk = kernelDensity(sh, kb, P);
         // the weights of `fill` in the kernel basis (same expression, active indices)
-        const double fj = exchange_only ? 0.0 : 1.0, fk = exchange_only ? 0.25 : 0.25 * kx;
+        const double fj = exchange_only ? 0.0 : 1.0, fk = 0.25 * kx;  // exchange_only callers pass kx = 1 except the erf part
         auto fill_act = [&](int sA, int sB, int sC, int sD, std::vector<double>& Dq) {
             const int fA = kb.first[sA], fB = kb.first[sB], fC = kb.first[sC], fD = kb.first[sD];
             const int nA = kb.width[sA], nB = kb.width[sB], nC = kb.width[sC], nD = kb.width[sD];
@@ -4067,11 +4107,11 @@ Matrix gradientTwoElectronImpl(const std::vector<GTO::Orbital>& basis, const Mat
                         }
         };
         const Eigen::MatrixXd Pm = shellBlockMax(kb, Pk);
-        const double cj = exchange_only ? 0.0 : 1.0, ck = 0.25 * (exchange_only ? 1.0 : std::abs(kx));
+        const double cj = exchange_only ? 0.0 : 1.0, ck = 0.25 * std::abs(kx);
         auto bound = [&](int A, int B, int C, int D) {
             return cj * Pm(A, B) * Pm(C, D) + ck * (Pm(A, C) * Pm(B, D) + Pm(A, D) * Pm(B, C));
         };
-        return gradientTwoElectronDriverMD(basis, sh, natoms, threads, screening, kb.so, fill, fill_act, bound, true);
+        return gradientTwoElectronDriverMD(basis, sh, natoms, threads, screening, kb.so, fill, fill_act, bound, true, omega);
     }
     return gradientTwoElectronDriver(basis, sh, natoms, threads, fill);
 }
@@ -4097,6 +4137,14 @@ Matrix gradientTwoElectronExchange(const std::vector<GTO::Orbital>& basis, const
                                    int natoms, int threads, double screening, const Matrix* Q)
 {
     return gradientTwoElectronImpl(basis, P, natoms, threads, true, 1.0, screening, Q);
+}
+
+// Declared in qm_ri.h (same reason). Claude Generated (Dec 2026, GQC-Rxn-3c): derivative of
+//   -(kx/4) sum P_ml P_ns (mn|erf(omega r)/r|ls),  the long-range exchange of a range-separated functional.
+Matrix gradientTwoElectronErfExchange(const std::vector<GTO::Orbital>& basis, const Matrix& P, double kx, double omega,
+                                      int natoms, int threads, double screening, const Matrix* Q)
+{
+    return gradientTwoElectronImpl(basis, P, natoms, threads, true, kx, screening, Q, omega);
 }
 
 // Declared in qm_ri.h (same reason). Claude Generated (Oct 2026, WP8 Kohn-Sham gradient).

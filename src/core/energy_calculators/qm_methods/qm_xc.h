@@ -134,7 +134,17 @@ struct XCFunctional {
     std::string name = "none";        ///< method name (lda, pbe, ...)
     std::string description;          ///< output label, e.g. "SVWN5 (Slater exchange + VWN5 correlation)"
     double exact_exchange = 1.0;      ///< a_x: fraction of HF exchange in F and E (1 = HF, 0 = pure DFT, 0.2 = B3LYP)
+    /// Range separation (GQC-Rxn-3c, Dec 2026): the HF exchange is exact_exchange * K[1/r] + exact_exchange_lr *
+    /// K[erf(omega r)/r], i.e. the short-range fraction is exact_exchange and the long-range fraction exact_exchange +
+    /// exact_exchange_lr. omega = 0: a global hybrid, exact_exchange_lr unused.
+    double omega = 0.0;
+    double exact_exchange_lr = 0.0;
     std::vector<XCTerm> terms;        ///< empty = no density functional (HF)
+    /// CPU meta-GGA V_xc: rho, grad rho, tau from the orbital products phi U (U: rank factor of P, ~n_occ columns) instead of
+    /// phi P (n columns); same result to rounding (-qm.xc_orbital_products). Claude Generated (Dec 30, 2026).
+    bool orbital_products = false;
+    /// Budget (MB) for keeping the AO values of every block between SCF iterations (orbital-product meta path only; 0 = off).
+    double ao_cache_mb = 0.0;
     /// True when there is any density-functional part (else the SCF is plain HF).
     bool hasXC() const { return !terms.empty(); }
     /// GGA: the kernels need sigma = |grad rho|^2 (AO derivatives on the grid) and return v_sigma (also true for a
@@ -152,6 +162,9 @@ struct XCFunctional {
     ~XCFunctional();
 };
 
+/// The functional of `-method gqc-rxn-3c` (range-separated B97M-type meta-GGA, closed shell): GQC_X + GQC_C, HF exchange
+/// 0.1 short range and 1.0 long range, omega 0.3. Claude Generated (Dec 2026).
+XCFunctional gqcRxn3cFunctional();
 /// The functional of `-method lda` with the given VWN variant (Slater + VWN, a_x = 0). Claude Generated (WP5).
 XCFunctional ldaFunctional(VWNVariant v);
 /// The functional of `-method pbe`: PBE exchange + PBE correlation (PW92 LDA part), a_x = 0. Claude Generated (WP6).
@@ -245,6 +258,10 @@ struct XCResult {
 void buildVxc(const qmgrid::MolecularGrid& grid, const qmgrid::AOEvaluator& ao, const Matrix& P,
               const XCFunctional& f, double rho_threshold, int threads, XCResult& out, int block = 128,
               const qmgrid::BlockScreen* screen = nullptr);
+
+/// Rank factor P = W W^T of a positive semidefinite density matrix by pivoted Cholesky (W: n x r, r ~ n_occ; s = ones).
+/// False when P is indefinite or r >= 3n/4 (use an eigendecomposition then). Claude Generated (Dec 30, 2026).
+bool factorDensityRank(const Eigen::MatrixXd& P, Eigen::MatrixXd& W, Eigen::VectorXd& s);
 
 /// Nuclear gradient of E_xc on the molecular grid (WP8), Eh/Bohr, natoms x 3 each.
 struct XCGradient {
