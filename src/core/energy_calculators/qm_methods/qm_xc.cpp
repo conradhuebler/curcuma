@@ -539,6 +539,51 @@ void buildXCGradientScreened(const qmgrid::MolecularGrid& grid, const qmgrid::AO
     out.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
+/// V(lc[i], lc[j]) += X(i,j) for a symmetric X (with T: X(i,j) + X(j,i) + T(i,j), T lower-triangular, X general), lower triangle of V only (the caller mirrors at the end). With ascending lc
+/// (the screened block lists are) the index map is cut into runs of consecutive targets and each pair of runs is added as
+/// contiguous column pieces; otherwise element by element at (max, min). Claude Generated (Dec 30, 2026): the scatter of
+/// the block matrices was 15 % of a meta-GGA V_xc build.
+void scatterLower(Eigen::MatrixXd& V, const Eigen::MatrixXd& X, const std::vector<int>& lc, const Eigen::MatrixXd* T = nullptr)
+{
+    const int ns = static_cast<int>(lc.size());
+    bool ascending = true;
+    for (int i = 1; i < ns; ++i)
+        if (lc[i] <= lc[i - 1]) {
+            ascending = false;
+            break;
+        }
+    if (!ascending) {
+        for (int j = 0; j < ns; ++j)
+            for (int i = j; i < ns; ++i) {
+                const int r = std::max(lc[i], lc[j]), c = std::min(lc[i], lc[j]);
+                V(r, c) += T ? X(i, j) + X(j, i) + (*T)(i, j) : X(i, j);
+            }
+        return;
+    }
+    std::vector<int> rs;  // run starts in block index space (rs.back() = ns)
+    for (int i = 0; i < ns; ++i)
+        if (i == 0 || lc[i] != lc[i - 1] + 1) rs.push_back(i);
+    rs.push_back(ns);
+    const int nr = static_cast<int>(rs.size()) - 1;
+    for (int J = 0; J < nr; ++J)
+        for (int j = rs[J]; j < rs[J + 1]; ++j) {
+            double* vcol = &V(0, lc[j]);
+            const double* xcol = &X(0, j);
+            const double* tcol = T ? &(*T)(0, j) : nullptr;
+            // the diagonal run: rows from j on; later runs: all rows
+            for (int I = J; I < nr; ++I) {
+                const int i0 = I == J ? j : rs[I], i1 = rs[I + 1];
+                double* vp = vcol + lc[i0];
+                const double* xp = xcol + i0;
+                if (T) {
+                    const double* tp = tcol + i0;
+                    for (int k = 0; k < i1 - i0; ++k) vp[k] += xp[k] + X(j, i0 + k) + tp[k];
+                } else
+                    for (int k = 0; k < i1 - i0; ++k) vp[k] += xp[k];
+            }
+        }
+}
+
 using RowMat = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
 
 /// Rank factor of a symmetric positive semidefinite density matrix: P = W diag(s) W^T with s = 1 and W (n x r), r ~ number
@@ -765,7 +810,8 @@ void buildVxcMeta(const qmgrid::MolecularGrid& grid, const qmgrid::AOEvaluator& 
                 }
             }
             if (!any) continue;
-            Eigen::MatrixXd X;
+            Eigen::MatrixXd X, Tlow;
+            bool use_T = false;
             if (orb) {
                 // V block = phi^T Y + Y^T phi + sum_k d_k^T diag(w v_tau / 2) d_k. The tau part is symmetric: two rank updates
                 // (SYRK), one for the points with v_tau >= 0 and one for the others (weight |w v_tau / 2|), k = 3 count in all,
@@ -781,9 +827,8 @@ void buildVxcMeta(const qmgrid::MolecularGrid& grid, const qmgrid::AOEvaluator& 
                     else
                         neg_q.push_back(q);
                 }
-                X = A.topRows(count).transpose() * Yb;
-                X += X.transpose().eval();
-                Eigen::MatrixXd T = Eigen::MatrixXd::Zero(ns, ns);
+                X = A.topRows(count).transpose() * Yb;  // V block = X + X^T + T, formed inside scatterLower
+                Tlow = Eigen::MatrixXd::Zero(ns, ns);
                 for (int sgn = 0; sgn < 2; ++sgn) {
                     const std::vector<int>& qs = sgn == 0 ? pos_q : neg_q;
                     if (qs.empty()) continue;
@@ -793,10 +838,9 @@ void buildVxcMeta(const qmgrid::MolecularGrid& grid, const qmgrid::AOEvaluator& 
                         const double sw = std::sqrt(std::abs(wt(q)));
                         for (int k = 0; k < 3; ++k) Dk.row(k * qs.size() + j) = sw * A.row((k + 1) * count + q);
                     }
-                    T.selfadjointView<Eigen::Lower>().rankUpdate(Dk.transpose(), sgn == 0 ? 1.0 : -1.0);
+                    Tlow.selfadjointView<Eigen::Lower>().rankUpdate(Dk.transpose(), sgn == 0 ? 1.0 : -1.0);
                 }
-                T.triangularView<Eigen::StrictlyUpper>() = T.transpose();
-                X += T;
+                use_T = true;
             } else {
                 Eigen::MatrixXd Y = (0.5 * wv).asDiagonal() * phi;
                 Y.noalias() += gx.asDiagonal() * d[0];
@@ -808,9 +852,9 @@ void buildVxcMeta(const qmgrid::MolecularGrid& grid, const qmgrid::AOEvaluator& 
             }
             lc.resize(ns);
             for (int i = 0; i < ns; ++i) lc[i] = pos[cols[i]];
-            for (int j = 0; j < ns; ++j)
-                for (int i = 0; i < ns; ++i) V(lc[i], lc[j]) += X(i, j);
+            scatterLower(V, X, lc, use_T ? &Tlow : nullptr);
         }
+        V.triangularView<Eigen::StrictlyUpper>() = V.transpose();
         Vc[c] = std::move(V);
         exc_c[c] = ex_sum;
         ec_c[c] = ec_sum;

@@ -425,6 +425,8 @@ QMEngine::QMEngine(QMFunctional functional, const json& config)
         m_scf_pre_threshold = config["scf_pre_threshold"].get<double>();
     if (config.contains("xc_ao_threshold") && config["xc_ao_threshold"].is_number())  // AO screening (Oct 2026)
         m_xc_ao_threshold = std::max(0.0, config["xc_ao_threshold"].get<double>());
+    // gqc-rxn-3c: the default 1e-12 becomes 1e-10 (ED10: energy changes 2e-11 Eh, gradient 6e-12 Eh/A, V_xc 9 % faster)
+    if (m_functional == QMFunctional::GQC && m_xc_ao_threshold == 1.0e-12) m_xc_ao_threshold = 1.0e-10;
     if (config.contains("scf_early_screening") && config["scf_early_screening"].is_number())
         m_scf_early_screening = config["scf_early_screening"].get<double>();
     if (config.contains("scf_early_switch") && config["scf_early_switch"].is_number())
