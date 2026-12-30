@@ -8,10 +8,12 @@
 // Claude Generated (Nov 2026, QM ROCm WP6, docs/QM_ROCM_WP.md): HIP mirror of cuda/qm_gpu_ri_fit.cu.
 // Chunking, the two streams with pinned staging buffers and the trsm call are the CUDA ones. Changed: hip*
 // runtime names (cudaMallocHost -> hipHostMalloc), cublasDtrsm -> qmhip::trsm on one rocBLAS handle
-// (qmhip::createBlas: default math mode, atomics off). Since Dec 2026 (Claude Generated) one rocBLAS handle per
-// stream instead of one handle whose stream is switched per chunk as on CUDA: with the shared handle the device solve
-// of PEO8 (naux 2428, 10 chunks) gave a wrong B (SCF did not converge in 100 iterations) while one chunk (benzene) was
-// right; the handle's device workspace, shared by two streams in flight, is the presumed cause (not isolated further). The host pack/unpack loops keep
+// (qmhip::createBlas: default math mode, atomics off). The handle's stream is switched per chunk as on CUDA, but the
+// trsm calls are ordered by an event (Claude Generated, Dec 2026): each trsm waits for the previous one, because two
+// trsm in flight on one handle share its device workspace and give a wrong B (PEO8, naux 2428, 10 chunks: SCF did not
+// converge in 100 iterations). Uploads and downloads of the chunks still overlap. Against one handle per stream the
+// event order gave the same energy (PEO8, aaa-host) and a shorter solve on one RX 9060 XT (PEO8 2.07 s vs 2.70 s, n = 4;
+// aaa-host naux 4026, 42 chunks: 14.1 s vs 17.3 s, n = 3) and needs one handle workspace instead of two. The host pack/unpack loops keep
 // their `#pragma omp parallel for`: the hipcc rule of CMakeLists.txt passes no -fopenmp, so in this TU they run
 // serially (same result, the host part is slower than in the CUDA build only if nvcc compiles it with OpenMP).
 // Namespace qmhip. File names in the original description below refer to the CUDA originals.
@@ -49,8 +51,9 @@ void setWhyFit(char* why, int whylen, const std::string& s)
 }
 
 struct FitResources {
-    rocblas_handle h[2] = { nullptr, nullptr };  ///< one handle per stream (Dec 2026, see the file header)
+    rocblas_handle h = nullptr;            ///< one handle, stream switched per chunk (see the file header)
     hipStream_t s[2] = { nullptr, nullptr };
+    hipEvent_t trsm_done = nullptr;        ///< recorded after each trsm, awaited before the next one
     double* dL = nullptr;
     double* dX[2] = { nullptr, nullptr };
     double* hX[2] = { nullptr, nullptr };  // pinned staging
@@ -61,9 +64,9 @@ struct FitResources {
             if (dX[k]) (void)hipFree(dX[k]);
             if (hX[k]) (void)hipHostFree(hX[k]);
         }
-        // the handles may still reference a stream: destroy them before the streams
-        destroyBlas(h[0]);
-        destroyBlas(h[1]);
+        // the handle may still reference a stream: destroy it before the streams
+        destroyBlas(h);
+        if (trsm_done) (void)hipEventDestroy(trsm_done);
         for (int k = 0; k < 2; ++k)
             if (s[k]) (void)hipStreamDestroy(s[k]);
         if (dL) (void)hipFree(dL);
@@ -119,7 +122,11 @@ extern "C" int curcuma_rocm_qm_ri_lower_solve(double* T, int N, long ncol, const
             setWhyFit(why, whylen, "device/pinned allocation failed");
             return 0;
         }
-        if (createBlas(r.h[k], r.s[k]) != rocblas_status_success) { setWhyFit(why, whylen, "rocblas_create_handle failed"); return 0; }
+    }
+    if (createBlas(r.h, r.s[0]) != rocblas_status_success) { setWhyFit(why, whylen, "rocblas_create_handle failed"); return 0; }
+    if (hipEventCreateWithFlags(&r.trsm_done, hipEventDisableTiming) != hipSuccess) {
+        setWhyFit(why, whylen, "hipEventCreate failed");
+        return 0;
     }
     if (hipMemcpy(r.dL, L, l_b, hipMemcpyHostToDevice) != hipSuccess) { setWhyFit(why, whylen, "metric upload failed"); return 0; }
     const double one = 1.0;
@@ -143,9 +150,18 @@ extern "C" int curcuma_rocm_qm_ri_lower_solve(double* T, int N, long ncol, const
             setWhyFit(why, whylen, "chunk upload failed");
             return 0;
         }
-        if (trsm(r.h[k], SIDE_RIGHT, FILL_LOWER, OP_T, DIAG_NON_UNIT, (int)wb, N, &one, r.dL, N, r.dX[k], (int)wb)
+        // one handle workspace: this chunk's trsm waits for the previous chunk's trsm (on the other stream)
+        if (setStream(r.h, r.s[k]) != rocblas_status_success || (b > 0 && hipStreamWaitEvent(r.s[k], r.trsm_done, 0) != hipSuccess)) {
+            setWhyFit(why, whylen, "trsm ordering failed");
+            return 0;
+        }
+        if (trsm(r.h, SIDE_RIGHT, FILL_LOWER, OP_T, DIAG_NON_UNIT, (int)wb, N, &one, r.dL, N, r.dX[k], (int)wb)
                 != rocblas_status_success) {
             setWhyFit(why, whylen, "rocblas_dtrsm failed");
+            return 0;
+        }
+        if (hipEventRecord(r.trsm_done, r.s[k]) != hipSuccess) {
+            setWhyFit(why, whylen, "trsm ordering failed");
             return 0;
         }
         if (hipMemcpyAsync(r.hX[k], r.dX[k], bytes, hipMemcpyDeviceToHost, r.s[k]) != hipSuccess) {
