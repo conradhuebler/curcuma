@@ -1825,10 +1825,10 @@ bool QMEngine::useDirectSCF() const
     if (m_scf_direct == "off" || m_scf_direct == "false") return false;
     // Intel GPUs: with s, p and d functions the direct builds of a whole SCF cost less than filling the stored tensor (Arc Pro
     // B70, HF/def2-SVP: 114 functions 0.27 against 0.30 s, 246 functions 1.4 against 3.0 s); f and g functions go through
-    // the generic kernels, there the tensor wins (benzene/def2-TZVP 2.6 against 9.1 s). Claude Generated (Dec 2026)
+    // the generic kernels, there the tensor wins (benzene/def2-TZVP 2.6 against 9.1 s), except for the J engine. Claude Generated (Dec 2026)
     constexpr int kSyclDirectMinNbf = 110;
     if (m_scf_direct == "auto" && m_gpu == "sycl" && m_gpu_direct == "auto" && !m_gpu_direct_failed && !m_gpu_failed
-        && m_nbf >= kSyclDirectMinNbf && !basisHasFShells())
+        && m_nbf >= kSyclDirectMinNbf && (!basisHasFShells() || wantsJEngine(false)))
         return true;
     if (m_scf_direct != "auto" && CurcumaLogger::get_verbosity() >= 1)
         CurcumaLogger::warn(fmt::format("QM: unknown -qm.scf_direct '{}' (use auto|on|off); using auto", m_scf_direct));
@@ -2004,18 +2004,21 @@ bool QMEngine::gpuDirectAllowed() const
     return gpuRequested() && m_gpu_direct != "off" && !m_gpu_direct_failed;
 }
 
-void QMEngine::configureJEngine(bool report) const
+// J engine (Claude Generated, Dec 2026; -qm.gpu_j_engine): a functional without exact exchange needs no K
+bool QMEngine::wantsJEngine(bool report) const
 {
-    // J engine (Claude Generated, Dec 2026; -qm.gpu_j_engine): a functional without exact exchange needs no K
-    m_gpu_j_only = false;
     std::string mode = m_gpu_j_engine;
     std::transform(mode.begin(), mode.end(), mode.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-    const bool j_on = mode == "on" || mode == "true";
-    if (report && !j_on && mode != "auto" && mode != "off" && mode != "false") {
-        CurcumaLogger::warn(fmt::format("QM: unknown -qm.gpu_j_engine '{}' (use auto|on|off); using auto", m_gpu_j_engine));
-    }
-    if (!j_on && mode != "off" && mode != "false") mode = "auto";
-    if (isKohnSham() && m_xc.exact_exchange == 0.0 && (j_on || (mode == "auto" && m_gpu == "sycl"))) {
+    if (!isKohnSham() || m_xc.exact_exchange != 0.0 || mode == "off" || mode == "false") return false;
+    if (mode == "on" || mode == "true") return true;
+    if (report && mode != "auto") CurcumaLogger::warn(fmt::format("QM: unknown -qm.gpu_j_engine '{}' (use auto|on|off); using auto", m_gpu_j_engine));
+    return m_gpu == "sycl";
+}
+
+void QMEngine::configureJEngine(bool report) const
+{
+    m_gpu_j_only = false;
+    if (wantsJEngine(report)) {
         // FP32 below this bound (Eh per primitive contribution). Its rounding is noise for the SCF: with 1e-7 benzene/pbe needed 28 to
         // 59 iterations instead of 20 at a density threshold of 1e-10, so a strict SCF gets a smaller
         // bound, and so does the tight SCF before a gradient.

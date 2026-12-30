@@ -42,7 +42,9 @@ SYCL_KERNELS = {k: k + "_sycl" for k in ("k_coulomb_tiles", "k_dispersion_compac
 
 # Kernels with many FP64 values per lane and no warp operation: sub-groups of 16 with 256 registers (64 FP64 values per lane; 32 lanes
 # with 128 registers hold 16 and spill the rest to memory).
-LARGE_GRF = {"eriMdKernel": ", 16, true", "gradMdKernel": ", 16, true"}
+LARGE_GRF = {"eriMdKernel": ", 16, true", "gradMdKernel": ", 16, true",
+             # J engine: only where the Hermite integrals do not fit into 128 registers
+             "jKernel": ", 16, (nSim(LP + LQ) * sizeof(RT) > 300)", "jLoopKernel": ", 16, true"}
 
 
 def blank_comments(s):

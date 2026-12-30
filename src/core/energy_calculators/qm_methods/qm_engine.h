@@ -147,7 +147,7 @@ BEGIN_PARAMETER_DEFINITION(qm)
           "With -gpu cuda|auto: build the stored ERI tensor on the device (Q-G2) instead of on the CPU followed by an upload (Q-G1). Falls back to the CPU build when the basis has f functions or the tensor does not fit into device memory.",
           "Performance", {})
     PARAM(gpu_j_engine, String, "auto",
-          "Integral-direct J/K on the device for a functional without exact exchange (lda, pbe, tpss, scan): on = Coulomb matrix alone, density folded into the Hermite basis (J engine), s, p and d shells | off = J and K together, K unused | auto (default) = on with -gpu sycl, off on the other backends (not measured there). Contributions with a bound below 1e-7 Eh (at most scf_threshold, 1e-8 before a gradient) are computed in FP32 unless gpu_eri_precision is fp64.",
+          "Integral-direct J/K on the device for a functional without exact exchange (lda, pbe, tpss, scan): on = Coulomb matrix alone, density folded into the Hermite basis (J engine), s to g shells | off = J and K together, K unused | auto (default) = on with -gpu sycl, off on the other backends (not measured there). Contributions with a bound below 1e-7 Eh (at most scf_threshold, 1e-8 before a gradient) are computed in FP32 unless gpu_eri_precision is fp64.",
           "Performance", {})
     PARAM(gpu_direct, String, "auto",
           "With -gpu cuda|auto, integral-direct J/K on the device (Q-G3: screened shell quartets recomputed per Fock build and contracted with the density at once; O(n^2) device memory): auto (whenever the SCF runs integral-direct, i.e. scf_direct on, or auto and the stored tensor fits neither the host limit eri_max_memory_mb nor the device) | on (force it for every -gpu run, also when the tensor would fit) | off (integral-direct SCF stays on the CPU).",
@@ -1155,6 +1155,7 @@ private:
     // fractionally occupied atomic RHF densities (one small SCF per element in its own basis).
     Matrix buildAtomicHFGuess() const;
     bool useEarlyScreening() const;
+    bool wantsJEngine(bool report) const;      // functional without exact exchange and -qm.gpu_j_engine
     void configureJEngine(bool report) const;  // -qm.gpu_j_engine: device builder forms J only
     bool useGpuFP32XC() const;                // start with FP32 products in the device V_xc, J/K builds FP64
     bool useGpuFP32Phase(bool direct) const;  // -qm.gpu_eri_precision: start this SCF with FP32 builds

@@ -372,6 +372,7 @@ public:
         }
         const char* penv = std::getenv("CURCUMA_QM_GPU_DIRECT_PROFILE");
         m_profile = penv && penv[0] == '1';
+        m_j.profile = m_profile;
         const char* benv = std::getenv("CURCUMA_QM_GPU_DIRECT_BLOCK_KERNEL");  // diagnostic: old block kernel
         m_block_only = benv && benv[0] == '1';
         // Oct 20 2026: thread-per-quartet McMurchie-Davidson kernels with Hermite tables for every
@@ -542,10 +543,9 @@ public:
     {
         m_j_only = false;
         if (!on) return true;
-        if (!m_md_ok) { why = m_md_why; return false; }
         if (!m_j_tried) {
             m_j_tried = true;
-            m_j.ok = qmgpu::jInit(m_j, m_owned, m_j_why);
+            m_j.ok = qmgpu::jInit(m_d, m_md, m_md_ok, m_j, m_owned, m_j_why);
         }
         if (!m_j.ok) { why = m_j_why; return false; }
         m_j_fp32_bound = 0.0;
@@ -767,6 +767,14 @@ public:
                           m_j_total > 0 ? 100.0 * (double)m_j_total64 / (double)m_j_total : 0.0);
             out += buf;
         }
+        for (int f = 0; f < 2 && m_profile; ++f)
+            for (int p = 0; p < qmgpu::kJClasses; ++p)
+                for (int q = 0; q < qmgpu::kJClasses; ++q)
+                    if (m_j.prof_n[f][p][q] > 0.0) {
+                        std::snprintf(buf, sizeof buf, "\n  J class %d %d %s: %.1f ms, %.3e contributions, %.0f per us", p, q, f ? "fp32" : "fp64",
+                                      m_j.prof_ms[f][p][q], m_j.prof_n[f][p][q], m_j.prof_n[f][p][q] / (1000.0 * m_j.prof_ms[f][p][q]));
+                        out += buf;
+                    }
         if (m_gen.scratch) out += ", f/g classes: generic kernel (" + std::to_string(m_gen.bytes / 1000000) + " MB)";
         if (m_md_dropped > 0.0) {
             std::snprintf(buf, sizeof buf, ", md: d transform entries <= %.1e outside the 5d pattern dropped", m_md_dropped);
