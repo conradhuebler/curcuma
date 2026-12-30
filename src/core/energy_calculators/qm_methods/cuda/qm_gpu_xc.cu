@@ -1050,6 +1050,21 @@ public:
         for (int sh = 0; sh < m_nshell; ++sh)
             for (int w = 0; w < s.sh_out_width[sh]; ++w) m_bf_atom[s.sh_out_first[sh] + w] = s.sh_atom[sh];
         if (cublasCreate(&m_cublas) != CUBLAS_STATUS_SUCCESS) { why = "cublasCreate failed"; return false; }
+#if !defined(USE_SYCL) && defined(CUBLAS_VER_MAJOR) && CUBLAS_VER_MAJOR >= 13
+        // Claude Generated (Dec 30, 2026): FP64 products of cuBLAS through fixed-point emulation on the integer tensor cores
+        // (CUDA 13; the mantissa bits follow the data, relative difference to native DGEMM 1e-15 on random 8192 x 300 x 2048).
+        // Opt-in CURCUMA_QM_GPU_FP64_EMU=1; the consumer cards have FP64 at 1/64 of FP32.
+        if (const char* e = std::getenv("CURCUMA_QM_GPU_FP64_EMU"); e && e[0] == '1') {
+            cublasSetMathMode(m_cublas, (cublasMath_t)CUBLAS_FP64_EMULATED_FIXEDPOINT_MATH);
+            cublasSetEmulationStrategy(m_cublas, CUBLAS_EMULATION_STRATEGY_EAGER);
+            // fixed mantissa bits: default 44 (ED10 total energy equal to native FP64 to 1e-11 Eh at 40 bits, 6e-9 Eh at 32, 1.6e-6 at 24;
+            // the dynamic choice of cuBLAS uses far more slices on AO data and is slower than native FP64)
+            const char* b = std::getenv("CURCUMA_QM_GPU_FP64_EMU_BITS");
+            const int bits = (b && std::atoi(b) > 0) ? std::atoi(b) : 44;
+            cublasSetFixedPointEmulationMantissaControl(m_cublas, CUDA_EMULATION_MANTISSA_CONTROL_FIXED);
+            cublasSetFixedPointEmulationMaxMantissaBitCount(m_cublas, bits);
+        }
+#endif
         cudaDeviceProp prop{};
         cudaGetDeviceProperties(&prop, device >= 0 ? device : 0);
         m_name = std::string("cuda:") + prop.name;

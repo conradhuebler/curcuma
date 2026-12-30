@@ -78,6 +78,19 @@ Profile of the host run (24 cores, `-qm.ri jk`): the V_xc build is the cost, 2.5
 
 The spin-polarised GQC kernel (`gqcChannel`, `evaluatePointSpinMetaTerms`) moved from `qm_xc_spin.cpp` into `qm_xc_spin_kernels.h` (host and device from one source); `qm_gpu_xc.cu` has `densitySpinMetaKernel` and `vxcSpinMeta` (per block [phi, d_k phi] Pa and Pb, then the four DGEMMs per spin as in the closed shell). UKS V_xc of GQC now runs on the device; the XC gradient of open-shell meta-GGAs stays on the host (`gradientSpin` returns false, `qm_uscf.cpp` keeps its host gate). O2 triplet (`-spin 2`, sg3): -151.91933924 Eh on the device and on the CPU; `ctest -L "qm_gpu_uhf|qm_uks|qm_gqc"` 96/96 (RTX 5090). Not measured: speed on a large radical, no AO screening or orbital products for open shell.
 
+## CUDA: FP64 products by fixed-point emulation (Dec 31, 2026, opt-in)
+
+`CURCUMA_QM_GPU_FP64_EMU=1` sets the cuBLAS handle of the device V_xc to fixed-point emulation of DGEMM (CUDA 13, integer tensor
+cores; consumer cards run FP64 at 1/64 of FP32). `CURCUMA_QM_GPU_FP64_EMU_BITS` sets the mantissa bits (default 44; the cuBLAS
+dynamic choice needs many slices on AO data and was slower than native FP64: ED10 68 s). RTX 5090, `-qm.ri jk -qm.grid sg3
+-threads 24`, one run each: ED10 12.9 s (native device 27.3 s, CPU 22.1 s), ED14 20.6 s (native 43.5 s, CPU 42.0 s). The
+final E_elec equals the native device value to 1e-11 Eh at 40 and 44 bits (ED10, ED14); 32 bits differs by 6e-9 Eh, 24 bits by
+1.6e-6 Eh. Only the V_xc handle is switched; the RI-JK products, the tau rank update and the host parts are unchanged
+(a quarter of the remaining device kernel time of ED14 is the lower-triangle update kernel). `ctest -L "qm_gqc_gpu|qm_gpu_dft|qm_gpu_uhf"`
+with the switch: 125 of 126 at 44 bits (the one red test, `qm_gpu_dft_scf_benzene_pbe_jengine`, passes alone, twice; cause
+unknown); at 40 bits two double-hybrid gradient tests missed their 1e-11 limit (F_xc build 1.07e-11). Not on by default (operator
+decision), not compiled with SYCL, not run on other cards or CUDA versions.
+
 ## What was not tested
 
 - Other grids than sg3 (99,590); molecules beyond these four; elements beyond Cl and I; Z 57-72 (guarded); anions; larger systems and timings.
