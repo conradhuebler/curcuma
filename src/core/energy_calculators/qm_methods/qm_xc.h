@@ -259,6 +259,10 @@ void buildVxc(const qmgrid::MolecularGrid& grid, const qmgrid::AOEvaluator& ao, 
               const XCFunctional& f, double rho_threshold, int threads, XCResult& out, int block = 128,
               const qmgrid::BlockScreen* screen = nullptr);
 
+/// Rank factor P = W W^T of a positive semidefinite density matrix by pivoted Cholesky (W: n x r, r ~ n_occ; s = ones).
+/// False when P is indefinite or r >= 3n/4 (use an eigendecomposition then). Claude Generated (Dec 30, 2026).
+bool factorDensityRank(const Eigen::MatrixXd& P, Eigen::MatrixXd& W, Eigen::VectorXd& s);
+
 /// Nuclear gradient of E_xc on the molecular grid (WP8), Eh/Bohr, natoms x 3 each.
 struct XCGradient {
     Matrix basis;          ///< basis-function (AO centre) part: the gradient without grid response

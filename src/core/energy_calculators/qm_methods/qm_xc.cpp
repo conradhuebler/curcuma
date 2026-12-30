@@ -1222,4 +1222,9 @@ void buildXCGradient(const qmgrid::MolecularGrid& grid, const qmgrid::AOEvaluato
     out.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
+bool factorDensityRank(const Eigen::MatrixXd& P, Eigen::MatrixXd& W, Eigen::VectorXd& s)
+{
+    return factorDensity(P, W, s);
+}
+
 }  // namespace qmxc

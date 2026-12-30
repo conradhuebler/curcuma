@@ -7902,12 +7902,27 @@ void QMEngine::buildJK(const Matrix& P, Matrix& J, Matrix& K) const
         return;
     }
     const auto t0 = std::chrono::steady_clock::now();
+    const Eigen::MatrixXd* ErfVocc = nullptr;  // occupied factor shared with the erf fit (jk, range-separated)
+    Eigen::MatrixXd Vshared;                   // storage of the shared factor
     if (m_ri_mode == "j") {
         Matrix Jx;
         buildJKExact(P, Jx, K);
         if (!gpuRIBuild(P, J, nullptr)) J = m_ri->coulomb(P);
     } else {
         const Eigen::MatrixXd* Vocc = riOccFactor(P);
+        // range-separated hybrid: one factorisation of P for the main fit and the erf fit (the same bits as each build's own)
+        if (!Vocc && m_xc.omega > 0.0 && m_xc.exact_exchange_lr != 0.0 && isKohnSham()) {
+            int npos_s = 0;
+            const auto tf = std::chrono::steady_clock::now();
+            Eigen::VectorXd sg;
+            if (qmxc::factorDensityRank(Eigen::MatrixXd(P), Vshared, sg))  // pivoted Cholesky: 10x cheaper than the eigensolve
+                npos_s = static_cast<int>(Vshared.cols());
+            else
+                qmri::RIJK::factorDensity(P, Vshared, npos_s);
+            m_ri_factor_ms += msGlue(tf);
+            if (npos_s == static_cast<int>(Vshared.cols())) Vocc = &Vshared;
+        }
+        ErfVocc = Vocc;
         m_ri_mp_last_exact = false;
         if (m_ri_mp_stage == 2 && m_ri_mp_refresh) {
             // mixed precision: exact FP64 build (batched) and the new correction exact - FP32-tensor build at this P
@@ -7937,7 +7952,7 @@ void QMEngine::buildJK(const Matrix& P, Matrix& J, Matrix& K) const
             return;
         }
         Matrix Je, Ke;
-        if (!gpuRIBuildErf(P, Ke)) m_ri_erf->build(P, Je, &Ke, nullptr);
+        if (!gpuRIBuildErf(P, Ke, ErfVocc)) m_ri_erf->build(P, Je, &Ke, ErfVocc);
         K += (m_xc.exact_exchange_lr / m_xc.exact_exchange) * Ke;
     }
     m_ri_build_ms += msGlue(t0);
@@ -7951,7 +7966,7 @@ void QMEngine::buildJK(const Matrix& P, Matrix& J, Matrix& K) const
 // Long-range exchange of a range-separated hybrid on the device (GQC-Rxn-3c, Claude Generated, Dec 30, 2026): K_erf from
 // the erf-fit tensor B (stored FP64, packed, mode jk) with the same device exchange contraction as the main fit
 // (QMGpuRI::exchange). False = host build (counted fallback "qm_ri" on a device error).
-bool QMEngine::gpuRIBuildErf(const Matrix& P, Matrix& Ke) const
+bool QMEngine::gpuRIBuildErf(const Matrix& P, Matrix& Ke, const Eigen::MatrixXd* Vocc) const
 {
     if (m_gpu_ri_failed || m_gpu_ri == "off" || m_gpu_ri == "false" || !gpuDeviceRequested() || !m_ri_erf) return false;
     if (!m_ri_erf->storedFP64() || m_ri_erf->fp32() || m_ri_erf->batched() || m_ri_erf->sparse()) return false;
@@ -7972,11 +7987,15 @@ bool QMEngine::gpuRIBuildErf(const Matrix& P, Matrix& Ke) const
             CurcumaLogger::info(fmt::format("QM: erf-fitted exchange contractions on {} ({:.1f} MB tensor uploaded in {:.1f} ms)",
                                             m_gpu_ri_erf_dev->name(), m_ri_erf->tensorMB(), msGlue(t0)));
     }
-    Eigen::MatrixXd V;
-    int npos = 0;
-    qmri::RIJK::factorDensity(P, V, npos);
+    Eigen::MatrixXd Vown;
+    const Eigen::MatrixXd* Vp = Vocc;
+    int npos = Vocc ? (int)Vocc->cols() : 0;
+    if (!Vp) {
+        qmri::RIJK::factorDensity(P, Vown, npos);
+        Vp = &Vown;
+    }
     Matrix Kd = Matrix::Zero(m_ri_erf->n(), m_ri_erf->n());
-    if (!m_gpu_ri_erf_dev->exchange(V.data(), (int)V.cols(), npos, Kd.data())) return fail("device erf exchange build failed");
+    if (!m_gpu_ri_erf_dev->exchange(Vp->data(), (int)Vp->cols(), npos, Kd.data())) return fail("device erf exchange build failed");
     Ke = Kd;
     return true;
 }
