@@ -1,8 +1,8 @@
 # Multi-step SCC extrapolation (native GFN1/GFN2)
 
 > Status: 🤖 AI-generated, ⚙️ machine-tested only. Human production testing pending.
-> Default `none`, except **`-md` with native gfn1/gfn2 and ConfSearch children, which use `aspc`
-> since Nov 18, 2026** (explicit `-scf_extrapolation` / `-xtb.scf_extrapolation`, also `none`, wins;
+> Default `none`, except **`-md` with native gfn1/gfn2, which uses `local` since Dec 28, 2026 (`aspc` from Nov 18, 2026;
+> with a cell or spin polarisation still `aspc`), and ConfSearch children, which use `aspc`** (explicit `-scf_extrapolation` / `-xtb.scf_extrapolation`, also `none`, wins;
 > `-sp` and `-opt` keep `none`).
 
 ## What it is
@@ -23,13 +23,13 @@ The prediction is `P_pred = Σ_j w_j · P(n-1-j)` over the history of converged
 steps, with **charge-conserving** weights (`Σ w_j = 1`).
 
 `scf_extrapolation = none` reproduces the existing 1-step warm-start byte-for-byte; it is the global
-default and the default of `-sp` and `-opt`. `-md` (SimpleMD, `simplemd.cpp`) switches native gfn1/gfn2 to `aspc`.
+default and the default of `-sp` and `-opt`. `-md` (SimpleMD, `simplemd.cpp`) switches native gfn1/gfn2 to `local`.
 
 ## Flags
 
 | Flag | Default | Values | Meaning |
 |------|---------|--------|---------|
-| `-scf_extrapolation` | `none` | `none` \| `aspc` \| `gauss` | Predictor scheme |
+| `-scf_extrapolation` | `none` | `none` \| `aspc` \| `gauss` \| `local` | Predictor scheme |
 | `-scf_extrapolation_order` | `3` | integer ≥ 0 | ASPC order *k* (history *k+2*); Gauss polynomial degree |
 | `-scf_extrapolation_apply` | `guess` | `guess` \| `xlbomd` | How the prediction couples to the SCF |
 | `-scf_xlbomd_correctors` | `1` | integer ≥ 1 | Corrector SCF maps per step (`xlbomd` only) |
@@ -45,6 +45,11 @@ and `-md`.
   converged steps (k=0 → `[2, -1]`, the 2-point linear predictor; k=3 →
   `[5, -10, 10, -5, 1]`). Time-reversible for a fixed MD timestep — the
   recommended scheme for MD.
+- **`local`** (Dec 2026, 🤖, ⚙️, default of `-md`) — the new geometry is known before the SCF, so each atom gets its own weights: its
+  surroundings within 4 Å (`exp(-r/1 Å)` and the direction to every neighbour) are fitted by those of the last 8 geometries
+  (sum of the weights 1, ridge 1e-7, starting from `aspc` or the last step, whichever fits better), and the weights are applied to the charges and
+  multipoles of the atom. With a cell, spin polarisation or fewer than two steps `aspc` is used. Not time-reversible. Only
+  native gfn1/gfn2. Measurements below.
 - **`gauss`** — least-squares polynomial of degree `order` fit to the SCC-vector
   history and extrapolated to the next step. More robust than high-order ASPC for
   the *irregular* step lengths of a geometry optimisation, where ASPC can
@@ -99,7 +104,7 @@ shows `SCF initial guess: aspc extrapolation over N steps`.
   smooth GFN1+GFN2 trajectory and asserts equal final energy **and** that
   aspc/gauss never cost more iterations than `none`.
 - **Same loose-SCF gradient caveat as the warm-start**: at a loose
-  `scf_threshold` (default 1e-5) the converged point sits anywhere in the
+  `scf_threshold` (default 2e-5) the converged point sits anywhere in the
   convergence ball, so the gradient can shift at the ~1e-5 level. Tighten
   `-scf_threshold` for high-precision forces — independent of extrapolation.
 - **MD vs opt**: the win is largest in MD (uniform timestep → ASPC is exact to
@@ -123,7 +128,37 @@ shows `SCF initial guess: aspc extrapolation over N steps`.
 Detrended Etot scatter 0.46 mEh in all rows; the slope scatter is about 0.2 mEh/ps (rough, n = 1), so only the
 difference between the first and last row is not clearly noise. No trajectory left the reference by 5 mEh within 2 ps.
 Wall time of the two 2e-5 rows: 1383 s (none) and 1212 s (aspc), five runs on one machine at the same time, only the
-ratio is meaningful. Test: `cli_sqm_17_md_default_aspc`.
+ratio is meaningful. Test: `cli_sqm_17_md_default_extrapolation`.
+
+## Weights per atom, `local` (Dec 25, 2026)
+
+Error of the predicted shell charges, largest per geometry, median over an MD of 80 steps (1410 atoms, 1 fs, offline from stored charges):
+`aspc` 4.2e-3 (gfn1) and 4.6e-3 (gfn2), `local` 4.5e-4 and 3.9e-4. The fit takes about 5 ms per geometry (1410 atoms, one thread).
+SCF iterations and MD step time on an Intel GPU: [SQM_SYCL.md](SQM_SYCL.md#charge-prediction-per-atom); CPU, 231 atoms (`macrocycle-bgal`), 60 steps:
+gfn2 8.4 instead of 10.1 iterations per step (24.3 instead of 25.7 s), gfn1 6.5 instead of 7.6 (19.5 instead of 20.1 s), 3 threads, both runs at the same
+time, one run each. The test `scf_extrapolation_caffeine` covers `local` (same energy, no more iterations than `none`).
+
+NVE on the CPU, `macrocycle-bgal` (231 atoms), 0.5 fs, 2 ps from an unrelaxed start (about 1300 K), `-scf_threshold` default, slope of the total energy after the first
+0.2 ps in mEh/ps, one run each:
+
+| | none | aspc | local |
+|---|---|---|---|
+| gfn2 | -0.37 | -0.21 | 0.03 |
+| gfn1 | -0.77 | -0.24 | -0.09 |
+
+Scatter of the total energy 0.5 to 0.7 mEh in all six runs. `local` drifts no more than `aspc` here; one run each does not show that it drifts less.
+Longer NVE on the CPU (Dec 28, 2026), 0.5 fs, velocities drawn at 500 K (330 and 260 K on average afterwards), default threshold, no removal of the
+centre-of-mass motion, one thread per run, six runs at the same time. Slope of the total energy after the first 1 ps (173 atoms: 0.5 ps), each run:
+
+| system | runs | none, mEh/ps | aspc, mEh/ps | local, mEh/ps | wall time none / aspc / local |
+|---|---|---|---|---|---|
+| triose, 66 atoms, gfn2, 20 ps | 4 (none: 2) | 0.006, 0.009 | -0.053, -0.063, -0.049, -0.081 | 0.000, -0.003, -0.003, -0.004 | 842 / 536 / 482 s |
+| `jl22-bgal.conf6`, 173 atoms, gfn2, 5 ps | 3 | - | -0.048, -0.061, -0.088 | -0.011, 0.009, -0.008 | - / 545 / 520 s |
+| triose, gfn1, 10 ps | 2 | - | -0.007, -0.016 | 0.003, -0.002 | - / 148 / 145 s |
+
+Scatter around the line 0.05 to 0.11 mEh in all runs. `aspc` loses energy in all nine runs, with gfn2 0.05 to 0.09 mEh/ps; `local` shows no drift
+beyond 0.011 mEh/ps, although it is not time-reversible, and is the fastest of the three. Wall times under load, 2 to 10 % below `aspc`.
+Not tested: `-opt`, NVE beyond 20 ps, above 173 atoms or above 350 K for longer than 2 ps, bond breaking, charged and open-shell systems, CUDA/ROCm.
 
 ## What was tested / not tested
 
@@ -133,7 +168,7 @@ ratio is meaningful. Test: `cli_sqm_17_md_default_aspc`.
   fewer iterations; a short NVE MD stays bounded. Default-path regression (`none`)
   byte-unchanged across the `gfn1_validation`/`gfn2_validation`/`xtb_gradient`/
   `native_xtb`/`xtb_cpscf` suites. All in `ctest -L scf_extrapolation`.
-- **Not tested**: MD energy drift beyond 2 ps and on other systems (the one NVE series above; the distinct
+- **Not tested**: MD energy drift beyond 20 ps (the NVE series above; the distinct
   XL-BOMD benefit — only smoke-tested for boundedness); systems with large
   per-step geometry changes / bond breaking; charged / open-shell systems; the GPU
   resident path (it consumes the same `m_wfn` guess, so it benefits transparently,

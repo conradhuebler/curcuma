@@ -231,8 +231,7 @@ void printGFNFFEnergyReport(const GFNFFEnergyReport& r)
     if (r.t_cn_eeq_cpu >= 0.0)
         phase_row("CN + EEQ", r.t_cn_eeq_cpu, r.t_cn_eeq_cpu, -1.0);
         // Claude Generated (WP1, May 2026): label corrected. CN uses OpenMP, EEQ A-matrix
-        // and distance matrix use OpenMP/CxxThreadPool. Only the Stage-4 batched LU loop
-        // (eeq_solver.cpp:1305-1335) is still serial — that is WP2.
+        // and distance matrix use OpenMP/CxxThreadPool.
     if (r.t_hbxb >= 0.0)
         phase_row("HB/XB re-detection", r.t_hbxb, r.t_hbxb, -1.0);
     if (r.t_pool_wall >= 0.0) {
@@ -1299,7 +1298,7 @@ void GFNFF::computeSharedDistances() const
         for (auto& f : futures) f.get();
     } else if (T > 1) {
         std::vector<std::thread> threads(T - 1);
-        for (int t = 1; t < T; ++t) threads[t - 1] = std::thread(worker, t, T);
+        for (int t = 1; t < T; ++t) threads[t - 1] = curcuma::serialThread(worker, t, T);
         worker(0, T);
         for (auto& th : threads) th.join();
     } else {
@@ -1829,9 +1828,6 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
 
         if (do_eeq && !skip_eeq && !eeq_charges_current) {
             t0 = std::chrono::high_resolution_clock::now();
-            // Claude Generated (WP2, May 2026): pass thread pool through to enable
-            // Stage-4 batched per-fragment LU parallelisation in the energy-only path.
-            // Mirrors the gradient-path call at gfnff_method.cpp:1025-1029.
             auto* pool = threadPool();
             if (pool) pool->setActiveThreadCount(m_threads);
             Vector new_charges = m_eeq_solver->calculateFinalCharges(
@@ -5415,14 +5411,25 @@ GFNFF::BondHBRebuildResult GFNFF::rebuildBondHBDataFromTriples(
     const std::vector<int>& hb_i, const std::vector<int>& hb_j, const std::vector<int>& hb_k,
     const std::vector<Bond>& bonds) const
 {
-    return rebuildBondHBDataCore(hb_i.size(),
-        [&](size_t m, int& A, int& H, int& B) { A = hb_i[m]; H = hb_j[m]; B = hb_k[m]; },
-        bonds);
+    // Claude Generated (Dec 2026): a list sorted by (A, H) - the CUDA device list is, ROCm groups by case type and is not - makes
+    // the B list of a bond one range of it, found by binary search; checked here, any other order takes the scan.
+    const int n = static_cast<int>(hb_i.size());
+    bool sorted = hb_j.size() == hb_i.size() && hb_k.size() == hb_i.size();
+    if (sorted) {
+        int bad = 0;
+        #pragma omp parallel for num_threads(std::max(1, m_threads)) reduction(+ : bad) if (n >= 20000)
+        for (int m = 1; m < n; ++m)
+            bad += hb_i[m - 1] > hb_i[m] || (hb_i[m - 1] == hb_i[m] && hb_j[m - 1] > hb_j[m]);
+        sorted = bad == 0;
+    }
+    const BondHBTriples triples { &hb_i, &hb_j, &hb_k };
+    const auto get = [&](size_t m, int& A, int& H, int& B) { A = hb_i[m]; H = hb_j[m]; B = hb_k[m]; };
+    return rebuildBondHBDataCore(hb_i.size(), get, bonds, sorted ? &triples : nullptr);
 }
 
 GFNFF::BondHBRebuildResult GFNFF::rebuildBondHBDataCore(
     size_t n_hb, const std::function<void(size_t, int&, int&, int&)>& get_hb,
-    const std::vector<Bond>& bonds) const
+    const std::vector<Bond>& bonds, const BondHBTriples* sorted) const
 {
     BondHBRebuildResult result;
     const int nb = static_cast<int>(bonds.size());
@@ -5471,7 +5478,32 @@ GFNFF::BondHBRebuildResult GFNFF::rebuildBondHBDataCore(
     // urea400-water1000, memory-bound) runs in parallel chunks; every chunk records its (key, B)
     // hits in list order, and the chunks are joined in order, so each key's B list is the serial one.
     std::vector<std::vector<int>> key_B(nkeys);
-    {
+    if (sorted) {
+        const std::vector<int>& A = *sorted->A;
+        const std::vector<int>& H = *sorted->H;
+        const std::vector<int>& B = *sorted->B;
+        std::vector<std::pair<int, int>> key_AH(nkeys);
+        for (int h = 0; h < m_atomcount; ++h)
+            for (int q = key_off[h]; q < key_fill[h]; ++q) key_AH[key_id[q]] = { key_A[q], h };
+        const auto lower = [&](int a, int h) {   // first index with (A, H) not before (a, h)
+            size_t lo = 0, hi = n_hb;
+            while (lo < hi) {
+                const size_t mid = (lo + hi) / 2;
+                if (A[mid] < a || (A[mid] == a && H[mid] < h)) lo = mid + 1; else hi = mid;
+            }
+            return lo;
+        };
+        #pragma omp parallel for num_threads(std::max(1, m_threads)) schedule(dynamic, 64) if (n_hb >= 20000)
+        for (int id = 0; id < nkeys; ++id) {
+            const int a = key_AH[id].first, h = key_AH[id].second;
+            const size_t lo = lower(a, h), hi = lower(a, h + 1);
+            key_B[id].reserve(hi - lo);
+            for (size_t m = lo; m < hi; ++m) {
+                const int z_b = (B[m] < m_atomcount) ? m_atoms[B[m]] : 0;
+                if (z_b == 7 || z_b == 8) key_B[id].push_back(B[m]);
+            }
+        }
+    } else {
         const size_t nhbs = n_hb;
         const int T = (nhbs < 20000) ? 1 : std::max(1, m_threads);
         // Oct 2026: 16 chunks per thread (was 4). A device-built list grouped by case type (ROCm) has all hits
@@ -7729,7 +7761,7 @@ CNDerivStore GFNFF::calculateCoordinationNumberDerivatives(const Vector& cn, con
         } else {
             std::vector<std::thread> threads(T - 1);
             for (int t = 1; t < T; ++t)
-                threads[t - 1] = std::thread(cn_worker, t);
+                threads[t - 1] = curcuma::serialThread(cn_worker, t);
             cn_worker(0);
             for (auto& th : threads) th.join();
         }
@@ -7947,7 +7979,7 @@ CNDerivStore GFNFF::calculateCoordinationNumberDerivatives(const Vector& cn, con
         } else {
             std::vector<std::thread> threads(T - 1);
             for (int t = 1; t < T; ++t)
-                threads[t - 1] = std::thread(dcn_worker, t);
+                threads[t - 1] = curcuma::serialThread(dcn_worker, t);
             dcn_worker(0);
             for (auto& th : threads) th.join();
         }
@@ -8216,7 +8248,7 @@ GFNFF::CNAndDerivResult GFNFF::computeCNAndDerivativesFused(
         } else {
             std::vector<std::thread> threads(T - 1);
             for (int t = 1; t < T; ++t)
-                threads[t - 1] = std::thread(worker, t);
+                threads[t - 1] = curcuma::serialThread(worker, t);
             worker(0);
             for (auto& th : threads) th.join();
         }

@@ -22,6 +22,8 @@ Exit 77 (ctest SKIP) when no CUDA plugin / device is usable (--gpu rocm: also wh
 """
 import argparse, os, re, subprocess, sys, tempfile
 
+BACKEND = os.environ.get("CURCUMA_TEST_GPU", os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"))  # GPU backend under test (cuda, rocm, sycl)
+
 BOHR_IN_ANGSTROM = 0.529177210903  # CODATA 2018, as src/core/units.h
 
 ap = argparse.ArgumentParser()
@@ -104,9 +106,7 @@ def run(gpu, extra, xyz, check):
     return e, g, txt
 
 
-e_dev, g_dev, txt = run(a.gpu, a.extra + " " + a.dev_extra, a.xyz, True)
-skip_missing_entry(txt, "QM GPU grad1e check:" if a.no_2e else "QM GPU grad check:",
-                   ["create_qm_grad2e_uhf", "create_qm_grad1e"])
+e_dev, g_dev, txt = run(BACKEND, a.extra + " " + a.dev_extra, a.xyz, True)
 if "not loadable" in txt or "no GPU plugin" in txt:
     print(f"no usable {a.gpu.upper()} device/plugin: skipped")
     sys.exit(77)
@@ -156,7 +156,7 @@ if a.fd:
                 p = os.path.join(work, "fd.xyz")
                 with open(p, "w") as f:
                     f.write(f"{nat}\n\n" + "\n".join(" ".join(r[:4]) for r in at) + "\n")
-                es.append(run(a.gpu, a.extra + " " + a.dev_extra + " -qm.scf_warm_start false", p, False)[0])
+                es.append(run(BACKEND, a.extra + " " + a.dev_extra + " -qm.scf_warm_start false", p, False)[0])
             fd = (es[0] - es[1]) / (2 * h)  # Eh/Angstrom
             dmax = max(dmax, abs(fd - g_dev[3 * i + k]))
     print(f"device run: max|g - FD(own energy, h = {h} Angstrom)| = {dmax:.2e} Eh/Angstrom")

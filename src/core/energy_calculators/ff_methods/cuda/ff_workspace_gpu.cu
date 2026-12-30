@@ -125,7 +125,7 @@ static inline LaunchConfig getLaunchConfig64(long long n_elements, int block_siz
 // rejects the launch with cudaErrorInvalidValue when adaptive logic would
 // pick 512 for n_elements >= 16384. Use this for: k_cn_compute_pairs,
 // k_logcn, k_check_dc6dcn_skip(+final), k_build_eeq_rhs,
-// k_eeq_build_fragment_matrices, k_eeq_gather_rhs_fragments.
+// k_eeq_build_fragment_matrices.
 // Discovered May 2026: large mixture.xyz crashed Phase 1 because
 // k_cn_compute_pairs got block=512 from getLaunchConfig at 40907 pairs.
 static inline LaunchConfig getLaunchConfigLight(int n_elements, int block_size_override = 0) {
@@ -718,6 +718,11 @@ struct FFWorkspaceGPUImpl {
     int own_device = -1;
     bool pbc_active = false;
     double pbc_L[3] = { 0, 0, 0 };   ///< orthorhombic edge lengths in Bohr, 0: no cell or not orthorhombic (cell lists off)
+    // short (H, B) list built on the device (updateHBAlphaOnDevice), Claude Generated (Dec 2026)
+    CudaBuffer<int> hba_off, hba_A, hba_slot, hba_H, hba_has, hba_counter;
+    int  hba_keys = -1;                    ///< -1 not prepared, 0 not usable for this topology, 1 ready
+    long hba_cn_build = -1;                ///< cnPairListBuilds() the list belongs to; -1: the list came from the host
+    bool hb_triples_on_host = true;        ///< false: detectHBondsOnDevice() does not download the triples
     CudaBuffer<float4> d_sphere, d_sphere_h;          ///< SYCL: spheres around 32 atoms / 32 hydrogens for the list searches
     double pbc_skew_w[3] = { 0, 0, 0 };   ///< skewed cell: perpendicular widths 1/|row a of Ainv| (Bohr), else 0 (Dec 23, 2026)
     double pbc_skew_A[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };   ///< skewed cell: the uploaded lattice (HbSkewF pre-screen)
@@ -794,7 +799,6 @@ struct FFWorkspaceGPUImpl {
     CudaBuffer<unsigned long long> d_cu_disp_fj, d_cu_rep_fj;   ///< [3 N] fixed-point forces on j, x, y, z apart (CUDA, Dec 2026); zero between uses
 #endif
     std::string disp_compact_off;          ///< why the last build stayed full (diagnostics)
-#ifdef USE_SYCL
     // Dec 2026 (Claude Generated): split of the compact D4 list over helper devices, see launchDispCompactHelpers
     struct DispCompactPart {
         int dev = -1, n = 0;
@@ -809,6 +813,7 @@ struct FFWorkspaceGPUImpl {
     CudaBuffer<double> d_dcomp_grad, d_dcomp_dEdcn, d_dcomp_E;   ///< results of the helpers
     cudaEvent_t ev_dcomp = nullptr;
     int  dcomp_own_n = 0;                  ///< list entries of the own device
+    long dcomp_calls = 0;
     long dcomp_gen = -1;                   ///< disp_gen the helper lists belong to
     bool dcomp_failed = false, dcomp_pending = false;   ///< pending: helpers launched, results not added yet
     long disp_weights_gen = 0;             ///< bumped whenever d_gw / d_dgw change
@@ -829,7 +834,44 @@ struct FFWorkspaceGPUImpl {
         if (own_device >= 0) cudaSetDevice(own_device);
         dcomp_gen = -1; dcomp_own_n = 0; dcomp_pending = false;
     }
-#endif
+
+    // Claude Generated (Dec 2026): split of the non-bonded repulsion and H-bond lists over the helper devices, see
+    // launchListSplitHelpers. Both lists are sorted by atom, so a contiguous range is a set of atoms.
+    struct ListPart {
+        int dev = -1, rn = 0, hn = 0;
+        cudaStream_t stream = nullptr;
+        cudaEvent_t  done   = nullptr;
+        CudaBuffer<double> x, y, z, grad, Erep, Ehb;
+        CudaBuffer<int>    ri, rj;
+        CudaBuffer<double> ralpha, rrepab, rcut;
+        CudaBuffer<int>    hi, hj, hk, eA, eB, ct, par, obB, cnB, fB, obC, cnC, fC;
+        CudaBuffer<double> qH, qA, qB, basA, basB, aciA, aciB, hcut, repz;
+    };
+    std::vector<std::unique_ptr<ListPart>> list_parts;
+    CudaBuffer<double> d_lpart_grad, d_lpart_Erep, d_lpart_Ehb;
+    cudaEvent_t ev_list = nullptr;
+    long rep_gen = 0, hb_gen = 0;              ///< bumped with every new content of the two lists
+    long list_rep_gen = -1, list_hb_gen = -1;  ///< content the helpers hold
+    int  list_rep_own = 0, list_hb_own = 0;    ///< leading entries the own device computes
+    bool list_pending = false, list_rep_used = false, list_hb_used = false, list_failed = false;
+    long list_calls = 0;
+    void releaseListSplit() {
+        for (auto& pp : list_parts) {
+            if (!pp) continue;
+            cudaSetDevice(pp->dev);
+            if (pp->stream) cudaStreamSynchronize(pp->stream);
+            auto& P = *pp;
+            for (auto* b : { &P.x, &P.y, &P.z, &P.grad, &P.Erep, &P.Ehb, &P.ralpha, &P.rrepab, &P.rcut, &P.qH, &P.qA, &P.qB,
+                             &P.basA, &P.basB, &P.aciA, &P.aciB, &P.hcut, &P.repz }) b->free();
+            for (auto* b : { &P.ri, &P.rj, &P.hi, &P.hj, &P.hk, &P.eA, &P.eB, &P.ct, &P.par, &P.obB, &P.cnB, &P.fB, &P.obC,
+                             &P.cnC, &P.fC }) b->free();
+            if (P.done)   cudaEventDestroy(P.done);
+            if (P.stream) cudaStreamDestroy(P.stream);
+        }
+        list_parts.clear();
+        if (own_device >= 0) cudaSetDevice(own_device);
+        list_rep_gen = list_hb_gen = -1; list_pending = list_rep_used = list_hb_used = false;
+    }
 
     struct DispSplitPart {
         int dev = -1, p0 = 0, p1 = 0;
@@ -896,6 +938,11 @@ struct FFWorkspaceGPUImpl {
     int*               h_dc6dcn_skip = nullptr; ///< Pinned host buffer for async D2H
     int*               h_fix_bad = nullptr;     ///< pinned read-back of d_gfnff_fix_bad (parity item 12)
     long               fix_bad_steps = 0;       ///< steps with a non-finite / out-of-range fixed-point contribution
+    /// Claude Generated (Dec 2026): the flag is a symbol per device. h_fix_bad[0] is this device, [1 + 8 kind + h] helper h of
+    /// split `kind` (0 Coulomb, 1 dispersion, 2 compact dispersion, 3 repulsion/H bonds); one slot per stream, so no read
+    /// taken before another stream's kernel overwrites its bit. Call with the helper's device current, after its kernels.
+    static constexpr int FIX_SLOTS = 1 + 4 * 8;
+    void readHelperFixBad(int kind, int h, cudaStream_t st) { if (h_fix_bad && h < 8) gfnffFixBadReadAsync(h_fix_bad + 1 + 8 * kind + h, st); }
 
     // Per-term energy accumulators — consolidated into single contiguous buffer
     // Claude Generated (March 2026): Reduces 14 individual cudaMemcpy to 1
@@ -1471,6 +1518,7 @@ FFWorkspaceGPU::FFWorkspaceGPU(const GFNFFParameterSet& params,
     up_mark("dispersion pairs");
     m_impl->bonded_rep.upload(params.bonded_repulsions, stream);
     m_impl->nonbonded_rep.upload(params.nonbonded_repulsions, stream);
+    ++m_impl->rep_gen;
     up_mark("repulsion pairs");
     m_impl->coulomb.upload(params.coulombs, stream);
     if (params.coulomb_implicit && params.coul_self_alp.size() == natoms) {
@@ -1490,6 +1538,7 @@ FFWorkspaceGPU::FFWorkspaceGPU(const GFNFFParameterSet& params,
     m_impl->xbonds.upload(params.xbonds, atom_types, stream);
     m_last_xbonds = params.xbonds;   // init CPU mirror for debug comparison
     m_impl->hbonds.upload(params.hbonds, atom_types, stream);
+    ++m_impl->hb_gen;
     m_last_hbonds = params.hbonds;   // init CPU mirror for debug comparison
     up_mark("bonded + HB/XB/ATM/BATM lists");
 
@@ -1551,8 +1600,8 @@ FFWorkspaceGPU::FFWorkspaceGPU(const GFNFFParameterSet& params,
     m_impl->d_dc6dcn_block_max.alloc(32);
     m_impl->d_dc6dcn_skip.alloc(1);
     cudaHostAlloc(&m_impl->h_dc6dcn_skip, sizeof(int), cudaHostAllocDefault);
-    if (cudaHostAlloc(&m_impl->h_fix_bad, sizeof(int), cudaHostAllocDefault) == cudaSuccess) {
-        *m_impl->h_fix_bad = 0;
+    if (cudaHostAlloc(&m_impl->h_fix_bad, FFWorkspaceGPUImpl::FIX_SLOTS * sizeof(int), cudaHostAllocDefault) == cudaSuccess) {
+        std::fill_n(m_impl->h_fix_bad, FFWorkspaceGPUImpl::FIX_SLOTS, 0);
         gfnffFixBadReset();
     } else {
         m_impl->h_fix_bad = nullptr;
@@ -1671,10 +1720,10 @@ FFWorkspaceGPU::~FFWorkspaceGPU()
         if (m_impl->stream_threebody)cudaStreamSynchronize(m_impl->stream_threebody);
         // Claude Generated (Sep 2026): helper devices of the Coulomb split first (switches device).
         m_impl->releaseDispSplit();
-#ifdef USE_SYCL
         m_impl->releaseDispCompactSplit();
+        m_impl->releaseListSplit();
+        if (m_impl->ev_list) cudaEventDestroy(m_impl->ev_list);
         if (m_impl->ev_dcomp) cudaEventDestroy(m_impl->ev_dcomp);
-#endif
         m_impl->releaseCoulSplit();
         if (m_impl->ev_coul) cudaEventDestroy(m_impl->ev_coul);
 
@@ -1734,10 +1783,6 @@ FFWorkspaceGPU::~FFWorkspaceGPU()
 static const float4* listSpheres(FFWorkspaceGPUImpl& impl, int n, const int* list = nullptr)
 {
     if (impl.pbc_active || n <= 0) return nullptr;
-    // Dec 25, 2026 (Claude Generated): -gfnff.dev_cuda_sphere_margin scales the margin of the sphere test (negative control
-    // of the ctest gfnff_gpu_tuned_sphere: far below 1 loses pairs). Empty or 1 = default; the symbol is then never written.
-    static const float margin = [] { const char* e = curcuma::gfnff::devopt("dev_cuda_sphere_margin"); return (e && *e) ? std::strtof(e, nullptr) : 1.0f; }();
-    if (margin != 1.0f) checkCuda(gfnffSetSphereMargin(margin), "sphere margin upload");
     auto& s = list ? impl.d_sphere_h : impl.d_sphere;
     if (s.n < (n + 31) / 32) s.alloc((n + 31) / 32);
     k_spheres_sycl<<<(n + 255) / 256, 256, 0, impl.stream>>>(n, list, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, s.ptr);
@@ -1750,10 +1795,23 @@ static const float4* listSpheres(FFWorkspaceGPUImpl& impl, int n, const int* lis
 /// the searches without a cell; -gfnff.dev_cuda_row_lists 0 restores the pair-per-thread kernels. Same sets.
 /// Dec 24, 2026 (Claude Generated): -gfnff.dev_cuda_soa_forces 0 = the former D4 and non-bonded repulsion kernels; empty =
 /// forces on j in three separate fixed-point arrays (k_*_soa_cu), the same integers, the same gradient bits.
+/// Claude Generated (Dec 2026): -gfnff.dev_cuda_d4_xe <mask 1..7>, see k_dispersion_compact_rows_xe_cu; 0 = off.
+static int cudaD4Xe()
+{
+    static const int mask = [] { const char* e = curcuma::gfnff::devopt("dev_cuda_d4_xe"); return e && *e ? std::atoi(e) & 7 : 0; }();
+    return mask;
+}
+
 /// Dec 24, 2026 (Claude Generated): -gfnff.dev_cuda_coulomb_xe 1 = k_coulomb_tiles_xe_cu (opt-in, rounding changes).
 static bool cudaCoulombXe()
 {
     static const bool on = [] { const char* e = curcuma::gfnff::devopt("dev_cuda_coulomb_xe"); return e && *e && std::string(e) != "0"; }();
+    return on;
+}
+/// Claude Generated (Dec 2026): -gfnff.dev_cuda_hb_xe 1 = k_hbonds_c12_cu for the cases 1 and 2 (rounding changes).
+static bool cudaHbXe()
+{
+    static const bool on = [] { const char* e = curcuma::gfnff::devopt("dev_cuda_hb_xe"); return e && *e && std::string(e) != "0"; }();
     return on;
 }
 static bool cudaHbShared()
@@ -1863,10 +1921,10 @@ void FFWorkspaceGPU::setCoulombSplitDevices(const std::vector<int>& helper_devic
     // GA2 (Dec 2026): the dispersion split copies the full columns to the helpers, so with helper devices the D4 list
     // stays full; a compact list of the set-up build is expanded here (same values as the full build).
     impl.disp_split_wanted = split_dispersion;
-#ifdef USE_SYCL
     impl.releaseDispCompactSplit();
     impl.dcomp_failed = false;
-#endif
+    impl.releaseListSplit();
+    impl.list_failed = false;
     if (split_dispersion && !impl.coul_split_devs.empty()) {
         impl.disp_compact_allowed = false;
         expandCompactDispersion(impl);
@@ -1973,11 +2031,26 @@ void FFWorkspaceGPU::launchCoulombSplit()
 #endif
         cudaMemsetAsync(P.grad.ptr, 0, 3 * b1, P.stream);
         cudaMemsetAsync(P.E.ptr, 0, sizeof(double), P.stream);
+#ifndef USE_SYCL
+        if (cudaCoulombXe())   // same opt-in on every device of the split
+            k_coulomb_tiles_xe_cu<<<P.t1 - P.t0, GFNFF_COUL_TILE, 0, P.stream>>>(
+                N, P.tiles.ptr, P.alp.ptr, impl.coulomb_rcut, P.x.ptr, P.y.ptr, P.z.ptr, P.q.ptr,
+                P.grad.ptr, P.E.ptr);
+        else
+#endif
         k_coulomb_tiles<<<P.t1 - P.t0, GFNFF_COUL_TILE, 0, P.stream>>>(
             N, P.tiles.ptr, P.alp.ptr, impl.coulomb_rcut, P.x.ptr, P.y.ptr, P.z.ptr, P.q.ptr,
             P.grad.ptr, P.E.ptr);
     }
     cudaSetDevice(impl.own_device);
+#ifndef USE_SYCL
+    if (impl.coul_own_tiles > 0 && cudaCoulombXe())
+        k_coulomb_tiles_xe_cu<<<impl.coul_own_tiles, GFNFF_COUL_TILE, 0, impl.stream_pairwise>>>(
+            N, impl.d_coul_tiles.ptr, impl.d_coul_alp.ptr, impl.coulomb_rcut,
+            impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            impl.d_charges.ptr, impl.d_grad.ptr, E_slot);
+    else
+#endif
     if (impl.coul_own_tiles > 0)
         k_coulomb_tiles<<<impl.coul_own_tiles, GFNFF_COUL_TILE, 0, impl.stream_pairwise>>>(
             N, impl.d_coul_tiles.ptr, impl.d_coul_alp.ptr, impl.coulomb_rcut,
@@ -1992,6 +2065,7 @@ void FFWorkspaceGPU::launchCoulombSplit()
                             P.grad.ptr, P.dev, 3 * b1, P.stream);
         cudaMemcpyPeerAsync(impl.d_coul_part_E.ptr + h, impl.own_device, P.E.ptr, P.dev,
                             sizeof(double), P.stream);
+        impl.readHelperFixBad(0, h, P.stream);
         cudaEventRecord(P.done, P.stream);
         ++h;
     }
@@ -2015,6 +2089,16 @@ void FFWorkspaceGPU::launchCoulombSplit()
 // private C6 slice, so energy-only calls (no dc6dcn) see the C6 of the last gradient step
 // exactly as on one device. Summation order differs from the one-device run (FP64 rounding).
 // ============================================================================
+std::string FFWorkspaceGPU::compactDispSplitStatus() const
+{
+    const auto& I = *m_impl;
+    if (I.dcomp_failed) return "unavailable: D4 list not split over the devices";
+    if (I.dcomp_parts.empty()) return {};
+    std::string list = std::to_string(I.own_device);
+    for (auto& pp : I.dcomp_parts) list += "," + std::to_string(pp->dev);
+    return "compact D4 list on devices [" + list + "], " + std::to_string(I.dcomp_calls) + " calls";
+}
+
 std::string FFWorkspaceGPU::dispSplitStatus() const
 {
     const auto& I = *m_impl;
@@ -2187,6 +2271,7 @@ void FFWorkspaceGPU::launchDispSplitHelpers(bool gradient)
                             P.dEdcn.ptr, P.dev, b1, P.stream);
         cudaMemcpyPeerAsync(impl.d_disp_part_E.ptr + h, impl.own_device, P.E.ptr, P.dev,
                             sizeof(double), P.stream);
+        impl.readHelperFixBad(1, h, P.stream);
         cudaEventRecord(P.done, P.stream);
         ++h;
     }
@@ -2322,7 +2407,83 @@ void FFWorkspaceGPU::updateHBAlphaPairs(const std::vector<BondHBEntry>& bond_hb_
         for (auto& w : workers) w.join();
     }
     m_impl->hb_alpha.upload(hb_h_idx, hb_b_idx, hb_rcov, m_impl->stream);
+    m_impl->hba_cn_build = -1;
 }
+
+/// Prepare the device build of the (H, B) list: slots per hydrogen for the X-H bonds with X = N or O. False: use the host path.
+bool FFWorkspaceGPU::hbAlphaDeviceReady(const std::vector<Bond>& bonds, const std::vector<int>& atom_types)
+{
+    static const bool off = [] { const char* e = curcuma::gfnff::devopt("dev_hb_alpha_device"); return e && std::string(e) == "0"; }();
+    if (!m_impl || off || m_impl->pbc_active || m_impl->cn_ref_coords.empty() || !m_cn_pairs_on_gpu) return false;
+    auto& I = *m_impl;
+    const int N = m_natoms, nb = static_cast<int>(bonds.size());
+    if (I.hba_keys >= 0) return I.hba_keys == 1 && I.hba_slot.n >= nb && I.bonds.n == nb;
+    I.hba_keys = 0;
+    if (nb == 0 || I.bonds.n != nb || static_cast<int>(atom_types.size()) < N) return false;
+    std::vector<int> off_h(N + 1, 0), slot(nb, -1), hyd(nb, -1), other(nb, -1);
+    for (int b = 0; b < nb; ++b) {   // same choice of A and H as GFNFF::rebuildBondHBDataCore
+        const int i = bonds[b].i, j = bonds[b].j;
+        if (i < 0 || j < 0 || i >= N || j >= N) continue;
+        const int H = atom_types[i] == 1 ? i : atom_types[j] == 1 ? j : -1, A = H == i ? j : i;
+        if (H < 0 || (atom_types[A] != 7 && atom_types[A] != 8)) continue;
+        hyd[b] = H; other[b] = A;
+        ++off_h[H + 1];
+    }
+    for (int a = 0; a < N; ++a) off_h[a + 1] += off_h[a];
+    if (off_h[N] == 0) return false;
+    std::vector<int> key(off_h[N], -1), fill(off_h.begin(), off_h.end() - 1);
+    for (int b = 0; b < nb; ++b) {
+        if (hyd[b] < 0) continue;
+        for (int q = off_h[hyd[b]]; q < fill[hyd[b]]; ++q)
+            if (key[q] == other[b]) return false;   // the same bond twice: host path
+        slot[b] = fill[hyd[b]]++;
+        key[slot[b]] = other[b];
+    }
+    I.hba_off.upload(off_h.data(), N + 1);
+    I.hba_A.upload(key.data(), off_h[N]);
+    I.hba_slot.upload(slot.data(), nb);
+    I.hba_H.upload(hyd.data(), nb);
+    I.hba_has.alloc(off_h[N]);
+    I.hba_counter.alloc(1);
+    I.hba_keys = 1;
+    return true;
+}
+
+#ifndef USE_SYCL   // plain names: scripts/cuda2sycl.py rewrites the launches below
+#define k_hb_alpha_select_sycl k_hb_alpha_select_cu
+#define k_hb_alpha_bonds_sycl k_hb_alpha_bonds_cu
+#endif
+/// (H, B) list, nr_hb and hb_H_atom from the triples on the device; valid until the CN pair list is rebuilt (max_disp_bohr is
+/// its displacement limit). Claude Generated (Dec 2026).
+void FFWorkspaceGPU::updateHBAlphaOnDevice(double max_disp_bohr)
+{
+    auto& I = *m_impl;
+    auto& P = I.hb_alpha;
+    const int n = I.hbonds.n, nb = I.bonds.n;
+    cudaMemsetAsync(I.hba_has.ptr, 0, sizeof(int) * I.hba_has.n, I.stream);
+    int count = 0, cap = std::max(P.idx_H.n, 4096);
+    for (int attempt = 0; n > 0 && attempt < 3; ++attempt) {
+        P.idx_H.ensure(cap); P.idx_B.ensure(cap); P.rcov_sum.ensure(cap);
+        cudaMemsetAsync(I.hba_counter.ptr, 0, sizeof(int), I.stream);
+        k_hb_alpha_select_sycl<<<(n + 255) / 256, 256, 0, I.stream>>>(n, I.hbonds.idx_i.ptr, I.hbonds.idx_j.ptr, I.hbonds.idx_k.ptr,
+            I.d_atom_types.ptr, I.hba_off.ptr, I.hba_A.ptr, I.cn_ref_coords.d_rx.ptr, I.cn_ref_coords.d_ry.ptr, I.cn_ref_coords.d_rz.ptr,
+            27.5, 2.0 * max_disp_bohr, cap, I.hba_counter.ptr, I.hba_has.ptr, P.idx_H.ptr, P.idx_B.ptr, P.rcov_sum.ptr);
+        checkCuda(cudaMemcpyAsync(&count, I.hba_counter.ptr, sizeof(int), cudaMemcpyDeviceToHost, I.stream), "hb alpha count");
+        checkCuda(cudaStreamSynchronize(I.stream), "k_hb_alpha_select");
+        if (count <= cap) break;
+        cap = count + count / 4;
+    }
+    if (count > cap) throw std::runtime_error("GPU hydrogen-bond pairs: count exceeds the buffer after reruns");
+    P.n = count;
+    k_hb_alpha_bonds_sycl<<<(nb + 255) / 256, 256, 0, I.stream>>>(nb, I.hba_slot.ptr, I.hba_H.ptr, I.hba_has.ptr, I.bonds.nr_hb.ptr, I.bonds.hb_H_atom.ptr);
+    checkCuda(cudaGetLastError(), "k_hb_alpha_bonds launch");
+    I.hba_cn_build = m_cn_pair_builds;
+    invalidateGraph();   // a captured graph (CUDA) holds the length and the pointers of the former list
+}
+
+bool FFWorkspaceGPU::hbAlphaOnDevice() const { return m_impl && m_impl->hba_cn_build >= 0; }
+bool FFWorkspaceGPU::hbAlphaOutdated() const { return hbAlphaOnDevice() && m_impl->hba_cn_build != m_cn_pair_builds; }
+void FFWorkspaceGPU::setHBTriplesOnHost(bool on) { if (m_impl) m_impl->hb_triples_on_host = on; }
 
 // Claude Generated (Apr 2026): Re-upload per-bond nr_hb and hb_H_atom to GPU BondSoA.
 // Called after updateHBAlphaPairs() to keep k_bonds kernel HB modulation current.
@@ -2346,7 +2507,7 @@ void FFWorkspaceGPU::computeBondHBCN()
 {
     auto& impl = *m_impl;
     const int N = m_natoms;
-    if (N <= 0 || impl.hb_alpha.n == 0) return;
+    if (N <= 0 || (impl.hb_alpha.n == 0 && impl.hba_cn_build < 0)) return;   // a short list may be empty: then the CN is zero
 
     // Allocate/zero per-H accumulator
     if (!impl.d_hb_cn_per_atom.ptr || impl.d_hb_cn_per_atom.n < N)
@@ -2354,7 +2515,7 @@ void FFWorkspaceGPU::computeBondHBCN()
     cudaMemsetAsync(impl.d_hb_cn_per_atom.ptr, 0, N * sizeof(double), impl.stream);
 
     // Pass 1: accumulate HB CN per H-atom
-    auto cfg1 = getLaunchConfig(impl.hb_alpha.n, m_block_size);
+    auto cfg1 = getLaunchConfig(std::max(impl.hb_alpha.n, 1), m_block_size);
     k_hb_cn_per_atom<<<cfg1.gridSize, cfg1.blockSize, 0, impl.stream>>>(
         impl.hb_alpha.n,
         impl.hb_alpha.idx_H.ptr,
@@ -2477,6 +2638,7 @@ void FFWorkspaceGPU::updateHBonds(const std::vector<GFNFFHydrogenBond>& hbonds,
         stagedHBondUpload(*m_impl, m_impl->hbonds, hbonds, atom_types, m_host_threads);
     else
         m_impl->hbonds.upload(hbonds, atom_types, m_impl->stream);
+    ++m_impl->hb_gen;
     // Claude Generated (Oct 2026): per-triple energies belong to the old list until the next launch.
     m_hb_energy_valid = false;
     if (m_record_hb_energies)
@@ -2495,6 +2657,7 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
                                          std::vector<int>& hb_j, std::vector<int>& hb_k,
                                          std::vector<int>* hb_case, std::vector<int>* hb_parent)
 {
+    ++m_impl->hb_gen;   // new list content (helpers of the list split re-copy it)
     auto& impl = *m_impl;
     HBDetectDev& D = impl.hbdet;
     HBondSoA& soa = impl.hbonds;
@@ -2681,7 +2844,7 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         checkCuda(cudaStreamSynchronize(impl.stream), "hnb count sync");
         const int total = last[0] + last[1];
         checkCuda(cudaMemcpyAsync(D.hnb_off.ptr + N, &total, sizeof(int), cudaMemcpyHostToDevice, impl.stream), "hnb end");
-        D.hnb_idx.ensure(std::max(total, 1));
+        if (D.hnb_idx.n < std::max(total, 1)) D.hnb_idx.ensure(std::max(total + total / 8, 1));
         if (hnb_cells && hb_skew)
             k_hb_hnb_cells_skew<<<(N + 127) / 128, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
                 D.fx.ptr, D.fy.ptr, D.fz.ptr, D.ab_ok.ptr, skf, nc, impl.hb_cell_start.ptr, impl.hb_atom.ptr, nullptr, D.hnb_off.ptr, D.hnb_idx.ptr);
@@ -2758,7 +2921,7 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     if (n == 0) { soa.total_nb_B = 0; soa.total_nb_C = 0; return 0; }
 
     // deterministic order: sort by (A, H, B)
-    D.perm.ensure(n);
+    D.perm.ensure(D.cap);
     thrust::device_ptr<int> pp(D.perm.ptr);
     thrust::device_ptr<long long> pk(D.key.ptr);
     thrust::sequence(pol, pp, pp + n);
@@ -2770,8 +2933,15 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
                                  &soa.nb_C_count };
     CudaBuffer<double>* dcols[] = { &soa.q_H, &soa.q_A, &soa.q_B, &soa.basicity_A, &soa.basicity_B,
                                     &soa.acidity_A, &soa.acidity_B, &soa.r_cut, &soa.repz_B };
-    for (auto* b : icols) b->ensure(n);
-    for (auto* b : dcols) b->ensure(n);
+    // with a margin (Dec 2026): a list that grows by a few triples freed and allocated 20 buffers, and every cudaFree waits
+    // for the kernels of the device (18 instead of 2 ms for the fill at 41472 atoms, CUDA; SYCL: 9 ms at 4.1 million entries)
+#ifdef USE_SYCL
+    const auto cap_for = [](int have, int need) { return need <= have ? need : need + need / 16; };
+#else
+    const auto cap_for = [](int have, int need) { return need <= have ? need : need + need / 8; };
+#endif
+    for (auto* b : icols) b->ensure(cap_for(b->n, n));
+    for (auto* b : dcols) b->ensure(cap_for(b->n, n));
     {
         auto cfg = getLaunchConfigLight(n, m_block_size);   // the two fill kernels are __launch_bounds__(256, 4)
         k_hb_fill_columns<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
@@ -2794,8 +2964,8 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         checkCuda(cudaStreamSynchronize(impl.stream), "hb fill sync");
         soa.total_nb_B = lastB[0] + lastB[1];
         soa.total_nb_C = lastC[0] + lastC[1];
-        if (soa.total_nb_B > 0) soa.nb_B_flat.ensure(soa.total_nb_B);
-        if (soa.total_nb_C > 0) soa.nb_C_flat.ensure(soa.total_nb_C);
+        if (soa.total_nb_B > 0) soa.nb_B_flat.ensure(cap_for(soa.nb_B_flat.n, soa.total_nb_B));
+        if (soa.total_nb_C > 0) soa.nb_C_flat.ensure(cap_for(soa.nb_C_flat.n, soa.total_nb_C));
         k_hb_fill_neighbors<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
             n, soa.idx_k.ptr, soa.case_type.ptr, soa.acceptor_parent.ptr, D.nbr_off.ptr, D.nbr_idx.ptr,
             soa.nb_B_offset.ptr, soa.nb_C_offset.ptr, soa.nb_B_flat.ptr, soa.nb_C_flat.ptr);
@@ -2803,6 +2973,11 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     }
     hd_lap("fill");
 
+    static const bool hash_log = [] { const char* e = curcuma::gfnff::devopt("dev_listhash"); return e && *e && std::string(e) != "0"; }();
+    if (!impl.hb_triples_on_host && !hash_log && !hb_case && !hb_parent) {
+        m_last_hbonds.clear();
+        return n;
+    }
     hb_i.resize(n); hb_j.resize(n); hb_k.resize(n);
     soa.idx_i.download(hb_i.data(), n, impl.stream);
     soa.idx_j.download(hb_j.data(), n, impl.stream);
@@ -2812,7 +2987,6 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     checkCuda(cudaStreamSynchronize(impl.stream), "hb triple download sync");
     hd_lap("download");
     {   // -gfnff.dev_listhash=1: FNV-1a hash of the (A, H, B) triples (L1 gate), Claude Generated (Nov 2026)
-        static const bool hash_log = [] { const char* e = curcuma::gfnff::devopt("dev_listhash"); return e && *e && std::string(e) != "0"; }();
         if (hash_log) {
             std::uint64_t h = 1469598103934665603ull;
             for (const auto* v : { &hb_i, &hb_j, &hb_k })
@@ -2850,6 +3024,7 @@ void FFWorkspaceGPU::updateRepulsion(const std::vector<GFNFFRepulsion>& bonded_r
     }
     m_impl->bonded_rep.upload(bonded_reps, m_impl->stream);
     m_impl->nonbonded_rep.upload(nonbonded_reps, m_impl->stream);
+    ++m_impl->rep_gen;
 }
 
 void FFWorkspaceGPU::updateDispersion(const std::vector<GFNFFDispersion>& pairs)
@@ -3227,7 +3402,6 @@ struct DispPairKey {
     __host__ __device__ long long operator()(int a, int b) const { return static_cast<long long>(a) * N + b; }
 };
 
-#ifdef USE_SYCL
 // ============================================================================
 // Split of the compact D4 list over several devices (Claude Generated, Dec 2026)
 // By default the helpers take the whole list (-gfnff.dev_disp_share 1): repulsion and hydrogen bonds run on the own device
@@ -3352,15 +3526,29 @@ static void launchDispCompactHelpers(FFWorkspaceGPUImpl& impl, bool gradient, cu
         cudaMemsetAsync(P.grad.ptr, 0, 3 * b1, P.stream);
         cudaMemsetAsync(P.dEdcn.ptr, 0, b1, P.stream);
         cudaMemsetAsync(P.E.ptr, 0, sizeof(double), P.stream);
+        const double* W = P.W.ptr;
+#ifdef USE_SYCL   // W and dgw reordered, forces on j in P.soa (same integers as the CUDA kernel)
         k_disp_soa_sycl<<<(N + 255) / 256, 256, 0, P.stream>>>(N, nt, P.W.ptr, gradient ? P.dgw.ptr : nullptr, P.soa.ptr);
+        W = P.soa.ptr;
+#endif
+#ifndef USE_SYCL
+        if (cudaD4Xe() && !impl.pbc_active)
+            launch_dispersion_compact_rows_xe_cu(cudaD4Xe(), P.stream, N, P.row_off.ptr, gradient, P.n, P.idx_j.ptr, P.atom_types.ptr,
+                P.atype_idx.ptr, nt, P.gw.ptr, P.dgw.ptr, P.A.ptr, W, P.r4r2.ptr, P.r0sq.ptr, P.zeta.ptr, impl.disp_compact_rcut,
+                P.x.ptr, P.y.ptr, P.z.ptr, P.dEdcn.ptr, P.grad.ptr, P.E.ptr);
+        else
+#endif
         launch_dispersion_compact_rows(P.stream, N, P.row_off.ptr, false, gradient, P.n, nullptr, P.idx_j.ptr, P.atom_types.ptr,
-            P.atype_idx.ptr, nt, P.gw.ptr, P.dgw.ptr, P.A.ptr, P.soa.ptr, P.r4r2.ptr, P.r0sq.ptr, P.zeta.ptr, impl.disp_compact_rcut,
+            P.atype_idx.ptr, nt, P.gw.ptr, P.dgw.ptr, P.A.ptr, W, P.r4r2.ptr, P.r0sq.ptr, P.zeta.ptr, impl.disp_compact_rcut,
             P.x.ptr, P.y.ptr, P.z.ptr, P.dEdcn.ptr, P.grad.ptr, P.E.ptr);
+#ifdef USE_SYCL
         k_soa_force_add_sycl<<<(N + 255) / 256, 256, 0, P.stream>>>(N, P.soa.ptr + static_cast<size_t>((nt + 1) * D4_MAX_REF) * N, P.grad.ptr);
+#endif
         checkCuda(cudaGetLastError(), "disp split: helper launch");
     }
     cudaSetDevice(own);
     impl.dcomp_pending = true;
+    ++impl.dcomp_calls;
 }
 
 void FFWorkspaceGPU::launchDispersionHelpersEarly(bool gradient)
@@ -3389,6 +3577,7 @@ static void addDispCompactParts(FFWorkspaceGPUImpl& impl, cudaStream_t st)
         cudaMemcpyPeerAsync(impl.d_dcomp_grad.ptr + static_cast<size_t>(h) * 3 * N, own, P.grad.ptr, P.dev, 3 * b1, P.stream);
         cudaMemcpyPeerAsync(impl.d_dcomp_dEdcn.ptr + static_cast<size_t>(h) * N, own, P.dEdcn.ptr, P.dev, b1, P.stream);
         cudaMemcpyPeerAsync(impl.d_dcomp_E.ptr + h, own, P.E.ptr, P.dev, sizeof(double), P.stream);
+        impl.readHelperFixBad(2, h, P.stream);
         cudaEventRecord(P.done, P.stream);
     }
     cudaSetDevice(own);
@@ -3396,6 +3585,95 @@ static void addDispCompactParts(FFWorkspaceGPUImpl& impl, cudaStream_t st)
     k_add_disp_parts<<<(3 * N + 255) / 256, 256, 0, st>>>(N, nh, impl.d_dcomp_grad.ptr, impl.d_dcomp_dEdcn.ptr, impl.d_dcomp_E.ptr,
         impl.d_grad.ptr, impl.d_dEdcn.ptr, &impl.d_energies.ptr[impl.E_DISP]);
     checkCuda(cudaGetLastError(), "disp split: add parts");
+}
+
+static void addListSplitParts(FFWorkspaceGPUImpl& impl, cudaStream_t st);
+
+#ifndef USE_SYCL
+// ============================================================================
+// Split of the non-bonded repulsion and the H bonds over several devices (Claude Generated, Dec 2026). Every device takes
+// an equal range of each list (the own device the first one). Forces and energies are fixed-point sums, so they have the
+// bits of the one-device run. INACTIVE (Dec 2026): off unless -gfnff.dev_list_split 1. 4x A4500: 20736 atoms -0.8 ms per
+// MD step with four devices, +5 ms with two, no gain at 41472 (the H-bond work then lands on the slowest helper).
+// ============================================================================
+static bool prepareListSplit(FFWorkspaceGPUImpl& impl, bool allowed)
+{
+    static const bool on = [] { const char* e = curcuma::gfnff::devopt("dev_list_split"); return e && std::string(e) == "1"; }();
+    const int nh = static_cast<int>(impl.coul_split_devs.size()), N = impl.coul_split_natoms;
+    if (!on || !allowed || nh == 0 || impl.disp_split_wanted || impl.list_failed || impl.pbc_active || impl.use_mixed_precision
+        || N <= 0 || N < impl.coul_split_min_atoms || (impl.nonbonded_rep.n < 100000 && impl.hbonds.n < 10000))
+        return false;
+    const int own = impl.own_device;
+    try {
+        if (static_cast<int>(impl.list_parts.size()) != nh) {
+            impl.releaseListSplit();
+            for (int h = 0; h < nh; ++h) {
+                auto p = std::make_unique<FFWorkspaceGPUImpl::ListPart>();
+                p->dev = impl.coul_split_devs[h];
+                if (cudaSetDevice(p->dev) != cudaSuccess) throw std::runtime_error("cudaSetDevice(" + std::to_string(p->dev) + ") failed");
+                if (cudaStreamCreate(&p->stream) != cudaSuccess || cudaEventCreateWithFlags(&p->done, cudaEventDisableTiming) != cudaSuccess)
+                    throw std::runtime_error("stream/event setup failed on device " + std::to_string(p->dev));
+                upload_covalent_radii(GFNFFParameters::covalent_radii.data(), static_cast<int>(GFNFFParameters::covalent_radii.size()));
+                impl.list_parts.push_back(std::move(p));
+                cudaSetDevice(own);
+            }
+        }
+        const bool new_rep = impl.list_rep_gen != impl.rep_gen, new_hb = impl.list_hb_gen != impl.hb_gen;
+        if (new_rep || new_hb) {
+            checkCuda(cudaStreamSynchronize(impl.stream), "list split: own list");
+            const auto cut = [nh](int n, int k) { return static_cast<int>(static_cast<long long>(n) * k / (nh + 1)); };
+            auto& r = impl.nonbonded_rep;
+            auto& b = impl.hbonds;
+            for (int h = 0; h < nh; ++h) {
+                auto& P = *impl.list_parts[h];
+                cudaSetDevice(P.dev);
+                cudaStreamSynchronize(P.stream);
+                const auto cp = [&](auto& dst, const auto& src, int lo, int count) {
+                    // with a margin: every growth frees and allocates, and cudaFree waits for the whole device
+                    if (dst.n < std::max(count, 1)) dst.ensure(std::max(count + count / 4, 1));
+                    if (count > 0)
+                        checkCuda(cudaMemcpyPeerAsync(dst.ptr, P.dev, src.ptr + lo, own, sizeof(*dst.ptr) * static_cast<size_t>(count),
+                                                      P.stream), "list split: copy");
+                };
+                if (new_rep) {
+                    const int lo = cut(r.n, h + 1);
+                    P.rn = cut(r.n, h + 2) - lo;
+                    cp(P.ri, r.idx_i, lo, P.rn); cp(P.rj, r.idx_j, lo, P.rn);
+                    cp(P.ralpha, r.alpha, lo, P.rn); cp(P.rrepab, r.repab, lo, P.rn); cp(P.rcut, r.r_cut, lo, P.rn);
+                }
+                if (new_hb) {
+                    const int lo = cut(b.n, h + 1);
+                    P.hn = cut(b.n, h + 2) - lo;
+                    cp(P.hi, b.idx_i, lo, P.hn); cp(P.hj, b.idx_j, lo, P.hn); cp(P.hk, b.idx_k, lo, P.hn);
+                    cp(P.eA, b.elem_A, lo, P.hn); cp(P.eB, b.elem_B, lo, P.hn); cp(P.ct, b.case_type, lo, P.hn);
+                    cp(P.par, b.acceptor_parent, lo, P.hn);
+                    cp(P.obB, b.nb_B_offset, lo, P.hn); cp(P.cnB, b.nb_B_count, lo, P.hn);
+                    cp(P.obC, b.nb_C_offset, lo, P.hn); cp(P.cnC, b.nb_C_count, lo, P.hn);
+                    cp(P.fB, b.nb_B_flat, 0, b.total_nb_B); cp(P.fC, b.nb_C_flat, 0, b.total_nb_C);
+                    cp(P.qH, b.q_H, lo, P.hn); cp(P.qA, b.q_A, lo, P.hn); cp(P.qB, b.q_B, lo, P.hn);
+                    cp(P.basA, b.basicity_A, lo, P.hn); cp(P.basB, b.basicity_B, lo, P.hn);
+                    cp(P.aciA, b.acidity_A, lo, P.hn); cp(P.aciB, b.acidity_B, lo, P.hn);
+                    cp(P.hcut, b.r_cut, lo, P.hn); cp(P.repz, b.repz_B, lo, P.hn);
+                }
+            }   // no wait: the kernels follow on the same stream, the own lists change at the next re-detection only
+            cudaSetDevice(own);
+            impl.list_rep_own = static_cast<int>(static_cast<long long>(r.n) / (nh + 1));
+            impl.list_hb_own = static_cast<int>(static_cast<long long>(b.n) / (nh + 1));
+            impl.list_rep_gen = impl.rep_gen;
+            impl.list_hb_gen = impl.hb_gen;
+        }
+        impl.d_lpart_grad.ensure(3 * N * nh);
+        impl.d_lpart_Erep.ensure(nh);
+        impl.d_lpart_Ehb.ensure(nh);
+        if (!impl.ev_list) cudaEventCreateWithFlags(&impl.ev_list, cudaEventDisableTiming);
+    } catch (const std::exception& e) {
+        cudaSetDevice(own);
+        impl.releaseListSplit();
+        impl.list_failed = true;
+        CurcumaLogger::warn(std::string("GFN-FF GPU: repulsion and H bonds not split over the devices (") + e.what() + ")");
+        return false;
+    }
+    return true;
 }
 #endif
 
@@ -3407,7 +3685,6 @@ static void launchDispersionCompact(FFWorkspaceGPUImpl& impl, int grid, int bloc
         const double* W = impl.dc6tab.W.ptr;
         const int* row_off = impl.d_disp_row_off.ptr;
         int n_own = impl.disp.n;
-#ifdef USE_SYCL
         // usually started by launchDispersionHelpersEarly() already
         const bool started = impl.dcomp_pending && impl.dcomp_gen == impl.disp_gen;
         if (started || prepareDispCompactSplit(impl)) {
@@ -3416,6 +3693,7 @@ static void launchDispersionCompact(FFWorkspaceGPUImpl& impl, int grid, int bloc
             n_own = impl.dcomp_own_n;
             if (n_own == 0) return;
         }
+#ifdef USE_SYCL
         // Dec 2026: the SYCL kernel reads W and dgw reordered (k_disp_soa_sycl)
         if (!impl.disp_pair_fp32) {
             const int N = impl.disp_compact_rows, nt = impl.dc6tab.nt;
@@ -3425,7 +3703,13 @@ static void launchDispersionCompact(FFWorkspaceGPUImpl& impl, int grid, int bloc
         }
 #endif
 #ifndef USE_SYCL
-        if (!impl.disp_pair_fp32 && cudaSoaForces())
+        if (!impl.disp_pair_fp32 && !impl.pbc_active && cudaD4Xe())
+            launch_dispersion_compact_rows_xe_cu(cudaD4Xe(), st, impl.disp_compact_rows, row_off, gradient, n_own, impl.disp.idx_j.ptr,
+                impl.d_atom_types.ptr, impl.dc6tab.atype_idx.ptr, impl.dc6tab.nt, impl.d_gw.ptr, impl.d_dgw.ptr, impl.dc6tab.A.ptr, W,
+                impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr, impl.d_disp_zeta_atom.ptr, impl.disp_compact_rcut,
+                impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, impl.d_dEdcn.ptr, impl.d_grad.ptr,
+                &impl.d_energies.ptr[impl.E_DISP]);
+        else if (!impl.disp_pair_fp32 && cudaSoaForces())
             launch_dispersion_compact_rows_soa_cu(st, impl.disp_compact_rows, row_off, gradient, n_own,
                 impl.disp.idx_i.ptr, impl.disp.idx_j.ptr, impl.d_atom_types.ptr, impl.dc6tab.atype_idx.ptr, impl.dc6tab.nt,
                 impl.d_gw.ptr, impl.d_dgw.ptr, impl.dc6tab.A.ptr, W, impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr,
@@ -3973,6 +4257,7 @@ static void listHashRep(FFWorkspaceGPUImpl& impl, int n)
 
 void FFWorkspaceGPU::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDeviceInputs& in)
 {
+    ++m_impl->rep_gen;   // new list content (helpers of the list split re-copy it)
     auto& impl = *m_impl;
     const int N = m_natoms;
     if (N <= 1) return;
@@ -4154,10 +4439,8 @@ void FFWorkspaceGPU::computeDC6DCNOnGPU(const std::vector<std::vector<double>>& 
     const int gw_size = N * D4_MAX_REF;
     impl.d_gw.upload(m_h_gw_flat.data(), gw_size);
     impl.d_dgw.upload(m_h_dgw_flat.data(), gw_size);
-#ifdef USE_SYCL
     ++impl.disp_weights_gen;
     impl.disp_weights_cn = nullptr;
-#endif
 
     // Oct 2026: this path refreshes C6/dc6dcn of the WHOLE list on the own device; the helper copies
     // of the dispersion split would be stale, so drop them (rebuilt from the fresh C6 on next use).
@@ -4215,9 +4498,7 @@ void FFWorkspaceGPU::uploadRefCN(const std::vector<std::vector<double>>& refcn)
 
     // Upload to constant memory (Phase 8: L1-broadcast instead of global memory load)
     upload_refcn_const(refcn_flat.data(), flat_size);
-#ifdef USE_SYCL
     m_impl->refcn_host = refcn_flat;
-#endif
 }
 
 // ============================================================================
@@ -4251,12 +4532,10 @@ void FFWorkspaceGPU::computeGaussianWeightsOnGPU(bool use_cn_final)
         impl.d_atom_types.ptr,
         impl.d_gw.ptr,
         impl.d_dgw.ptr);
-#ifdef USE_SYCL
     ++impl.disp_weights_gen;
     impl.disp_weights_cn = cn_buf;
     if (impl.dcomp_pending)   // started by launchDispersionHelpersEarly() with the same CN
         for (auto& pp : impl.dcomp_parts) pp->weights_gen = impl.disp_weights_gen;
-#endif
 
     // Oct 2026: the helpers of the dispersion split need coordinates + gw/dgw only; start them here,
     // before the own dc6dcn kernel, instead of after it (they used to wait ~4 ms for it).
@@ -4402,7 +4681,7 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
     // Claude Generated (May 2026): m_record_kernel_timings disables graph replay so
     // per-stream events get recorded each step (graph-replay events don't update times).
     if (impl.m_graph_phase1_valid && !need_snapshots && !force_single_stream
-        && !m_record_kernel_timings && !m_want_virial) {
+        && !m_record_kernel_timings && !m_want_virial && !impl.list_pending) {
         cudaGraphLaunch(impl.m_graph_exec_phase1, stream);
         return;  // GPU executes the graph asynchronously; CPU proceeds to EEQ
     }
@@ -4410,7 +4689,7 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
     // === CAPTURE START: on the first topology-stable step, record this execution ===
     bool capturing = false;
     if (!impl.m_graph_phase1_valid && !need_snapshots && !force_single_stream
-        && !m_record_kernel_timings && !m_want_virial) {
+        && !m_record_kernel_timings && !m_want_virial && !impl.list_pending) {
         cudaError_t cap_err = cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal);
         capturing = (cap_err == cudaSuccess);
     }
@@ -4548,10 +4827,13 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
     }
     if (m_repulsion_enabled) {
         // Phase 8: n > 0 guard removed — n=0 produces a 1-block no-op (graph-capture safe)
-        LaunchConfig cfg = getLaunchConfig(impl.nonbonded_rep.n, m_block_size);
+        // Claude Generated (Dec 2026): with the list split this device takes the leading entries only
+        const int rep_n = impl.list_pending && impl.list_rep_used && impl.list_rep_gen == impl.rep_gen ? impl.list_rep_own
+                                                                                                       : impl.nonbonded_rep.n;
+        LaunchConfig cfg = getLaunchConfig(rep_n, m_block_size);
         if (impl.use_mixed_precision) {
             k_repulsion_mixed<<<cfg.gridSize, cfg.blockSize, 0, sA>>>(
-                impl.nonbonded_rep.n,
+                rep_n,
                 impl.nonbonded_rep.idx_i.ptr,  impl.nonbonded_rep.idx_j.ptr,
                 impl.nonbonded_rep.alpha.ptr,  impl.nonbonded_rep.repab.ptr,
                 impl.nonbonded_rep.r_cut.ptr,
@@ -4565,7 +4847,7 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
             impl.d_rep_soa.ensure(3 * N);
             k_zero_double<<<(3 * N + 255) / 256, 256, 0, sA>>>(impl.d_rep_soa.ptr, 3 * N);
             k_repulsion_soa_sycl<<<cfg.gridSize, cfg.blockSize, 0, sA>>>(
-                N, impl.d_rep_soa.ptr, impl.nonbonded_rep.n,
+                N, impl.d_rep_soa.ptr, rep_n,
                 impl.nonbonded_rep.idx_i.ptr,  impl.nonbonded_rep.idx_j.ptr,
                 impl.nonbonded_rep.alpha.ptr,  impl.nonbonded_rep.repab.ptr,
                 impl.nonbonded_rep.r_cut.ptr,
@@ -4578,14 +4860,14 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
 #else
             if (cudaSoaForces()) {   // Dec 24, 2026: forces on j apart, i summed per warp (same integers)
                 k_repulsion_soa_cu<<<cfg.gridSize, cfg.blockSize, 0, sA>>>(
-                    impl.nonbonded_rep.n, impl.nonbonded_rep.idx_i.ptr, impl.nonbonded_rep.idx_j.ptr,
+                    rep_n, impl.nonbonded_rep.idx_i.ptr, impl.nonbonded_rep.idx_j.ptr,
                     impl.nonbonded_rep.alpha.ptr, impl.nonbonded_rep.repab.ptr, impl.nonbonded_rep.r_cut.ptr,
                     impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, impl.d_grad.ptr,
                     &impl.d_energies.ptr[impl.E_NBREP], zeroedForceSoa(impl.d_cu_rep_fj, N, sA), N);
                 k_soa_force_add_cu<<<(N + 255) / 256, 256, 0, sA>>>(N, impl.d_cu_rep_fj.ptr, impl.d_grad.ptr);
             } else
             k_repulsion<<<cfg.gridSize, cfg.blockSize, 0, sA>>>(
-                impl.nonbonded_rep.n,
+                rep_n,
                 impl.nonbonded_rep.idx_i.ptr,  impl.nonbonded_rep.idx_j.ptr,
                 impl.nonbonded_rep.alpha.ptr,  impl.nonbonded_rep.repab.ptr,
                 impl.nonbonded_rep.r_cut.ptr,
@@ -4826,7 +5108,9 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
     }
     if (m_hbond_enabled) {
         // Phase 8: hbonds.n > 0 guard removed — n=0 → 1-block no-op, graph-capture safe
-        LaunchConfig cfg = getLaunchConfig(impl.hbonds.n, m_block_size);
+        const int hb_n = impl.list_pending && impl.list_hb_used && impl.list_hb_gen == impl.hb_gen ? impl.list_hb_own
+                                                                                                   : impl.hbonds.n;
+        LaunchConfig cfg = getLaunchConfig(hb_n, m_block_size);
         // HB-X (Nov 2026): the crossing kernel reads the per-triple energies, so they are recorded with it (the
         // kernel argument changes from nullptr to the array; the kernel itself is unchanged; no graphs with the virial)
         const bool want_cross = want_vir && m_hb_cross_on;
@@ -4834,11 +5118,11 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
             ensureHBTripleEnergyBuffer(impl, *this);
 #ifndef USE_SYCL
         // Dec 24, 2026: forces on A and H summed in the warp (k_hbonds_sh_cu, same bits); -gfnff.dev_cuda_hb_shared 0 = former
-        (cudaHbShared() ? launch_k_hbonds_sh_cu : launch_k_hbonds)(impl.pbc_active, cfg.gridSize, cfg.blockSize, sC,
+        (cudaHbXe() ? launch_k_hbonds_xe_cu : cudaHbShared() ? launch_k_hbonds_sh_cu : launch_k_hbonds)(impl.pbc_active, cfg.gridSize, cfg.blockSize, sC,
 #else
         launch_k_hbonds(impl.pbc_active, cfg.gridSize, cfg.blockSize, sC,
 #endif
-            impl.hbonds.n,
+            hb_n,
             impl.hbonds.idx_i.ptr, impl.hbonds.idx_j.ptr, impl.hbonds.idx_k.ptr,
             impl.hbonds.elem_A.ptr, impl.hbonds.elem_B.ptr,
             impl.hbonds.q_H.ptr, impl.hbonds.q_A.ptr, impl.hbonds.q_B.ptr,
@@ -4976,7 +5260,7 @@ double FFWorkspaceGPU::launchChargeDependentAndFinish(bool gradient)
     // skipped → energy = 0. Disable Phase-2 capture whenever Phase-1 is graph-active.
     // Claude Generated (May 2026): m_record_kernel_timings disables graph for accurate per-step events.
     const bool p2_capture_disabled    = p2_need_snapshots || p2_force_single_stream || p1_was_graph
-                                          || m_record_kernel_timings || m_want_virial;   // A1: no graph with the virial
+                                          || m_record_kernel_timings || m_want_virial || impl.list_pending;   // A1: no graph with the virial
     bool&            p2_valid = gradient ? impl.m_graph_phase2_grad_valid
                                          : impl.m_graph_phase2_energy_valid;
     cudaGraph_t&     p2_graph = gradient ? impl.m_graph_phase2_grad
@@ -5101,9 +5385,8 @@ double FFWorkspaceGPU::launchChargeDependentAndFinish(bool gradient)
             &impl.d_energies.ptr[impl.E_COUL]);
         checkCuda(cudaGetLastError(), "k_coulomb launch");
     }
-#ifdef USE_SYCL
     addDispCompactParts(impl, impl.stream_pairwise);
-#endif
+    addListSplitParts(impl, impl.stream_pairwise);
     // Re-record pairwise event to include k_coulomb completion.
     // WP4: event_p2_pairwise — phase-2-dedicated, never aliased with phase-1 graph.
     cudaEventRecord(impl.event_p2_pairwise, impl.stream_pairwise);
@@ -5442,9 +5725,14 @@ double FFWorkspaceGPU::launchChargeDependentAndFinish(bool gradient)
     // number. The flag is sticky on the device and reset here. (Only this workspace's device; the kernels of the
     // multi-GPU helper devices keep their own flag, which is not read.)
     bool fix_bad = false;
-    if (impl.h_fix_bad && *impl.h_fix_bad != 0) {
+    if (impl.h_fix_bad && std::any_of(impl.h_fix_bad, impl.h_fix_bad + FFWorkspaceGPUImpl::FIX_SLOTS, [](int v) { return v != 0; })) {
         fix_bad = true;
-        *impl.h_fix_bad = 0;
+        std::fill_n(impl.h_fix_bad, FFWorkspaceGPUImpl::FIX_SLOTS, 0);
+        for (int d : impl.coul_split_devs) {
+            cudaSetDevice(d);
+            gfnffFixBadReset();
+        }
+        if (!impl.coul_split_devs.empty()) cudaSetDevice(impl.own_device);
         gfnffFixBadReset();
         if (impl.fix_bad_steps++ == 0)
             CurcumaLogger::warn("CUDA GFN-FF: a force, energy or CN contribution was not finite or outside the "
@@ -6016,4 +6304,86 @@ bool FFWorkspaceGPU::downloadVirial(std::vector<double>& out)
                               cudaMemcpyDeviceToHost, m_impl->stream), "downloadVirial");
     checkCuda(cudaStreamSynchronize(m_impl->stream), "downloadVirial sync");
     return true;
+}
+
+void FFWorkspaceGPU::launchListSplitHelpers(bool repulsion, bool hbonds)
+{
+#ifndef USE_SYCL
+    auto& impl = *m_impl;
+    impl.list_pending = impl.list_rep_used = impl.list_hb_used = false;
+    // dev_gpu_resident_hbq rewrites the H-bond charges on this device only, the helpers would keep those of the last copy
+    static const bool resident_hbq = curcuma::gfnff::devflag("dev_gpu_resident_hbq");
+    if (!prepareListSplit(impl, !m_want_virial && !m_record_hb_energies && !resident_hbq)) return;
+    const int N = impl.coul_split_natoms, own = impl.own_device;
+    const size_t b1 = sizeof(double) * static_cast<size_t>(N);
+    cudaEventRecord(impl.ev_list, impl.stream);   // coordinates of this step are final on the main stream
+    for (auto& pp : impl.list_parts) {
+        auto& P = *pp;
+        cudaSetDevice(P.dev);
+        cudaStreamWaitEvent(P.stream, impl.ev_list, 0);
+        P.x.ensure(N); P.y.ensure(N); P.z.ensure(N); P.grad.ensure(3 * N); P.Erep.ensure(1); P.Ehb.ensure(1);
+        cudaMemcpyPeerAsync(P.x.ptr, P.dev, impl.coords.d_x.ptr, own, b1, P.stream);
+        cudaMemcpyPeerAsync(P.y.ptr, P.dev, impl.coords.d_y.ptr, own, b1, P.stream);
+        cudaMemcpyPeerAsync(P.z.ptr, P.dev, impl.coords.d_z.ptr, own, b1, P.stream);
+        cudaMemsetAsync(P.grad.ptr, 0, 3 * b1, P.stream);
+        cudaMemsetAsync(P.Erep.ptr, 0, sizeof(double), P.stream);
+        cudaMemsetAsync(P.Ehb.ptr, 0, sizeof(double), P.stream);
+        if (repulsion && P.rn > 0) {
+            LaunchConfig cfg = getLaunchConfig(P.rn, m_block_size);
+            k_repulsion<<<cfg.gridSize, cfg.blockSize, 0, P.stream>>>(P.rn, P.ri.ptr, P.rj.ptr, P.ralpha.ptr, P.rrepab.ptr,
+                P.rcut.ptr, P.x.ptr, P.y.ptr, P.z.ptr, P.grad.ptr, P.Erep.ptr);
+        }
+        if (hbonds && P.hn > 0) {
+            LaunchConfig cfg = getLaunchConfig(P.hn, m_block_size);
+            (cudaHbXe() ? launch_k_hbonds_xe_cu : cudaHbShared() ? launch_k_hbonds_sh_cu : launch_k_hbonds)(false, cfg.gridSize, cfg.blockSize, P.stream, P.hn,
+                P.hi.ptr, P.hj.ptr, P.hk.ptr, P.eA.ptr, P.eB.ptr, P.qH.ptr, P.qA.ptr, P.qB.ptr, P.basA.ptr, P.basB.ptr,
+                P.aciA.ptr, P.aciB.ptr, P.hcut.ptr, P.ct.ptr, P.obB.ptr, P.cnB.ptr, P.fB.ptr, P.par.ptr, P.obC.ptr, P.cnC.ptr,
+                P.fC.ptr, P.repz.ptr, P.x.ptr, P.y.ptr, P.z.ptr, P.grad.ptr, P.Ehb.ptr, nullptr, nullptr);
+        }
+        checkCuda(cudaGetLastError(), "list split: helper launch");
+    }
+    cudaSetDevice(own);
+    impl.list_pending = true;
+    impl.list_rep_used = repulsion;
+    impl.list_hb_used = hbonds;
+    ++impl.list_calls;
+#else
+    (void)repulsion; (void)hbonds;
+#endif
+}
+
+/// Fetch and add the parts of the helpers (integer sums, order does not matter).
+static void addListSplitParts(FFWorkspaceGPUImpl& impl, cudaStream_t st)
+{
+    if (!impl.list_pending) return;
+    impl.list_pending = false;
+    const int N = impl.coul_split_natoms, own = impl.own_device, nh = static_cast<int>(impl.list_parts.size());
+    const size_t b1 = sizeof(double) * static_cast<size_t>(N);
+    for (int h = 0; h < nh; ++h) {
+        auto& P = *impl.list_parts[h];
+        cudaSetDevice(P.dev);
+        cudaMemcpyPeerAsync(impl.d_lpart_grad.ptr + static_cast<size_t>(h) * 3 * N, own, P.grad.ptr, P.dev, 3 * b1, P.stream);
+        cudaMemcpyPeerAsync(impl.d_lpart_Erep.ptr + h, own, P.Erep.ptr, P.dev, sizeof(double), P.stream);
+        cudaMemcpyPeerAsync(impl.d_lpart_Ehb.ptr + h, own, P.Ehb.ptr, P.dev, sizeof(double), P.stream);
+        impl.readHelperFixBad(3, h, P.stream);
+        cudaEventRecord(P.done, P.stream);
+    }
+    cudaSetDevice(own);
+    for (auto& pp : impl.list_parts) cudaStreamWaitEvent(st, pp->done, 0);
+    const int n3 = 3 * N;
+    k_add_coulomb_parts<<<(n3 + 255) / 256, 256, 0, st>>>(n3, nh, impl.d_lpart_grad.ptr, impl.d_lpart_Erep.ptr,
+        impl.d_grad.ptr, &impl.d_energies.ptr[impl.E_NBREP]);
+    k_add_coulomb_parts<<<1, 256, 0, st>>>(0, nh, impl.d_lpart_grad.ptr, impl.d_lpart_Ehb.ptr,
+        impl.d_grad.ptr, &impl.d_energies.ptr[impl.E_HBOND]);
+    checkCuda(cudaGetLastError(), "list split: add parts");
+}
+
+std::string FFWorkspaceGPU::listSplitStatus() const
+{
+    const auto& I = *m_impl;
+    if (I.list_failed) return "unavailable: repulsion and H bonds not split over the devices";
+    if (I.list_parts.empty()) return {};
+    std::string list = std::to_string(I.own_device);
+    for (auto& pp : I.list_parts) list += "," + std::to_string(pp->dev);
+    return "repulsion and H bonds on devices [" + list + "], " + std::to_string(I.list_calls) + " calls";
 }

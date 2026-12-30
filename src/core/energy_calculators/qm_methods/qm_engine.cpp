@@ -162,6 +162,12 @@ QMEngine::QMEngine(QMFunctional functional, const json& config)
     }
     if (config.contains("gpu_eri") && config["gpu_eri"].is_boolean())
         m_gpu_eri = config["gpu_eri"].get<bool>();
+    if (config.contains("gpu_j_engine")) {
+        if (config["gpu_j_engine"].is_boolean())
+            m_gpu_j_engine = config["gpu_j_engine"].get<bool>() ? "on" : "off";
+        else if (config["gpu_j_engine"].is_string())
+            m_gpu_j_engine = config["gpu_j_engine"].get<std::string>();
+    }
     if (config.contains("gpu_direct")) {
         // Accept a CLI boolean too (-qm.gpu_direct true/false).
         if (config["gpu_direct"].is_boolean())
@@ -208,6 +214,12 @@ QMEngine::QMEngine(QMFunctional functional, const json& config)
         m_gpu_xc_max_memory_mb = config["gpu_xc_max_memory_mb"].get<double>();
     if (config.contains("gpu_xc_block_points") && config["gpu_xc_block_points"].is_number())
         m_gpu_xc_block_points = std::max(0, static_cast<int>(std::lround(config["gpu_xc_block_points"].get<double>())));
+    if (config.contains("gpu_xc_fp32") && config["gpu_xc_fp32"].is_string())
+        m_gpu_xc_fp32 = config["gpu_xc_fp32"].get<std::string>();
+    if (config.contains("gpu_xc_fp32") && config["gpu_xc_fp32"].is_boolean())
+        m_gpu_xc_fp32 = config["gpu_xc_fp32"].get<bool>() ? "on" : "off";
+    if (config.contains("gpu_xc_ao_cache") && config["gpu_xc_ao_cache"].is_number())
+        m_gpu_xc_ao_cache = std::min(0.9, config["gpu_xc_ao_cache"].get<double>());
     if (config.contains("gpu_scf_min_nbf") && config["gpu_scf_min_nbf"].is_number())
         m_gpu_scf_min_nbf = static_cast<int>(std::lround(config["gpu_scf_min_nbf"].get<double>()));
     if (config.contains("gpu_max_memory_mb") && config["gpu_max_memory_mb"].is_number())
@@ -272,6 +284,11 @@ QMEngine::QMEngine(QMFunctional functional, const json& config)
     if (config.contains("scf_level_shift_off") && config["scf_level_shift_off"].is_number())
         m_scf_level_shift_off = std::max(0.0, config["scf_level_shift_off"].get<double>());
     // Claude Generated (Nov 2026): stability analysis (qm_stability.cpp)
+    if (config.contains("scf_refine") && config["scf_refine"].is_string()) {
+        const std::string mode = config["scf_refine"].get<std::string>();
+        if (mode != "on" && mode != "off") throw std::invalid_argument(fmt::format("scf_refine '{}' is unknown; use off or on", mode));
+        m_scf_refine = mode == "on";
+    }
     if (config.contains("scf_stability") && config["scf_stability"].is_string()) {
         m_scf_stability = config["scf_stability"].get<std::string>();
         std::transform(m_scf_stability.begin(), m_scf_stability.end(), m_scf_stability.begin(), ::tolower);
@@ -440,6 +457,7 @@ bool QMEngine::setXCFunctional(const qmxc::XCFunctional& f)
 
 bool QMEngine::InitialiseMolecule()
 {
+    const curcuma::ScopedBlasThreads blas_threads(m_threads);   // BLAS and Eigen on -threads, not on every core
     // Geometry/atoms/charge are already loaded by QMInterface::InitialiseMolecule(Mol).
     if (m_atoms.empty()) {
         CurcumaLogger::error("QM: no atoms in molecule for initialization");
@@ -747,6 +765,7 @@ int QMEngine::frozenCoreCount() const
 // geometry's integrals and SCF -- m_integrals_ready was never cleared.
 bool QMEngine::UpdateMolecule()
 {
+    const curcuma::ScopedBlasThreads blas_threads(m_threads);   // BLAS and Eigen on -threads, not on every core
     m_integrals_ready = false;
     m_eri_ready = false;
     m_eri_active_ready = false;
@@ -793,6 +812,7 @@ void QMEngine::resetForNewMolecule()
 
 double QMEngine::Calculation(bool gradient)
 {
+    const curcuma::ScopedBlasThreads blas_threads(m_threads);   // BLAS and Eigen on -threads, not on every core
     // Build the 1e integrals if not done yet (the SCF uses them).
     if (!m_integrals_ready) InitialiseMolecule();
 

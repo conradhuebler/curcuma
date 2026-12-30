@@ -9,11 +9,12 @@
  *   none  : the existing 1-step warm-start (reuse only the previous step)
  *   aspc  : Kolafa ASPC predictor over the last order+2 converged steps
  *   gauss : least-squares polynomial extrapolation of the SCC-vector history
+ *   local : weights per atom, fitted to its surroundings in the new geometry
  *
  * For each method (GFN1, GFN2) it asserts:
- *   (A) Correctness — the final-frame energy of aspc/gauss equals none within a
+ *   (A) Correctness — the final-frame energy of aspc/gauss/local equals none within a
  *       tight gate (same SCF fixpoint; the predictor only changes the guess).
- *   (B) Speed-up — the cumulative SCF iteration count of aspc and gauss is
+ *   (B) Speed-up — the cumulative SCF iteration count of aspc, gauss and local is
  *       <= none for this smooth path (the whole point of the feature).
  *
  * Both molecule geometries come from companion xyz files (no hardcoded
@@ -137,14 +138,16 @@ bool checkMethod(MethodType mt, const char* name,
     Result none  = run(mt, atoms, a, b, nsteps, "none",  order);
     Result aspc  = run(mt, atoms, a, b, nsteps, "aspc",  order);
     Result gauss = run(mt, atoms, a, b, nsteps, "gauss", order);
+    Result local = run(mt, atoms, a, b, nsteps, "local", order);
 
-    if (!none.ok || !aspc.ok || !gauss.ok) {
+    if (!none.ok || !aspc.ok || !gauss.ok || !local.ok) {
         std::printf("[%s] FAIL: a calculation did not finish\n", name);
         return false;
     }
 
     const double dE_aspc  = std::fabs(aspc.energy  - none.energy);
     const double dE_gauss = std::fabs(gauss.energy - none.energy);
+    const double dE_local = std::fabs(local.energy - none.energy);
 
     std::printf("[%s] final E: none=%.10f  aspc=%.10f (dE=%.2e)  gauss=%.10f (dE=%.2e)\n",
                 name, none.energy, aspc.energy, dE_aspc, gauss.energy, dE_gauss);
@@ -152,6 +155,8 @@ bool checkMethod(MethodType mt, const char* name,
                 name, nsteps + 1, none.iters,
                 aspc.iters, aspc.iters - none.iters,
                 gauss.iters, gauss.iters - none.iters);
+    std::printf("[%s] local: E=%.10f (dE=%.2e), SCF iters %ld (%+ld)\n",
+                name, local.energy, dE_local, local.iters, local.iters - none.iters);
 
     bool ok = true;
     if (dE_aspc > E_GATE) {
@@ -160,6 +165,14 @@ bool checkMethod(MethodType mt, const char* name,
     }
     if (dE_gauss > E_GATE) {
         std::printf("[%s] FAIL: gauss energy differs by %.2e > %.0e\n", name, dE_gauss, E_GATE);
+        ok = false;
+    }
+    if (dE_local > E_GATE) {
+        std::printf("[%s] FAIL: local energy differs by %.2e > %.0e\n", name, dE_local, E_GATE);
+        ok = false;
+    }
+    if (local.iters > none.iters) {
+        std::printf("[%s] FAIL: local used MORE iterations (%ld > %ld)\n", name, local.iters, none.iters);
         ok = false;
     }
     // Speed-up: on a smooth trajectory the multi-step predictor must not cost

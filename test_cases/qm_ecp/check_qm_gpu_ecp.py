@@ -21,6 +21,8 @@ import re
 import subprocess
 import sys
 
+BACKEND = os.environ.get("CURCUMA_TEST_GPU", os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"))  # GPU backend under test (cuda, rocm, sycl)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 TC = os.path.normpath(os.path.join(HERE, ".."))
 
@@ -49,12 +51,11 @@ def gpu_available(dump, gpu):
     for _ in range(4):
         cands.append(d)
         d = os.path.dirname(d)
-    lib = "libcurcuma_%s.so" % gpu
-    pdir = next((c for c in cands if c and os.path.exists(os.path.join(c, lib))), "")
+    pdir = next((c for c in cands if c and os.path.exists(os.path.join(c, "libcurcuma_%s.so" % BACKEND))), "")
     ok = bool(pdir)
     if ok and gpu == "cuda":
         try:
-            ok = subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True).returncode == 0
+            ok = subprocess.run(["nvidia-smi", "-L"] if BACKEND == "cuda" else ["true"], capture_output=True, text=True).returncode == 0
         except OSError:
             ok = False
     elif ok:
@@ -78,7 +79,7 @@ def run(a, xyz, method, qm, gpu):
     env = dict(os.environ)
     env["CURCUMA_QM_BASIS_EMBEDDED_ONLY"] = "1"
     if gpu:
-        cmd += ["--gpu", a.gpu]
+        cmd += ["--gpu", BACKEND]
         env["CURCUMA_QM_GPU_ECP_CHECK"] = "1"
     p = subprocess.run(cmd, capture_output=True, text=True, env=env)
     out = p.stdout + p.stderr

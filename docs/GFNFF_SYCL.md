@@ -84,10 +84,10 @@ up to 7e-5 Eh after 1100 steps (a repeat on one card is identical).
 
 | Atoms | one B70 | two B70 | n | host memory |
 |---|---|---|---|---|
-| 7320 (polymer in water) | 7.1-7.3 ms | 7.1-7.3 ms | 4 / 3 | 0.7 GB |
-| 20736 | 40 ms | 26 ms | 2 | 4.5 GB |
-| 41472 | 115-116 ms | 72 ms | 2 | 12 GB |
-| 77760 | 0.30 s | 0.16 s | 1 | 33 GB |
+| 7320 (polymer in water) | 6.9 ms | 7.1 ms | 1 / 1 | 0.7 GB |
+| 20736 | 36 ms | 23-24 ms | 2 | 4.5 GB |
+| 41472 | 106 ms | 66 ms | 1 | 12 GB |
+| 77760 | 0.25 s | 0.16 s | 1 | 33 GB |
 
 At 7320 atoms the second card neither helps nor costs, at 20736 it already saves 30 %. At 77760 atoms the
 host memory is the next limit on this machine (59 GB). Never run two of this size at once: on Dec 23 that exhausted it. First
@@ -130,6 +130,25 @@ MD step at 41472 atoms 124 -> 115 ms on one card and 78 -> 72 on two; unchanged 
 first card only, a split would now save about 2 ms per rebuild for the repulsion. Checked against the state before: checksums of
 the hydrogen-bond, repulsion and D4 lists, number of CN pairs and the final MD state file identical for ten systems without a cell
 (up to 41472 atoms, one of them 50000 A away from the origin) and one with a cell, cell lists on and off.
+
+Hydrogen-bond list, 4.1 million entries at 41472 atoms: sort 26 -> 5 ms (`sort_pairs`: one sub-group per chunk, equal digits found by
+masks, instead of one work item per chunk; 4.1 million pairs alone 37 -> 3.5 ms), filling the columns 11 -> 1.3 ms (arrays with
+1/16 reserve; before, every rebuild allocated 20 new ones). Same lists and final MD state. Left per rebuild: detection 8.6 ms.
+
+(H, B) list of the hydrogen-bond coordination number: built on the device from the triples (`k_hb_alpha_select_sycl`, 1.3 ms instead
+of about 17 ms for download and host rebuild). It holds only pairs that can contribute until the CN pair list is rebuilt: beyond
+x = 7 in erfc(x) and exp(-x^2) both terms round to zero in the fixed-point sums. Same final MD state as with all pairs on ten
+systems (up to 20736 atoms), same MD energies up to 77760 atoms. Not used with a periodic cell; `-gfnff.dev_hb_alpha_device 0` = host.
+
+Why the hydrogen bonds stay on the first card: the timeline at 41472 atoms shows the first card waiting about 5 ms for D4 on the
+second before the EEQ solve. Moving more work there would lengthen the step. A small part of D4 on the first card
+(`dev_disp_share` 0.8 to 0.92) changed the step by no more than the scatter (1 to 2 ms, n = 1-2).
+Highest queue priority for the EEQ tiles of the second card (a gain of 2 ms on two A4500): no gain on two B70, 20577 atoms 21.4 / 22.8
+ms without and 22.5 / 22.9 ms with it, 41472 atoms 67.7 and 67.8 ms; not adopted (Dec 26, 2026).
+
+Tried and removed (Dec 24, 2026): launching the next EEQ direction and product while the residual norm travels to the host. Same
+charges, 25 of 15672 products launched in vain, but slower: 7.3-7.5 instead of 6.9-7.1 ms at 7320 atoms, 39.3 instead of 36.0 at
+20736 (polling pinned memory; waiting for an event 9.3-9.9 at 7320). Cause not found.
 
 What limits now at 41472 atoms (kernel times, one card, per step): Coulomb 31, EEQ products 24 + 9, D4 18, hydrogen bonds 8,
 repulsion 6 ms.
@@ -225,27 +244,27 @@ throughput. The code is in `sycl/gfnff_kernels_sycl.cu`, in CUDA syntax. "Same b
 | Technique | B70 | Same bits | Where on CUDA / ROCm | CUDA |
 |---|---|---|---|---|
 | Fixed point at the scale 2^52 with one addition (`xe_fix_half`: bits of `v + 1.5`, for abs(v) < 0.5) instead of scaling and `llrint` | D4 -0.1 ms | yes, 2e8 values checked | `fix_incr`, `fix_add_u64`, `add_grad`; every pair kernel of both backends | not tried (`fix_add` is in every kernel) |
-| D4: queue of the pairs within 50 Bohr before the evaluation, the list reaches 60 | D4 -0.2 ms | forces yes, energy to rounding | `k_dispersion_compact_rows`; ROCm half-gather kernels | not tried |
-| D4: one reciprocal for both damping terms, C6 from the row of W that dC6/dCN reads, energy rounded once per thread | D4 -0.3 ms | no, rounding | the same kernels | not tried |
+| D4: queue of the pairs within 50 Bohr before the evaluation, the list reaches 60 | D4 -0.2 ms | forces yes, energy to rounding | `k_dispersion_compact_rows`; ROCm half-gather kernels | done Dec 24/25 on 4x A4500, `dev_cuda_d4_xe 1` (opt-in) |
+| D4: one reciprocal for both damping terms, C6 from the row of W that dC6/dCN reads, energy rounded once per thread | D4 -0.3 ms | no, rounding | the same kernels | done, `dev_cuda_d4_xe 4` (opt-in) |
 | Coulomb tiles: far forces on j summed per warp in its own column, no atomic per pair | 2.6 -> 1.6 ms | no, rounding | `k_coulomb_tiles`; compare `k_coulomb_tiles_fast_hip` first | done, part of `dev_cuda_coulomb_xe 1` (opt-in): 227.8 -> 189.8 ms |
 | Coulomb tiles: near pairs (erf, exp) marked and evaluated together | part of 4.7 -> 2.6 ms | no, rounding | the same kernels | done, part of `dev_cuda_coulomb_xe 1` |
 | Repulsion: gradient of atom i added once per warp | 2.3 -> 0.5 ms with other changes | yes | `k_repulsion` | done, with `dev_cuda_soa_forces` (default): no gain of its own measured |
 | CG: fragment projection in one kernel instead of memset, sum, factor, scatter; large fragments summed by the whole block | 0.85 -> 0.25 ms | no, rounding | `ppcgProjectResidual`, `ppcgProjectResidualHip` | not tried |
 | CG: several loads in flight in `k_eeq_free_reduce` and `k_li_csr_spmv` | together about -0.2 ms | yes | the same kernels; ROCm `k_li_csr_spmv_hip` | done, `dev_cuda_eeq_loads` (default): 229.0 -> 227.8 ms |
 | EEQ matrix in FP32 storage: distance and 1/r in FP32 pairs (`xe_diff`, `xe_norm2`, `xe_rsqrt_pair`) instead of FP64 | 0.60 -> 0.44 ms per build | 1 of 26.8 million elements differs by one ulp | `k_eeq_build_matrix_f32_tiles`, `_f32`. Candidate also for GeForce (FP64 at 1/64 of FP32). No fast-math flags allowed; subtract a tile origin in FP64 before the split | not tried |
-| FP64 check product of the CG in FP32 pairs | 0.86 -> 0.34 ms | no, about 3e-14 per element of y | `k_eeq_matvec_free_tiles` | not tried |
+| FP64 check product of the CG in FP32 pairs | 0.86 -> 0.34 ms | no, about 3e-14 per element of y | `k_eeq_matvec_free_tiles` | done on A4500, `dev_cuda_eeq_check_xe 1` (opt-in) |
 | FP32 product of the CG without a stored matrix, sums of a lane in FP32 | 227 -> 94 microseconds per product, no matrix build | no, FP32 matrix is an approximation checked in FP64 | exists on CUDA with opt-in switches: `-gfnff.cuda_eeq_fp32 true -gfnff.dev_eeq_gpu_free 1 -gfnff.dev_eeq_f32_acc 1`; **measure first** | measured: 276.0 ms against 273.8 ms with the matrix (no gain); with `dev_cuda_eeq_free_rel` 229.6 -> 164.7 ms |
 | Coulomb far pairs in FP32 pairs (`xe_mul`, `xe_add`), tile sums in FP64 | 1.52 -> 1.08 ms | no, about 1e-12 Eh at 7320 atoms | `k_coulomb_tiles`, `k_coulomb_tiles_fast_hip` | done, `dev_cuda_coulomb_xe 1` (opt-in) |
 | Forces on j in three separate arrays, added to the gradient at the end, instead of atomics on x, y, z interleaved | D4 2.29 -> 1.54 ms, repulsion 0.51 -> 0.34 | yes | every pair kernel with `add_grad(grad, j, ..)`: `k_dispersion_compact_rows`, `k_repulsion`; **try first**, measure per card | done, `dev_cuda_soa_forces` (default): 228.8 -> 227.8 ms |
-| D4 damping terms in FP32 pairs, range test in FP32 | 1.54 -> 1.42 ms | no, rounding | `k_dispersion_compact_rows` | not tried |
+| D4 damping terms in FP32 pairs, range test in FP32 | 1.54 -> 1.42 ms | no, rounding | `k_dispersion_compact_rows` | done, `dev_cuda_d4_xe 2` (opt-in); [numbers](GFNFF_CUDA_MULTIGPU_TILES_2026-12.md) |
 | All-pairs list kernels: one row per warp instead of one pair per thread (no FP64 root and 64-bit loop to find i, j), one atomic per 32 pairs | CN lists 4.4 -> 0.8 ms, donor-acceptor pairs 1.35 -> 0.2 ms per rebuild | yes | `k_generate_cn_pairs_count`, `_write`, `k_hb_ab_pairs`, without a cell | done, `dev_cuda_row_lists` (default, with the spheres): 274.6 -> 227.8 ms |
 | Repulsion list: bond keys of row i looked up once, then a few comparisons instead of a binary search per pair | 1.14 -> 0.90 ms per rebuild | yes | `k_rep_rows_count`, `k_rep_rows_build` | done, `dev_cuda_row_lists` bit 4 |
 | Hydrogen bonds: forces of equal atoms summed in the warp before the atomic (`add_grad_shared`) | 23.1 -> 13.0 ms at 41472 atoms | yes | `k_hbonds`; **try first** | done, `dev_cuda_hb_shared` (default): kernel 22.7 -> 19.5 ms, wall 228.5 -> 227.8 ms |
-| Hydrogen bonds: roots, exponentials and reciprocals once for energy and gradient | 13.0 -> 8.0 ms at 41472 atoms | no, rounding | `k_hbonds`, cases 1 and 2 | not tried |
+| Hydrogen bonds: roots, exponentials and reciprocals once for energy and gradient | 13.0 -> 8.0 ms at 41472 atoms | no, rounding | `k_hbonds`, cases 1 and 2 | done, `dev_cuda_hb_xe 1` (opt-in, Dec 25): kernel 36.9 -> 15.0 ms on an A4500 |
 | Hydrogen-bond detection without a cell: list of hydrogens near each atom instead of all of them per pair | 15.7 -> 3.1 ms at 41472 atoms | yes | `k_hb_hnb` needs the distance test without a cell, then `k_hb_detect_pbc` | done, `dev_cuda_row_lists` bit 16 |
 | Pair lists without a cell: spheres around 32 consecutive atoms before the pair test (`xe_near`) | repulsion 23 -> 3.5, CN 23 -> 2.1 ms per rebuild at 41472 atoms | yes | `k_rep_rows_*` (used there only with a cell), `k_generate_cn_pairs_*`, `k_disp_rows_*`, `k_hb_ab_pairs`; **try first** at large N | done, `dev_cuda_row_lists` |
 | Local inverse: neighbour list from an own kernel with spheres around 32 atoms, not a search over all atoms per block | 69 -> 29 ms per build at 41472 atoms | yes (same list) | `k_li_count` writes the list, `k_li_blocks` reads it; **try first** at large N | not tried (build 0.3-1.6 ms per step on CUDA) |
-| Local inverse: blocks in FP32, one warp per atom | 78 -> 69 ms at 41472 atoms | no, preconditioner only | `k_li_blocks`; gain depends on the FP64 rate | not tried |
+| Local inverse: blocks in FP32, one warp per atom | 78 -> 69 ms at 41472 atoms | no, preconditioner only | `k_li_blocks`; gain depends on the FP64 rate | done on A4500 (default in the FP32 no-matrix path): build 96 -> 21 ms at 41472 atoms, with the split |
 | Local inverse: threads per block | 7.4 -> 5.9 ms per build | yes | CUDA: measure with `-gfnff.dev_li_threads`; ROCm: `LI_THREADS_HIP` | not tried |
 
 Order of work (SYCL): first the entries with the same bits, each measured on the target card (the best variant differs between GPUs:
@@ -270,17 +289,16 @@ atom tiles for D4 were slower here, but the B70 result says nothing about other 
 
 Other Intel GPUs, Windows, more than two GPUs, long MD (energy drift), NPT and the device virial,
 CUDA and ROCm after the changes of shared files.
-The changes in the shared `.cu` files (first-tile argument, packed matrix, tile split) were **not compiled with nvcc**.
+The tile split and the D4 split run on CUDA since Dec 24, 2026 ([GFNFF_CUDA_MULTIGPU_TILES_2026-12.md](GFNFF_CUDA_MULTIGPU_TILES_2026-12.md)); that change touched the shared `.cu` files and was not compiled with icpx.
 
 ## Not implemented
 
-- gfn1, gfn2 and the native QM methods: calculation on the CPU, counted as GPU fallback.
+- gfn1 and gfn2 are described in [SQM_SYCL.md](SQM_SYCL.md), the native QM methods in [QM_SYCL.md](QM_SYCL.md).
 - `solve_method sytrf` and `ldlt` (oneMKL has no `sytrs` on the device).
 - Implicit solvent: CPU fallback, as on CUDA. The segmented sort runs on the host.
 - The split of one molecule is off unless `gpu_split_devices` is set. With `cuda_eeq_fp32 false` it uses the FP64 column blocks
   of CUDA, which made two B70 slower than one (93 against 36 ms at 7320 atoms) and saved no memory.
 
-`solve_method batched` is disabled on every backend (it dropped the Coulomb coupling between fragments).
 
 ## Known problem: several processes on one card
 

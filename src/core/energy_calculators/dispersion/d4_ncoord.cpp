@@ -13,6 +13,8 @@
 #include "d4_ncoord.h"
 #include "src/core/math_compat.h"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace curcuma::dispersion {
@@ -103,31 +105,56 @@ inline double derf_count(double k, double rr)
 
 std::vector<double> computeD4CovalentCN(const std::vector<int>& atoms,
                                         const Matrix& geom_bohr,
-                                        double cutoff_bohr)
+                                        double cutoff_bohr, int threads)
 {
+    (void)threads;
     const int N = static_cast<int>(atoms.size());
     std::vector<double> cn(N, 0.0);
 
+    // every atom sums over all partners in ascending order: the bits of the loop over pairs for any number of threads
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads) if (threads > 1)
+#endif
     for (int i = 0; i < N; ++i) {
         const int zi = atoms[i];
         if (zi < 1 || zi > MAX_Z) continue;
-        for (int j = 0; j < i; ++j) {
+        double sum = 0.0;
+        for (int j = 0; j < N; ++j) {
+            if (j == i) continue;
             const int zj = atoms[j];
             if (zj < 1 || zj > MAX_Z) continue;
 
-            const double r = (geom_bohr.row(i) - geom_bohr.row(j)).norm();
+            // from r = 2 rcovij on erf(-kn (rr - 1)) is -1 to the last bit and the count exactly 0
+            const double rcovij = rad[zi] + rad[zj];
+            const double dx = geom_bohr(i, 0) - geom_bohr(j, 0), dy = geom_bohr(i, 1) - geom_bohr(j, 1), dz = geom_bohr(i, 2) - geom_bohr(j, 2);
+            const double r2 = dx * dx + dy * dy + dz * dz;
+            if (r2 > 4.0 * rcovij * rcovij) continue;
+            const double r = std::sqrt(r2);
             if (r > cutoff_bohr) continue;
 
-            const double rcovij = rad[zi] + rad[zj];
             const double rr = r / rcovij;
             const double den = k4 * std::exp(-std::pow(std::fabs(en[zi] - en[zj]) + k5, 2) / k6);
-            const double countf = den * erf_count(kn, rr);
-
-            cn[i] += countf;
-            cn[j] += countf;
+            sum += den * erf_count(kn, rr);
         }
+        cn[i] = sum;
     }
     return cn;
+}
+
+// The images that can count: from r = 2 rcov_ij on erf_count() is exactly 0 and its derivative below 1e-24. Claude Generated (Dec 2026)
+static PBCUtils::LatticeImageList countingImages(const std::vector<int>& atoms, const PBCUtils::LatticeImageList& images)
+{
+    double largest = 0.0;
+    for (const int z : atoms) if (z >= 1 && z <= MAX_Z) largest = std::max(largest, rad[z]);
+    if (!images.active() || 4.0 * largest >= images.cutoff) return images;
+    PBCUtils::LatticeImageList list = PBCUtils::makeLatticeImageList(images.cell, 4.0 * largest);
+    const auto reaches = [&](const std::array<double, 3>& t) {
+        double gap2 = 0.0;
+        for (int k = 0; k < 3; ++k) { const double g = std::max(0.0, std::abs(t[k]) - 0.5 * list.cell.L[k]); gap2 += g * g; }
+        return gap2 <= list.cutoff2;
+    };
+    list.trans.erase(std::remove_if(list.trans.begin(), list.trans.end(), [&](const std::array<double, 3>& t) { return !reaches(t); }), list.trans.end());
+    return list;
 }
 
 D4CovalentCNTables d4CovalentCNTables()
@@ -141,9 +168,10 @@ D4CovalentCNTables d4CovalentCNTables()
 // of `run`; every cn[a] is summed in the order of the serial loop, so the result is bitwise the serial one.
 std::vector<double> computeD4CovalentCNPeriodic(const std::vector<int>& atoms,
                                                 const Matrix& geom_bohr,
-                                                const PBCUtils::LatticeImageList& images,
+                                                const PBCUtils::LatticeImageList& all_images,
                                                 const PBCGather::StripeRunner* run)
 {
+    const PBCUtils::LatticeImageList images = countingImages(atoms, all_images);
     const int N = static_cast<int>(atoms.size());
     std::vector<double> cn(N, 0.0);
     std::vector<double> xyz(3 * N);
@@ -181,10 +209,11 @@ void addD4CovalentCNGradientPeriodic(const std::vector<int>& atoms,
                                      const Matrix& geom_bohr,
                                      const Vector& dEdcn,
                                      Matrix& grad_out,
-                                     const PBCUtils::LatticeImageList& images,
+                                     const PBCUtils::LatticeImageList& all_images,
                                      Eigen::Matrix3d* virial,
                                      const PBCGather::StripeRunner* run)
 {
+    const PBCUtils::LatticeImageList images = countingImages(atoms, all_images);
     const int N = static_cast<int>(atoms.size());
     if (dEdcn.size() != N) return;
     std::vector<double> xyz(3 * N);
@@ -232,32 +261,41 @@ void addD4CovalentCNGradient(const std::vector<int>& atoms,
                              const Matrix& geom_bohr,
                              const Vector& dEdcn,
                              Matrix& grad_out,
-                             double cutoff_bohr)
+                             double cutoff_bohr, int threads)
 {
+    (void)threads;
     const int N = static_cast<int>(atoms.size());
     if (dEdcn.size() != N) return;
 
-    for (int i = 0; i < N; ++i) {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads) if (threads > 1)
+#endif
+    for (int i = 0; i < N; ++i) {   // own gradient only, as computeD4CovalentCN()
         const int zi = atoms[i];
         if (zi < 1 || zi > MAX_Z) continue;
-        for (int j = 0; j < i; ++j) {
+        Eigen::RowVector3d own = grad_out.row(i);
+        for (int j = 0; j < N; ++j) {
+            if (j == i) continue;
             const int zj = atoms[j];
             if (zj < 1 || zj > MAX_Z) continue;
 
-            const Eigen::Vector3d rij = geom_bohr.row(i) - geom_bohr.row(j);
-            const double r = rij.norm();
+            // beyond r = 2.5 rcovij the derivative is below 1e-54
+            const double rcovij = rad[zi] + rad[zj];
+            const Eigen::Vector3d rij(geom_bohr(i, 0) - geom_bohr(j, 0), geom_bohr(i, 1) - geom_bohr(j, 1), geom_bohr(i, 2) - geom_bohr(j, 2));
+            const double r2 = rij(0) * rij(0) + rij(1) * rij(1) + rij(2) * rij(2);
+            if (r2 > 6.25 * rcovij * rcovij) continue;
+            const double r = std::sqrt(r2);
             if (r > cutoff_bohr || r < 1e-12) continue;
 
-            const double rcovij = rad[zi] + rad[zj];
             const double rr = r / rcovij;
             const double den = k4 * std::exp(-std::pow(std::fabs(en[zi] - en[zj]) + k5, 2) / k6);
             // d(countf_ij)/dr  (rr = r/rcovij ⇒ d(rr)/dr = 1/rcovij)
             const double dcountf = den * derf_count(kn, rr) / rcovij;
 
             const double factor = (dEdcn(i) + dEdcn(j)) * dcountf / r;
-            grad_out.row(i) += factor * rij.transpose();
-            grad_out.row(j) -= factor * rij.transpose();
+            own += factor * rij.transpose();
         }
+        grad_out.row(i) = own;
     }
 }
 

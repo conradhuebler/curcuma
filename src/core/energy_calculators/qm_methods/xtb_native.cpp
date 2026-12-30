@@ -20,6 +20,7 @@
  */
 
 #include "xtb_native.h"
+#include "xtb_local_density.h"
 #include "xtb_coulomb.hpp"   // atom_hubbard_deriv_gfn1 (GFN1 resident loop)
 
 #include "parameters/gfn1_params.hpp"
@@ -32,6 +33,11 @@
 #include "src/core/citation_registry.h"
 #include "src/core/config_manager.h"
 #include "src/core/charge_extrapolation.h"
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+#include <exception>
+#include <limits>
 #include <filesystem>
 #include "src/core/intra_parallel_context.h"
 #include "src/core/energy_calculators/dispersion/d4_evaluator.h"
@@ -58,6 +64,7 @@
 #include "src/core/output_symbols.h"
 
 namespace curcuma::xtb {
+namespace shellpair { bool available(); }   // xtb_gradient_shellpair.h
 
 namespace {
 /// Transpose a square n x n matrix in place, in 64 x 64 tiles over up to 8 host threads
@@ -152,6 +159,31 @@ void XTB::parallelStripes(int n_threads,
                           const std::function<void(int, int)>& worker) const
 {
     if (n_threads <= 1) { worker(0, 1); return; }
+#ifdef _OPENMP
+    // Claude Generated (Dec 2026): on the OpenMP threads of the eigensolve. They wait actively for some ms after it, and a second pool had to
+    // share the cores with them (populations of gfn1 at 1410 atoms: 2.5 instead of 0.8 ms). The team has the size the eigensolve
+    // uses, as libgomp ends and starts threads when it changes; a thread may get several stripes.
+    if (!omp_in_parallel()) {
+        std::exception_ptr error;
+        int got = 0;
+        const int all = effectiveIntraThreads(std::numeric_limits<int>::max());
+        const int team = splitEigensolveAllowed() ? splitThreads(all) : std::max(all, n_threads);
+#pragma omp parallel num_threads(team)
+        {
+#pragma omp single
+            got = omp_get_num_threads();
+            for (int t = omp_get_thread_num(); t < n_threads; t += got) {   // one stripe each, unless the runtime gave fewer threads
+                try { worker(t, n_threads); }
+                catch (...) {
+#pragma omp critical(curcuma_xtb_stripes)
+                    if (!error) error = std::current_exception();
+                }
+            }
+        }
+        if (error) std::rethrow_exception(error);
+        return;
+    }
+#endif
     ensurePool(n_threads);
     std::vector<std::future<void>> futures;
     futures.reserve(n_threads - 1);
@@ -163,6 +195,7 @@ void XTB::parallelStripes(int n_threads,
 
 bool XTB::InitialiseMolecule()
 {
+    m_refine_converged = false;   // no orbitals of another molecule
     // Reset hard-error state for the new molecule (Claude Generated): the B0
     // d-shell guard below sets it, so a stale flag must not leak from a previous
     // (rejected) system into a later valid one.
@@ -374,7 +407,12 @@ bool XTB::seedEEQGuess(Vector& q_sh_out)
     }
     if (!got_device) {
         curcuma::dispersion::D4ChargeModel eeq;
-        q_at = eeq.computeCharges(m_atoms, geom_bohr, static_cast<double>(m_charge));
+        const int threads = effectiveIntraThreads(nat);
+        MklThreadScope blas(threads);   // factorisation
+        // Large molecules: the factorisation (N^3) costs more than an SCF step of the local density
+        if (m_local_reach > 0.0) q_at = curcuma::dispersion::D4ChargeModel::startCharges(m_atoms, geom_bohr, static_cast<double>(m_charge), threads);
+        if (q_at.size() != nat || !q_at.allFinite())
+            q_at = eeq.computeCharges(m_atoms, geom_bohr, static_cast<double>(m_charge), threads);
     }
     if (q_at.size() != nat || !q_at.allFinite())
         return false;
@@ -587,11 +625,58 @@ void XTB::setHardError(const std::string& msg)
     CurcumaLogger::error("XTB engine: " + msg);
 }
 
+/**
+ * @brief Third start of an SCF that converged neither from its guess nor from bare H0.
+ *
+ * At a higher electronic temperature the occupations follow the orbital energies less abruptly and such an SCF can converge; its charges
+ * start the SCF at the next lower temperature. The result belongs to the last stage, the temperature that was asked for. A failure of that stage is the hard error it was before.
+ * Claude Generated (Dec 2026).
+ */
+double XTB::scfFromHigherTemperature(bool gradient)
+{
+    const double T0 = m_electronic_temp;
+    const bool warm = m_warmstart;
+    CurcumaLogger::warn_fmt("SCF did not converge from the bare-H0 guess either; starting at {:.0f} K and cooling to {:.0f} K", 5.0 * T0, T0);
+    m_in_scf_retry = true;
+    m_warmstart = true;
+    m_scf_history.clear();
+    m_warmstart_q_sh.resize(0);
+    const double damping = m_scf_damping;
+    const bool mixed = m_scf_mixed_precision;
+    double energy = 0.0;
+    const auto stage = [&](double factor, bool last) {
+        m_electronic_temp = factor * T0;
+        m_scf_rescue = !last;
+        energy = Calculation(last && gradient);
+        if (last || !m_scf_converged || m_has_error) return;   // a failed stage is skipped, the next starts from the last converged one
+        m_warmstart_q_sh = m_wfn.q_sh;
+        if (m_method == MethodType::GFN2) {
+            m_warmstart_dp_at = m_wfn.dp_at;
+            m_warmstart_qp_at = m_wfn.qp_at;
+        }
+        if (spinPolActive()) m_warmstart_m_sh = m_wfn.m_sh;
+    };
+    for (const double factor : { 5.0, 3.0, 2.0, 1.5, 1.25, 1.1 }) stage(factor, false);
+    m_scf_mixed_precision = false;   // near the solution already
+    m_scf_damping = 0.25 * damping;
+    stage(1.0, true);
+    m_scf_damping = damping;
+    m_scf_mixed_precision = mixed;
+    m_electronic_temp = T0;
+    m_scf_rescue = m_in_scf_retry = false;
+    m_warmstart = warm;
+    const double q_bound = 4.0 + std::abs(static_cast<double>(m_charge));   // as at the end of Calculation()
+    if (!hasError() && m_wfn.q_at.size() == m_atomcount && !(m_wfn.q_at.cwiseAbs().maxCoeff() <= q_bound))
+        setHardError("native SCF converged to an implausible charge distribution after cooling");
+    return energy;
+}
+
 double XTB::Calculation(bool gradient)
 {
     // Reset the hard-error state for this evaluation (Claude Generated): genuine
     // solve breakdowns below set it so the wrapper refuses to return E=0 silently.
     m_has_error = false;
+    m_scf_unconverged = false;
     m_error_message.clear();
     m_virial_valid = false;   // P4: set again by calculateGradientPeriodic() when requested
 
@@ -656,7 +741,7 @@ double XTB::Calculation(bool gradient)
     // Nov 22, 2026: CUDA runs it on the host-driven device loop (GpuScfBackend::supportsSpinPolarization,
     // see the spin branch of the SCF loop); Nov 24, 2026 (A4): ROCm the same (HipScfBackend). Vulkan has no
     // such backend and stays a hard error.
-    m_gpu_spin_loop = false;
+    m_gpu_spin_loop = m_gpu_spin_channels = m_gpu_spin_lazy = false;
     if (spinPolActive()) {
         std::string why;
         const bool gpu = m_gpu_scf || m_external_eigensolver;
@@ -876,6 +961,7 @@ double XTB::Calculation(bool gradient)
     // one stamp (t_h0 == t_gamma), so "overlap + H0" silently also contained
     // buildOrthonormalizer() + buildGammaMatrix() and "Coulomb gamma" always read
     // 0.00 ms — which hid how much of the bucket the integral kernel actually owns.
+    bool blocks_made = false;   // S and H0 by atom pairs, xtb_pair_blocks.cpp
     auto t_h0 = t_cn;
     auto t_ortho = t_cn;
     auto t_gamma = t_cn;
@@ -887,13 +973,24 @@ double XTB::Calculation(bool gradient)
     } else if (!integrals_from_device) {
         // Full host integral build (CPU path, or device build unavailable).
         ensure_host_cn();
+        blocks_made = buildPairBlocks(se, m_S);
+        m_h0_pairs = blocks_made;
+        if (blocks_made) m_H0.resize(0, 0);
+        else {
         getHamiltonianH0(se, S, H0);
         m_S  = std::move(S);    // Nov 26, 2026: move, the locals are not read again (was two nao x nao copies)
         m_H0 = std::move(H0);
+        }
         // Claude Generated (Aug 2026): catch a corrupt integral build where it happens, not three
         // steps later in the eigensolver. S is pure geometry, H0 additionally carries the
         // coordination numbers and self-energies, so this separates "bad geometry" from "bad CN/se".
-        if (!m_S.allFinite() || !m_H0.allFinite()) {
+        std::atomic<bool> finite { true };   // on all threads: 2 nao^2 elements (Dec 2026)
+        const int check_threads = effectiveIntraThreads(m_basis.nao);
+        if (!blocks_made) parallelStripes(check_threads, [&](int tid, int nth) {
+            const Eigen::Index n = m_S.rows(), a = n * tid / nth, len = n * (tid + 1) / nth - a;
+            if (!m_S.middleRows(a, len).allFinite() || !m_H0.middleRows(a, len).allFinite()) finite = false;
+        });
+        if (!finite) {
             // Narrow it down to the first offending AO pair and the shells/atoms behind it, and
             // check the basis data itself -- S depends on nothing but geometry and the CGTOs.
             int bad_i = -1, bad_j = -1;
@@ -952,7 +1049,13 @@ double XTB::Calculation(bool gradient)
         t_h0 = clock::now();
         // Orthonormalizer X = S^{-1/2}, built once here so every SCF iteration solves
         // the cheap standard eigenproblem instead of re-factorizing the constant S.
-        buildOrthonormalizer();
+        // With carried orbitals solveEigen() builds it, if an eigensolve is needed at all; the split eigensolve needs L^-1 only.
+        splitNewOverlap();
+        m_local_new = true;
+        m_local_reach = m_local_wanted;
+        m_x_pending = carryWanted() || (!m_gpu_scf && !m_external_eigensolver && pairSolverAllowed());
+        if (m_x_pending) m_X.resize(0, 0);
+        else buildOrthonormalizer();
         t_ortho = clock::now();
         buildGammaMatrix();   // Coulomb gamma (once per geometry)
         t_gamma = clock::now();
@@ -1016,12 +1119,17 @@ double XTB::Calculation(bool gradient)
             // ROCm parity G1B (Claude Generated, Nov 24, 2026): a backend without the resident periodic loop
             // needs the host matrices (ROCm has it since R25, Nov 24, 2026)
             && m_gpu_scf->periodicStageOnDevice("devpot");
-        setupMultipole(mp_on_device || defer || pbc_dev_ints, defer_amat);   // G1b: periodic AO ints on the device
-        m_mp_ints_deferred = defer || pbc_dev_ints;
+        // Claude Generated (Dec 2026): the CPU SCF reads blocks of atom pairs; the dense integrals are made when somebody asks for them
+        const bool blocks = !mp_on_device && !defer && !pbc_dev_ints && blocks_made;
+        setupMultipole(mp_on_device || defer || pbc_dev_ints || blocks, defer_amat);   // G1b: periodic AO ints on the device
+        m_pair_blocks.valid = blocks;
+        m_mp_ints_deferred = defer || pbc_dev_ints || blocks;
         if (defer && verb >= 2)
             CurcumaLogger::info(fmt::format("SCF: host GFN2 multipole integrals deferred ({:.1f} GB; "
                                             "the device-resident loop builds its own)", mp_bytes / 1.0e9));
-    }
+    } else
+        m_pair_blocks.valid = blocks_made;
+    if (!m_pair_blocks.valid) completeH0();
 
     // Implicit solvation: refresh the geometry-dependent state (Born radii, SASA,
     // Born matrix, CM5) once per geometry, before the SCF loop. m_geometry is in
@@ -1156,9 +1264,30 @@ double XTB::Calculation(bool gradient)
     //     the same fixpoint within scf_threshold. A poor prediction or too-short
     //     history simply falls through to the 1-step warm-start. Also runs during the
     //     XL-BOMD bootstrap steps (guess_set still false there). Claude Generated.
+    // Mode "local": weights per atom from its surroundings in the new geometry (charge_extrapolation.h). Not with a cell or
+    // spin polarisation; there, and whenever it is not possible, the ASPC predictor below takes over. Claude Generated.
+    const bool local_guess = m_scf_extrapolation == "local";
+    if (local_guess) m_scf_geometry = m_geometry;
+    if (!guess_set && m_warmstart && local_guess && !spinPolActive() && !m_pbc && m_scf_history.size() >= 2) {
+        const auto t_guess = std::chrono::steady_clock::now();
+        std::vector<int> owner(m_basis.sh2at.begin(), m_basis.sh2at.end());
+        if (packed_len == nsh + 9 * m_atomcount) {
+            for (int i = 0; i < 3 * m_atomcount; ++i) owner.push_back(i / 3);
+            for (int i = 0; i < 6 * m_atomcount; ++i) owner.push_back(i / 6);
+        }
+        const Eigen::VectorXd pred = curcuma::extrapolation::predictLocal(m_scf_history_geometry, m_scf_history, m_geometry, owner,
+                                                                          nsh, m_scf_extrap_order);
+        if (pred.size() == packed_len) {
+            unpackSccState(pred);
+            q_sh_old  = m_wfn.q_sh;
+            guess_set = true;
+            if (verb >= scf_min) CurcumaLogger::result(fmt::format("SCF initial guess: local extrapolation over {} steps ({:.1f} ms)",
+                m_scf_history.size(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_guess).count()));
+        }
+    }
     if (!guess_set && m_warmstart && m_scf_extrapolation != "none"
         && static_cast<int>(m_scf_history.size()) >= 2) {
-        Eigen::VectorXd w = extrapolationWeights(m_scf_extrapolation, m_scf_extrap_order,
+        Eigen::VectorXd w = extrapolationWeights(local_guess ? "aspc" : m_scf_extrapolation, m_scf_extrap_order,
                                                  static_cast<int>(m_scf_history.size()));
         if (w.size() >= 2) {
             Eigen::VectorXd pred = Eigen::VectorXd::Zero(packed_len);
@@ -1173,7 +1302,7 @@ double XTB::Calculation(bool gradient)
                 guess_set = true;
                 // Cite the extrapolation scheme actually used (deduplicated, so
                 // calling it every step is a no-op after the first). Claude Generated.
-                CurcumaLogger::citation(m_scf_extrapolation == "aspc"
+                CurcumaLogger::citation(m_scf_extrapolation == "aspc" || local_guess
                                             ? "aspc" : "density_extrapolation");
                 if (verb >= scf_min)
                     CurcumaLogger::result(fmt::format(
@@ -1290,7 +1419,8 @@ double XTB::Calculation(bool gradient)
     double scf_jac_e_scc = 0.0;
     // Nov 2026: the device switch point applies only on the device-resident loop (set below, after
     // use_gpu_resident is known); a host loop, including the CPU fallback of a GPU run, keeps the host one.
-    double fp32_threshold_eff = m_scf_fp32_threshold;
+    double fp32_threshold_eff = (m_scf_fp32_threshold_cpu > 0.0 && m_atomcount <= kFp32CpuMaxAtoms)
+        ? m_scf_fp32_threshold_cpu : m_scf_fp32_threshold;
     auto fp32_wanted = [&](double dq_last) {
         return !scf_jac_active && m_scf_mixed_precision && !fp32_exhausted
                && (dq_last > fp32_threshold_eff);
@@ -1317,6 +1447,8 @@ double XTB::Calculation(bool gradient)
     auto note_fp32_progress = [&](double dq_now) {
         if (!m_eig_fp32) { note_fp64_reality_check(dq_now); return; }
         dq_fp32_last = dq_now;
+        // CPU and open shell: far above the FP32 floor a residual that does not fall is the SCF itself (open shells oscillate at 0.1 e), FP64 does not help
+        if ((!m_gpu_scf || openShell()) && dq_now > 1.0e-2) return;
         if (dq_now < 0.7 * dq_best_fp32) {     // still making real progress
             dq_best_fp32 = dq_now;
             fp32_stall = 0;
@@ -1402,6 +1534,7 @@ double XTB::Calculation(bool gradient)
     m_t_xfx = m_t_diag = m_t_back = m_t_dens = m_t_xfx_copy = 0.0;
     m_t_pop_nsh = m_t_pop_mp = 0.0;
     m_eig_calls_native = m_eig_calls_fp32 = m_eig_calls_lapack = 0;
+    m_refine_steps = 0;
 
     // Intra-molecule thread count for the per-iteration eigensolve. The eigensolve
     // (dsygst/dsyevd/dtrsm) is the one region handed to MKL rather than the
@@ -1519,6 +1652,7 @@ double XTB::Calculation(bool gradient)
             return m_E_total;
         }
         m_gpu_spin_loop = true;
+        m_gpu_spin_channels = m_gpu_scf->useSpinChannels(m_nalpha, m_nbeta, m_electronic_temp, 1.0e30, true);
         if (verb >= 2)
             CurcumaLogger::info("SCF: spin polarisation on the host-driven device loop (alpha/beta solves on the GPU, "
                                 "potential on the host; device potential build and resident loop not used)");
@@ -1544,13 +1678,18 @@ double XTB::Calculation(bool gradient)
     const bool solv_blocks_device =
         m_solvation && !(solv_born && m_gpu_scf && m_gpu_scf->supportsDeviceSolvation());
     bool use_device_potential = false;
+    // Claude Generated (Dec 2026): spin polarisation, COSMO and CPCM add host terms to the potential; the device then only delivers the GFN2 part.
+    const bool host_terms = solv_blocks_device || spin_pol;
+    bool potential_download = false;
     // Claude Generated (Sep 2026): whether the 18 nat^2 multipole interaction matrices sit on
     // the device (stored path) and how much that is - used to explain a device-memory failure
     // of the resident loop, which is where the shortage actually surfaces.
     bool   mp_stored_on_device = false;
     double mp_stored_bytes     = 0.0;
-    if (use_gpu_resident && gpu_multipole && m_method == MethodType::GFN2 && m_mp_initialized
-        && !solv_blocks_device && !m_pbc && !spin_pol   // G1: the device potential (gamma, D4, multipoles) has no images; spin: not in the device potential
+    // gpu_computed (Dec 28, 2026): the device potential reads the gamma of the device integral build; after a failed build it was empty and the
+    // SCF converged without the Coulomb term to a wrong energy (1500 atoms: -2555.18 instead of -2537.96 Eh).
+    if (use_gpu_resident && gpu_multipole && gpu_computed && m_method == MethodType::GFN2 && m_mp_initialized
+        && !m_pbc && (!host_terms || m_gpu_scf->supportsPotentialDownload())   // G1: the device potential (gamma, D4, multipoles) has no images
         && m_gpu_scf->supportsDeviceDispersion() && m_gpu_scf->supportsDevicePotential()) {
         // Prime the D4 reference set + device beginDispersion (the m_d4_prepared
         // first-call path); the returned potential is discarded here.
@@ -1577,6 +1716,7 @@ double XTB::Calculation(bool gradient)
         if (const char* e = std::getenv("CURCUMA_GPU_MP_OTF")) { otf = (e[0] == '1'); otf_forced = true; }
         // ROCm WP11: the automatic choice keeps the stored matrices while they fit the backend's own limit.
         if (otf && !otf_forced && m_gpu_scf->preferStoredMultipole(nat)) otf = false;
+        if (!otf && !otf_forced && m_gpu_scf->preferOnTheFlyMultipole()) otf = true;
         if (otf && m_gpu_scf->supportsOnTheFlyMultipole()) {
             std::vector<double> xyzb(3 * static_cast<size_t>(nat));
             for (int i = 0; i < nat; ++i)
@@ -1635,7 +1775,7 @@ double XTB::Calculation(bool gradient)
         }
         // WP4b: upload the Born matrix so the device build adds v_at += B·q_at in-SCF.
         // On failure, drop to the host-driven loop (which still applies solvation).
-        if (use_device_potential && solv_born) {
+        if (use_device_potential && solv_born && !host_terms) {
             if (!m_gpu_scf->beginSolvation(nat, solv_born)) {
                 use_device_potential = false;
                 if (verb >= 2)
@@ -1645,8 +1785,12 @@ double XTB::Calculation(bool gradient)
         if (verb >= 2)
             CurcumaLogger::info(use_device_potential
                 ? "SCF: GFN2 potential (Coulomb+third-order+multipole+D4"
-                  + std::string(solv_born ? "+solvation" : "") + ") built on the device"
+                  + std::string(solv_born && !host_terms ? "+solvation" : "") + ") built on the device"
                 : "SCF: device potential build unavailable; host potential build");
+        if (host_terms) {
+            potential_download = use_device_potential;
+            use_device_potential = false;
+        }
     }
 
     // WP-PERIODIC-XTB R2 (Claude Generated, Nov 2026): the GFN2 potential with a cell on the device (periodic gamma
@@ -1686,6 +1830,7 @@ double XTB::Calculation(bool gradient)
     bool use_dev_mp = false;
     if (use_gpu_resident && gpu_multipole && !use_device_potential && m_mp_initialized && !m_pbc && !spin_pol   // G1: host potential
         && !m_mp_device_failed && m_gpu_scf->supportsDeviceMultipolePotential()) {
+        ensureHostMultipoleMatrices();
         use_dev_mp = m_gpu_scf->beginMultipolePotential(m_mp_amat_sd, m_mp_amat_dd, m_mp_amat_sq,
                                                         m_mp_dkernel, m_mp_qkernel, m_mp_version);
         if (!use_dev_mp) {
@@ -1829,7 +1974,7 @@ double XTB::Calculation(bool gradient)
     // Deferred host multipole integrals are needed as soon as any iteration runs on the host.
     // G1b: the host-driven device loop with a cell keeps its multipole integrals resident (solveMultipole uploads
     // only v_dp/v_qp, the moments come from the device); its CPU branch is unreachable (a failure is a hard error).
-    if (!use_resident_loop && !(pbc_dev_ints && use_gpu_resident && gpu_multipole))
+    if (!use_resident_loop && !m_pair_blocks.valid && !(pbc_dev_ints && use_gpu_resident && gpu_multipole))
         ensureHostMultipoleIntegrals();
 
     // Claude Generated (Oct 2026): Broyden seed preconditioner (xtb_precond.cpp). The scalar seed
@@ -1967,7 +2112,31 @@ double XTB::Calculation(bool gradient)
     int iter;
     // G1b: the host-driven device loop with a cell reads no host S/H0/L (only its CPU branch, which a failure
     // reaches through the restart below, which ensures them).
-    if (!use_resident_loop && !(m_pbc_sx_deferred && use_gpu_resident)) ensureHostIntegrals();   // the host-driven loops read m_S / m_H0 / m_X
+    if (!use_resident_loop && !(m_pbc_sx_deferred && use_gpu_resident) && !m_gpu_spin_channels && !m_s_pairs) ensureHostIntegrals();   // the host-driven loops read m_S / m_H0 / m_X
+    // Fock matrix as blocks of atom pairs only: nobody but the split eigensolve reads it
+    const bool pair_fock = mode == ScfMode::Broyden && m_pair_blocks.valid && (m_mp_initialized || !m_pair_blocks.integrals) && m_x_pending
+        && !m_external_eigensolver && !carryWanted() && !m_pseudo_cpu && !scf_jac_active && pairSolverAllowed() && !std::getenv("CURCUMA_DUMP_FS")
+        && (!spin_pol || std::min(m_nalpha, m_nbeta) >= 1.0);
+    if (m_local_reach > 0.0) {   // -large_system_mode local
+        const char* why = m_gpu_scf ? "it has no GPU path" : openShell() ? "open shell" : m_pbc ? "unit cell"
+            : !shellpair::available() ? "this build has no kernel for blocks of atom pairs"
+            : !pair_fock ? "it needs at least 200 basis functions, the Broyden SCF and the default eigensolver" : nullptr;
+        if (why) {
+            CurcumaLogger::warn(fmt::format("large_system_mode local is not used: {}; eigensolves of the whole matrix instead", why));
+            m_local_reach = 0.0;
+        }
+    }
+    if (!pair_fock) completeH0();
+    const double kRefineSwitch = openShell() ? 5.0e-2 : 1.0e-2;   // max|dq| from which on refineStep() is tried (docs/SQM_THREADING.md)
+    m_refine_ok = pair_fock && m_refine_max_angle > 0.0;
+    double refine_best = 1.0;     // smallest max|dq| below 1e-7, and the iterations since
+    int refine_stalled = 0;
+    bool fock_is_last = false;   // m_F holds the Fock matrix of the last iteration (CPU loop)
+    if (m_carry_cpu) {
+        MklThreadScope carry_scope(eig_threads);
+        if (scf_jac_active) m_carry_state = 0;
+        carryBegin();
+    }
     // Wavefunction I/O (Claude Generated): restore an unfinished SCF, and collect its state for saving. The
     // history of a preconditioned mixer depends on the hook, so it is neither saved nor restored then. The file
     // keeps the host packing (packSCC); the resident CUDA loop packs the GFN2 moments atom-major.
@@ -2191,15 +2360,30 @@ double XTB::Calculation(bool gradient)
         // Multipole below). m_pot is rebuilt once post-SCF for the gradient.
         if (!use_device_potential) {
             m_pot.reset();
+            bool from_device = false;
+            if (potential_download) {   // the GFN2 part: Coulomb, third order, multipoles, D4
+                const auto t_disp0 = clock::now();
+                std::vector<double> W, dWq;
+                m_d4_generator->buildRefWFlat(m_atoms, m_wfn.q_at, W, dWq);
+                from_device = m_gpu_scf->potentialFromDevice(m_wfn.q_sh, m_wfn.dp_at, m_wfn.qp_at, W, dWq, m_pot.v_sh, m_pot.v_at, m_pot.v_dp, m_pot.v_qp);
+                acc_disp += ms(t_disp0, clock::now());
+                if (!from_device) {
+                    CurcumaLogger::warn("SCF: GFN2 potential on the device failed; host potential for the rest of this SCF");
+                    potential_download = false;
+                    m_pot.reset();
+                }
+            }
 
+            if (!from_device) {
             // Isotropic Coulomb: v_sh += γ * q_sh
             addCoulombShellPotential(m_pot);
 
             // Third-order: add to v_at/v_sh
             addThirdOrderPotential(m_pot);
+            }
 
             // GFN2 multipole
-            if (m_method == MethodType::GFN2) {
+            if (m_method == MethodType::GFN2 && !from_device) {
                 // -xtb.rocm_device_multipole: same assignments as addMultipolePotential
                 // (v_at replaced, v_dp/v_qp set), computed on the device. Claude Generated (Oct 2026).
                 bool mp_on_dev = false;
@@ -2252,6 +2436,7 @@ double XTB::Calculation(bool gradient)
             }
             t_fock = clock::now();
             Vector eps_b;
+            if (m_gpu_spin_channels) m_gpu_scf->useSpinChannels(m_nalpha, m_nbeta, m_electronic_temp, dq_prev, false);
             bool ok = m_gpu_scf->solveSpin(v_ao, u_ao, gpu_multipole ? &m_pot.v_dp : nullptr,
                                            gpu_multipole ? &m_pot.v_qp : nullptr, m_wfn.eps, eps_b, m_eig_fp32);
             Eigen::VectorXd fa, fb, pop_ao, spop_ao;
@@ -2436,14 +2621,17 @@ double XTB::Calculation(bool gradient)
             t_mull = clock::now();
         } else {
             // Expand to AO potential and build Fock
-            Matrix F = buildFock(m_H0, m_S, m_pot);
+            fock_is_last = false;
+            Matrix F;
+            if (pair_fock) pairFock();   // F stays empty, solveEigen() takes the blocks
+            else F = buildFock(m_H0, m_S, m_pot, std::move(m_F));
             // Spin polarisation: alpha/beta Fock matrices F +- 1/2 S (u_mu + u_nu), u = W m from the SCC
             // input magnetisation (m_wfn.m_sh, as q_sh feeds the charge potential). Claude Generated (Nov 2026).
             Matrix F_alpha, F_beta;
+            Vector u_spin;
             if (spin_pol) {
-                Vector u_sh;
-                spinPotential(m_wfn.m_sh, u_sh);
-                buildSpinFocks(F, m_S, u_sh, F_alpha, F_beta);
+                spinPotential(m_wfn.m_sh, u_spin);
+                if (!pair_fock) buildSpinFocks(F, m_S, u_spin, F_alpha, F_beta);
             }
 
             // --- SCF acceleration strategy (Claude Generated) -----------------
@@ -2486,6 +2674,15 @@ double XTB::Calculation(bool gradient)
             // (previous max|dq| above the threshold; iter 0 starts in FP32 via dq_prev=1e30),
             // reverting to FP64 near convergence so the converged energy is FP64. Claude Generated.
             m_eig_fp32 = fp32_wanted(dq_prev);
+            // The rotation steps leave a noise of 3e-11 to 3e-10 in max|dq|: a threshold in that range is reached with eigensolves
+            if (m_refine_ok && dq_prev > 0.0 && dq_prev < 1.0e-7) {
+                if (dq_prev < refine_best) { refine_best = dq_prev; refine_stalled = 0; }
+                else if (++refine_stalled >= 10) m_refine_ok = false;
+            }
+            // FP64 iterations by rotation (refineStep) cost less than an FP32 eigensolve: earlier, unless the user has set the switch point
+            m_refine_early = m_eig_fp32 && m_refine_ok && m_scf_fp32_threshold_cpu > 0.0 && dq_prev <= (m_refine_age > 0 ? 1.0 : kRefineSwitch);
+            if (m_refine_early) m_eig_fp32 = false;
+            m_carry_dq = std::max(dq_prev, 0.0);
             // Oct 2026 (opt-in -scf_pseudo_diag_cpu): a pseudo-diagonalisation step may replace the
             // eigensolve while the residual is below scf_pseudo_diag_max_dq and still above 10x the
             // convergence threshold, so the last iterations are full solves (exact eigenpairs for the gradient).
@@ -2498,7 +2695,10 @@ double XTB::Calculation(bool gradient)
             bool eig_ok;
             {
                 MklThreadScope eig_scope(eig_threads);
-                eig_ok = spin_pol ? solveEigenUhf(F_alpha, F_beta, m_S) : solveEigen(F, m_S);
+                m_split_ok = true;
+                m_density_pairs_ok = mode == ScfMode::Broyden && m_pair_blocks.valid && (m_mp_initialized || !m_pair_blocks.integrals);
+                eig_ok = !spin_pol ? solveEigen(F, m_S) : pair_fock ? solveSpinPairs(u_spin) : solveEigenUhf(F_alpha, F_beta, m_S);
+                m_split_ok = m_density_pairs_ok = false;
             }
             if (!eig_ok) {
                 // Claude Generated (Aug 2026): say WHAT was wrong instead of guessing in the message.
@@ -2509,6 +2709,7 @@ double XTB::Calculation(bool gradient)
                 // eigensolver itself. All four are distinguishable here; the extra O(n^3) for the
                 // smallest overlap eigenvalue is paid only on the failure path.
                 {
+                    if (pair_fock) { completeFock(); F = m_F; }
                     const int nao = m_basis.nao;
                     const bool F_fin = F.allFinite();
                     const bool S_fin = m_S.allFinite();
@@ -2548,6 +2749,8 @@ double XTB::Calculation(bool gradient)
                              + " (often a singular overlap, e.g. an unsupported basis shell)");
                 return m_E_total;
             }
+            fock_is_last = mode == ScfMode::Broyden;   // built from the m_pot that is still there after the loop
+            if (fock_is_last && !pair_fock) m_F = std::move(F);
             t_solve = clock::now();
 
             // Density damping: P = damp·P_new + (1-damp)·P_old. Plain and LevelShift
@@ -2595,6 +2798,7 @@ double XTB::Calculation(bool gradient)
         // (P is not on the host during the loop); CPU path sums P⊙H0 directly.
         if (use_gpu_resident) pbc_last_gpu_band = gpu_band;   // G1b
         m_E_electronic = use_gpu_resident ? gpu_band
+                                          : m_pair_blocks.valid ? bandEnergyFromPairBlocks()
                                           : (m_wfn.P.cwiseProduct(m_H0)).sum();
 
         const auto t_e4 = clock::now();
@@ -2681,7 +2885,7 @@ double XTB::Calculation(bool gradient)
         // XL-BOMD corrector: optionally require a minimum number of corrector SCF
         // cycles (scf_xlbomd_correctors) before accepting convergence, polishing the
         // density beyond the loose threshold. Default 1 = no effect. Claude Generated.
-        if ((iter > 0 || wf_resumed) && !m_eig_fp32 && !m_pseudo_used
+        if ((iter > 0 || wf_resumed) && !m_eig_fp32 && !m_pseudo_used && (!m_carry_used || m_carry_exact)
             && (!xlbomd_corrector_step || iter + 1 >= m_scf_xlbomd_correctors)) {
             // dq is the full-SCC-vector residual computed above (shell charges for
             // GFN1, + atomic multipole moments for GFN2), matching what the mixer
@@ -2778,7 +2982,9 @@ double XTB::Calculation(bool gradient)
     // scf_criterion xtb: like xtb (`converged` stays set), a run that satisfied the test once but ran out of
     // iterations during the extra pass counts as converged.
     if (m_scf_criterion_xtb && xtb_converged_once && !m_scf_converged) m_scf_converged = true;
+    m_refine_converged = m_scf_converged;
     m_scf_iterations = iter + 1;
+    // With m_density_pairs P is known on near atom pairs only: enough for the band energy and the gradient, getDensity() makes the rest.
     const auto t_scf_end = clock::now();
     // Converged state (with orbitals), or the state at the iteration limit so that it can be continued.
     // On a GPU path the converged P/C are not on the host yet: that file is written at the end of Calculation.
@@ -2818,6 +3024,12 @@ double XTB::Calculation(bool gradient)
         }
     }
 
+    if (m_carry_cpu) {
+        MklThreadScope carry_scope(eig_threads);
+        carryEnd(m_scf_converged);
+        if (verb >= 2) CurcumaLogger::info_fmt("SCF: {} of {} iterations with carried orbitals instead of an eigensolve", m_carry_steps, m_scf_iterations);
+    }
+
     if (verb >= scf_min) {
         if (m_scf_converged)
             CurcumaLogger::success_fmt("SCF converged in {} iterations ({:.1f} ms)",
@@ -2847,16 +3059,26 @@ double XTB::Calculation(bool gradient)
             m_force_h0_guess = true;
             m_warmstart_q_sh.resize(0);
             m_scf_history.clear();
+            m_scf_rescue = m_electronic_temp > 0.0;   // a failure here is not final yet
             const double e_retry = Calculation(gradient);
             m_in_scf_retry = false;
             m_force_h0_guess = false;
-            return e_retry;
+            const bool cool = m_scf_rescue && !m_scf_converged && m_has_error && m_scf_unconverged;
+            m_scf_rescue = false;
+            return cool ? scfFromHigherTemperature(gradient) : e_retry;
+        }
+        m_scf_unconverged = true;
+        if (m_scf_rescue) {   // the caller goes on
+            m_has_error = true;
+            return m_E_total;
         }
         setHardError(fmt::format("native SCF did not converge within {} iterations (last max|dq| = {:.2e}); "
                                  "-scf_allow_unconverged true accepts the unconverged energy",
                                  m_scf_iterations, dq_prev));
         return m_E_total;
     }
+
+    if (m_local_last && m_local) m_local->release();   // room for the three-body dispersion
 
     // Claude Generated (Oct 2026): SCF Jacobian debug dump (CURCUMA_SCF_JAC=<dir>), before any
     // post-SCF step. evalG is one pure evaluation of the SCC fixed-point map x -> G(x) of the CPU
@@ -2889,6 +3111,7 @@ double XTB::Calculation(bool gradient)
                     addDispersionPotential(m_pot);
                 }
                 addSolvationPotential(m_pot);
+                completeH0();
                 const Matrix F = buildFock(m_H0, m_S, m_pot);
                 m_eig_fp32 = false;   // FP64 only in this mode
                 bool ok;
@@ -2999,14 +3222,21 @@ double XTB::Calculation(bool gradient)
         // filled. The multipole integrals themselves are deferred for every size (see above), which does not
         // need P/C on the host.
         const bool big_wfn = 9.0 * static_cast<double>(m_basis.nao) * m_basis.nao * sizeof(double) > 2.0e9;
-        if (use_resident_loop && big_wfn && (m_mp_ints_deferred || gfn1_resident) && (!gradient || device_grad_will_run)
-            && (m_wf_save.empty() || !m_wf_orbitals))   // the wavefunction file needs the host C
+        // The CPSCF charge response of the D4 term reads the host C.
+        const bool keep_wfn = big_wfn || (m_gpu_scf->lazyHostWavefunction() && !m_gpu_spin_loop
+                                          && m_d4_charge_source != "cpscf");
+        if (use_resident_loop && keep_wfn && (m_mp_ints_deferred || gfn1_resident || m_pbc) && (!gradient || device_grad_will_run || m_pbc)
+            && (m_wf_save.empty() || !m_wf_orbitals)) {   // the wavefunction file needs the host C
             m_wfn_on_device = true;
+            m_pbc_dev_wfn = m_pbc;   // calculateGradientPeriodic() downloads P and C only for a stage on the host
+        }
         else if (m_gpu_spin_loop) {
             // Spin polarisation: P, Pm and both orbital sets (C/eps keep the alpha set, as solveEigenUhf).
             // W is not built here: the device gradient builds its own, the host fallback calls
             // spinHostEnergyWeightedDensity(). Claude Generated (Nov 2026).
-            if (!m_gpu_scf->finalizeSpin(m_wfn.P, m_wfn.Pm, m_wfn.C, m_gpu_spin_Cb)) {
+            m_gpu_spin_lazy = m_gpu_spin_channels && m_wf_save.empty() && m_d4_charge_source != "cpscf";
+            if (m_gpu_spin_lazy) { m_wfn.P.resize(0, 0); m_wfn.Pm.resize(0, 0); m_wfn.C.resize(0, 0); m_gpu_spin_Cb.resize(0, 0); }
+            else if (!downloadSpinWavefunction()) {
                 setHardError("native GPU spin-polarised SCF: download of the converged density failed");
                 return m_E_total;
             }
@@ -3074,10 +3304,11 @@ double XTB::Calculation(bool gradient)
     // Claude Generated (Sep 2026): m_F is only read by debug dumps / consistency audits. With
     // deferred host multipole integrals (large system on the GPU) skip the O(nao^2) host
     // rebuild instead of forcing the 17 GB integral build just for it.
-    if (m_mp_ints_deferred || m_wfn_on_device || m_host_ints_deferred || m_pbc_sx_deferred)
+    if (m_fock_pairs) {}   // getFock() makes it
+    else if ((m_mp_ints_deferred && !m_pair_blocks.valid) || m_wfn_on_device || m_host_ints_deferred || m_pbc_sx_deferred)
         m_F.resize(0, 0);
-    else
-        m_F = buildFock(m_H0, m_S, m_pot);
+    else if (!fock_is_last || m_F.rows() != m_basis.nao)
+        { completeH0(); m_F = buildFock(m_H0, m_S, m_pot); }
     post_mark("host Fock matrix");
 
     // Final energies
@@ -3100,7 +3331,9 @@ double XTB::Calculation(bool gradient)
     // computed from the same converged P that finalize() downloaded.
     const bool pbc_band_dev = m_pbc_sx_deferred && use_gpu_resident;
     m_E_electronic   += (m_wfn_on_device || use_resident_loop) ? resident_band
-                      : (pbc_band_dev ? pbc_last_gpu_band : (m_wfn.P.cwiseProduct(m_H0)).sum());
+                      : pbc_band_dev || m_gpu_spin_channels ? pbc_last_gpu_band
+                      : m_density_pairs || m_h0_pairs ? bandEnergyFromPairBlocks()   // P of the last updatePopulations()
+                      : (m_wfn.P.cwiseProduct(m_H0)).sum();
     post_mark("band energy Tr(P H0)");
     // Electronic free-energy (Mermin/Fermi entropy) term g = -T*S. Zero for
     // gapped systems (occ ∈ {0,2}); only bites on small-gap systems with
@@ -3160,14 +3393,15 @@ double XTB::Calculation(bool gradient)
         // Frontier orbitals
         const double homo = getHOMOEnergy();
         const double lumo = getLUMOEnergy();
-        CurcumaLogger::info(fmt::format("HOMO = {: .6f} Eh   LUMO = {: .6f} Eh   gap = {:.4f} eV",
+        if (m_local_last) CurcumaLogger::info("Orbital energies are not calculated with large_system_mode local");
+        else CurcumaLogger::info(fmt::format("HOMO = {: .6f} Eh   LUMO = {: .6f} Eh   gap = {:.4f} eV",
                                         homo, lumo, (lumo - homo) * 27.211386245988));
     }
 
     // Mirror the converged wavefunction for the wrapper accessors
-    if (!m_wfn_on_device) m_mo = m_wfn.C;
+    if (!m_wfn_on_device && !m_gpu_spin_lazy) m_mo = m_wfn.C;
     else m_mo.resize(0, 0);
-    m_energies = m_wfn.eps;
+    m_energies = m_local_last ? Vector() : m_wfn.eps;
     m_num_electrons = static_cast<int>(m_wfn.nocc);
     ensure_host_cn();
     m_coordination_numbers = cn;
@@ -3232,8 +3466,8 @@ double XTB::Calculation(bool gradient)
             rebuild_host_potentials();
         }
         if (!gpu_grad) {
-            ensureHostWavefunction();
-            if (!m_pbc) ensureHostMultipoleIntegrals();   // G1b: the periodic gradient reads no AO multipole integrals
+            if (!m_pbc) ensureHostWavefunction();
+            if (!m_pbc && (!m_pair_blocks.valid || (spinPolActive() && !m_channels))) ensureHostMultipoleIntegrals();   // G1b: the periodic gradient reads no AO multipole integrals
             if (m_gpu_spin_loop) spinHostEnergyWeightedDensity();   // W of both spins for the host gradient
             calculateGradient();   // fills m_gradient in Eh/Bohr
         }
@@ -3289,6 +3523,7 @@ double XTB::Calculation(bool gradient)
                                     m_t_xfx_copy, m_t_xfx_copy / it);
         CurcumaLogger::info_fmt("      - eigensolve branch calls: lapack {}, native {}, fp32 {}",
                                 m_eig_calls_lapack, m_eig_calls_native, m_eig_calls_fp32);
+        if (m_refine_steps > 0) CurcumaLogger::info_fmt("      - FP64 iterations by rotation of the FP32 orbitals: {}", m_refine_steps);
         if (m_blas_threads > 0)
             CurcumaLogger::info_fmt("      - BLAS/LAPACK threads in the solve : {}", m_blas_threads);
         CurcumaLogger::info_fmt("    - dsyevd      : {:8.2f} ms ({:5.2f}/it)", m_t_diag,   m_t_diag / it);
@@ -3407,6 +3642,7 @@ bool XTB::evaluateComponentsAtFixedDensity(
     getHamiltonianH0(se, S, H0);
     m_S  = S;
     m_H0 = H0;
+    m_pair_blocks.valid = m_fock_pairs = m_h0_pairs = m_s_pairs = false;   // of the former S and H0
     buildGammaMatrix();
     if (m_method == MethodType::GFN2) {
         setupMultipole();
@@ -3417,6 +3653,7 @@ bool XTB::evaluateComponentsAtFixedDensity(
     // consistent (n = n0 - q) so any helper that reads either form sees the
     // same physical state.
     m_wfn.P    = P;
+    m_density_pairs = false;
     m_wfn.q_at = q_at;
     m_wfn.q_sh = q_sh;
     m_wfn.n_at = m_wfn.n0_at - q_at;
@@ -3477,6 +3714,11 @@ bool XTB::evaluateComponentsAtFixedDensity(
  * ------------------------------------------------------------------------- */
 void XTB::auditGfn2GradientTerms()
 {
+    ensureHostWavefunction();   // P and C may still be on the device
+    completeDensity();
+    completeFock();
+    completeH0();
+    carryEigenvectors();
     ensureHostIntegrals(__func__);   // Claude Generated (Oct 2026): host copies of S/H0/L/gamma are lazy
     if (m_method != MethodType::GFN2 || !m_mp_initialized) {
         CurcumaLogger::warn("auditGfn2GradientTerms: needs a converged GFN2 + multipole state");
@@ -3783,10 +4025,7 @@ void XTB::buildH0Data()
             }
         }
     }
-    // hscale is computed on-the-fly in getHamiltonianH0() (xtb_h0.cpp).
-    // m_h0.hscale is kept as zero and not used; the per-shell-pair logic
-    // (Slater-ratio prefactor, kpair, kshell, EN scaling) lives in the H0 builder.
-    m_h0.hscale = Matrix::Zero(m_basis.nsh, m_basis.nsh);
+    // The scaling per shell pair (Slater-ratio prefactor, kpair, kshell, EN scaling) is computed in getHamiltonianH0() (xtb_h0.cpp).
 }
 
 void XTB::buildReferenceOccupations()
@@ -3871,12 +4110,16 @@ void XTB::buildReferenceOccupations()
  * ------------------------------------------------------------------------- */
 double XTB::getHOMOEnergy() const
 {
+    if (m_local_last) return 0.0;   // not calculated
+    if (m_carry_pending) const_cast<XTB*>(this)->carryEigenvectors(false);   // else the energies are there, with or without orbitals
     const int homo_idx = static_cast<int>(std::floor(m_wfn.nocc / 2.0)) - 1;
     if (homo_idx < 0 || homo_idx >= m_wfn.eps.size()) return 0.0;
     return m_wfn.eps(homo_idx);
 }
 double XTB::getLUMOEnergy() const
 {
+    if (m_local_last) return 0.0;   // not calculated
+    if (m_carry_pending) const_cast<XTB*>(this)->carryEigenvectors(false);   // else the energies are there, with or without orbitals
     const int lumo_idx = static_cast<int>(std::floor(m_wfn.nocc / 2.0));
     if (lumo_idx < 0 || lumo_idx >= m_wfn.eps.size()) return 0.0;
     return m_wfn.eps(lumo_idx);
@@ -3893,7 +4136,9 @@ bool XTB::UpdateMolecule(const Matrix& geometry)
 
     // 2. Invalidate all geometry-dependent cached state
     //    Overlap and H0 depend on atom positions via STO-CGTO overlap integrals
+    if (m_pair_blocks.valid && m_S.size() > 0) m_S_space = std::move(m_S);
     m_S.resize(0, 0);
+    m_h0_pairs = m_s_pairs = false;
     m_H0.resize(0, 0);
     m_host_ints_deferred = false;   // Oct 2026: the lazy host copies belong to the old geometry
     m_pbc_sx_deferred = false;      // G1b
@@ -3901,9 +4146,11 @@ bool XTB::UpdateMolecule(const Matrix& geometry)
 
     // 3. Fock matrix depends on geometry via H0 + potential
     m_F.resize(0, 0);
+    m_fock_pairs = false;
 
     // 4. Gamma matrix depends on interatomic distances (Klopman-Ohno R_AB)
     m_gamma.resize(0, 0);
+    m_gamma_upper.clear();
 
     // X-I3: coordination numbers depend on the geometry — drop the memoised CN.
     m_cn_cache_valid = false;
@@ -3946,7 +4193,12 @@ bool XTB::UpdateMolecule(const Matrix& geometry)
             if (!m_scf_history.empty() && m_scf_history.front().size() != state.size())
                 m_scf_history.clear(); // geometry/basis changed -> stale history
             m_scf_history.push_front(std::move(state));
-            const int maxlen = (m_scf_extrapolation == "aspc")
+            if (m_scf_extrapolation == "local") {
+                if (m_scf_history.size() == 1) m_scf_history_geometry.clear();
+                m_scf_history_geometry.push_front(m_scf_geometry);   // geometry of this state, m_geometry is already the next one
+                while (m_scf_history_geometry.size() > 8) m_scf_history_geometry.pop_back();
+            }
+            const int maxlen = m_scf_extrapolation == "local" ? 8 : (m_scf_extrapolation == "aspc")
                                    ? std::max(m_scf_extrap_order + 2, 2)
                                    : std::min(2 * m_scf_extrap_order + 2, 10);
             while (static_cast<int>(m_scf_history.size()) > maxlen)
@@ -3991,6 +4243,7 @@ nlohmann::json XTB::getEnergyDecomposition() const
     j["scf_iterations"] = m_scf_iterations;
 
     // AP6a: dump converged Fock matrix (was H0 before; F = H0 + potential)
+    const_cast<std::remove_const_t<std::remove_reference_t<decltype(*this)>>*>(this)->completeFock();
     if (m_F.rows() > 0 && m_F.cols() > 0) {
         nlohmann::json fmat = nlohmann::json::array();
         for (int i = 0; i < m_F.rows(); ++i) {
@@ -4054,6 +4307,8 @@ nlohmann::json XTB::getEnergyDecomposition() const
  * ------------------------------------------------------------------------- */
 void XTB::ensureHostIntegrals(const char* who) const
 {
+    if (m_s_pairs) const_cast<XTB*>(this)->completeOverlap();
+    if (!m_gamma_upper.empty()) const_cast<XTB*>(this)->completeGamma();
     if (m_host_ints_deferred || m_pbc_sx_deferred) const_cast<XTB*>(this)->ensureHostIntegralsImpl(who);
 }
 
@@ -4195,7 +4450,7 @@ double XTB::calcDispersionEnergy(bool need_gradient) const
             }
         }
         const auto t_d3a = std::chrono::steady_clock::now();
-        d3.prepareForEnergyGradient(m_atoms, m_geometry);
+        d3.prepareForEnergyGradient(m_atoms, m_geometry, effectiveIntraThreads(m_atomcount));
         const auto t_d3b = std::chrono::steady_clock::now();
 
         if (!need_gradient) {
@@ -4203,14 +4458,14 @@ double XTB::calcDispersionEnergy(bool need_gradient) const
             m_disp_dEdcn = Vector();
             m_disp_gradient_valid = false;
             Matrix g_unused; Vector cn_unused;
-            return d3.getEnergyAndGradient(/*need_gradient=*/false, g_unused, cn_unused);
+            return d3.getEnergyAndGradient(/*need_gradient=*/false, g_unused, cn_unused, effectiveIntraThreads(m_atomcount));
         }
 
         // Analytical energy + gradient + dEdcn
         m_disp_gradient = Matrix::Zero(m_atomcount, 3);
         m_disp_dEdcn = Vector::Zero(m_atomcount);
         const double e_disp = d3.getEnergyAndGradient(
-            /*need_gradient=*/true, m_disp_gradient, m_disp_dEdcn);
+            /*need_gradient=*/true, m_disp_gradient, m_disp_dEdcn, effectiveIntraThreads(m_atomcount));
         const auto t_d3c = std::chrono::steady_clock::now();
 
         // CN chain rule: fold Σ_A dE_D3/dCN_A · ∂CN_A/∂R into the cached
@@ -4223,7 +4478,7 @@ double XTB::calcDispersionEnergy(bool need_gradient) const
             // to convert to Eh/Bohr so m_disp_gradient matches the direct term.
             CNCalculator::addD3CNGradient(
                 m_atoms, m_geometry, m_disp_dEdcn, m_disp_gradient,
-                /*k1=*/16.0, /*k2=*/4.0/3.0, /*distance_unit_to_bohr=*/au);
+                /*k1=*/16.0, /*k2=*/4.0/3.0, /*distance_unit_to_bohr=*/au, /*cn_cutoff_bohr=*/25.0, effectiveIntraThreads(m_atomcount));
             m_disp_dEdcn = Vector();
         }
         if (CurcumaLogger::get_verbosity() >= 3 || std::getenv("CURCUMA_GPU_PROFILE")) {
@@ -4270,6 +4525,7 @@ double XTB::calcDispersionEnergy(bool need_gradient) const
         p.per_reference_charge = true;
         m_d4_evaluator = std::make_unique<curcuma::dispersion::D4Evaluator>(
             m_d4_generator.get(), p);
+        m_d4_evaluator->setParallel([this](int n, const std::function<void(int, int)>& f) { parallelStripes(n, f); });
     }
 
     // AP6b: the exact per-reference GFN2 D4 (weightedC6Gfn2) drives the C6 charge
@@ -4290,7 +4546,8 @@ double XTB::calcDispersionEnergy(bool need_gradient) const
         // get_coordination_number(rcov, en)) instead of the GFN-FF log-capped erf-CN.
         m_d4_generator->setD4CovalentCN(true);
         primeD4CnFromDevice(geom_bohr);
-        m_d4_generator->GenerateParameters(m_atoms, geom_bohr);
+        m_d4_generator->GenerateParameters(m_atoms, geom_bohr, effectiveIntraThreads(m_atomcount));
+        m_d4_evaluator->invalidatePairCache();
         ++m_d4_genparams_calls;
         m_d4_prepared = true;
     }
@@ -4432,7 +4689,7 @@ double XTB::calcDispersionEnergy(bool need_gradient) const
     // through the (different) logistic Hamiltonian-CN derivative.
     if (m_disp_dEdcn.size() == m_atomcount) {
         curcuma::dispersion::addD4CovalentCNGradient(
-            m_atoms, geom_bohr, m_disp_dEdcn, m_disp_gradient);
+            m_atoms, geom_bohr, m_disp_dEdcn, m_disp_gradient, 30.0, effectiveIntraThreads(m_atomcount));
         m_disp_dEdcn = Vector();
     }
 
@@ -4553,6 +4810,7 @@ bool XTB::computeD4PotentialDedq(const Vector& q_at, Vector& dEdq) const
         p.per_reference_charge = true;
         m_d4_evaluator = std::make_unique<curcuma::dispersion::D4Evaluator>(
             m_d4_generator.get(), p);
+        m_d4_evaluator->setParallel([this](int n, const std::function<void(int, int)>& f) { parallelStripes(n, f); });
     }
 
     // Exact per-reference dE_D4/dq at the current SCF Mulliken charges.
@@ -4586,7 +4844,7 @@ bool XTB::computeD4PotentialDedq(const Vector& q_at, Vector& dEdq) const
         if (m_pbc) primeD4CnPeriodic(geom_bohr);   // WP-PERIODIC-XTB P1: periodic covalent CN
         else primeD4CnFromDevice(geom_bohr);
         const auto t_s1 = d4sclk::now();
-        m_d4_generator->GenerateParameters(m_atoms, geom_bohr);
+        m_d4_generator->GenerateParameters(m_atoms, geom_bohr, effectiveIntraThreads(m_atomcount));
         ++m_d4_genparams_calls;
         const auto t_s2 = d4sclk::now();
         auto d4_setup_report = [&](const char* tail) {
@@ -4667,17 +4925,28 @@ bool XTB::computeD4PotentialDedq(const Vector& q_at, Vector& dEdq) const
     if (use_device_disp_pbc && !device_ok)   // A4 (Nov 23, 2026): counted, -gpu_strict
         pbcGpuStageFallback("d4dedq", m_pbc_d4_dev_ready ? m_gpu_scf->lastError() : std::string("periodic D4 images not on the device"));
     if (!device_ok && m_pbc) {
-        // WP-PERIODIC-XTB P1 (Claude Generated, Nov 2026): dE_D4/dq with lattice images (serial).
-        Matrix scratch_grad; Vector scratch_dEdcn;
+        // WP-PERIODIC-XTB P1 (Claude Generated, Nov 2026): dE_D4/dq with lattice images.
         const PBCUtils::LatticeImageList images = PBCUtils::makeLatticeImageList(m_cell_bohr, kPbcD4PairCutoffBohr);
         m_d4_evaluator->setThreads(effectiveIntraThreads(m_atomcount));   // Stage T: fixed-block threading
+        if (m_atomcount <= 8000) {   // the sums over the images once per geometry, as without a cell
+            m_d4_evaluator->chargePotential(m_atoms, geom_bohr, q_at, dEdq, &images);
+            return true;
+        }
+        Matrix scratch_grad; Vector scratch_dEdcn;
         m_d4_evaluator->computeEnergyAndGradientPeriodic(
             m_atoms, geom_bohr, images, /*with_gradient=*/true,
             scratch_grad, scratch_dEdcn, dEdq, /*with_dEdq=*/true);
     } else if (!device_ok) {
-        Matrix scratch_grad; Vector scratch_dEdcn;
         // WP2-ext: thread the per-SCF D4 pair loop on the same gated budget.
         m_d4_evaluator->setThreads(effectiveIntraThreads(m_atomcount));
+        // Claude Generated (Dec 2026): only the charges change between SCF iterations. The former loop over all pairs also makes a
+        // gradient that nobody reads; it stays for systems where a dense nat x nat matrix is large.
+        static const bool pair_loop = std::getenv("CURCUMA_D4_PAIR_LOOP") != nullptr;   // diagnostic
+        if (m_atomcount <= 8000 && !pair_loop) {
+            m_d4_evaluator->chargePotential(m_atoms, geom_bohr, q_at, dEdq);
+            return true;
+        }
+        Matrix scratch_grad; Vector scratch_dEdcn;
         m_d4_evaluator->computeEnergyAndGradient(
             m_atoms, geom_bohr, /*with_gradient=*/true,
             scratch_grad, scratch_dEdcn, dEdq, /*with_dEdq=*/true);

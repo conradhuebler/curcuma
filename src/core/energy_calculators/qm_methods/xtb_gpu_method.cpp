@@ -96,6 +96,13 @@ public:
     // Alpha: Fock with v - u, then its eigenvectors are kept in dCa; beta: Fock with v + u (dC).
     bool supportsSpinPolarization() const override { return true; }
 
+    /// Intel GPUs (Claude Generated, Dec 2026), see XtbGpuContext::spinChannelSolve
+    bool useSpinChannels(double n_alpha, double n_beta, double Tele, double last_dq, bool first) override
+    {
+        m_channels = m_ctx && m_ctx->useSpinChannels(n_alpha, n_beta, Tele, last_dq, first);
+        return m_channels;
+    }
+
     bool solveSpin(const Eigen::VectorXd& v_ao, const Eigen::VectorXd& u_ao,
                    const Eigen::MatrixXd* v_dp, const Eigen::MatrixXd* v_qp,
                    Vector& eps_a, Vector& eps_b, bool fp32) override
@@ -106,6 +113,12 @@ public:
             return mp ? solveMultipole(v, *v_dp, *v_qp, eps, fp32, 0) : solve(v, eps, fp32, 0);
         };
         const Eigen::VectorXd va = v_ao - u_ao, vb = v_ao + u_ao;
+        if (m_channels) {
+            eps_a.resize(m_n);
+            eps_b.resize(m_n);
+            return m_ctx->spinChannelSolve(0, va.data(), mp ? v_dp->data() : nullptr, mp ? v_qp->data() : nullptr, m_n, m_nat, eps_a.data(), fp32)
+                && m_ctx->spinChannelSolve(1, vb.data(), mp ? v_dp->data() : nullptr, mp ? v_qp->data() : nullptr, m_n, m_nat, eps_b.data(), fp32);
+        }
         return one(va, eps_a) && m_ctx->residentSpinKeepAlpha(m_n) && one(vb, eps_b);
     }
 
@@ -116,8 +129,17 @@ public:
         pop_ao.resize(m_n);
         spop_ao.resize(m_n);
         band = 0.0;
+        if (m_channels) return m_ctx->spinChannelPopulations(m_n, pop_ao.data(), spop_ao.data(), &band);
         return m_ctx->residentDensitySpin(occ_a.data(), ncol_a, occ_b.data(), ncol_b, m_n,
                                           pop_ao.data(), spop_ao.data(), &band);
+    }
+
+    bool finalSpinEnergies(Vector& eps_a, Vector& eps_b) override
+    {
+        if (!m_channels) return false;
+        eps_a.resize(m_n);
+        eps_b.resize(m_n);
+        return m_ctx->spinChannelEnergies(eps_a.data(), eps_b.data(), m_n);
     }
 
     bool finalizeSpin(Matrix& P, Matrix& Pm, Matrix& Ca, Matrix& Cb) override
@@ -179,6 +201,7 @@ public:
         if (!m_ctx || m_nat <= 0) return false;
         dp_at.resize(3, m_nat);
         qp_at.resize(6, m_nat);
+        if (m_channels) return m_ctx->spinChannelMoments(m_nat, dp_at.data(), qp_at.data());
         return m_ctx->residentMultipoleMoments(dp_at.data(), qp_at.data(), m_n, m_nat);
     }
 
@@ -217,6 +240,15 @@ public:
         bd.rep_zeff    = m_bf.rep_zeff.empty() ? nullptr : m_bf.rep_zeff.data();
         m_n = m_bf.nao;
         m_nat = m_bf.nat;
+#ifdef USE_SYCL
+        int nel = 0;   // valence electrons of the neutral atoms, only to choose the kernels created in advance
+        for (const int z : m_bf.z) {
+            int core = 0;
+            for (const int c : { 2, 10, 18, 36, 54, 86 }) if (z > c) core = c;
+            nel += z - core - ((z > 30 && z <= 36) || (z > 48 && z <= 54) ? 10 : z > 80 && z <= 86 ? 24 : z > 71 && z <= 80 ? 14 : 0);
+        }
+        if (m_ctx->ok()) syclrtWarmUp(m_n, nel / 2, syclrtHostLimit());
+#endif
         const bool ok = m_ctx->beginBasis(bd);
         if (!ok) warnDeviceFallback("basis setup");
         return ok;
@@ -299,6 +331,9 @@ public:
         if (m_ctx) m_ctx->setHostLoopPseudo(on, n, n_elec, nocc_pairs, Tele, last_dq);
     }
     // Claude Generated (Nov 2026, WP-PERIODIC-XTB E1): complement density in the host-driven loop.
+    bool ewaldOverImages() const override { return true; }
+    bool densityDiagonal(Vector& d) override { d.resize(m_n); return m_ctx && m_ctx->residentDensityDiagonal(d.data(), m_n); }
+    bool orbitalsAreEigenvectors() const override { return !m_ctx || m_ctx->orbitalsAreEigenvectors(); }
     void setHostLoopDensityComplement(bool on) override
     {
         if (m_ctx) m_ctx->setHostLoopDensityComplement(on);
@@ -324,7 +359,15 @@ public:
     }
 
     // ---- Device nuclear gradient (Stage 4) --------------------------------
-    bool supportsGradient() const override { return true; }
+    /// CURCUMA_GPU_HOST_GRADIENT=1: gradient on the host from the downloaded density and orbitals (check of that way, ctest xtb_sycl_spin)
+    bool supportsGradient() const override
+    {
+        static const bool host = [] { const char* e = std::getenv("CURCUMA_GPU_HOST_GRADIENT"); return e && *e == '1'; }();
+        return !host;
+    }
+#ifdef USE_SYCL
+    bool lazyHostWavefunction() const override { return true; }
+#endif
     // X-I1: the CUDA integral/SCF/gradient kernels handle d shells (cartesian->
     // spherical dtrafo in xtb_gpu_integrals_device.cuh). Claude Generated.
     bool supportsDshell() const override { return true; }
@@ -856,6 +899,7 @@ public:
     }
 
     bool supportsOnTheFlyMultipole() const override { return true; }
+    bool preferOnTheFlyMultipole() const override { return m_ctx && m_ctx->pairKernels(); }
     bool supportsStoredMultipoleOnDevice() const override { return true; }
     bool beginPotentialStored(int nat, int nsh, const double* xyz_bohr, const double* mrad, double dmp3,
                               double dmp5, const double* dkernel, const double* qkernel,
@@ -896,6 +940,34 @@ public:
         return m_ctx->beginSolvation(nat, born_mat);
     }
 
+    /// Claude Generated (Dec 2026): run on Intel GPUs only; CUDA keeps the host terms on the host. CURCUMA_GPU_HOST_POTENTIAL=1 as well.
+    static bool deviceHostTerms()
+    {
+#ifdef USE_SYCL
+        static const bool off = [] { const char* e = std::getenv("CURCUMA_GPU_HOST_POTENTIAL"); return e && *e == '1'; }();
+        return !off;
+#else
+        return false;
+#endif
+    }
+    bool supportsDeviceSolvationGfn1() const override { return deviceHostTerms(); }
+    bool beginSolvationGfn1(int nat, const double* born_mat, const double* v_shift) override
+    {
+        return m_ctx && m_ctx->beginSolvation(nat, born_mat, v_shift);
+    }
+    bool supportsPotentialDownload() const override { return deviceHostTerms(); }
+    bool potentialFromDevice(const Vector& q_sh, const Eigen::MatrixXd& dp_at, const Eigen::MatrixXd& qp_at, const std::vector<double>& W,
+                             const std::vector<double>& dWq, Vector& v_sh, Vector& v_at, Eigen::MatrixXd& v_dp, Eigen::MatrixXd& v_qp) override
+    {
+        if (!m_ctx || m_n <= 0 || m_nat <= 0) return false;
+        v_sh.resize(q_sh.size());
+        v_at.resize(m_nat);
+        v_dp.resize(3, m_nat);
+        v_qp.resize(6, m_nat);
+        return m_ctx->residentPotential(q_sh.data(), dp_at.data(), qp_at.data(), W.data(), dWq.data(), m_n,
+                                        v_sh.data(), v_at.data(), v_dp.data(), v_qp.data());
+    }
+
     bool solvePotential(const Vector& q_sh, const Eigen::MatrixXd& dp_at,
                         const Eigen::MatrixXd& qp_at, const std::vector<double>& W,
                         const std::vector<double>& dWq, Vector& eps,
@@ -909,6 +981,7 @@ public:
     }
 
 private:
+    bool m_channels = false;   ///< useSpinChannels
     XtbGpuContext* m_ctx = nullptr;
     int            m_n   = 0;
     int            m_nat = 0;
@@ -1021,7 +1094,11 @@ XtbGpuComputationalMethod::XtbGpuComputationalMethod(MethodType method, const js
         }
         if (leased < 0 && (config.contains("gpu_eigensolver_devices") || several_devices)) {
             std::vector<int> devs;
+#ifdef USE_SYCL
+            std::string spec = "none";   // no such solver for Intel GPUs: asked for by default it was a counted fallback, an error with -gpu_strict
+#else
             std::string spec = "all";
+#endif
             if (config.contains("gpu_eigensolver_devices")) {
                 const auto& v = config["gpu_eigensolver_devices"];
                 spec = v.is_string() ? v.get<std::string>() : std::string();
@@ -1086,12 +1163,29 @@ XtbGpuComputationalMethod::XtbGpuComputationalMethod(MethodType method, const js
                        : x->is_number()  ? x->get<double>() != 0.0
                        : (x->is_string() && (x->get<std::string>() == "true" || x->get<std::string>() == "1"));
             bool pseudo64 = false;
+#ifdef USE_SYCL
+            pseudo64 = true;   // default on Intel GPUs from 250 basis functions on, docs/SQM_SYCL.md
+            ctx->setPseudoFp64MinNao(scfval("scf_pseudo_diag_fp64") ? 0 : 250);
+            if (!scfval("scf_pseudo_diag_max_dq")) ctx->setPseudoEarlyMaxDq(1.5);   // an explicit limit is taken as it is
+#endif
             if (const json* x = scfval("scf_pseudo_diag_fp64"))
                 pseudo64 = x->is_boolean() ? x->get<bool>()
                          : x->is_number()  ? x->get<double>() != 0.0
                          : (x->is_string() && (x->get<std::string>() == "true" || x->get<std::string>() == "1"));
             ctx->setPseudoDiagonalisation(pseudo, scfnum("scf_pseudo_diag_max_dq", 0.3),
                                           static_cast<int>(scfnum("scf_pseudo_diag_max_steps", 12)), pseudo64);
+        }
+
+        // Claude Generated (Dec 27, 2026): `-gpu_pair_kernels auto|on|off`, auto = on on Intel GPUs, off on CUDA (not measured there).
+        {
+            const json* x = (config.contains("xtb") && config["xtb"].is_object() && config["xtb"].contains("gpu_pair_kernels"))
+                ? &config["xtb"]["gpu_pair_kernels"]
+                : (config.contains("gpu_pair_kernels") ? &config["gpu_pair_kernels"] : nullptr);
+            const std::string v = !x ? "auto" : x->is_boolean() ? (x->get<bool>() ? "on" : "off") : x->is_string() ? x->get<std::string>() : "?";
+            if (v == "on" || v == "true") ctx->setPairKernels(true);
+            else if (v == "off" || v == "false") ctx->setPairKernels(false);
+            else if (v != "auto")
+                CurcumaLogger::warn(fmt::format("{}: unknown gpu_pair_kernels '{}' (auto|on|off), using auto", getMethodName(), v));
         }
 
         // Claude Generated (Nov 2026, WP-PERIODIC-XTB A1r): strategy of the full FP64 eigensolves of the periodic SCF
@@ -1120,7 +1214,14 @@ XtbGpuComputationalMethod::XtbGpuComputationalMethod(MethodType method, const js
         // splits the screened-pattern density of the resident SCF over several GPUs (exact, see
         // XtbGpuContext::densityPatternDistributed). "solver" reuses the eigensolver's devices.
         // Defaults to all visible devices under the same condition as the eigensolve above.
-        if (leased < 0 && (config.contains("gpu_density_devices") || several_devices)) {
+        // Intel GPUs (Claude Generated, Dec 27, 2026): only on request. The split uses the FP64 pattern kernel; the block products of one card
+        // (densityPatternBlocks) are ten times as fast, and the default made MD steps of 2820 atoms 58 (gfn2) to 85 % (gfn1) longer.
+#ifdef USE_SYCL
+        const bool density_split = config.contains("gpu_density_devices");
+#else
+        const bool density_split = config.contains("gpu_density_devices") || several_devices;
+#endif
+        if (leased < 0 && density_split) {
             std::vector<int> devs;
             std::string spec = "all";
             if (config.contains("gpu_density_devices")) {
@@ -1238,6 +1339,7 @@ XtbGpuComputationalMethod::XtbGpuComputationalMethod(MethodType method, const js
         // the SCF converge at the switch point and wastes the looser threshold.
         if (!cfg_has("scf_fp32_threshold") && !cfg_has("fp32_threshold"))
             xtb->setFp32ThresholdDevice(std::max(1.0e-5, xtb->scfConvergenceLimit()));   // Nov 2026: device loop only
+        ctx->setPseudoOccupiedOnly(xtb->scfConvergenceLimit() >= 1.0e-6);   // Intel GPUs, see pseudoDiagStepOcc64
 
         if (CurcumaLogger::get_verbosity() >= 2)
             CurcumaLogger::info(fmt::format(
@@ -1295,6 +1397,9 @@ void XtbGpuComputationalMethod::setThreadCount(int threads)
         threads = (hc > 0) ? static_cast<int>(std::min(hc, 8u)) : 4;
     }
     m_cpu->setThreadCount(threads);
+#ifdef USE_SYCL
+    syclrtSetHostThreads(threads);   // tridiagonal part of the eigensolver, sycl/syclrt_eig.h
+#endif
 }
 
 #endif // USE_CUDA

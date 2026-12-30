@@ -59,8 +59,9 @@ struct GFNFFCudaBackend {
     static constexpr bool has_multi_gpu_split_opt_in = false;
     /// Claude Generated (Dec 2026): true = one molecule is split only with an explicit -gfnff.gpu_split_devices.
     static constexpr bool multi_gpu_split_on_request = false;
-    /// Claude Generated (Dec 2026): cuda_eeq_fp32 with gpu_split_devices splits the FP32 tiles (setTileSplit).
-    static constexpr bool has_fp32_tile_split = false;
+    /// Claude Generated (Dec 2026): cuda_eeq_fp32 with gpu_split_devices splits the FP32 tiles (setTileSplit). On CUDA
+    /// since Dec 24, 2026 (before: the FP64 column split, which ignored the FP32 request).
+    static constexpr bool has_fp32_tile_split = true;
     /// Claude Generated (Dec 2026): EEQ matrix of the projected PCG as packed lower triangle (EEQSolverGPU ctor).
     static constexpr bool eeq_packed_matrix = false;
     /// G3 (Dec 2026, Claude Generated): -gfnff.cuda_eeq_fp32, FP32 storage of the projected-PCG matrix (EEQSolverGPU ctor).

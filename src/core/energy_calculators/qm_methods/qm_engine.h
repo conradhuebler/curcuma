@@ -146,6 +146,9 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(gpu_eri, Bool, true,
           "With -gpu cuda|auto: build the stored ERI tensor on the device (Q-G2) instead of on the CPU followed by an upload (Q-G1). Falls back to the CPU build when the basis has f functions or the tensor does not fit into device memory.",
           "Performance", {})
+    PARAM(gpu_j_engine, String, "auto",
+          "Integral-direct J/K on the device for a functional without exact exchange (lda, pbe, tpss, scan): on = Coulomb matrix alone, density folded into the Hermite basis (J engine), s to g shells | off = J and K together, K unused | auto (default) = on with -gpu sycl, off on the other backends (not measured there). Contributions with a bound below 1e-7 Eh (at most scf_threshold, 1e-8 before a gradient) are computed in FP32 unless gpu_eri_precision is fp64.",
+          "Performance", {})
     PARAM(gpu_direct, String, "auto",
           "With -gpu cuda|auto, integral-direct J/K on the device (Q-G3: screened shell quartets recomputed per Fock build and contracted with the density at once; O(n^2) device memory): auto (whenever the SCF runs integral-direct, i.e. scf_direct on, or auto and the stored tensor fits neither the host limit eri_max_memory_mb nor the device) | on (force it for every -gpu run, also when the tensor would fit) | off (integral-direct SCF stays on the CPU).",
           "Performance", {})
@@ -177,6 +180,12 @@ BEGIN_PARAMETER_DEFINITION(qm)
           "Performance", {})
     PARAM(gpu_xc_block_points, Int, 0,
           "With gpu_xc: grid points per streamed block (multiple of 32; 0 = from the memory budget, at most 32768). With AO screening (xc_ao_threshold > 0) the largest number of points per streamed group of screened blocks (0 = 2048). For testing the block streaming; the results do not depend on it beyond rounding of V_xc (with screening also the kept functions of a group change, within the screening error).",
+          "Performance", {})
+    PARAM(gpu_xc_fp32, String, "auto",
+          "With gpu_xc (closed shell, AO screening): matrix products of V_xc in FP32 while ||dP||_F >= gpu_fp32_switch; density, functional, sums and the last SCF steps stay FP64. on | off | auto (default) = on with -gpu sycl from 150 basis functions, off on the other backends (not measured there); gpu_eri_precision fp64 also switches auto off. Cold starts only.",
+          "Performance", {})
+    PARAM(gpu_xc_ao_cache, Double, -1.0,
+          "With gpu_xc (AO screening): share of the free device memory (0 - 0.9) that keeps AO values between the SCF steps; 0 = off, -1 (default) = 0.3 with -gpu sycl, 0 on the other backends (not measured there). gpu_xc_max_memory_mb limits it further.",
           "Performance", {})
     // WP10 (Claude Generated, Oct 2026): density fitting, implementation in qm_ri.cpp
     PARAM(ri, String, "off",
@@ -327,6 +336,9 @@ BEGIN_PARAMETER_DEFINITION(qm)
     // Claude Generated (Nov 2026): wavefunction stability analysis after convergence (qm_stability.cpp)
     PARAM(scf_stability, String, "off",
           "Wavefunction stability analysis of the converged native HF/KS SCF: off (default) | check (lowest eigenvalue of the real orbital Hessian (A + B) by a Davidson solve over the virtual x occupied rotations, one J/K build per step: RHF/RKS -> RHF/RKS (singlet) and RHF/RKS -> UHF/UKS (triplet) for a closed shell, UHF/UKS -> UHF/UKS (internal) for an unrestricted SCF; a warning when one is below -1e-5 Eh) | follow (as check, then rotate the orbitals along the unstable mode by exp(K) with the unit-norm eigenvector, as PySCF, re-run the SCF from that density and check again, at most scf_stability_max_follow times; the new solution is kept only if its energy is lower; an RHF -> UHF instability switches this geometry to UHF/UKS, only with -qm.reference auto and a method that allows open shell). KS response: singlet exact (F_xc), triplet and UKS a central difference of the spin V_xc; meta-GGA triplet/UKS not available. Not checked: real -> complex instabilities, RHF -> GHF. Eigenvalues in Eh, of (A + B) (the RHF energy Hessian is 4 (A + B)); reported in the energy decomposition (stability).",
+          "SCF", {})
+    PARAM(scf_refine, String, "off",
+          "Closed-shell host SCF loop: off (default) | on (near convergence the occupied orbitals are rotated against the virtual ones instead of a full diagonalisation of the Fock matrix; the converged orbitals always come from a full one). Experimental.",
           "SCF", {})
     PARAM(scf_stability_max_follow, Int, 3,
           "scf_stability follow: largest number of rotate-and-re-run cycles per geometry.",
@@ -747,6 +759,7 @@ private:
     // Claude Generated (Nov 2026): level shift (-qm.scf_level_shift, 0 = off) and stability analysis (-qm.scf_stability)
     double m_scf_level_shift = 0.0;          // b (Eh) added to the virtual space of the diagonalised Fock matrix
     double m_scf_level_shift_off = 0.0;      // orbital gradient below which the shift is removed (0: at convergence)
+    bool m_scf_refine = false;               // -qm.scf_refine (qm_orbital_refine.h)
     std::string m_scf_stability = "off";     // off | check | follow (qm_stability.cpp)
     int m_scf_stability_max_follow = 3;
     json m_stability_report;                 // last analysis (energy decomposition "stability")
@@ -767,6 +780,7 @@ private:
     std::string m_gpu_eri_precision = "auto";  // fp64 | fp32 | mixed | auto
     double m_gpu_fp32_switch = 1.0e-3;         // ||dP|| that ends the FP32 phase
     mutable bool m_direct_fp32_now = false;    // next device direct build in FP32 (host loop)
+    mutable bool m_xc_fp32_now = false;        // next device V_xc with FP32 products (host loop)
     // Warm start (Sep 2026): occupied MOs of the last converged SCF and the atoms
     // they belong to; used as the guess for the next geometry of the same molecule.
     bool m_scf_warm_start = true;
@@ -807,6 +821,8 @@ private:
     mutable bool m_gpu_eri_failed = false;   // device ERI build failed once: Q-G1 upload path
     // Q-G3 (Oct 2026): integral-direct J/K on the device (-qm.gpu_direct auto|on|off).
     std::string m_gpu_direct = "auto";
+    std::string m_gpu_j_engine = "auto";      // on | off | auto (-qm.gpu_j_engine)
+    mutable bool m_gpu_j_only = false;        // the device builder forms J only
     double m_gpu_max_memory_mb = 0.0;        // > 0: pretend the device has at most this much free memory
     mutable std::unique_ptr<qmint::QMGpuJK> m_gpu_djk;
     mutable bool m_gpu_direct_failed = false;
@@ -837,6 +853,8 @@ private:
     std::string m_gpu_xc = "auto";
     double m_gpu_xc_max_memory_mb = 0.0;
     int m_gpu_xc_block_points = 0;
+    std::string m_gpu_xc_fp32 = "auto";       // on | off | auto (-qm.gpu_xc_fp32)
+    double m_gpu_xc_ao_cache = -1.0;          // share of the free device memory, < 0 = backend default
     mutable std::unique_ptr<qmint::QMGpuXC> m_gpu_xc_obj;
     mutable bool m_gpu_xc_failed = false;
     /// Device XC object of the current geometry (created on first use); false = CPU XC (failure counted once).
@@ -1103,6 +1121,7 @@ private:
     // Exact J(P), K(P) from the stored tensor or integral-direct (useDirectSCF()).
     void buildJKExact(const Matrix& P, Matrix& J, Matrix& K) const;
     bool useDirectSCF() const;
+    bool basisHasFShells() const;   ///< any shell with l > 2
     // GPU J/K (Q-G1/Q-G2): ensureGpuJK() creates the device builder once per geometry --
     // device-built tensor first, else CPU tensor + upload; gpuBuildJK() runs one Fock build.
     bool gpuRequested() const;
@@ -1140,6 +1159,9 @@ private:
     // fractionally occupied atomic RHF densities (one small SCF per element in its own basis).
     Matrix buildAtomicHFGuess() const;
     bool useEarlyScreening() const;
+    bool wantsJEngine(bool report) const;      // functional without exact exchange and -qm.gpu_j_engine
+    void configureJEngine(bool report) const;  // -qm.gpu_j_engine: device builder forms J only
+    bool useGpuFP32XC() const;                // start with FP32 products in the device V_xc, J/K builds FP64
     bool useGpuFP32Phase(bool direct) const;  // -qm.gpu_eri_precision: start this SCF with FP32 builds
     double gpuFP32Switch() const;             // ||dP|| that ends the FP32 phase           // -qm.scf_early_screening applies to this SCF
     // Density the SCF starts from, selected by m_scf_guess.

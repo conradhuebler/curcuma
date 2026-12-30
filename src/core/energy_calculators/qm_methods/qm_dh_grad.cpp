@@ -22,6 +22,7 @@
  */
 
 #include "qm_citations.h"
+#include "src/core/blas_threads.h"
 #include "qm_engine.h"
 #include "qm_mp2.h"
 #include "qm_ri.h"
@@ -361,6 +362,7 @@ bool QMEngine::dhRIIntermediates(const qmint::MP2Options& opt, int nf, double c_
 // Claude Generated (Oct 2026, WP12 stage 2). Derivation: WP12 doc, stage 2; MP2 analogue: qm_mp2_grad.cpp.
 bool QMEngine::computeDoubleHybridGradient(const qmint::MP2Options& opt, double c_os, double c_ss, qmint::MP2Result& res)
 {
+    const curcuma::ScopedBlasThreads blas_threads(m_threads);   // BLAS and Eigen on -threads, not on every core
     res = qmint::MP2Result();
     if (cosxActive()) {  // Nov 2026: correlated methods need the exact-exchange reference
         CurcumaLogger::error("QM: double-hybrid gradient is not implemented with -qm.exchange_method cosx (use -qm.exchange_method exact)");

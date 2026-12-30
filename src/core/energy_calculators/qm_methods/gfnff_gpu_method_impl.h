@@ -345,7 +345,6 @@ private:
 
     // WP7-B (May 2026): GPU EEQ solver strategy for nfrag>1 systems.
     // SchurCholesky → WP5-A (nfrag=1) / WP7-A (nfrag>1) — exact, full N×N Cholesky.
-    // Batched      → WP7-B (nfrag>1)                   — per-fragment Cholesky, drops cross-fragment Coulomb.
     // PCG          → WP7-C (nfrag>1)                   — iterative O(k·N²), warm-started.
     // LU           → dense LU of the augmented system (CUDA only, Oct 2026).
     // LDLT         → Bunch-Kaufman LDL^T of A_nn + Schur (CUDA only, Oct 2026).
@@ -353,55 +352,6 @@ private:
     //                ROCm: device dsytrf + host dsytrs; CUDA: run on an RTX 5080 Nov 17, 2026, eeq_sytrf_cuda).
     // Auto        → EEQSolver::resolveMethod (ppcg above the size thresholds, else cholesky).
     EEQSolveMethod m_eeq_strategy = EEQSolveMethod::Auto;
-    /// Claude Generated (Oct 2026): energy criterion of the batched solver on the GPU path. Rebuilds
-    /// the residual r = A q_b - x of the full EEQ system on the host (one O(N^2) pass, once per
-    /// topology) from the device alpha/gam/rhs and the accepted batched charges, then
-    /// EEQSolver::estimateBatchedError(); warns above eeq_batched_max_error_eh.
-    void estimateBatchedErrorOnHost(int N, double cutoff_sq)
-    {
-        const auto t0 = std::chrono::steady_clock::now();
-        std::vector<double> alpha(N), gam(N), rhs(N);
-        Backend::downloadDoubles(alpha.data(), m_gpu_workspace->getDeviceAlphaPtr(), N);
-        Backend::downloadDoubles(gam.data(), m_gpu_workspace->getDeviceGamPtr(), N);
-        Backend::downloadDoubles(rhs.data(), m_gpu_workspace->getDeviceRHSPtr(), N);
-        const GeoGradMatrix& g = m_gfnff->getGeometryBohr();
-        const std::vector<double>& q = m_eeq_charges_gpu;
-        constexpr double tsqrt2pi = 0.797884560802866;   // as in k_eeq_build_matrix
-        auto elem = [&](int i, int j) -> double {
-            if (i == j) return gam[i] + tsqrt2pi / std::sqrt(alpha[i]);
-            const double dx = g(i, 0) - g(j, 0), dy = g(i, 1) - g(j, 1), dz = g(i, 2) - g(j, 2);
-            const double r2 = dx * dx + dy * dy + dz * dz;
-            if (cutoff_sq > 0.0 && r2 > cutoff_sq) return 0.0;
-            const double r = std::sqrt(r2);
-            return std::erf(r / std::sqrt(alpha[i] + alpha[j])) / r;
-        };
-        Vector res(N);
-        for (int i = 0; i < N; ++i) res(i) = elem(i, i) * q[i] - rhs[i];
-        for (int i = 1; i < N; ++i)
-            for (int j = 0; j < i; ++j) {
-                const double a = elem(i, j);
-                res(i) += a * q[j];
-                res(j) += a * q[i];
-            }
-        std::vector<std::vector<int>> frag_atoms(m_eeq_nfrag);
-        for (int i = 0; i < N && i < static_cast<int>(m_eeq_fraglist.size()); ++i) {
-            const int f = m_eeq_fraglist[i] - 1;
-            if (f >= 0 && f < m_eeq_nfrag) frag_atoms[f].push_back(i);
-        }
-        const double dE = EEQSolver::estimateBatchedError(res, frag_atoms, elem);
-        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        if (dE > m_eeq_batched_max_error)
-            CurcumaLogger::warn(fmt::format(
-                "EEQ batched (final charges, GPU): estimated energy error from the dropped inter-fragment coupling "
-                "{:.2e} Eh > eeq_batched_max_error_eh {:.1e} Eh; cholesky or ppcg give the exact charges",
-                dE, m_eeq_batched_max_error));
-        else if (CurcumaLogger::get_verbosity() >= 2)
-            CurcumaLogger::info(fmt::format("EEQ batched (final charges, GPU): estimated energy error {:.2e} Eh ({:.1f} ms)", dE, ms));
-        if (CurcumaLogger::get_verbosity() >= 3)
-            CurcumaLogger::info(fmt::format("EEQ batched error estimate (GPU path, host) took {:.1f} ms", ms));
-    }
-
-    // Oct 2026: energy criterion for the explicit batched solver (replaces eeq_batched_min_distance).
     /// -gfnff.cuda_eeq_fp32: true, false or auto (Backend::eeq_fp32_default); gfnff scope first, then top level. An unknown
     /// value is an error. Claude Generated (Dec 2026).
     bool eeqFp32Wanted() const
@@ -424,8 +374,6 @@ private:
         throw std::invalid_argument("-gfnff.cuda_eeq_fp32: '" + s + "' is not one of true, false, auto");
     }
 
-    double m_eeq_batched_max_error = 1e-6;   ///< eeq_batched_max_error_eh; 0 = no estimate
-    bool   m_eeq_batched_check_pending = true; ///< estimate after the next batched solve (set per topology)
 
 
     // WP7-C (May 2026): GPU PCG parameters (mirror CPU EEQSolver defaults).
@@ -581,7 +529,6 @@ GFNFFGpuMethodImpl<Backend>::GFNFFGpuMethodImpl(const std::string& method_name,
 
     // WP7-B/C (May 2026): EEQ solver strategy for nfrag>1.
     //   "cholesky" / "schur_cholesky" → WP5-A/WP7-A (exact, default).
-    //   "batched"                     → WP7-B per-fragment Cholesky (drops cross-fragment Coulomb).
     //   "pcg"                         → WP7-C iterative PCG (warm-started).
     //   "auto"                        → EEQSolver::resolveMethod (ppcg by eeq_ppcg_min_atoms/min_nfrag, else cholesky).
     //   "lu" / "ldlt"                 → device LU / LDL^T (CUDA only; other backends reject them, EEQSolver::gpuSupports).
@@ -619,7 +566,6 @@ GFNFFGpuMethodImpl<Backend>::GFNFFGpuMethodImpl(const std::string& method_name,
     }
     // Dec 2026 (lgfnff LG0a): eeq_distance_cutoff comes from GFNFF::cutoffs() (set below, after m_gfnff exists),
     // the same value as the CPU EEQ solver and the explicit Coulomb pair list.
-    m_eeq_batched_max_error = eeq_value("eeq_batched_max_error_eh", 1e-6);
     m_eeq_pcg_max_iter   = eeq_value("max_pcg_iterations", 200);
     m_eeq_pcg_tolerance  = eeq_value("pcg_tolerance", 1e-10);
     m_eeq_block_jacobi_max_frag_atoms = eeq_value("gpu_block_jacobi_max_frag_atoms", 300);
@@ -1391,13 +1337,11 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
             m_eeq_rhs_constraints  = topo_params.rhs_constraints;
             m_eeq_nfrag            = topo_params.nfrag;
 
-            // WP6: upload fragment topology for batched Cholesky (nfrag > 1), and since Sep 2026
+            // WP6: upload fragment topology (nfrag > 1), and since Sep 2026
             // also for one fragment on the device-Schur backend, which then takes the projected
             // PCG from eeq_ppcg_min_atoms on like the CPU (F-4; see singleFragmentPPCG()).
             if (m_eeq_nfrag > 1 || (m_eeq_nfrag == 1 && (Backend::has_device_schur || Backend::has_device_ppcg))) {
                 m_eeq_gpu->uploadFragmentTopology(m_eeq_nfrag, m_eeq_fraglist, natoms);
-                // WP7-B: cache min inter-fragment distance for batched-solver warning.
-                m_eeq_batched_check_pending = true;  // batched error estimate once per topology
             }
         }
 
@@ -1639,6 +1583,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
     bool hbxb_updated = false;
     bool hb_on_device = false;                       // the H-bond list of this refresh was built on the device
     std::vector<int> dev_hb_i, dev_hb_j, dev_hb_k;   // its (A, H, B) triples on the host
+    bool hb_alpha_device = false;                    // (H, B) list from the triples on the device
     if constexpr (Backend::has_device_hb_detect) {
         if (m_hb_detect_on_device) {
             hb_on_device = true;
@@ -1648,6 +1593,11 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
                 const auto in = m_gfnff->prepareHBDetectInputs(topo_q);
                 hb_lap("prepare_inputs");
                 std::vector<int> dev_case, dev_parent;
+                if constexpr (Backend::has_fp32_tile_split) {   // the triples stay on the device when nothing here reads them
+                    hb_alpha_device = cn_pair_skin_mode && m_cn_pair_regen && m_cn_pairs_generated && !m_hb_detect_verify && m_gpu_params
+                        && m_gpu_workspace->hbAlphaDeviceReady(m_gpu_params->bonds, m_atom_types);
+                    m_gpu_workspace->setHBTriplesOnHost(!hb_alpha_device);
+                }
                 const int n_hb = m_gpu_workspace->detectHBondsOnDevice(in, dev_hb_i, dev_hb_j, dev_hb_k,
                     m_hb_detect_verify ? &dev_case : nullptr, m_hb_detect_verify ? &dev_parent : nullptr);
                 hb_lap("device_detect");
@@ -1682,7 +1632,10 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         // Without this, the bond SoA's nr_hb/hb_H_atom and the HB alpha pair list become stale,
         // causing gradient errors at H-bond atoms during optimization/MD.
         // Reference: Fortran gfnff_ini2.f90:1008-1060 (bond_hb_AHB_set0/set1)
-        if (m_gpu_params) {
+        if (hb_alpha_device) {
+            if constexpr (Backend::has_fp32_tile_split) m_gpu_workspace->updateHBAlphaOnDevice(m_cn_pair_max_disp);
+            hb_lap("updateHBAlphaOnDevice");
+        } else if (m_gpu_params) {
             const auto t_hb_rb0 = std::chrono::high_resolution_clock::now();
             auto hb_update = hb_on_device
                 ? m_gfnff->rebuildBondHBDataFromTriples(dev_hb_i, dev_hb_j, dev_hb_k, m_gpu_params->bonds)
@@ -1717,6 +1670,11 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         // Phase 8: HB/XB SoA n-values changed → captured graph is stale
         m_gpu_workspace->invalidateGraph();
     }
+    bool hb_pairs = m_gpu_params && !m_gpu_params->bond_hb_data.empty();
+    if constexpr (Backend::has_fp32_tile_split) {
+        if (m_gpu_workspace->hbAlphaOutdated()) m_gpu_workspace->updateHBAlphaOnDevice(m_cn_pair_max_disp);   // new CN pair list, new reference
+        hb_pairs = hb_pairs || m_gpu_workspace->hbAlphaOnDevice();
+    }
     auto t_hbxb_end = std::chrono::high_resolution_clock::now();
     gap_t = t_hbxb_end;
 
@@ -1724,7 +1682,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
     // Claude Generated (Apr 2026): HB CN computed entirely on GPU via two-pass kernel.
     // Replaces CPU loop over bond_hb_data (O(n_hb_pairs) erf() evaluations).
     auto t_hb_cn_start = std::chrono::high_resolution_clock::now();
-    if (m_gpu_params && !m_gpu_params->bond_hb_data.empty()) {
+    if (hb_pairs) {
         m_gpu_workspace->computeBondHBCN();
     }
     auto t_hb_cn_end = std::chrono::high_resolution_clock::now();
@@ -1851,7 +1809,10 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
     // energy mode k_dispersion is launched inside Phase 1 on stream A, so the refresh has to be
     // enqueued BEFORE it, from d_cn_final (current step, computeCN above); the event_upload
     // fence in Phase 1 orders stream A after it.
-    if constexpr (Backend::has_fp32_tile_split) m_gpu_workspace->launchDispersionHelpersEarly(gradient);
+    if constexpr (Backend::has_fp32_tile_split) {
+        m_gpu_workspace->launchDispersionHelpersEarly(gradient);
+        m_gpu_workspace->launchListSplitHelpers(m_gpu_workspace->repulsionEnabled(), m_gpu_workspace->hbondEnabled());
+    }
     if (!gradient && !m_gpu_workspace->frozenCN()) {
         m_gpu_workspace->computeGaussianWeightsOnGPU(/*use_cn_final=*/true);
     }
@@ -1913,11 +1874,10 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         m_eeq_rhs_constraints = topo_params.rhs_constraints;
         m_eeq_nfrag           = topo_params.nfrag;
 
-        // WP6: upload fragment topology for batched Cholesky (nfrag > 1); one fragment too (F-4)
+        // WP6: upload fragment topology (nfrag > 1); one fragment too (F-4)
         if (m_eeq_nfrag > 1 || (m_eeq_nfrag == 1 && (Backend::has_device_schur || Backend::has_device_ppcg))) {
             m_eeq_gpu->uploadFragmentTopology(m_eeq_nfrag, m_eeq_fraglist, N);
             // WP7-B: refresh min inter-fragment distance after topology rebuild.
-            m_eeq_batched_check_pending = true;  // batched error estimate once per topology
         }
     }
 
@@ -2004,7 +1964,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         // Deliverable 3 (Jun 2026), ROCm only (threshold 0 on CUDA): high fragment count
         // (solvent box) and the solver does not resolve to ppcg (or the threshold was given
         // explicitly). The device EEQ would be a dense N x N Cholesky plus a host Schur step over
-        // nfrag+1 columns, intractable here; the device PCG/batched/general-Schur variants are not
+        // nfrag+1 columns, intractable here; the device PCG/general-Schur variants are not
         // ported on ROCm. Route to the CPU EEQ, which keeps the charges identical to the CPU path.
         if (CurcumaLogger::get_verbosity() >= 2) {
             CurcumaLogger::info(fmt::format(
@@ -2033,7 +1993,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
 
         // GPU EEQ paths:
         //   nfrag == 1: WP5-A single-fragment Cholesky (always applicable)
-        //   nfrag >  1: WP6 batched per-fragment Cholesky (applicable once topo uploaded)
+        //   nfrag >  1: WP7-A/C/E (applicable once the topology is uploaded)
         const bool gpu_eeq_applicable = (m_eeq_nfrag == 1)
             || (m_eeq_nfrag > 1 && m_eeq_gpu->isFragmentTopoValid());
 
@@ -2050,7 +2010,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
                                        : 0.0;
 
         // nfrag > 1: which solver. Default (cholesky) -> WP7-E above the CPU's ppcg thresholds,
-        // WP7-A below them. "batched" -> WP7-B. "pcg" -> WP7-C (explicit only). "ppcg" -> WP7-E.
+        // WP7-A below them. "pcg" -> WP7-C (explicit only). "ppcg" -> WP7-E.
         // Claude Generated (Sep 2026): resolved ONCE here for both the verbosity-2 path report
         // and the dispatch below - they were two copies, and the report missed the new default.
         //
@@ -2091,7 +2051,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
                     path = Backend::has_device_schur ? "augmented sytrf/sytrs (upper)"
                                                      : "augmented sytrf (upper), host dsytrs, reference path";
                 } else if constexpr (!Backend::has_device_schur) {
-                    // ROCm: no device pcg/batched/Schur/lu/ldlt (EEQSolver::gpuSupports allows auto, cholesky,
+                    // ROCm: no device pcg/Schur/lu/ldlt (EEQSolver::gpuSupports allows auto, cholesky,
                     // ppcg and sytrf). Oct 2026: projected PCG with the diagonal Jacobi or the host-built local
                     // inverse (eeq_ppcg_precond); every other solve is the dense device Cholesky of WP2
                     // plus the host Schur step.
@@ -2114,11 +2074,9 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
                 } else if (m_eeq_nfrag == 1) {
                     path = single_frag_ppcg ? "WP7-E projected PCG, one fragment"
                          : single_frag_pcg  ? "WP7-C PCG, one fragment"
-                         : resolved_method == EEQSolveMethod::Batched ? "WP5-A Cholesky (batched is exact for one fragment)"
                                             : "WP5-A Cholesky";
                 } else {
-                    if      (resolved_method == EEQSolveMethod::Batched)      path = "WP7-B batched";
-                    else if (resolved_method == EEQSolveMethod::ProjectedPCG) path = "WP7-E projected PCG";
+                    if      (resolved_method == EEQSolveMethod::ProjectedPCG) path = "WP7-E projected PCG";
                     else if (resolved_method == EEQSolveMethod::PCG)          path = "WP7-C PCG";
                     else                                                       path = "WP7-A Cholesky";
                 }
@@ -2390,28 +2348,6 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
                         }
                         // On stall: silently fall through to WP7-A cholesky below.
                     }
-                    if (!eeq_ok && resolved == EEQSolveMethod::Batched
-                            && m_eeq_gpu->isFragmentTopoValid()) {
-                        // WP7-B: per-fragment Cholesky (drops cross-fragment Coulomb).
-                        // Approximate; the error is estimated after the solve (energy criterion).
-                        eeq_ok = m_eeq_gpu->solveWithDeviceRHSAndGPUSchurBatched(
-                            N, m_eeq_nfrag,
-                            m_gpu_workspace->getDeviceXPtr(),
-                            m_gpu_workspace->getDeviceYPtr(),
-                            m_gpu_workspace->getDeviceZPtr(),
-                            m_gpu_workspace->getDeviceAlphaPtr(),
-                            m_gpu_workspace->getDeviceGamPtr(),
-                            m_gpu_workspace->getDeviceRHSPtr(),
-                            m_eeq_rhs_constraints,
-                            eeq_cutoff_sq,
-                            force_refactor);
-                        if (eeq_ok) {
-                            used_gpu_schur = true;
-                        } else {
-                            CurcumaLogger::warn("EEQ GPU: WP7-B batched failed, falling through to WP7-A");
-                            curcuma::reportGpuFallback("GFN-FF EEQ: batched failed, dense Cholesky step");
-                        }
-                    }
                     // WP7-A: full N×N Cholesky + GPU Schur complement for nfrag > 1.
                     // Replaces D2H of z1+Z2 (~N·(1+nfrag) doubles) with D2H of
                     // Cz1+S (nfrag + nfrag² doubles) and a tiny CPU Gauss-elim.
@@ -2545,12 +2481,6 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
                         // used to precede the check, so a rejected solution stayed on the device
                         // and Coulomb ran on it while the log reported the Phase-1 fallback.
                         m_gpu_workspace->setEEQDeviceCharges(m_eeq_gpu->getDeviceChargesPtr());
-                        if (resolved_method == EEQSolveMethod::Batched && m_eeq_nfrag > 1
-                            && m_eeq_batched_check_pending && m_eeq_batched_max_error > 0.0
-                            && CurcumaLogger::get_verbosity() >= 1) {   // diagnostic only, see the CPU path
-                            m_eeq_batched_check_pending = false;
-                            estimateBatchedErrorOnHost(N, eeq_cutoff_sq);
-                        }
                     } else {
                         CurcumaLogger::warn("EEQ GPU: invalid charges (NaN/Inf or |q|>50), solution rejected");
                     }
@@ -2732,6 +2662,11 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
             // Nov 2026 (ROCM_PARITY_SPL): the opt-in backend also reports its D4 split (CUDA output unchanged).
             std::string d;
             if constexpr (!Backend::has_multi_gpu_split) d = m_gpu_workspace->dispSplitStatus();
+            if constexpr (Backend::has_fp32_tile_split) {
+                if (d.empty()) d = m_gpu_workspace->compactDispSplitStatus();
+                const std::string l = m_gpu_workspace->listSplitStatus();
+                if (!l.empty()) d += (d.empty() ? "" : "; ") + l;
+            }
             for (const std::string& st : { c, e, d }) {
                 if (st.rfind("unavailable", 0) == 0) {
                     CurcumaLogger::warn("GFN-FF multi-GPU: " + st);

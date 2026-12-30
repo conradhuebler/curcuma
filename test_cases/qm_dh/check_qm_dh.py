@@ -33,6 +33,8 @@ import subprocess
 import sys
 import tempfile
 
+BACKEND = os.environ.get("CURCUMA_TEST_GPU", os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"))  # GPU backend under test (cuda, rocm, sycl)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 TC = os.path.dirname(HERE)
 CODATA_LDA = (3.0 / math.pi) ** (1.0 / 3.0)
@@ -334,7 +336,7 @@ def check_gpu(a, case):
         try:
             base = ["-sp", "in.xyz", "-method", fn, "-no_bmt", "-qm.scf_threshold", "1e-10"]
             rc0, cpu = curcuma_run(a, base, tmp)
-            rc1, gpu = curcuma_run(a, base + ["-gpu", a.gpu], tmp)
+            rc1, gpu = curcuma_run(a, base + ["-gpu", BACKEND], tmp)
             if "no GPU plugin" in gpu or "plugin" in gpu and "not available" in gpu:
                 print(f"no {a.gpu.upper()} plugin/device: skipped")
                 sys.exit(77)
@@ -353,7 +355,7 @@ def check_gpu(a, case):
             if "qm_xc" in gpu or "GPU fallbacks during this run" in gpu:
                 print(gpu[-2000:])
                 sys.exit("expected the device XC path (no counted qm_xc fallback)")
-            rc2, strict = curcuma_run(a, base + ["-gpu", a.gpu, "-gpu_strict", "true"], tmp)
+            rc2, strict = curcuma_run(a, base + ["-gpu", BACKEND, "-gpu_strict", "true"], tmp)
             ms = rx.search(strict)
             print(f"  -gpu_strict true exit {rc2}")
             if d > 1e-8 or rc2 != 0 or not ms or abs(float(ms.group(1)) - float(mc.group(1))) > 1e-8:

@@ -39,6 +39,8 @@ import subprocess
 import sys
 import tempfile
 
+BACKEND = os.environ.get("CURCUMA_TEST_GPU", os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"))  # GPU backend under test (cuda, rocm, sycl)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 TC = os.path.normpath(os.path.join(HERE, ".."))
 BOHR = 0.529177210903  # curcuma units.h
@@ -87,13 +89,18 @@ def device_present(backend):
 def gpu_available(a):
     """libcurcuma_<backend>.so next to curcuma (CURCUMA_PLUGIN_DIR) and a device of the backend; else exit 77."""
     pdir = a.plugin_dir or (os.path.dirname(a.curcuma) if a.curcuma else "")
-    lib = "libcurcuma_%s.so" % a.gpu_backend
-    ok = bool(pdir) and os.path.exists(os.path.join(pdir, lib)) and device_present(a.gpu_backend)
+    ok = bool(pdir) and os.path.exists(os.path.join(pdir, "libcurcuma_%s.so" % BACKEND))
+    if ok:
+        try:
+            ok = subprocess.run(["nvidia-smi", "-L"] if BACKEND == "cuda" else ["true"], capture_output=True, text=True).returncode == 0
+        except OSError:
+            ok = False
     if not ok:
         print("skip: no %s plugin in %r or no %s device" % (a.gpu_backend.upper(), pdir, a.gpu_backend.upper()))
         sys.exit(77)
     os.environ["CURCUMA_PLUGIN_DIR"] = pdir
     GPU["backend"] = a.gpu_backend
+    BACKEND = a.gpu_backend
     GPU["plugin"] = os.path.join(pdir, lib)
 
 
@@ -102,7 +109,7 @@ def run_dump(dump, xyz, method, qm, charge=0, spin=0, gradient=False, threads=1,
     if gpu is None:
         gpu = GPU["on"]
     if gpu:
-        cmd += ["--gpu", GPU["backend"]]
+        cmd += ["--gpu", BACKEND]
     for k, v in qm.items():
         cmd += ["--qm", k, json.dumps(v) if not isinstance(v, str) else v]
     if gradient:

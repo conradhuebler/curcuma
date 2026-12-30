@@ -75,3 +75,4 @@ if(Python3_Interpreter_FOUND)
                          qm_gpu_ecp_fd_hgcl2_tzvp_b3lyp qm_gpu_ecp_fd_hit_cation_uhf
                          PROPERTIES TIMEOUT 900 LABELS "qm_gpu_ecp" SKIP_RETURN_CODE 77)
 endif()
+include(${CMAKE_CURRENT_SOURCE_DIR}/../qm_gpu_backend.cmake)

@@ -29,6 +29,7 @@
  */
 
 #include "qm_engine.h"
+#include "src/core/blas_threads.h"
 #include "qm_gpu_rimp2_backend.h"
 #include "qm_mp2.h"
 #include "qm_ri.h"
@@ -240,6 +241,7 @@ std::shared_ptr<qmri::RIJK> QMEngine::correlationRI(const std::string& file, std
 // Claude Generated (Oct 2026, RI-MP2). Needs a converged closed-shell RHF (Calculation() first).
 bool QMEngine::computeRIMP2(const qmint::MP2Options& opt, qmint::MP2Result& res)
 {
+    const curcuma::ScopedBlasThreads blas_threads(m_threads);   // BLAS and Eigen on -threads, not on every core
     res = qmint::MP2Result();
     if (cosxActive()) {  // Nov 2026: correlated methods need the exact-exchange reference
         CurcumaLogger::error("QM: RI-MP2 is not implemented with -qm.exchange_method cosx (use -qm.exchange_method exact)");

@@ -31,6 +31,12 @@
 #include <functional>
 #include <vector>
 
+#if defined(__x86_64__) && defined(__GNUC__) && !defined(__clang__) && defined(__linux__)
+#define CURCUMA_COULOMB_CLONES __attribute__((target_clones("arch=x86-64-v4", "arch=x86-64-v3", "default"), optimize("O3", "no-math-errno")))
+#else
+#define CURCUMA_COULOMB_CLONES
+#endif
+
 namespace curcuma::xtb::coulomb {
 
 enum class Method { GFN1, GFN2 };
@@ -75,6 +81,23 @@ inline double average(Method method, double gi, double gj)
                                     : arithmetic_average(gi, gj);
 }
 
+/// Klopman-Ohno kernel for gexp = 2: column[j] = 1 / sqrt(R_ij^2 + 1 / gam_ij^2) with 1 / gam = (h_i + h_j) / 2, h = 1 / hardness (GFN1), or
+/// 2 / (h_i + h_j), h = hardness (GFN2). Loops the compiler vectorises. Claude Generated (Dec 2026).
+CURCUMA_COULOMB_CLONES inline void gammaColumn(int n, const double* __restrict__ x, const double* __restrict__ y, const double* __restrict__ z,
+    const double* __restrict__ h, double xi, double yi, double zi, double hi, bool harmonic, double* __restrict__ column)
+{
+    if (harmonic)
+        for (int j = 0; j < n; ++j) {
+            const double dx = xi - x[j], dy = yi - y[j], dz = zi - z[j], inv = 0.5 * (hi + h[j]);
+            column[j] = 1.0 / __builtin_sqrt(dx * dx + dy * dy + dz * dz + inv * inv);
+        }
+    else
+        for (int j = 0; j < n; ++j) {
+            const double dx = xi - x[j], dy = yi - y[j], dz = zi - z[j], inv = 2.0 / (hi + h[j]);
+            column[j] = 1.0 / __builtin_sqrt(dx * dx + dy * dy + dz * dz + inv * inv);
+        }
+}
+
 /**
  * Build the isotropic Coulomb matrix γ[nsh, nsh] per
  * tblite coulomb/charge/effective.f90 :: get_amat_0d.
@@ -96,56 +119,51 @@ inline double average(Method method, double gi, double gj)
  * @param shell_atom    shell → atom index, length nsh.
  * @param shell_ang     shell ang. mom., length nsh.
  */
-inline Eigen::MatrixXd build_gamma_matrix(
+/// The columns of gamma: column(s) is the place for the rows 0 .. nsh - 1 of column s, with `upper` for the rows 0 .. s only.
+inline void fill_gamma_columns(
     Method                   method,
     const std::vector<int>&  z_atoms,
     const std::vector<double>& xyz_bohr,
     const std::vector<int>&  shell_atom,
     const std::vector<int>&  shell_ang,
-    const std::function<void(const std::function<void(int, int)>&)>& run_stripes = nullptr)
+    const std::function<double*(int)>& column_of,
+    bool upper,
+    const std::function<void(const std::function<void(int, int)>&)>& run_stripes)
 {
-    const double gexp = (method == Method::GFN1)
-        ? curcuma::xtb::gfn1_params::gexp
-        : curcuma::xtb::gfn2_params::gexp;
-    const double inv_gexp = 1.0 / gexp;
-
+    static_assert(curcuma::xtb::gfn1_params::gexp == 2.0 && curcuma::xtb::gfn2_params::gexp == 2.0, "gammaColumn() has gexp = 2 built in");
     const int nsh = static_cast<int>(shell_atom.size());
-    Eigen::MatrixXd amat = Eigen::MatrixXd::Zero(nsh, nsh);
-
-    // Precompute per-shell hardness.
-    std::vector<double> g(nsh);
+    // hardness (GFN1: its reciprocal) and position of the shells
+    const bool harmonic = method == Method::GFN1;
+    std::vector<double> g(nsh), h(nsh), x(nsh), y(nsh), z(nsh);
     for (int is = 0; is < nsh; ++is) {
-        g[is] = shell_hardness(method, z_atoms[shell_atom[is]], shell_ang[is]);
+        const int iat = shell_atom[is];
+        g[is] = shell_hardness(method, z_atoms[iat], shell_ang[is]);
+        h[is] = harmonic ? 1.0 / g[is] : g[is];
+        x[is] = xyz_bohr[3 * iat]; y[is] = xyz_bohr[3 * iat + 1]; z[is] = xyz_bohr[3 * iat + 2];
     }
 
-    // Claude Generated (Nov 26, 2026): row is = tid, tid + nth, ... per stripe; every element is written once
-    // with a value independent of the decomposition, so any stripes runner gives the serial bits.
+    // Claude Generated (Nov and Dec 2026): column is = tid, tid + nth, ... per stripe; every element is written with a value independent of
+    // the decomposition, so any stripes runner gives the serial bits.
     auto rows = [&](int tid, int nth) {
-    for (int is = tid; is < nsh; is += nth) {
-        const int iat = shell_atom[is];
-        for (int js = 0; js < nsh; ++js) {
-            const int jat = shell_atom[js];
-            if (is == js) {
-                // Diagonal: raw hardness of this shell (not averaged with itself).
-                amat(is, is) = g[is];
-            } else if (iat == jat) {
-                // On-atom cross-shell: pairwise average.
-                amat(is, js) = average(method, g[is], g[js]);
-            } else {
-                // Cross-atom Klopman–Ohno kernel.
-                const double dx = xyz_bohr[3 * iat + 0] - xyz_bohr[3 * jat + 0];
-                const double dy = xyz_bohr[3 * iat + 1] - xyz_bohr[3 * jat + 1];
-                const double dz = xyz_bohr[3 * iat + 2] - xyz_bohr[3 * jat + 2];
-                const double r1 = std::sqrt(dx * dx + dy * dy + dz * dz);
-                const double r1g = std::pow(r1, gexp);
-                const double gam = average(method, g[is], g[js]);
-                amat(is, js) = std::pow(r1g + std::pow(gam, -gexp), -inv_gexp);
-            }
+        for (int is = tid; is < nsh; is += nth) {
+            double* column = column_of(is);
+            const int n = upper ? is + 1 : nsh;
+            gammaColumn(n, x.data(), y.data(), z.data(), h.data(), x[is], y[is], z[is], h[is], harmonic, column);
+            for (int js = 0; js < n; ++js)   // same atom: average of the hardness, diagonal: the hardness itself
+                if (shell_atom[js] == shell_atom[is]) column[js] = js == is ? g[is] : average(method, g[is], g[js]);
         }
-    }
     };
     if (run_stripes) run_stripes(rows);
     else rows(0, 1);
+}
+
+inline Eigen::MatrixXd build_gamma_matrix(
+    Method method, const std::vector<int>& z_atoms, const std::vector<double>& xyz_bohr, const std::vector<int>& shell_atom,
+    const std::vector<int>& shell_ang, const std::function<void(const std::function<void(int, int)>&)>& run_stripes = nullptr)
+{
+    const Eigen::Index nsh = static_cast<Eigen::Index>(shell_atom.size());
+    Eigen::MatrixXd amat(nsh, nsh);   // every element is written
+    fill_gamma_columns(method, z_atoms, xyz_bohr, shell_atom, shell_ang, [&](int s) { return amat.data() + s * nsh; }, false, run_stripes);
     return amat;
 }
 

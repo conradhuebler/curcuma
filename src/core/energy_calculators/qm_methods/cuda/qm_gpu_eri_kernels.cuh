@@ -272,6 +272,10 @@ __device__ inline void digestBlockK(const double* v, const int dim[4], int oA, i
 __device__ inline void countQuartet(unsigned long long* counter)
 {
     const unsigned m = __activemask();
+#ifdef USE_SYCL
+    if (syclrt::lane() == __ffs(m) - 1) atomicAdd(counter, (unsigned long long)__popc(m));   // sub-groups of 16 or 32
+    return;
+#endif
     if ((int)(threadIdx.x & 31) == __ffs(m) - 1) atomicAdd(counter, (unsigned long long)__popc(m));
 }
 
@@ -805,15 +809,23 @@ template <bool DIRECT>
 bool launchThreadClass(int LA, int LB, int LC, int LD, const DevTables& d, const QSrc& src, long long nq,
                        double* out, cudaStream_t st, bool sph)
 {
+#ifdef USE_SYCL
+    // Off for Intel (Dec 2026): eriThreadKernel gives wrong integrals there from p shells on (0.5 Eh, with 16 and 32 lanes; cause not
+    // found, the source is the one that is right on CUDA). The block kernel is right, as fast in total (benzene/def2-SVP 234 against
+    // 210 ms) and compiles in 3 instead of 96 s.
+    return false;
+#endif
 #define QG2_CASE(a, b, c, e) \
     case ((a * 3 + b) * 3 + c) * 3 + e: return launchThreadKernel<a, b, c, e, DIRECT>(d, src, nq, out, st, sph);
 #define QG2_C3(a, b, c) QG2_CASE(a, b, c, 0) QG2_CASE(a, b, c, 1) QG2_CASE(a, b, c, 2)
 #define QG2_C2(a, b) QG2_C3(a, b, 0) QG2_C3(a, b, 1) QG2_C3(a, b, 2)
 #define QG2_C1(a) QG2_C2(a, 0) QG2_C2(a, 1) QG2_C2(a, 2)
     switch (((LA * 3 + LB) * 3 + LC) * 3 + LD) {
+#ifndef USE_SYCL
         QG2_C1(0)
         QG2_C1(1)
         QG2_C1(2)
+#endif
     default: return false;
     }
 #undef QG2_C1

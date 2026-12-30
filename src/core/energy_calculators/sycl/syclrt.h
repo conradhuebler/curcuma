@@ -49,6 +49,7 @@ enum cudaError_t {
     cudaErrorInvalidValue = 1,
     cudaErrorMemoryAllocation = 2,
     cudaErrorInvalidDevice = 101,
+    cudaErrorLaunchFailure = 719,
     cudaErrorNotReady = 600,
     cudaErrorInvalidAddressSpace = 717,
     cudaErrorNotSupported = 801,
@@ -56,7 +57,7 @@ enum cudaError_t {
     cudaErrorUnknown = 999
 };
 enum cudaMemcpyKind { cudaMemcpyHostToHost, cudaMemcpyHostToDevice, cudaMemcpyDeviceToHost, cudaMemcpyDeviceToDevice, cudaMemcpyDefault };
-enum cudaDeviceAttr { cudaDevAttrMultiProcessorCount, cudaDevAttrMaxThreadsPerMultiProcessor, cudaDevAttrMaxSharedMemoryPerBlockOptin };
+enum cudaDeviceAttr { cudaDevAttrSingleToDoublePrecisionPerfRatio, cudaDevAttrComputeCapabilityMajor, cudaDevAttrComputeCapabilityMinor, cudaDevAttrMultiProcessorCount, cudaDevAttrMaxThreadsPerMultiProcessor, cudaDevAttrMaxSharedMemoryPerBlockOptin };
 enum cudaFuncAttribute { cudaFuncAttributeMaxDynamicSharedMemorySize };
 enum cudaStreamCaptureMode { cudaStreamCaptureModeThreadLocal };
 
@@ -74,7 +75,10 @@ struct cudaDeviceProp {
     char name[256];
     std::size_t totalGlobalMem;
     int major, minor, pciBusID, pciDeviceID;
+    int multiProcessorCount;   ///< Xe cores (sub-slices)
 };
+struct cudaFuncAttributes { int maxThreadsPerBlock = 1024; };   ///< group size limit of the kernels, not of a single one
+
 
 // ---- runtime functions (syclrt.cpp) ---------------------------------------------------------------------------------
 cudaError_t cudaGetLastError();
@@ -101,8 +105,18 @@ template <class T> cudaError_t cudaHostAlloc(T** p, std::size_t b, unsigned) { r
 cudaError_t cudaMemcpy(void*, const void*, std::size_t, cudaMemcpyKind);
 cudaError_t cudaMemcpyAsync(void*, const void*, std::size_t, cudaMemcpyKind, cudaStream_t = nullptr);
 cudaError_t cudaMemcpyPeer(void*, int, const void*, int, std::size_t);
+/// Copy between two GPUs in pieces through one pinned buffer, both directions of the bus at work at the same time (Claude Generated, Dec 2026).
+/// Starts after the work queued on `from` and on `to`; later work on `to` waits for it, `from` runs on: the source has to stay as it is,
+/// unless hold = true (then later work on `from` waits until the source has been read).
+cudaError_t syclrtPeerCopy(void* dst, cudaStream_t to, const void* src, cudaStream_t from, std::size_t bytes, bool hold);
 cudaError_t cudaMemcpyPeerAsync(void*, int, const void*, int, std::size_t, cudaStream_t = nullptr);
 cudaError_t cudaMemsetAsync(void*, int, std::size_t, cudaStream_t = nullptr);
+inline cudaError_t cudaMemset(void* p, int v, std::size_t b) { return cudaMemsetAsync(p, v, b, nullptr); }
+cudaError_t cudaMemcpy2DAsync(void* dst, std::size_t dpitch, const void* src, std::size_t spitch, std::size_t width, std::size_t height, cudaMemcpyKind, cudaStream_t = nullptr);
+inline cudaError_t cudaMemcpy2D(void* d, std::size_t dp, const void* s, std::size_t sp, std::size_t w, std::size_t h, cudaMemcpyKind k) { return cudaMemcpy2DAsync(d, dp, s, sp, w, h, k, nullptr); }
+constexpr unsigned cudaHostRegisterDefault = 0, cudaHostRegisterReadOnly = 8;
+cudaError_t cudaHostRegister(void*, std::size_t, unsigned);
+cudaError_t cudaHostUnregister(void*);
 
 cudaError_t cudaStreamCreate(cudaStream_t*);
 cudaError_t cudaStreamCreateWithFlags(cudaStream_t*, unsigned);
@@ -125,6 +139,7 @@ inline cudaError_t cudaGraphLaunch(cudaGraphExec_t, cudaStream_t) { return cudaE
 inline cudaError_t cudaGraphDestroy(cudaGraph_t) { return cudaSuccess; }
 inline cudaError_t cudaGraphExecDestroy(cudaGraphExec_t) { return cudaSuccess; }
 template <class F> cudaError_t cudaFuncSetAttribute(F, cudaFuncAttribute, int) { return cudaSuccess; }
+template <class F> cudaError_t cudaFuncGetAttributes(cudaFuncAttributes*, F) { return cudaSuccess; }
 
 // ---- vector types ---------------------------------------------------------------------------------------------------
 struct int3 { int x, y, z; };
@@ -142,16 +157,25 @@ struct dim3 {
 
 // ---- device side ----------------------------------------------------------------------------------------------------
 namespace syclrt {
+
+/// FP32:FP64 rate of a device: 16 on Battlemage (Arc B series), 0 = unknown elsewhere. Used by the QM kernels only; the
+/// CUDA attribute stays 0 because the GFN1/GFN2 solver choice reads it too.
+int fp32_ratio(int device);
+
+
 namespace sx = sycl::ext::oneapi::experimental;
 namespace tw = sycl::ext::oneapi::this_work_item;
 
 // CUDA x is the fastest index: dimension 2 of an nd_range<3>.
 inline int tid_x() { return static_cast<int>(tw::get_nd_item<3>().get_local_id(2)); }
+inline int tid_y() { return static_cast<int>(tw::get_nd_item<3>().get_local_id(1)); }
+inline int bdim_y() { return static_cast<int>(tw::get_nd_item<3>().get_local_range(1)); }
 inline int bid_x() { return static_cast<int>(tw::get_nd_item<3>().get_group(2)); }
 inline int bid_y() { return static_cast<int>(tw::get_nd_item<3>().get_group(1)); }
 inline int bdim_x() { return static_cast<int>(tw::get_nd_item<3>().get_local_range(2)); }
 inline int gdim_x() { return static_cast<int>(tw::get_nd_item<3>().get_group_range(2)); }
 inline int gdim_y() { return static_cast<int>(tw::get_nd_item<3>().get_group_range(1)); }
+inline int lane() { return static_cast<int>(tw::get_sub_group().get_local_linear_id()); }
 inline void sync_threads() { sycl::group_barrier(tw::get_work_group<3>()); }
 inline void sync_warp() { sycl::group_barrier(tw::get_sub_group()); }
 
@@ -163,6 +187,11 @@ inline unsigned ballot(unsigned, bool p)
     sycl::ext::oneapi::group_ballot(tw::get_sub_group(), p).extract_bits(m);
     return m;
 }
+
+/// Lanes that reach this point. The ballot runs in diverged code; the Intel compiler counts the running lanes only.
+inline unsigned activemask() { return ballot(0xffffffffu, true); }
+inline int m_ffs(unsigned m) { return m ? static_cast<int>(sycl::ctz(m)) + 1 : 0; }
+template <class T> inline T m_ldg(const T* p) { return *p; }
 
 template <class T> using dev_atomic = sycl::atomic_ref<T, sycl::memory_order::relaxed, sycl::memory_scope::device>;
 template <class T> inline T atomic_add(T* p, std::common_type_t<T> v) { return dev_atomic<T>(*p).fetch_add(v); }
@@ -197,12 +226,14 @@ inline double m_rsqrt(double x)
     return sycl::fma(y * e, sycl::fma(0.375, e, 0.5), y);
 }
 inline float m_rsqrtf(float x) { return sycl::rsqrt(x); }
+inline float m_expf(float x) { return sycl::exp(x); }
 inline double m_fma(double a, double b, double c) { return sycl::fma(a, b, c); }
 inline float m_fma(float a, float b, float c) { return sycl::fma(a, b, c); }
 inline float m_fmaf(float a, float b, float c) { return sycl::fma(a, b, c); }
 inline double m_dmul_rn(double a, double b) { return a * b; }
 #pragma clang fp contract(off)
 inline double m_dadd_rn(double a, double b) { return a + b; }
+inline double m_dsub_rn(double a, double b) { return a - b; }
 #pragma clang fp contract(on)
 inline double m_dsqrt_rn(double a) { return sycl::sqrt(a); }
 inline long long m_float2ll_rn(float x) { return static_cast<long long>(sycl::rint(x)); }
@@ -212,6 +243,8 @@ inline void m_sincospi(double x, double* s, double* c)
     *s = sycl::sinpi(x);
     *c = sycl::cospi(x);
 }
+inline void m_sincos(double x, double* s, double* c) { *s = sycl::sincos(x, sycl::private_ptr<double>(c)); }
+inline long m_lround(double x) { return static_cast<long>(sycl::round(x)); }
 inline double m_nan(const char*) { return __builtin_nan(""); }
 inline int m_popc(unsigned m) { return static_cast<int>(sycl::popcount(m)); }
 template <class To, class From> inline To m_bits(From v) { return sycl::bit_cast<To>(v); }
@@ -243,7 +276,8 @@ inline void profile_add(int id, double ms)
 #endif
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wignored-attributes"   // attribute next to a run-time property, both apply
-template <int Id, class... P, class F>
+/// Sg, LargeGrf: sub-group width and 256 instead of 128 registers per thread, for kernels with many FP64 values per lane.
+template <int Id, int Sg = 32, bool LargeGrf = false, class... P, class F>
 void launch(dim3 grid, dim3 block, std::size_t smem, cudaStream_t stream, void (*)(P...), F body, typename Same<P>::type... args)
 {
     if (grid.x == 0 || grid.y == 0 || grid.z == 0) {   // CUDA: invalid configuration, nothing runs
@@ -257,10 +291,14 @@ void launch(dim3 grid, dim3 block, std::size_t smem, cudaStream_t stream, void (
 #ifdef SYCLRT_PROFILE
         q.wait();
 #endif
-        if (smem > 0)
-            sx::nd_launch(q, sx::launch_config(r, sx::properties { sx::work_group_scratch_size(smem) }), [=](sycl::nd_item<3>) [[sycl::reqd_sub_group_size(32)]] { body(args...); });
+        if constexpr (LargeGrf) {
+            const sx::properties large { sycl::ext::intel::experimental::grf_size<256> };
+            if (smem > 0) sx::nd_launch(q, sx::launch_config(r, sx::properties { sx::work_group_scratch_size(smem), sycl::ext::intel::experimental::grf_size<256> }), [=](sycl::nd_item<3>) [[sycl::reqd_sub_group_size(Sg)]] { body(args...); });
+            else sx::nd_launch(q, sx::launch_config(r, large), [=](sycl::nd_item<3>) [[sycl::reqd_sub_group_size(Sg)]] { body(args...); });
+        } else if (smem > 0)
+            sx::nd_launch(q, sx::launch_config(r, sx::properties { sx::work_group_scratch_size(smem) }), [=](sycl::nd_item<3>) [[sycl::reqd_sub_group_size(Sg)]] { body(args...); });
         else
-            sx::nd_launch(q, r, [=](sycl::nd_item<3>) [[sycl::reqd_sub_group_size(32)]] { body(args...); });
+            sx::nd_launch(q, r, [=](sycl::nd_item<3>) [[sycl::reqd_sub_group_size(Sg)]] { body(args...); });
         finish(stream);
 #ifdef SYCLRT_PROFILE   // measurement build: every launch waits, calls and wall time per launch site at exit
         const auto t1 = std::chrono::steady_clock::now();

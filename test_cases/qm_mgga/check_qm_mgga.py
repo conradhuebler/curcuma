@@ -47,6 +47,8 @@ import subprocess
 import sys
 import tempfile
 
+BACKEND = os.environ.get("CURCUMA_TEST_GPU", os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"))  # GPU backend under test (cuda, rocm, sycl)
+
 KERNEL_TOL = 1e-10
 FD_TOL = 1e-5     # secondary check (libxc is the gate); worst measured 1.8e-6: SCAN-C v_rho at rho 1e-10, alpha 1 (eps_c cancels at large t, the FD is rounding-limited), all others <= 3e-7
 VXCFD_TOL = 1e-7
@@ -224,8 +226,8 @@ def main():
         with tempfile.TemporaryDirectory() as td:
             os.chdir(td)
             rc0, e_cpu, _ = cli_energy(a.curcuma, xyz, fn, ["-gpu", "none"])
-            rc1, e_gpu, txt = cli_energy(a.curcuma, xyz, fn, ["-gpu", a.gpu])
-            rc2, e_strict, _ = cli_energy(a.curcuma, xyz, fn, ["-gpu", a.gpu, "-gpu_strict", "true"])
+            rc1, e_gpu, txt = cli_energy(a.curcuma, xyz, fn, ["-gpu", BACKEND])
+            rc2, e_strict, _ = cli_energy(a.curcuma, xyz, fn, ["-gpu", BACKEND, "-gpu_strict", "true"])
         # WP11 stage 3 (Oct 2026): the meta-GGA XC part runs on the device; no qm_xc fallback, -gpu_strict passes.
         # Without a usable plugin/device the run falls back for that reason: skipped (exit 77).
         if "no GPU plugin" in txt or "not loadable" in txt:

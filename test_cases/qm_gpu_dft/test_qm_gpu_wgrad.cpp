@@ -161,13 +161,10 @@ int main(int argc, char** argv)
     su.a_adjust = a_adj.data();
     su.stratmann = stratmann ? 1 : 0;
     su.block_points = 1024;  // small AO blocks: the test needs little device memory besides the weight scratch
-    // Claude Generated (Nov 2026, QM ROCm WP7): backend from $CURCUMA_QM_GPU_BACKEND (as the test scripts), default cuda
+    // Claude Generated (Nov 2026, QM ROCm WP7): $CURCUMA_TEST_GPU or $CURCUMA_QM_GPU_BACKEND (as the test scripts), default cuda
     std::string backend = "cuda";
-    if (const char* env = std::getenv("CURCUMA_QM_GPU_BACKEND"); env && *env) backend = env;
-    if (backend != "cuda" && backend != "rocm") {
-        std::printf("CURCUMA_QM_GPU_BACKEND must be cuda or rocm, not %s\n", backend.c_str());
-        return 1;
-    }
+    if (const char* env = std::getenv("CURCUMA_TEST_GPU"); env && *env) backend = env;
+    else if (const char* env2 = std::getenv("CURCUMA_QM_GPU_BACKEND"); env2 && *env2) backend = env2;
     if (!gpu_plugin::available(backend)) {
         std::printf("no %s plugin: skipped\n", backend.c_str());
         return 77;

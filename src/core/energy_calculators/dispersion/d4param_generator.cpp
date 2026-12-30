@@ -7,6 +7,7 @@
  */
 
 #include "src/tools/bmt_utils.h"
+#include "src/core/blas_threads.h"
 #include "src/core/element_tables.h"
 #include "src/core/units.h"
 #include "d4param_generator.h"
@@ -175,7 +176,7 @@ void D4ParameterGenerator::initializeReferenceData()
     m_integrated_alpha.resize(MAX_ELEM, std::vector<double>(MAX_REF, 0.0));
 }
 
-void D4ParameterGenerator::GenerateParameters(const std::vector<int>& atoms, const Matrix& geometry_bohr)
+void D4ParameterGenerator::GenerateParameters(const std::vector<int>& atoms, const Matrix& geometry_bohr, int threads)
 {
     auto t_start_total = std::chrono::high_resolution_clock::now();
 
@@ -195,7 +196,7 @@ void D4ParameterGenerator::GenerateParameters(const std::vector<int>& atoms, con
             m_cn_values = std::move(m_precomputed_cn);     // computed on the device by the caller (Oct 2026)
             m_precomputed_cn.clear();
         } else {
-            m_cn_values = curcuma::dispersion::computeD4CovalentCN(m_atoms, geometry_bohr);
+            m_cn_values = curcuma::dispersion::computeD4CovalentCN(m_atoms, geometry_bohr, 30.0, threads);
         }
     } else {
         m_cn_values = CNCalculator::calculateGFNFFCN(m_atoms, geometry_bohr);
@@ -580,7 +581,7 @@ void D4ParameterGenerator::GenerateParameters(const std::vector<int>& atoms, con
     // Same formula as D3, but uses charge-weighted C6 coefficients
     json atm_triples = json::array();
 
-    if (m_config.get<double>("d4_s9", 1.0) > 1e-10) {  // Claude Generated: Use PARAM default (1.0) not 0.0
+    if (m_build_pair_lists && m_config.get<double>("d4_s9", 1.0) > 1e-10) {  // Claude Generated: Use PARAM default (1.0) not 0.0
         double s9 = m_config.get<double>("d4_s9", 1.0);
         double a1 = m_config.get<double>("d4_a1", 0.44);
         double a2 = m_config.get<double>("d4_a2", 4.60);
@@ -1084,7 +1085,7 @@ void D4ParameterGenerator::precomputeGaussianWeights(CxxThreadPool* pool, int nu
         } else {
             std::vector<std::thread> threads(T - 1);
             for (int t = 1; t < T; ++t)
-                threads[t - 1] = std::thread(gw_worker, t, T);
+                threads[t - 1] = curcuma::serialThread(gw_worker, t, T);
             gw_worker(0, T);
             for (auto& th : threads) th.join();
         }
@@ -1222,7 +1223,7 @@ void D4ParameterGenerator::precomputeC6HalfContraction(CxxThreadPool* pool, int 
         } else {
             std::vector<std::thread> threads(T - 1);
             for (int t = 1; t < T; ++t)
-                threads[t - 1] = std::thread(worker, t, T);
+                threads[t - 1] = curcuma::serialThread(worker, t, T);
             worker(0, T);
             for (auto& th : threads) th.join();
         }
@@ -1715,7 +1716,7 @@ void D4ParameterGenerator::computeGaussianWeightDerivatives(CxxThreadPool* pool,
         } else {
             std::vector<std::thread> threads(T - 1);
             for (int t = 1; t < T; ++t)
-                threads[t - 1] = std::thread(gwd_worker, t, T);
+                threads[t - 1] = curcuma::serialThread(gwd_worker, t, T);
             gwd_worker(0, T);
             for (auto& th : threads) th.join();
         }
@@ -1833,7 +1834,7 @@ void D4ParameterGenerator::computeDC6DCN(CxxThreadPool* pool, int num_threads)
         } else {
             std::vector<std::thread> threads(T - 1);
             for (int t = 1; t < T; ++t)
-                threads[t - 1] = std::thread(pl_worker, t, T);
+                threads[t - 1] = curcuma::serialThread(pl_worker, t, T);
             pl_worker(0, T);
             for (auto& th : threads) th.join();
         }

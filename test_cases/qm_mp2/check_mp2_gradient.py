@@ -21,6 +21,8 @@ Exit 0 = pass.
 """
 import argparse, json, os, re, subprocess, sys, tempfile
 
+BACKEND = os.environ.get("CURCUMA_TEST_GPU", os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"))  # GPU backend under test (cuda, rocm, sycl)
+
 ap = argparse.ArgumentParser()
 ap.add_argument("--dump", required=True)
 ap.add_argument("--ref", required=True)
@@ -43,6 +45,7 @@ a = ap.parse_args()
 if a.gpu_backend not in ("cuda", "rocm"):
     ap.error("--gpu-backend / CURCUMA_QM_GPU_BACKEND must be cuda or rocm, not " + a.gpu_backend)
 GB = a.gpu_backend
+BACKEND = GB
 BOHR = 0.529177210903
 
 R = json.load(open(a.ref))["cases"][a.mol]
@@ -51,7 +54,7 @@ if a.gpu:
     with tempfile.TemporaryDirectory() as tmp:
         dump = os.path.join(tmp, "grad.txt")
         cmd = [os.path.abspath(a.curcuma), "-sp", xyz, "-method", a.method, "-gradient", "-dump_gradient", dump,
-               "-qm.scf_threshold", "1e-10", "-qm.threads", str(a.threads), "-gpu", GB, "-no_bmt", "-verbosity", "2"]
+               "-qm.scf_threshold", "1e-10", "-qm.threads", str(a.threads), "-gpu", BACKEND, "-no_bmt", "-verbosity", "2"]
         if a.fc:
             cmd += ["-qm.frozen_core", "true"]
         cmd += a.extra.split()

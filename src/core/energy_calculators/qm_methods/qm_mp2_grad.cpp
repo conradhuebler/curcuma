@@ -82,6 +82,7 @@
 // =================================================================================================
 
 #include "qm_citations.h"
+#include "src/core/blas_threads.h"
 #include "qm_engine.h"
 #include "qm_mp2.h"
 #include "qm_ri.h"  // qmint::buildCoulombExchange (Nov 2026)
@@ -429,6 +430,7 @@ Matrix QMEngine::mp2G4(const Matrix& X_mo, const qmint::ERITensor* eri) const
 // Claude Generated (Oct 2026). See the derivation block at the top of this file.
 bool QMEngine::computeMP2Gradient(const qmint::MP2Options& opt, double c_os, double c_ss, qmint::MP2Result& res)
 {
+    const curcuma::ScopedBlasThreads blas_threads(m_threads);   // BLAS and Eigen on -threads, not on every core
     res = qmint::MP2Result();
     if (cosxActive()) {  // Nov 2026: correlated methods need the exact-exchange reference
         CurcumaLogger::error("QM: MP2 gradient is not implemented with -qm.exchange_method cosx (use -qm.exchange_method exact)");

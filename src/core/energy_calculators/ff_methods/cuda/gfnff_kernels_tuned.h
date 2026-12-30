@@ -47,6 +47,10 @@ void launch_dispersion_compact_rows_soa_cu(cudaStream_t s, int N, const int* row
     const int* idx_j, const int* atom_types, const int* atype_idx, int nt, const double* gw, const double* dgw, const double* A,
     const double* W, const double* r4r2_tab, const double* r0sq_tab, const double* zeta_atom, double r_cut, const double* cx,
     const double* cy, const double* cz, double* dEdcn, double* grad, double* energy, unsigned long long* fj);
+void launch_dispersion_compact_rows_xe_cu(int mode, cudaStream_t s, int N, const int* row_off, bool gradient, int n,
+    const int* idx_j, const int* atom_types, const int* atype_idx, int nt, const double* gw, const double* dgw, const double* A,
+    const double* W, const double* r4r2_tab, const double* r0sq_tab, const double* zeta_atom, double r_cut, const double* cx,
+    const double* cy, const double* cz, double* dEdcn, double* grad, double* energy);
 __global__ void k_coulomb_tiles_xe_cu(int natoms, const int* __restrict__ tiles, const double* __restrict__ alp, double r_cut,
     const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
     const double* __restrict__ charges, double* grad, double* energy);
@@ -60,5 +64,12 @@ __global__ GFNFF_KERNEL_BOUNDS void k_hbonds_sh_cu(int n, const int* __restrict_
     const int* __restrict__ nb_C_count, const int* __restrict__ nb_C_flat, const double* __restrict__ repz_B,
     const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
     double* grad, double* energy, double* __restrict__ e_triple);
+void launch_k_hbonds_xe_cu(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* elem_A, const int* elem_B, const double* q_H, const double* q_A, const double* q_B, const double* basicity_A, const double* basicity_B, const double* acidity_A, const double* acidity_B, const double* r_cut, const int* case_type, const int* nb_B_offset, const int* nb_B_count, const int* nb_B_flat, const int* acceptor_parent, const int* nb_C_offset, const int* nb_C_count, const int* nb_C_flat, const double* repz_B, const double* cx, const double* cy, const double* cz, double* grad, double* energy, double* e_triple, double* vir);
 void launch_k_hbonds_sh_cu(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* elem_A, const int* elem_B, const double* q_H, const double* q_A, const double* q_B, const double* basicity_A, const double* basicity_B, const double* acidity_A, const double* acidity_B, const double* r_cut, const int* case_type, const int* nb_B_offset, const int* nb_B_count, const int* nb_B_flat, const int* acceptor_parent, const int* nb_C_offset, const int* nb_C_count, const int* nb_C_flat, const double* repz_B, const double* cx, const double* cy, const double* cz, double* grad, double* energy, double* e_triple, double* vir);
+__global__ void k_hb_alpha_select_cu(int n, const int* __restrict__ tA, const int* __restrict__ tH, const int* __restrict__ tB,
+    const int* __restrict__ atom_types, const int* __restrict__ key_off, const int* __restrict__ key_A, const double* __restrict__ crx,
+    const double* __restrict__ cry, const double* __restrict__ crz, double kn, double margin, int cap, int* d_counter,
+    int* has, int* __restrict__ out_H, int* __restrict__ out_B, double* __restrict__ out_rcov);
+__global__ void k_hb_alpha_bonds_cu(int nb, const int* __restrict__ slot, const int* __restrict__ bond_H, const int* __restrict__ has,
+    int* __restrict__ nr_hb, int* __restrict__ hb_H_atom);
 #endif // USE_SYCL

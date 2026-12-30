@@ -22,7 +22,6 @@ Solver variants (flag spelling matters, see below):
   auto, cholesky, ppcg, pcg, lu, ldlt, sytrf   -eeq_solver.solve_method <name>; an explicit name
                  is never overridden by the size threshold (cholesky is dense at any size).
                  sytrf (Nov 2026) is the solve of the Fortran reference (dsytrf + dsytrs on the augmented matrix).
-  `batched` is disabled since Dec 23, 2026 (dropped the cross-fragment Coulomb).
 (-gfnff.solve X is an equivalent alias since Oct 2026; the benchmark uses the eeq_solver spelling.)
 
 Usage:

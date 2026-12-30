@@ -243,7 +243,20 @@ cudaError_t cudaGetDeviceProperties(cudaDeviceProp* p, int i)
         *p = cudaDeviceProp {};
         std::strncpy(p->name, d.get_info<sycl::info::device::name>().c_str(), sizeof(p->name) - 1);
         p->totalGlobalMem = d.get_info<sycl::info::device::global_mem_size>();
+        p->multiProcessorCount = static_cast<int>(d.get_info<sycl::info::device::max_compute_units>()) / 8;
     });
+}
+
+int syclrt::fp32_ratio(int i)
+{
+    namespace sx = sycl::ext::oneapi::experimental;
+    if (i < 0 || i >= static_cast<int>(rt().devs.size())) return 0;
+    try {
+        const auto a = rt().devs[i]->dev.get_info<sx::info::device::architecture>();
+        return a == sx::architecture::intel_gpu_bmg_g21 || a == sx::architecture::intel_gpu_bmg_g31 ? 16 : 0;
+    } catch (const sycl::exception&) {   // architecture unknown to this compiler version
+        return 0;
+    }
 }
 
 cudaError_t cudaDeviceGetAttribute(int* v, cudaDeviceAttr a, int i)
@@ -255,6 +268,9 @@ cudaError_t cudaDeviceGetAttribute(int* v, cudaDeviceAttr a, int i)
         case cudaDevAttrMultiProcessorCount: *v = static_cast<int>(d.get_info<sycl::info::device::max_compute_units>()) / 8; break;
         // Only read by the cuBLAS stack model of gpu_utils.cpp, which has no counterpart in oneMKL.
         case cudaDevAttrMaxThreadsPerMultiProcessor: *v = 0; break;
+        case cudaDevAttrSingleToDoublePrecisionPerfRatio:   // no such query in SYCL: unknown, see fp32_ratio
+        case cudaDevAttrComputeCapabilityMajor:
+        case cudaDevAttrComputeCapabilityMinor: *v = 0; break;
         case cudaDevAttrMaxSharedMemoryPerBlockOptin: *v = static_cast<int>(d.get_info<sycl::info::device::local_mem_size>()); break;
         }
     });
@@ -262,7 +278,16 @@ cudaError_t cudaDeviceGetAttribute(int* v, cudaDeviceAttr a, int i)
 
 cudaError_t cudaDeviceSynchronize()
 {
-    return guard([] { syclrt::queue_for(nullptr).wait_and_throw(); });
+    // CUDA waits for every stream of the device, not only for the default one
+    return guard([] {
+        syclrt::queue_for(nullptr).wait_and_throw();
+        std::vector<sycl::queue> qs;
+        {
+            std::lock_guard<std::mutex> l(rt().mtx);
+            for (cudaStream_t s : cur().streams) qs.push_back(s->q);
+        }
+        for (sycl::queue& q : qs) q.wait_and_throw();
+    });
 }
 
 cudaError_t cudaMemGetInfo(std::size_t* free, std::size_t* total)
@@ -383,7 +408,7 @@ cudaError_t cudaMemcpyPeerAsync(void* d, int dd, const void* s, int sd, std::siz
         {
             std::lock_guard<std::mutex> l(r.mtx);
             for (auto& x : r.bounces)
-                if (!x->busy && x->src == sd && x->dst == dd && x->size >= b
+                if (!x->busy && x->b && x->src == sd && x->dst == dd && x->size >= b
                     && x->last.get_info<sycl::info::event::command_execution_status>() == sycl::info::event_command_status::complete) {
                     w = x.get();
                     break;
@@ -425,6 +450,56 @@ cudaError_t cudaMemcpyPeerAsync(void* d, int dd, const void* s, int sd, std::siz
         if (isDefault(st)) last.wait_and_throw();
     });
 }
+cudaError_t syclrtPeerCopy(void* dst, cudaStream_t to, const void* src, cudaStream_t from, std::size_t bytes, bool hold)
+{
+    if (bytes == 0) return cudaSuccess;
+    return guard([&] {
+        Runtime& r = rt();
+        const int sd = from->dev, dd = to->dev;
+        Device &S = *r.devs.at(sd), &D = *r.devs.at(dd);
+        sycl::queue &qs = syclrt::queue_for(from), &qd = syclrt::queue_for(to);
+        Bounce* w = nullptr;
+        {
+            std::lock_guard<std::mutex> l(r.mtx);
+            for (auto& x : r.bounces)
+                if (!x->busy && x->src == sd && x->dst == dd && x->size >= bytes && !x->b
+                    && x->last.get_info<sycl::info::event::command_execution_status>() == sycl::info::event_command_status::complete) {
+                    w = x.get();
+                    break;
+                }
+            if (!w) {
+                r.bounces.push_back(std::make_unique<Bounce>());
+                w = r.bounces.back().get();
+                w->src = sd;
+                w->dst = dd;
+                w->size = bytes;
+                w->a = sycl::malloc_host(bytes, S.ctx);
+                w->b = nullptr;
+                if (!w->a) throw sycl::exception(sycl::make_error_code(sycl::errc::memory_allocation), "peer staging buffer");
+            }
+            w->busy = true;
+        }
+        char* host = static_cast<char*>(w->a);
+        const sycl::event written = qs.ext_oneapi_submit_barrier();
+        // events of one context reach the other one through host tasks
+        const sycl::event unused = qd.ext_oneapi_submit_barrier();
+        std::vector<sycl::event> ups, downs;
+        const std::size_t piece = std::size_t(8) << 20;
+        for (std::size_t o = 0; o < bytes; o += piece) {
+            const std::size_t len = std::min(piece, bytes - o);
+            const char* s = static_cast<const char*>(src) + o;
+            char* d = static_cast<char*>(dst) + o;
+            ups.push_back(S.peer.submit([&](sycl::handler& h) { h.depends_on(written); h.memcpy(host + o, s, len); }));
+            const sycl::event there = D.peer.submit([&](sycl::handler& h) { h.depends_on(ups.back()); h.depends_on(unused); h.host_task([] {}); });
+            downs.push_back(D.peer.submit([&](sycl::handler& h) { h.depends_on(there); h.memcpy(d, host + o, len); }));
+        }
+        const sycl::event last = qd.ext_oneapi_submit_barrier(downs);
+        if (hold) qs.ext_oneapi_submit_barrier(ups);
+        std::lock_guard<std::mutex> l(r.mtx);
+        w->last = last;
+        w->busy = false;
+    });
+}
 cudaError_t cudaMemcpyPeer(void* d, int dd, const void* s, int sd, std::size_t b)
 {
     const int keep = t_device;
@@ -432,6 +507,25 @@ cudaError_t cudaMemcpyPeer(void* d, int dd, const void* s, int sd, std::size_t b
     const cudaError_t e = cudaMemcpyPeerAsync(d, dd, s, sd, b, nullptr);
     t_device = keep;
     return e;
+}
+// Claude Generated (Dec 2026), used by the native QM kernels.
+cudaError_t cudaMemcpy2DAsync(void* d, std::size_t dp, const void* s, std::size_t sp, std::size_t w, std::size_t h, cudaMemcpyKind k, cudaStream_t st)
+{
+    if (w == 0 || h == 0) return cudaSuccess;
+    return guard([&] {
+        sycl::event e = syclrt::queue_for(st).ext_oneapi_memcpy2d(d, dp, s, sp, w, h);
+        const bool wait = isDefault(st) || (k == cudaMemcpyHostToDevice && pageable(s)) || (k == cudaMemcpyDeviceToHost && pageable(d));
+        if (wait) e.wait_and_throw();
+    });
+}
+/// Page-locks memory of the caller for the copies. The copy functions still treat it as pageable and wait.
+cudaError_t cudaHostRegister(void* p, std::size_t b, unsigned)
+{
+    return guard([&] { sycl::ext::oneapi::experimental::prepare_for_device_copy(p, b, cur().ctx); });
+}
+cudaError_t cudaHostUnregister(void* p)
+{
+    return guard([&] { sycl::ext::oneapi::experimental::release_from_device_copy(p, cur().ctx); });
 }
 cudaError_t cudaMemsetAsync(void* p, int v, std::size_t b, cudaStream_t s)
 {

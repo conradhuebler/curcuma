@@ -46,7 +46,7 @@ All in `src/core/energy_calculators/qm_methods/`. Every pair loop below uses pla
 | D4 (GFN2) | `D4ParameterGenerator::GenerateParameters` (reference weights from the EN-weighted covalent CN, `dispersion/d4_ncoord.*`, 30 Bohr), `D4Evaluator::computeEnergyAndGradient` (pairs i < j, charge-scaled C6 from the SCF Mulliken charges), `computeATM` (triples, 25 Bohr), `addD4CovalentCNGradient`; in-SCF potential `computeD4PotentialDedq` | all pairs / triples | dftd4 through tblite: CN 30, pair cutoff 50, ATM 25 Bohr (`disp/d4.f90:82`), images in CN, pairs and triples |
 | Gradient | `XTB::calculateGradient` (`xtb_gradient.cpp:51`): sections 1 repulsion, 1b XB, 2a/2b H0/Pulay (atom pairs iat < jat, `dS`, `shpoly`, multipole integral Pulay), 3 Coulomb (`dgamma/dr` per shell pair), 5 multipoles, 3b D4 (cached), 4 CN chain rule | every section is a plain pair loop | tblite `get_hamiltonian_gradient` over the adjacency list with `trans`, Ewald gradients (`get_multipole_gradient_3d`), dftd4/s-dftd3 image gradients |
 | SCF guess / mixer / eigensolver / preconditioner / CPSCF | `seedEEQGuess` (non-periodic EEQ, guess only), Broyden, `solveEigen`, `xtb_precond.cpp`, `xtb_response.cpp` | guess and preconditioner only change the path, not the fixed point; CPSCF only with `d4_charge_source cpscf` (not default) | unchanged |
-| Not combinable with a cell | implicit solvation (`m_solvation`), `-large_system_mode fragments|dc|sparse` (`FragmentScfDriver`), GPU wrappers (`XtbGpuComputationalMethod`, HIP, Vulkan) | | error (solvation, large-system) or counted CPU fallback (GPU, P5) |
+| Not combinable with a cell | implicit solvation (`m_solvation`), `-large_system_mode fragments|sparse` (`FragmentScfDriver`), GPU wrappers (`XtbGpuComputationalMethod`, HIP, Vulkan) | | error (solvation, large-system) or counted CPU fallback (GPU, P5) |
 
 ## P0 decisions (physics and numerics)
 
@@ -1318,6 +1318,17 @@ Regression after the CPU pass (2026-11-22, `release/`, test selection of the reg
 379 of 380 passed (7 skipped/disabled as before), the only failure is the pre-existing `xtb_cpscf`; `release_cuda/`
 rebuilt, `ctest -R pbc_xtb` 5/5 (incl. `pbc_xtb_gpu_parity`). Not tested: other CPUs (core-count detection only on
 Linux sysfs), charged or open-shell cells, cells with Br/I (XB), ROCm/Vulkan builds.
+
+## CPU sums eight at a time (2026-12-27, Claude Generated; 🤖 AI-generated, ⚙️ machine-tested)
+
+The loops of `pbc_gather.h` described above are replaced on the CPU by the kernels of `cell_sums.h`, except the D4 covalent CN and halogen bonds. The
+results are no longer the bits of the serial loops (2e-10 Eh/A). The Ewald real-space sum includes images; its cutoff is the shortest edge by default.
+Times and checks: [SQM_THREADING.md](SQM_THREADING.md), section "Periodic cells: pair blocks and vectorised image sums".
+
+**Kink of the gfn2 multipole sum at half an edge** (found 2026-12-27, not new): the direct sum of the multipole matrices runs over a fixed list of
+translations around the nearest image, without a spherical cutoff. For a pair exactly half an edge apart the energy is continuous, the gradient is
+not, and rounding decides between its two values: 2e-5 Eh/A for 64 waters on a perfect grid (12.4 A), CPU and GPU on different sides, central differences
+in between. 1e-4 A off the grid they agree to 6e-10. Not changed, crystals in an ideal geometry are affected. gfn1 has no such term.
 
 ## Regression run (2026-11-14, `release/`, `ctest -R 'gfn|xtb|sqm|gfnff|pbc|ewald|simplemd|restart|md_|gpu|plugin|molecule|xyz|parser|curcumaopt|structinv' -j1`)
 

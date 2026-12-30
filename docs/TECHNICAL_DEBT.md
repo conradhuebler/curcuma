@@ -172,24 +172,25 @@ S/P/Cl/Si), B0 guard removed; see [docs/SQM_DSHELL_WP.md](SQM_DSHELL_WP.md). Rem
 
 | ID | Location | Sev | Finding |
 |----|----------|-----|---------|
-| X-T1 | `xtb_dc.cpp:83`, `xtb_scf.cpp:231,257` | medium | `static bool` one-shot warning flags in hot functions shared across instances/threads. Safe only because calls are currently serial. `atomic` or instance members. |
+| X-T1 | `xtb_scf.cpp:231,257` | medium | `static bool` one-shot warning flags in hot functions shared across instances/threads. Safe only because calls are currently serial. `atomic` or instance members. |
 | X-T2 | `xtb_fragment_scf.cpp:193` | low | Fragment loop serial (only intra-fragment MKL threads). Many-fragment solvent boxes leave parallelism unused. Parallelise or document. |
 | X-T3 | `xtb_gradient.cpp:225–448` | low | Threaded gradient reduction not bit-identical across thread counts (FP reassociation). CLAUDE.md "bit-identical t1/t8" claim is for the serial path. Reconcile in SQM_THREADING.md. |
 | X-T4 | `xtb_native.cpp:70–105` | low | Threading gating contract clear in code but spread over 3 files; SQM_THREADING.md describes perf not the contract. Add a block comment at `effectiveIntraThreads`. |
 
 ### Large-system modes (fragments / dc / sparse)
 
+The `dc` mode and `xtb_dc.cpp` were removed on Dec 29, 2026; X-L6 is gone with it, the other rows apply to `sparse` only.
+
 | ID | Location | Sev | Finding |
 |----|----------|-----|---------|
 | X-L3 | `xtb_sparse.cpp:195` (`m_S.inverse()`), `264` (`Heff = Sinv*F`) | high | Sparse mode computes a dense full S⁻¹ (O(N³)) + dense GEMM every iteration. In-code comment admits "S⁻¹-free O(N) route is deferred." SQM_LARGE_SYSTEMS.md markets sparse as the O(N) path — **it is not**. Prominently document as a measurement harness, or implement purification. | **verified** |
-| X-L4 | `xtb_dc.cpp:345–348`, `xtb_sparse.cpp:398–400` (consumed `native_xtb_method.cpp:307–320`) | high | DC/sparse return **zero gradient** with only a warning, no `m_has_error`. `-opt`/`-md` with `-large_system_mode=dc|sparse` silently does nothing (stuck opt, no signal). Set `m_has_error` and refuse. |
-| X-L1 | `xtb_dc.cpp:171–184`, `xtb_sparse.cpp:177–192` vs `xtb_native.cpp:374–184` | high | DC + sparse near-verbatim copy the global setup (CN→self-energies→H0/S→gamma→multipole→CN-assign incl. cache resets). If setup order/invalidation changes in `Calculation`, both copies silently diverge. Extract `buildGlobalSetup()`. |
-| X-L2 | `xtb_dc.cpp:230–274`, `xtb_sparse.cpp:198–227` vs `xtb_native.cpp:269–302` | high | `packSCC`/`unpackSCC` duplicated 3× (SCC-vector pack/unpack incl. GFN2 multipoles). Layout change → silent desync of extrapolation history / DC / sparse mixing. Call existing `packSccState`/`unpackSccState` members. |
+| X-L4 | `xtb_sparse.cpp:398–400` (consumed `native_xtb_method.cpp:307–320`) | high | DC/sparse return **zero gradient** with only a warning, no `m_has_error`. `-opt`/`-md` with `-large_system_mode=dc|sparse` silently does nothing (stuck opt, no signal). Set `m_has_error` and refuse. |
+| X-L1 | `xtb_sparse.cpp:177–192` vs `xtb_native.cpp:374–184` | high | DC + sparse near-verbatim copy the global setup (CN→self-energies→H0/S→gamma→multipole→CN-assign incl. cache resets). If setup order/invalidation changes in `Calculation`, both copies silently diverge. Extract `buildGlobalSetup()`. |
+| X-L2 | `xtb_sparse.cpp:198–227` vs `xtb_native.cpp:269–302` | high | `packSCC`/`unpackSCC` duplicated 3× (SCC-vector pack/unpack incl. GFN2 multipoles). Layout change → silent desync of extrapolation history / DC / sparse mixing. Call existing `packSccState`/`unpackSccState` members. |
 | X-L5 | `xtb_fragment_scf.cpp:173–178` | medium | Every fragment assigned `charge=0` regardless of `m_mol.m_charge`. Charged clusters get wrong total energy, no error flag. Refuse or partition charge. |
-| X-L6 | `xtb_dc.cpp:146–163` | medium | DC core overlap (last-writer-wins) and uncovered atoms dropped from density assembly — both warn but don't abort; SCF proceeds on a wrong density. Hard error. |
 | X-L7 | `xtb_fragment_scf.cpp:278` | medium | `au_per_bohr = 0.52917721092` mis-named (it is Å/Bohr); hardcoded factor violates CurcumaUnit mandate. Rename, use `CurcumaUnit`. |
-| X-L8 | `xtb_dc.cpp:280`, `xtb_sparse.cpp:239` | low | `keep_diis` silently ignored in DC/sparse (fresh `BroydenMixer` per call). Document or honour with a member mixer. |
-| X-L9 | `xtb_dc.cpp:245`, `xtb_sparse.cpp:229` | low | Hardcoded `3.166808e-6` K→Hartree. Use `CurcumaUnit::boltzmann_hartree_per_K`. |
+| X-L8 | `xtb_sparse.cpp:239` | low | `keep_diis` silently ignored in DC/sparse (fresh `BroydenMixer` per call). Document or honour with a member mixer. |
+| X-L9 | `xtb_sparse.cpp:229` | low | Hardcoded `3.166808e-6` K→Hartree. Use `CurcumaUnit::boltzmann_hartree_per_K`. |
 
 ### SCF extrapolation (ASPC / Gauss / XL-BOMD)
 

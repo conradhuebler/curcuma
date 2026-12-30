@@ -27,20 +27,25 @@
 
 #pragma once
 
+#include "src/core/energy_calculators/cell_sums.h"
 #include "d4param_generator.h"
 #include "src/core/energy_calculators/ff_methods/gfnff_parameters.h"  // GFNFFDispersion
 #include "src/core/global.h"
 #include "src/tools/pbc_utils.h"
 
 #include <Eigen/Dense>
+#include <cstdlib>
 #include <functional>
 #include <memory>
+#include <new>
 #include <vector>
 
 // Optional intra-evaluator worker pool (WP2 extension): the GFN2 whole-molecule D4
 // loop can fan out over atoms. Forward-declared to keep the heavy CxxThreadPool header
 // out of this widely-included file; d4_evaluator.cpp includes it.
 class CxxThreadPool;
+namespace curcuma::d4pair { struct Kind; }   // d4_pair_kernel.h
+namespace curcuma::atm { struct Pair; }      // d4_atm_kernel.h
 
 namespace curcuma::dispersion {
 
@@ -92,6 +97,10 @@ public:
     // up to floating-point reassociation. Per-pair reads of the generator (weightedC6Gfn2,
     // dc6dcn) are const and thread-safe.
     void setThreads(int n) { m_threads = (n < 1) ? 1 : n; }
+    /// Runs worker(t, n), t = 0 .. n - 1, on threads of the caller, e.g. the OpenMP threads of its eigensolver: an own pool would share the
+    /// cores with them while they wait actively. Claude Generated (Dec 2026).
+    using Parallel = std::function<void(int, const std::function<void(int, int)>&)>;
+    void setParallel(Parallel p) { m_parallel = std::move(p); }
     /// Native GFN2 -xtb.fast_cpu lever atm (Claude Generated Nov 27, 2026; default since Nov 30, 2026): the molecular ATM damping power
     /// (r0/r)^(alpha/3) as the product of three per-pair powers (one std::pow per neighbour pair, not per triple).
     /// Not bit-identical (rounding level).
@@ -151,6 +160,14 @@ public:
                                     Vector& dEdq_out,
                                     bool with_dEdq = false);
 
+    /// dE_D4/dq of the per-reference path (GFN2) for new charges at the same geometry, without energy and gradient. The damping sum of a
+    /// pair, D(i, j), depends on the geometry only and is kept until invalidatePairCache(); with the reference weights W(j, b) the potential is
+    ///   dE/dq_i = - sum_a dW(i, a)/dq_i sum_types t sum_b C6ref(i, t, a, b) sum_{j in t} D(i, j) W(j, b).
+    /// The generator must hold CN and weights of this geometry (GenerateParameters). Independent of the thread count.
+    /// Claude Generated (Dec 2026).
+    void chargePotential(const std::vector<int>& atoms, const Matrix& geometry_bohr, const Vector& q, Vector& dEdq_out,
+        const PBCUtils::LatticeImageList* images = nullptr);   // images: sums over a cell, its cutoff wins
+
     // ---------- ATM three-body term (GFN2) ----------
     //
     // Axilrod-Teller-Muto triple-dipole dispersion with Chai--Head-Gordon zero
@@ -203,6 +220,9 @@ public:
                               Matrix& gradient_out,
                               Vector& dEdCN_out,
                               Eigen::Matrix3d* virial_out = nullptr);
+    /// The same in FP32 (d4_atm_kernel.h) with setFastPow and alpha = 16, from the C6 of the caller. Claude Generated (Dec 2026).
+    double atmImages(const Matrix& c6, const Matrix& dc6dcn, const std::vector<double>& r4r2, const std::vector<double>& xyz,
+        const PBCUtils::LatticeImageList& images, Matrix& gradient_out, Vector& dEdCN_out, Eigen::Matrix3d* virial_out);
     // virial_out (P4, both functions): Xi_ab -= sum (dE/dd_a) d_b over every image pair / triple edge incl. the
     // self images, i.e. -dE/d(eps_ab) at fixed fractional coordinates, added (+=) into the given 3x3 (Eh).
 
@@ -210,10 +230,8 @@ public:
     //
     const D4Params& params() const { return m_params; }
 
-    // Invalidate the geometry-keyed pair-list cache (WP2, Claude Generated). Called by
-    // the native xTB driver whenever the geometry changes (new opt/MD step). See the
-    // cache rationale on m_pairs_cache below.
-    void invalidatePairCache() { m_pairs_cached = false; }
+    // The damping matrix of chargePotential() belongs to one geometry: the native xTB driver calls this for every new one.
+    void invalidatePairCache() { m_damping_cached = false; }
 
     /// Wall time (ms) of the reference-weight and C6 set-up of the last computeATMPeriodic call (verbosity-3
     /// profile only, no numerical effect). Claude Generated (Nov 2026).
@@ -229,26 +247,39 @@ private:
     // one accumulator set per block and reduce in block order, so energies, gradients, dE/dCN and dE/dq are
     // the same for every thread count (and run to run). Serial when m_threads <= 1.
     void runBlocks(int nblocks, const std::function<void(int)>& f);
+    /// Two-body energy of computeEnergyAndGradient() for per_reference_charge; adds to the given arrays (dEdq may be nullptr).
+    double perReferenceEnergy(const std::vector<int>& atoms, const Matrix& geometry_bohr, bool with_gradient, Matrix& gradient, Vector& dEdCN, Vector* dEdq,
+        const PBCUtils::LatticeImageList* images = nullptr, Eigen::Matrix3d* virial = nullptr);
+    std::vector<curcuma::cellsum::Rows> elementRows(const PBCUtils::LatticeImageList& images) const;   // the places of every element
     static int periodicBlockCount(int nat) { return nat < 32 ? nat : 32; }
 
     D4ParameterGenerator* m_data;  // non-owning
     D4Params m_params;
 
-    // WP2 (2026-06): per-geometry pair-list cache. computeEnergyAndGradient runs every
-    // SCF iteration with a FIXED geometry while only the SCF charges change; the pair
-    // list is geometry-only and (for the GFN2 per-reference path) its baked C6 is
-    // discarded and recomputed from the current charges in the loop — so regenerating it
-    // each iteration was pure waste (it repeats the same per-reference C6 weighting the
-    // loop already does). Cached here and reused until invalidatePairCache(). Only used
-    // when per_reference_charge (GFN2); the GFN-FF per-pair path does not call this method.
-    std::vector<GFNFFDispersion> m_pairs_cache;
-    bool m_pairs_cached = false;
+    // Two-body term with charge dependent references (d4_pair_kernel.h). The atoms have places sorted by element, every element starts at a
+    // multiple of 8 and is filled up with atoms far away and without weights. Claude Generated (Dec 2026).
+    struct Element {
+        int first, count, Z, refs;   ///< first place, places with filling, atomic number, reference states
+    };
+    void setPlaces(const std::vector<int>& atoms, const Matrix& geometry_bohr);
+    curcuma::d4pair::Kind kind(const Element& a, const Element& b) const;
+    std::vector<Element> m_elements;
+    std::vector<int> m_atom_at;             // atom at a place, -1: filling
+    Eigen::MatrixXd m_xyz_at;               // places x 3
+    Eigen::MatrixXd m_damping;              // A(r) of d4_pair_kernel.h, places x places, kept until invalidatePairCache()
+    bool m_damping_cached = false;
 
     // WP2-extension intra-evaluator parallelism (Claude Generated). m_pool is created
     // lazily for m_threads>1; reused across SCF iterations and geometry steps.
     int m_threads = 1;
     bool m_fast_pow = false;   // setFastPow(): ATM damping power from a per-pair table (native GFN2 default since Nov 30, 2026)
     std::unique_ptr<CxxThreadPool> m_pool;
+    Parallel m_parallel;
+    void onThreads(int n, const std::function<void(int, int)>& worker);
+    /// Table of the pairs for the three-body term, computeATM() with setFastPow (Claude Generated, Dec 2026).
+    struct FreeDelete { void operator()(void* p) const { std::free(p); } };
+    std::unique_ptr<void, FreeDelete> m_atm_pairs;   // from calloc; the table starts at the next multiple of 64 bytes
+    std::size_t m_atm_pairs_size = 0;
     double m_last_atm_setup_ms = 0.0;
 };
 

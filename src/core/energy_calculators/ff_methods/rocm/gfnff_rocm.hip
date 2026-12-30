@@ -10327,121 +10327,6 @@ __global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_check_dc6dcn_skip_final(
     }
 }
 
-// ============================================================================
-// WP6: Batched per-fragment EEQ kernels (nfrag > 1)
-// Claude Generated (May 2026)
-// ============================================================================
-
-/// sqrt(2/pi) — matches value in eeq_solver_gpu.cu
-__device__ constexpr double TSQRT2PI_FRAG = 0.797884560802866;
-
-__global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_eeq_build_fragment_matrices(
-    int           total_pairs,
-    const double* __restrict__ cx,
-    const double* __restrict__ cy,
-    const double* __restrict__ cz,
-    const double* __restrict__ alpha,
-    const double* __restrict__ gam,
-    const int*    __restrict__ frag_sizes,
-    const int*    __restrict__ frag_offsets_A,
-    const int*    __restrict__ frag_offsets_pair,
-    const int*    __restrict__ frag_atom_offsets,
-    const int*    __restrict__ frag_atom_map,
-    double*       __restrict__ d_A_blocks,
-    int           nfrag,
-    double        cutoff_sq)
-{
-    int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    if (tid >= total_pairs) return;
-
-    // Binary search: find which fragment this tid belongs to
-    int f = 0;
-    {
-        int lo = 0, hi = nfrag - 1;
-        while (lo < hi) {
-            int mid = (lo + hi) / 2;
-            if (frag_offsets_pair[mid + 1] <= tid)
-                lo = mid + 1;
-            else
-                hi = mid;
-        }
-        f = lo;
-    }
-
-    int local_tid  = tid - frag_offsets_pair[f];
-    int Nf         = frag_sizes[f];
-    int atom_start = frag_atom_offsets[f];
-
-    // Map local_tid → (li, lj) in lower triangle of the N_f×N_f block: li >= lj
-    int li = static_cast<int>((-1.0 + sqrt(1.0 + 8.0 * static_cast<double>(local_tid))) * 0.5);
-    while (li * (li + 1) / 2 > local_tid) --li;
-    while ((li + 1) * (li + 2) / 2 <= local_tid) ++li;
-    int lj = local_tid - li * (li + 1) / 2;
-
-    // Global atom indices
-    int gi = frag_atom_map[atom_start + li];
-    int gj = frag_atom_map[atom_start + lj];
-
-    // Base pointer for this fragment's N_f×N_f column-major block
-    double* Af = d_A_blocks + frag_offsets_A[f];
-
-    if (li == lj) {
-        Af[lj * Nf + li] = gam[gi] + TSQRT2PI_FRAG / sqrt(alpha[gi]);
-    } else {
-        double dx   = cx[gi] - cx[gj];
-        double dy   = cy[gi] - cy[gj];
-        double dz   = cz[gi] - cz[gj];
-        double r_sq = dx*dx + dy*dy + dz*dz;
-
-        if (cutoff_sq > 0.0 && r_sq > cutoff_sq) {
-            Af[lj * Nf + li] = 0.0;
-            Af[li * Nf + lj] = 0.0;
-        } else {
-            double r          = sqrt(r_sq);
-            const double asum = alpha[gi] + alpha[gj];
-            double val;
-            if (r_sq >= d_cff_x2 * asum) val = 1.0 / r;   // far field: erf == 1.0, bit-identical
-            else                     val = erf((1.0 / sqrt(asum)) * r) / r;
-            Af[lj * Nf + li] = val;  // lower triangle (col=lj, row=li)
-            Af[li * Nf + lj] = val;  // upper triangle (col=li, row=lj)
-        }
-    }
-}
-
-__global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_eeq_gather_rhs_fragments(
-    int           N,
-    const double* __restrict__ d_rhs_global,
-    const int*    __restrict__ frag_atom_map,
-    const int*    __restrict__ frag_atom_offsets,
-    const int*    __restrict__ frag_offsets_rhs,
-    const int*    __restrict__ frag_sizes,
-    double*       __restrict__ d_rhs_blocks,
-    int           nfrag)
-{
-    int k = blockIdx.x * blockDim.x + threadIdx.x;
-    if (k >= N) return;
-
-    // Binary search: find which fragment sorted position k belongs to
-    int f = 0;
-    {
-        int lo = 0, hi = nfrag - 1;
-        while (lo < hi) {
-            int mid = (lo + hi) / 2;
-            if (frag_atom_offsets[mid + 1] <= k)
-                lo = mid + 1;
-            else
-                hi = mid;
-        }
-        f = lo;
-    }
-
-    int local_k = k - frag_atom_offsets[f];
-    int gi      = frag_atom_map[k];
-
-    // Write to col0 of this fragment's RHS block (col1 = ones, pre-filled at topo upload)
-    d_rhs_blocks[frag_offsets_rhs[f] + local_k] = d_rhs_global[gi];
-}
-
 // ===================== workspace (cuda/ff_workspace_gpu.cu) ================
 #include "hip/hip_runtime.h"
 /*
@@ -10570,8 +10455,7 @@ static inline LaunchConfig getLaunchConfig64(long long n_elements, int block_siz
 // (__launch_bounds__(256, 4)). Caps blockSize at 256 so the runtime never
 // rejects the launch with hipErrorInvalidValue when adaptive logic would
 // pick 512 for n_elements >= 16384. Use this for: k_cn_compute_pairs,
-// k_logcn, k_check_dc6dcn_skip(+final), k_build_eeq_rhs,
-// k_eeq_build_fragment_matrices, k_eeq_gather_rhs_fragments.
+// k_logcn, k_check_dc6dcn_skip(+final), k_build_eeq_rhs.
 // Discovered May 2026: large mixture.xyz crashed Phase 1 because
 // k_cn_compute_pairs got block=512 from getLaunchConfig at 40907 pairs.
 static inline LaunchConfig getLaunchConfigLight(int n_elements, int block_size_override = 0) {

@@ -41,6 +41,8 @@ import subprocess
 import sys
 import tempfile
 
+BACKEND = os.environ.get("CURCUMA_TEST_GPU", os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"))  # GPU backend under test (cuda, rocm, sycl)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 TC = os.path.normpath(os.path.join(HERE, ".."))
 BOHR = 0.529177210903  # curcuma units.h
@@ -98,14 +100,13 @@ def plugin_dir(start, backend):
     for _ in range(4):  # dump_qm_energy lives in <build>/test_cases/qm_basis_embed
         cands.append(d)
         d = os.path.dirname(d)
-    lib = "libcurcuma_%s.so" % backend
-    return next((c for c in cands if c and os.path.exists(os.path.join(c, lib))), ""), cands
-
-
-def gpu_available(a):
-    """libcurcuma_<backend>.so in CURCUMA_PLUGIN_DIR or next to dump_qm_energy's build tree, and a device; else exit 77."""
-    pdir, cands = plugin_dir(a.dump, a.gpu_backend)
-    ok = bool(pdir) and device_present(a.gpu_backend)
+    pdir = next((c for c in cands if c and os.path.exists(os.path.join(c, "libcurcuma_%s.so" % BACKEND))), "")
+    ok = bool(pdir)
+    if ok:
+        try:
+            ok = subprocess.run(["nvidia-smi", "-L"] if BACKEND == "cuda" else ["true"], capture_output=True, text=True).returncode == 0
+        except OSError:
+            ok = False
     if not ok:
         print("skip: no %s plugin found (%s) or no %s device" % (a.gpu_backend.upper(), cands, a.gpu_backend.upper()))
         sys.exit(77)
@@ -120,7 +121,7 @@ def run_dump(dump, xyz, method, qm, gradient=False, threads=1, gpu=None, charge=
     if charge or spin:
         cmd += ["--charge", str(charge), "--spin", str(spin)]
     if gpu:
-        cmd += ["--gpu", GPU["backend"]]
+        cmd += ["--gpu", BACKEND]
     if gradient:
         cmd.append("--gradient")
     env = env_embedded()
@@ -255,9 +256,8 @@ def check_gpu(a):
                                 "-threads", str(a.threads)] + args + extra, capture_output=True, text=True, cwd=d,
                                env=env_embedded())
         return p.returncode, p.stdout + p.stderr
-    b = a.gpu_backend
-    rc, out = cli(["-gpu", b])
-    if "no GPU plugin" in out or "plugin" in out and "not found" in out or "no %s device" % b.upper() in out:
+    rc, out = cli(["-gpu", BACKEND])
+    if "no GPU plugin" in out or "plugin" in out and "not found" in out or "no CUDA device" in out:
         print(out[-2000:])
         print("skip: no usable %s plugin/device" % b.upper())
         sys.exit(77)
@@ -349,6 +349,7 @@ def main():
     if a.gpu_backend not in ("cuda", "rocm"):
         ap.error("--gpu-backend / CURCUMA_QM_GPU_BACKEND must be cuda or rocm, not " + a.gpu_backend)
     GPU["backend"] = a.gpu_backend
+    BACKEND = a.gpu_backend
     if a.gtol is None:
         a.gtol = 1e-11 if a.check == "kernel" else 1e-8
     if a.check == "gpudev" or a.gpu:

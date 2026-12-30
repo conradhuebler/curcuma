@@ -34,7 +34,7 @@ Known inconsistency inside this text: the d-shell bullet (June 2026) calls trans
   - **Integral setup** (Jul 2026): shell-pair-blocked overlap/multipole/gradient kernels — setup 209→91 ms, gfn2 total 1199→1083 ms on complex/231 — [docs/SQM_PERFORMANCE.md](SQM_PERFORMANCE.md)
   - **Integral numerics caveat**: those kernels are algebraically exact but ~1 ulp off the old values (GCC FMA contraction); energies bit-identical, gradients ≤1.7e-14 Eh/Bohr
   - **Eigensolvers**: opt-in `-eigensolver native|purify|lobpcg`, `CURCUMA_EIG_TRED2=blocked` (MKL-free / GPU-portable) — [docs/SQM_EIGENSOLVE_GPU.md](SQM_EIGENSOLVE_GPU.md)
-  - **Large systems**: `-large_system_mode fragments|dc|sparse` scales SCF past ~1000 atoms — [docs/SQM_LARGE_SYSTEMS.md](SQM_LARGE_SYSTEMS.md)
+  - **Large systems**: `-large_system_mode fragments|sparse` scales SCF past ~1000 atoms — [docs/SQM_LARGE_SYSTEMS.md](SQM_LARGE_SYSTEMS.md)
   - **SCF extrapolation**: `-scf_extrapolation aspc|gauss` cuts SCF iters in opt/MD (caffeine gfn2 215→90); experimental `xlbomd` = extended-Lagrangian MD — [docs/SQM_SCF_EXTRAPOLATION.md](SQM_SCF_EXTRAPOLATION.md)
   - **GPU backends** (`-gpu cuda|rocm|vulkan|auto`): all three device-resident through `-opt`/`-md`; ROCm has FP32 mixed-precision ON by default (real win), Vulkan is opt-in only (eigensolve-bound, no speedup). Detail in [docs/SQM_GPU.md](SQM_GPU.md) / [docs/SQM_ROCM.md](SQM_ROCM.md) / [docs/SQM_VULKAN.md](SQM_VULKAN.md); roadmap in [docs/SQM_GPU_ROADMAP.md](SQM_GPU_ROADMAP.md)
   - **GPU fallbacks are counted** (Sep 28, 2026, 🤖): summary after every run, `-gpu_strict true` = exit 3 at the first one (`src/core/gpu_fallback.h`, [docs/GPU_TUNING.md](GPU_TUNING.md) section 1)

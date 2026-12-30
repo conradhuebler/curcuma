@@ -24,25 +24,38 @@ source "$SCRIPT_DIR/../../test_utils.sh"
 TEST_NAME="confsearch - 05: cold-stage seed count + bias-density ranking"
 TEST_DIR="$SCRIPT_DIR"
 
+# all-anti n-octane: zigzag chain in the xz plane, C-C 1.53 A, C-C-C 111.5 degrees; the search optimises it first
+write_octane() {
+    LC_ALL=C awk 'BEGIN {
+        n = 8; th = 111.5 * atan2(0, -1) / 360; dx = 1.53 * sin(th); dz = 1.53 * cos(th)
+        print 3 * n + 2; print "n-octane, all-anti, constructed"
+        for (i = 0; i < n; i++) {
+            x = i * dx; z = (i % 2) * dz; s = (i % 2) ? 1 : -1
+            printf "C %.5f %.5f %.5f\n", x, 0, z
+            printf "H %.5f %.5f %.5f\n", x, 0.89, z + s * 0.63
+            printf "H %.5f %.5f %.5f\n", x, -0.89, z + s * 0.63
+            if (i == 0 || i == n - 1) printf "H %.5f %.5f %.5f\n", x + (i ? 0.9 : -0.9), 0, z - s * 0.62
+        }
+    }'
+}
+
 run_test() {
     cd "$TEST_DIR"
     cleanup_bmt_dirs
     rm -f on.log off.log stderr.log
     # startT 500 -> endT 300, deltaT 100: three stages, so the interpolation is checkable by hand
     # (factor 3 => 3 seeds at 500 K, 6 at 400 K, 9 at 300 K).
-    # Seed 55 since Dec 22, 2026 (42 and 99 no longer raise the seed count, every random-stream change moves this). Earlier: seed 42 had been replaced by 99 because f51f5200 (D4 C6 refreshed every step) made
-    # 42 collapse the 14-atom molecule to one minimum, so the seed count was never raised. After the
-    # devel/methods merge (CSVR distributions became per-instance members, which shifts the random
-    # stream) 42 satisfies all three conditions again and 99 does not. Measured over 8 seeds, only
-    # 42/55/101/777 do -- the test stays seed-fragile, a molecule with more minima is the robust fix.
+    # n-octane since Dec 29, 2026: butane (14 atoms) mostly collapsed to one minimum, then there is nothing to rank (2 of 12 seeds
+    # passed). Octane with 1500 fs passed with 40 of 40 seeds, with 400 fs with 20 of 24.
+    write_octane > input.xyz
     timeout 280 "$CURCUMA" -confsearch input.xyz -seed 55 -method gfnff \
-        -startT 500 -endT 300 -deltaT 100 -time 400 -repeat 1 -seed_rank 3 -threads 1 \
+        -startT 500 -endT 300 -deltaT 100 -time 1500 -repeat 1 -seed_rank 3 -threads 1 \
         -seed_rank_cold_factor 3.0 -seed_bias_penalty 20.0 -confgen_phase false \
         > on.log 2> stderr.log
     RUN_EXIT=$?
     cleanup_bmt_dirs
     timeout 280 "$CURCUMA" -confsearch input.xyz -method gfnff \
-        -startT 500 -endT 300 -deltaT 100 -time 400 -repeat 1 -seed_rank 3 -threads 1 \
+        -startT 500 -endT 300 -deltaT 100 -time 1500 -repeat 1 -seed_rank 3 -threads 1 \
         -confgen_phase false \
         > off.log 2>> stderr.log
     RUN_EXIT_OFF=$?

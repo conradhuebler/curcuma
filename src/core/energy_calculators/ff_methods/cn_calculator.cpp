@@ -36,7 +36,7 @@ std::vector<double> CNCalculator::calculateD3CN(
     const Eigen::MatrixXd& geometry,
     double k1,
     double k2,
-    double cn_cutoff_bohr)
+    double cn_cutoff_bohr, int threads)
 {
     // Calculate D3 coordination numbers using exponential counting function
     // Formula: CN_i = sum_{j≠i} 1 / (1 + exp(-k1 * (k2 * (R_cov_i + R_cov_j) / R_ij - 1)))
@@ -56,6 +56,11 @@ std::vector<double> CNCalculator::calculateD3CN(
 
     std::vector<double> cn_values(atoms.size(), 0.0);
 
+    // every CN is a sum of its own: the same bits for any number of threads (Dec 2026)
+    if (CurcumaLogger::get_verbosity() >= 3) threads = 1;   // messages in the order of the atoms
+#ifdef _OPENMP
+#pragma omp parallel for num_threads(threads) if (threads > 1) schedule(static)
+#endif
     for (size_t i = 0; i < atoms.size(); ++i) {
         int elem_i = atoms[i] - 1;  // Convert to 0-based
 
@@ -314,7 +319,7 @@ void CNCalculator::addD3CNGradient(
     double k1,
     double k2,
     double distance_unit_to_bohr,
-    double cn_cutoff_bohr)
+    double cn_cutoff_bohr, int threads)
 {
     // Reference: s-dftd3/src/dftd3/ncoord.f90 (add_coordination_number_derivs)
     // D3 exponential counting function:
@@ -338,13 +343,20 @@ void CNCalculator::addD3CNGradient(
     if (gradient_out.rows() != natoms || gradient_out.cols() != 3)
         gradient_out = Eigen::MatrixXd::Zero(natoms, 3);
 
+    // every atom collects its own gradient over all partners, in the order of a loop over pairs: the same bits as that loop for any
+    // number of threads (Dec 2026)
+#ifdef _OPENMP
+#pragma omp parallel for num_threads(threads) if (threads > 1) schedule(static)
+#endif
     for (int i = 0; i < natoms; ++i) {
         int elem_i = atoms[i] - 1;
         if (elem_i < 0 || elem_i >= static_cast<int>(COVALENT_RADII.size()))
             continue;
         double rcov_i = COVALENT_RADII[elem_i];
+        Eigen::RowVector3d own = gradient_out.row(i);
 
-        for (int j = i + 1; j < natoms; ++j) {
+        for (int j = 0; j < natoms; ++j) {
+            if (j == i) continue;
             int elem_j = atoms[j] - 1;
             if (elem_j < 0 || elem_j >= static_cast<int>(COVALENT_RADII.size()))
                 continue;
@@ -367,9 +379,9 @@ void CNCalculator::addD3CNGradient(
 
             double factor = (dEdcn(i) + dEdcn(j)) * dcount_dr / r;
             Eigen::Vector3d grad = factor * rij * distance_unit_to_bohr;
-            gradient_out.row(i) += grad.transpose();
-            gradient_out.row(j) -= grad.transpose();
+            own += grad.transpose();
         }
+        gradient_out.row(i) = own;
     }
 }
 

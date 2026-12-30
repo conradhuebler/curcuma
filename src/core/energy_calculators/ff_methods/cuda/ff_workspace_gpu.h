@@ -123,12 +123,18 @@ public:
     bool prepareDispSplit();
     void launchDispSplitHelpers(bool gradient);
     void appendDispSplitParts(void* stream);
-#ifdef USE_SYCL
     /// Dec 2026 (Claude Generated): start the helper devices on their part of the compact D4 list. Call after computeCN() and
     /// before prepareAndLaunchChargeIndependent(): their input copies would wait for the kernels launched there.
     void launchDispersionHelpersEarly(bool gradient);
-#endif
     std::string dispSplitStatus() const;
+    /// Claude Generated (Dec 2026): devices and calls of the compact-list D4 split; empty = not in use.
+    std::string compactDispSplitStatus() const;
+    /// Claude Generated (Dec 2026): start the helper devices on their ranges of the non-bonded repulsion and H-bond lists
+    /// (CUDA only, no-op elsewhere). Call with current coordinates and lists, before prepareAndLaunchChargeIndependent().
+    void launchListSplitHelpers(bool repulsion, bool hbonds);
+    bool repulsionEnabled() const { return m_repulsion_enabled; }
+    bool hbondEnabled() const { return m_hbond_enabled; }
+    std::string listSplitStatus() const;
 
     /// WP5-A: D2D path — charges already on GPU after GPU Schur complement.
     /// Enqueues a D2D copy on the main workspace stream; no H2D upload happens
@@ -276,6 +282,14 @@ public:
      * @param hb_case,hb_parent  optional host copies of case type and acceptor parent (verification)
      * @return number of triples
      */
+    /// Dec 2026, Claude Generated (SYCL, CUDA since Dec 26): the (H, B) list of the hydrogen-bond coordination number built on the device from the
+    /// triples, short (only pairs that can contribute until the CN pair list is rebuilt). hbAlphaDeviceReady() false: host path.
+    bool hbAlphaDeviceReady(const std::vector<Bond>& bonds, const std::vector<int>& atom_types);
+    void updateHBAlphaOnDevice(double max_disp_bohr);
+    bool hbAlphaOnDevice() const;
+    bool hbAlphaOutdated() const;   ///< the CN pair list was rebuilt since
+    void setHBTriplesOnHost(bool on);   ///< false: detectHBondsOnDevice() leaves hb_i, hb_j, hb_k empty
+
     int detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vector<int>& hb_i, std::vector<int>& hb_j,
                              std::vector<int>& hb_k, std::vector<int>* hb_case = nullptr,
                              std::vector<int>* hb_parent = nullptr);

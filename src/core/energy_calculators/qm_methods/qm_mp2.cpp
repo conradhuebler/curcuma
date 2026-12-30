@@ -14,6 +14,7 @@
  */
 
 #include "qm_mp2.h"
+#include "src/core/blas_threads.h"
 #include "qm_engine.h"
 #include "qm_gpu_mp2_backend.h"
 
@@ -228,6 +229,7 @@ const double* QMEngine::mp2HostTensor(const qmint::MP2Options& opt, qmint::MP2Re
 
 bool QMEngine::computeMP2(const qmint::MP2Options& opt, qmint::MP2Result& res)
 {
+    const curcuma::ScopedBlasThreads blas_threads(m_threads);   // BLAS and Eigen on -threads, not on every core
     res = qmint::MP2Result();
     if (cosxActive()) {  // Nov 2026: correlated methods need the exact-exchange reference
         CurcumaLogger::error("QM: MP2 is not implemented with -qm.exchange_method cosx (use -qm.exchange_method exact)");

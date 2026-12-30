@@ -135,6 +135,7 @@ static void mpPairGrad(
  * ------------------------------------------------------------------ */
 Matrix XTB::applyOrbitalHessian(const Matrix& z_ov) const
 {
+    const_cast<XTB*>(this)->carryEigenvectors();
     const int nao  = m_basis.nao;
     const int nsh  = m_basis.nsh;
     const int nat  = m_atomcount;
@@ -211,6 +212,7 @@ Matrix XTB::applyOrbitalHessian(const Matrix& z_ov) const
  * ------------------------------------------------------------------ */
 Matrix XTB::solveZVector(const Matrix& rhs_ov) const
 {
+    const_cast<XTB*>(this)->carryEigenvectors();
     const int nao  = m_basis.nao;
     const int nocc = static_cast<int>(std::floor(m_wfn.nocc / 2.0));
     const int nvirt = nao - nocc;
@@ -275,7 +277,9 @@ Matrix XTB::solveZVector(const Matrix& rhs_ov) const
  * ------------------------------------------------------------------ */
 void XTB::computeMullikenChargeResponse(const Vector& dEdq, Matrix& grad_out) const
 {
+    const_cast<XTB*>(this)->carryEigenvectors();
     ensureHostIntegrals(__func__);   // Claude Generated (Oct 2026): host copies of S/H0/L/gamma are lazy
+    const_cast<XTB*>(this)->completeH0();
     using namespace curcuma::xtb::gfn1_params;
     using namespace curcuma::xtb::gfn2_params;
 
@@ -739,6 +743,7 @@ bool XTB::computeScfJacobianResponse(const Vector& x_star, PrecondMatrix& J, std
 
     // 1. Orbitals of F(v(x*)).
     const Potential pot0 = scfPotentialAt(x_star);
+    completeH0();
     const Matrix F0 = buildFock(m_H0, m_S, pot0);
     m_eig_fp32 = false;
     if (!solveEigen(F0, m_S) || m_wfn.C.cols() != nao || m_wfn.eps.size() != nao || m_wfn.focc.size() != nao) {

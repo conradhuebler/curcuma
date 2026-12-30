@@ -256,6 +256,15 @@ endif()
 add_test(NAME gfnff_frag_charge_selection COMMAND test_frag_charge_selection 20000)
 set_tests_properties(gfnff_frag_charge_selection PROPERTIES TIMEOUT 300 LABELS "gfnff;frag_charge")
 
+# Claude Generated (Dec 2026): row kernels of the EEQ product, AVX-512 and AVX2 against the plain code, bit by bit
+add_executable(test_eeq_row_kernels unit/test_eeq_row_kernels.cpp)
+target_include_directories(test_eeq_row_kernels PRIVATE ${CMAKE_SOURCE_DIR})
+add_test(NAME eeq_row_kernels COMMAND test_eeq_row_kernels)
+set_tests_properties(eeq_row_kernels PROPERTIES TIMEOUT 60 LABELS "gfnff;eeq;unit")
+add_test(NAME gfnff_eeq_matrix_free COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_eeq_matrix_free.py
+    $<TARGET_FILE:curcuma> ${CMAKE_CURRENT_SOURCE_DIR}/structures/bulk/peo201-water500.xyz)
+set_tests_properties(gfnff_eeq_matrix_free PROPERTIES TIMEOUT 300 LABELS "gfnff;eeq")
+
 # Claude Generated (Oct 2026): -gpu backend vs EEQ solver names (rocm: auto/cholesky/ppcg/sytrf; vulkan: all) - name logic, no device.
 add_executable(test_eeq_gpu_supports unit/test_eeq_gpu_supports.cpp)
 target_link_libraries(test_eeq_gpu_supports curcuma_core)
@@ -714,6 +723,11 @@ if(USE_CUDA)
     endforeach()
     set_tests_properties(gfnff_gpu_tuned_ab_large PROPERTIES LABELS "gfnff_gpu;gpu;pbc")
 endif()
+# Claude Generated (Dec 2026): gfn1/gfn2 with d shells, blocks of atom pairs against the former loops
+find_package(Python3 COMPONENTS Interpreter)
+add_test(NAME xtb_pair_blocks_d
+         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_xtb_pair_blocks.py $<TARGET_FILE:curcuma> ${CMAKE_CURRENT_SOURCE_DIR}/structures)
+set_tests_properties(xtb_pair_blocks_d PROPERTIES TIMEOUT 300 LABELS "gfn1;gfn2")
 # Claude Generated (Dec 2026): Intel GPUs, docs/GFNFF_SYCL.md. Separate from USE_CUDA/USE_ROCM: only the plugin is tested.
 if(USE_SYCL)
     find_package(Python3 COMPONENTS Interpreter)
@@ -722,6 +736,23 @@ if(USE_SYCL)
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_sycl.py $<TARGET_FILE:curcuma>
                          ${CMAKE_CURRENT_SOURCE_DIR}/structures ${_m})
         set_tests_properties(gfnff_sycl_${_m} PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;sycl" SKIP_RETURN_CODE 77)
+    endforeach()
+    foreach(_m sp options open spin periodic md fd tight molecules distributed pieces host_integrals pattern_gfn2 pattern_gfn1)
+        add_test(NAME xtb_sycl_${_m}
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_xtb_sycl.py $<TARGET_FILE:curcuma>
+                         ${CMAKE_CURRENT_SOURCE_DIR}/structures ${_m})
+        set_tests_properties(xtb_sycl_${_m} PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "xtb_gpu;gpu;sycl" SKIP_RETURN_CODE 77)
+    endforeach()
+    # one calculator over 16 geometries (as -md) against fresh ones; the script only checks that a device is there
+    add_executable(test_xtb_gpu_series test_xtb_gpu_series.cpp)
+    target_include_directories(test_xtb_gpu_series PRIVATE ${CMAKE_SOURCE_DIR})
+    target_link_libraries(test_xtb_gpu_series PRIVATE curcuma_core)
+    foreach(_m gfn2 gfn1)
+        add_test(NAME xtb_sycl_series_${_m}
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_xtb_sycl.py $<TARGET_FILE:curcuma>
+                         ${CMAKE_CURRENT_SOURCE_DIR}/structures series_${_m} $<TARGET_FILE:test_xtb_gpu_series>)
+        set_tests_properties(xtb_sycl_series_${_m} PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "xtb_gpu;gpu;sycl" SKIP_RETURN_CODE 77
+            ENVIRONMENT "CURCUMA_PLUGIN_DIR=${CMAKE_BINARY_DIR}")
     endforeach()
     add_test(NAME gfnff_sycl_farfield
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_gpu_farfield.py $<TARGET_FILE:curcuma> sycl)
@@ -912,20 +943,27 @@ if(USE_PCH)
 endif()
 add_test(NAME native_eigensolver COMMAND test_native_eigensolver
          WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
-set_tests_properties(native_eigensolver PROPERTIES TIMEOUT 60 LABELS "native_xtb;eigensolver")
+# OMP_WAIT_POLICY=passive: with more threads than cores in several processes the spinning barriers of libgomp take 12 s instead of 0.8 s
+set_tests_properties(native_eigensolver PROPERTIES TIMEOUT 60 LABELS "native_xtb;eigensolver" ENVIRONMENT "OMP_WAIT_POLICY=passive")
 
 # Same binary, the alternative tridiagonalization backends (CURCUMA_EIG_TRED2):
 # 'blocked' = our MKL-free BLAS-3 panel reduction with compact-WY block-Q accumulation
 # (the GPU-portable kernel), 'scalar' = the unvectorized reference baseline. The default
-# run above covers Eigen's vectorized reduction. Claude Generated.
+# run above covers the solver in parts (symmetric_eigensolver.h), 'eigen' = Eigen's reduction, the path of small matrices. Claude Generated.
 add_test(NAME native_eigensolver_blocked COMMAND test_native_eigensolver
          WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(native_eigensolver_blocked PROPERTIES TIMEOUT 60
-    LABELS "native_xtb;eigensolver" ENVIRONMENT "CURCUMA_EIG_TRED2=blocked")
+    LABELS "native_xtb;eigensolver" ENVIRONMENT "CURCUMA_EIG_TRED2=blocked;OMP_WAIT_POLICY=passive")
 add_test(NAME native_eigensolver_scalar COMMAND test_native_eigensolver
          WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(native_eigensolver_scalar PROPERTIES TIMEOUT 60
-    LABELS "native_xtb;eigensolver" ENVIRONMENT "CURCUMA_EIG_TRED2=scalar")
+    LABELS "native_xtb;eigensolver" ENVIRONMENT "CURCUMA_EIG_TRED2=scalar;OMP_WAIT_POLICY=passive")
+foreach(variant "eigen;CURCUMA_EIG_TRED2=eigen" "avx2;CURCUMA_SIMD=avx2" "plain;CURCUMA_SIMD=plain")
+    list(GET variant 0 name)
+    list(GET variant 1 setting)
+    add_test(NAME native_eigensolver_${name} COMMAND test_native_eigensolver WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(native_eigensolver_${name} PROPERTIES TIMEOUT 60 LABELS "native_xtb;eigensolver" ENVIRONMENT "${setting};OMP_WAIT_POLICY=passive")
+endforeach()
 
 # Claude Generated (Jun 2026): 0 K density-matrix purification kernel (the GEMM-only
 # `-eigensolver purify` density path) vs the occupied-subspace projector from Eigen.
@@ -1427,7 +1465,7 @@ if(USE_PCH)
 endif()
 add_test(NAME lobpcg COMMAND test_lobpcg
          WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
-set_tests_properties(lobpcg PROPERTIES TIMEOUT 60 LABELS "native_xtb;eigensolver;lobpcg")
+set_tests_properties(lobpcg PROPERTIES ENVIRONMENT "GOMP_SPINCOUNT=1000" TIMEOUT 60 LABELS "native_xtb;eigensolver;lobpcg")
 
 # Claude Generated (2026, AP ∂q/∂x — Phase 1): D4 dE/dq analytical-vs-FD test
 add_executable(test_d4_dedq unit/test_d4_dedq.cpp)
@@ -1450,14 +1488,25 @@ add_test(NAME xtb_cpscf COMMAND test_xtb_cpscf
 set_tests_properties(xtb_cpscf PROPERTIES TIMEOUT 120 LABELS "cpscf;native_xtb")
 
 # Claude Generated (large_system_mode, Jun 2026): native-GFN large-system modes
-# (-large_system_mode fragments|dc|sparse) fast-proxy regression on caffeine —
+# (-large_system_mode fragments|sparse) fast-proxy regression on caffeine —
 # each mode vs its exact/known dense limit + the default path unchanged, plus
-# the -eigensolver propagation through fragments/dc. See docs/SQM_LARGE_SYSTEMS.md.
+# the -eigensolver propagation through fragments. See docs/SQM_LARGE_SYSTEMS.md.
 add_test(NAME large_system_modes
          COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/scripts/large_system_modes.sh
                  $<TARGET_FILE:curcuma> ${CMAKE_CURRENT_BINARY_DIR}/molecules/larger
          WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(large_system_modes PROPERTIES TIMEOUT 180 LABELS "large_system;native_xtb")
+
+# Claude Generated (Dec 2026): -large_system_mode local (localised occupied orbitals) against the SCF without the
+# approximation and against finite differences. Exit 77 = no AVX-512. docs/SQM_LOCAL_DENSITY_2026-12.md
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME xtb_local_density
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/xtb_local_density.py
+                     $<TARGET_FILE:curcuma> ${CMAKE_CURRENT_SOURCE_DIR}/molecules/larger/complex.xyz
+                     ${CMAKE_CURRENT_SOURCE_DIR}/molecules/larger/triose.xyz)
+    set_tests_properties(xtb_local_density PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77 LABELS "large_system;native_xtb")
+endif()
 
 # Claude Generated: CLI argument validation test suite (October 2025)
 # Include comprehensive Bash-based CLI tests for all capabilities
@@ -1630,6 +1679,24 @@ if(Python3_Interpreter_FOUND)
                          ${CMAKE_CURRENT_BINARY_DIR}/molecules/larger/polymer_2x.xyz)
         set_tests_properties(gfnff_gpu_split_equals_single
             PROPERTIES TIMEOUT 600 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu" SKIP_RETURN_CODE 77)
+
+        # Claude Generated (Dec 2026): FP32 tile split (cuda_eeq_fp32) with the compact D4 list on the second device
+        add_test(NAME gfnff_gpu_split_fp32_tiles
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_gpu_split.py
+                         $<TARGET_FILE:curcuma>
+                         ${CMAKE_CURRENT_BINARY_DIR}/molecules/larger/polymer_2x.xyz fp32)
+        set_tests_properties(gfnff_gpu_split_fp32_tiles
+            PROPERTIES TIMEOUT 600 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu" SKIP_RETURN_CODE 77)
+
+        # Claude Generated (Dec 2026): the opt-in kernels of the multi-GPU split against the default ones and against FD
+        add_test(NAME gfnff_gpu_split_optin_gradient
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_gpu_optin.py
+                         $<TARGET_FILE:curcuma>
+                         ${CMAKE_CURRENT_BINARY_DIR}/molecules/larger/polymer_2x.xyz)
+        set_tests_properties(gfnff_gpu_split_optin_gradient
+            PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;gradient" SKIP_RETURN_CODE 77)
 
         # Claude Generated (Oct 2026): -gfnff.charge_groups (file/auto/ionpairs) and -gfnff.cn_zero_guard on the CUDA
         # path without CPU fallback (-gpu_strict true): gradient and MD charges against the CPU method. Skipped (77)
@@ -1879,6 +1946,12 @@ add_executable(config_manager_types_test unit/config_manager_types_test.cpp)
 target_link_libraries(config_manager_types_test curcuma_core)
 add_test(NAME config_manager_types COMMAND config_manager_types_test)
 set_tests_properties(config_manager_types PROPERTIES TIMEOUT 60 LABELS "unit;routing")
+
+# Claude Generated (Dec 2026): ScopedBlasThreads restores the thread counts of OpenMP and MKL
+add_executable(blas_threads_test unit/blas_threads_test.cpp)
+target_link_libraries(blas_threads_test curcuma_core)
+add_test(NAME blas_threads COMMAND blas_threads_test)
+set_tests_properties(blas_threads PROPERTIES TIMEOUT 60 LABELS "unit")
 
 # Claude Generated (Nov 2026): golden test for CLI2Json routing (docs/debt_2026-11/PARAMS.md, step 0)
 add_executable(cli_parser_test cli_parser/cli_parser_test.cpp)

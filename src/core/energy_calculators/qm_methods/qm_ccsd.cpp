@@ -24,6 +24,7 @@
  */
 
 #include "qm_ccsd.h"
+#include "src/core/blas_threads.h"
 #include "qm_engine.h"
 #include "qm_mp2.h"
 
@@ -714,6 +715,7 @@ void ccsdSolve(const CCSDIntegrals& I, const CCSDOptions& opt, int threads, CCSD
 // Claude Generated (Oct 2026, WP13). Needs a converged closed-shell RHF with exact integrals.
 bool QMEngine::computeCCSD(const qmint::CCSDOptions& opt, qmint::CCSDResult& res)
 {
+    const curcuma::ScopedBlasThreads blas_threads(m_threads);   // BLAS and Eigen on -threads, not on every core
     res = qmint::CCSDResult();
     if (cosxActive()) {  // Nov 2026: correlated methods need the exact-exchange reference
         CurcumaLogger::error("QM: CCSD is not implemented with -qm.exchange_method cosx (use -qm.exchange_method exact)");

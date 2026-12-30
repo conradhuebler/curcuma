@@ -17,6 +17,8 @@ Exit 77 (ctest SKIP) when no CUDA plugin / device is usable (--gpu rocm: also wh
 """
 import argparse, os, re, subprocess, sys
 
+BACKEND = os.environ.get("CURCUMA_TEST_GPU", os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"))  # GPU backend under test (cuda, rocm, sycl)
+
 ap = argparse.ArgumentParser()
 ap.add_argument("--curcuma", required=True)
 ap.add_argument("--xyz", required=True)
@@ -87,12 +89,11 @@ def run(gpu, check, extra):
     return float(m.group(1)), txt
 
 
-e_gpu, txt = run(a.gpu, True, a.extra)
-skip_missing_entry(txt, f"integral-direct J/K on {a.gpu}", ["create_qm_direct_jk_spin"])
+e_gpu, txt = run(BACKEND, True, a.extra)
 if "no GPU plugin" in txt or "not loadable" in txt:
     print(f"no usable {a.gpu.upper()} device/plugin: skipped")
     sys.exit(77)
-if f"integral-direct J/K on {a.gpu}" not in txt:
+if "integral-direct J/K on " + BACKEND not in txt:
     print(txt[-3000:])
     sys.exit("the device integral-direct path (Q-G3) did not run")
 if "GPU fallbacks during this run" in txt:

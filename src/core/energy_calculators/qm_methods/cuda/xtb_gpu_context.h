@@ -181,6 +181,14 @@ public:
     /// uses this W instead of building one from C (one-shot flag).
     bool spinWeightedDensity(const double* we_a, int ncol_a, const double* we_b, int ncol_b,
                              const double* u_ao, int n);
+    /// Claude Generated (Dec 2026), Intel GPUs only: each spin (0 = alpha, 1 = beta) as a closed shell with 2 n_s electrons in its own Fock matrix, with
+    /// orbitals, density and rotation steps of its own. spinChannelSolve: Fock matrix of the potential v, orbitals and density. The populations,
+    /// the band energy and the moments are those of P = (P_a + P_b)/2 and Pm = (P_a - P_b)/2. See Impl::SpinChannel.
+    bool useSpinChannels(double n_alpha, double n_beta, double Tele, double last_dq, bool first);
+    bool spinChannelSolve(int spin, const double* v_ao, const double* v_dp, const double* v_qp, int n, int nat, double* eps, bool fp32);
+    bool spinChannelPopulations(int n, double* pop_ao, double* spop_ao, double* band);
+    bool spinChannelMoments(int nat, double* dp_at, double* qp_at);
+    bool spinChannelEnergies(double* eps_a, double* eps_b, int n);   ///< after residentFinalizeSpin
 
     /* ----- Device-side integral build (Stage 3) -------------------------- *
      * Move the one-time-per-geometry integral build (CN, self-energies, S, H0,
@@ -297,6 +305,19 @@ public:
     /// and whenever the HOMO-LUMO gap estimate is small against kT or a rotation is large.
     /// fp64: also in FP64 steps (the whole SCF where mixed precision is off, the final steps otherwise).
     void setPseudoDiagonalisation(bool on, double max_dq, int max_steps, bool fp64 = false);
+    /// Claude Generated (Dec 2026): FP64 pseudo steps only from n basis functions on (0 = always). SYCL default: smaller matrices
+    /// are solved faster on the host.
+    void setPairKernels(bool on);   ///< shell-pair and atom-pair kernels of Dec 2026 (-gpu_pair_kernels), before the first geometry
+    bool pairKernels() const;
+    bool orbitalsAreEigenvectors() const;   ///< see GpuScfBackend
+    bool residentDensityDiagonal(double* diagonal, int n);   ///< see GpuScfBackend::densityDiagonal
+    void setPseudoFp64MinNao(int n);
+    /// Claude Generated (Dec 2026): allow the FP64 pseudo step for the occupied orbitals only (Intel GPUs; no effect elsewhere).
+    /// Off for tight SCF thresholds, see pseudoDiagStepOcc64.
+    void setPseudoOccupiedOnly(bool on);
+    /// Claude Generated (Dec 2026): FP32 pseudo steps also for max|dq| between the limit of setPseudoDiagonalisation and dq, but only
+    /// from 1000 basis functions on, with a gap above 0.05 Eh and rotation angles below 0.05 (0 = off). Replaces full solves of the first iterations.
+    void setPseudoEarlyMaxDq(double dq);
     /// Pseudo-diagonalisation steps taken / tried and rejected since the last beginResidentLoop.
     /// Claude Generated (Nov 2026, WP-PERIODIC-XTB G1c): see GpuScfBackend::setHostLoopPseudo.
     void setHostLoopPseudo(bool on, int n, double n_elec, int nocc_pairs, double Tele, double last_dq);
@@ -596,7 +617,10 @@ public:
      * Upload the nat×nat Born interaction matrix B (keps-scaled, symmetric) once per
      * geometry, after beginPotential; the device build then adds v_at += B·q_at so the
      * GFN2 device/resident SCF feels the reaction field (GFN2 Mulliken charges). */
-    bool beginSolvation(int nat, const double* born_mat);
+    bool beginSolvation(int nat, const double* born_mat, const double* v_shift = nullptr);   ///< v_shift: GFN1, B cm5 (Dec 2026)
+    /// GFN2 potential of the given charges and moments, built on the device and downloaded (Claude Generated, Dec 2026).
+    bool residentPotential(const double* q_sh, const double* dp_at, const double* qp_at, const double* W, const double* dWq, int n,
+                           double* v_sh, double* v_at, double* v_dp, double* v_qp);
 
     /// Per SCF iteration: build v_sh (γ·q_sh + shell third-order) + the multipole
     /// v_dp/v_qp + v_at scalar shift + the resident D4 dE/dq, expand v_ao, fold into
@@ -755,6 +779,12 @@ private:
     bool densityPatternDistributed(int n, int ncol, bool for_weighted_density = false);
     // Storage-independent building blocks (dense or screened). Claude Generated (Sep 2026).
     bool buildFockIntoC(int n, bool multipole);
+    bool rotatedWeightedDensity(int n, const double* we, int ncol, bool multipole);
+#ifdef USE_SYCL
+    const double* fockTimesC(int n, int no, bool multipole);
+    bool splitSolve(bool fp32);                          // orbitals split over several cards, sycl/xtb_split.h
+    bool splitWeightedDensity(int n, bool multipole);
+#endif
     bool populationsAndBand(int n, double* band_out);
     bool multipoleMomentsResident(int n, int nat);
     bool ensureDenseDensity(int n);
@@ -799,6 +829,9 @@ private:
     bool residentDensityResident(int n, int ncol, double* band_out);
 
     struct Impl;
+    bool spinChannelDensity(int n);   // Intel GPUs only, see useSpinChannels
+    bool spinChannelWeightedDensity(const double* u_ao, int n);
+    bool spinChannelFinalize(double* P, double* Pm, double* Ca, double* Cb, int n);
     std::unique_ptr<Impl> m_impl;
 };
 

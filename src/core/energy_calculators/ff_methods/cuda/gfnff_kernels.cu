@@ -2745,7 +2745,7 @@ __device__ void add_grad_shared(double* grad, int a, double fx, double fy, doubl
 // through add_grad_shared_cu; SH = false instantiates the former statements.
 #ifndef USE_SYCL
 __device__ void add_grad_shared_cu(double* grad, int a, double fx, double fy, double fz);
-template <bool PBC, bool VIR, bool SH = false>
+template <bool PBC, bool VIR, bool SH = false, bool REST = false>   // REST: skip the entries of k_hbonds_c12_cu
 #else
 template <bool PBC, bool VIR>
 #endif
@@ -2795,11 +2795,15 @@ __device__ __forceinline__ void k_hbonds_body(
 #ifdef USE_SYCL
     int sA = -1, sB = -1, sH = -1;   // atoms and forces of this lane for the sums after the term
     double sF[9] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    if (tid < n) {
 #else
     [[maybe_unused]] int sA = -1, sH = -1;   // SH only
     [[maybe_unused]] double sF[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    bool mine = tid < n;
+    if constexpr (REST)
+        if (mine) mine = !(case_type[tid] <= 2 && (case_type[tid] < 2 || nb_B_count[tid] <= 4));
+    if (mine) {
 #endif
-    if (tid < n) {
 
     // Constants
     const double HB_SCUT_D = 22.0;
@@ -5666,7 +5670,7 @@ __global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_check_dc6dcn_skip_final(
 }
 
 // ============================================================================
-// WP6: Batched per-fragment EEQ kernels (nfrag > 1)
+// Per-fragment EEQ blocks (block-Jacobi preconditioner of pcg)
 // Claude Generated (May 2026)
 // ============================================================================
 
@@ -5745,40 +5749,6 @@ __global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_eeq_build_fragment_matrices(
             Af[li * Nf + lj] = val;  // upper triangle (col=li, row=lj)
         }
     }
-}
-
-__global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_eeq_gather_rhs_fragments(
-    int           N,
-    const double* __restrict__ d_rhs_global,
-    const int*    __restrict__ frag_atom_map,
-    const int*    __restrict__ frag_atom_offsets,
-    const int*    __restrict__ frag_offsets_rhs,
-    const int*    __restrict__ frag_sizes,
-    double*       __restrict__ d_rhs_blocks,
-    int           nfrag)
-{
-    int k = blockIdx.x * blockDim.x + threadIdx.x;
-    if (k >= N) return;
-
-    // Binary search: find which fragment sorted position k belongs to
-    int f = 0;
-    {
-        int lo = 0, hi = nfrag - 1;
-        while (lo < hi) {
-            int mid = (lo + hi) / 2;
-            if (frag_atom_offsets[mid + 1] <= k)
-                lo = mid + 1;
-            else
-                hi = mid;
-        }
-        f = lo;
-    }
-
-    int local_k = k - frag_atom_offsets[f];
-    int gi      = frag_atom_map[k];
-
-    // Write to col0 of this fragment's RHS block (col1 = ones, pre-filled at topo upload)
-    d_rhs_blocks[frag_offsets_rhs[f] + local_k] = d_rhs_global[gi];
 }
 
 // ============================================================================

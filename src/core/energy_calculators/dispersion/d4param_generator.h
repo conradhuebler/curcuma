@@ -68,7 +68,8 @@ public:
     /// Claude Generated (Oct 2026): use this covalent CN (one atom each) in the next GenerateParameters() instead of
     /// the host O(N^2) loop; consumed once. Only honoured with setD4CovalentCN(true).
     void setPrecomputedCovalentCN(std::vector<double> cn) { m_precomputed_cn = std::move(cn); }
-    void GenerateParameters(const std::vector<int>& atoms, const Matrix& geometry_bohr);
+    /// threads: of the covalent CN (setD4CovalentCN), the results do not depend on it
+    void GenerateParameters(const std::vector<int>& atoms, const Matrix& geometry_bohr, int threads = 1);
     json getParameters() const { return m_parameters; }
 
     /**
@@ -393,6 +394,7 @@ public:
         m_pair_eval_cutoff_bohr = c;
         m_pair_build_cutoff_nonpbc_bohr = std::max(static_cast<double>(PAIR_BUILD_CUTOFF_BOHR), c);
     }
+    double pairEvalCutoffBohr() const { return m_pair_eval_cutoff_bohr; }
 
     // Claude Generated (Apr 2026): P1a — CN-change threshold cache for Gaussian weights
     // Skip recomputation of gw/dgw/dc6dcn when CN changes < d4_cn_cache_threshold (MD optimization)

@@ -100,7 +100,7 @@ target_compile_features(diag_curcuma_atomic_c6 PRIVATE cxx_std_17)
 # === Multi-step SCC extrapolation (Claude Generated, June 2026) ===========
 # Self-contained (reads committed xyz, no tblite dumps): drives the native
 # GFN1/GFN2 SCF along a smooth interpolated trajectory and checks that the
-# opt-in aspc/gauss SCC extrapolation (a) lands on the same fixpoint as the
+# opt-in aspc/gauss/local SCC extrapolation (a) lands on the same fixpoint as the
 # 1-step warm-start and (b) does not cost more SCF iterations. Run via:
 #   ctest -L scf_extrapolation
 add_executable(test_xtb_scf_extrapolation test_xtb_scf_extrapolation.cpp)
@@ -117,6 +117,99 @@ add_test(
         ${CMAKE_CURRENT_BINARY_DIR}/molecules/caffeine.opt.xyz
 )
 set_tests_properties(scf_extrapolation_caffeine PROPERTIES TIMEOUT 120 LABELS "scf_extrapolation")
+
+# Own AVX-512 matrix products (avx512_product.h) against plain loops (Claude Generated, Dec 2026)
+find_package(Threads REQUIRED)
+add_executable(test_avx512_product test_avx512_product.cpp)
+target_link_libraries(test_avx512_product PRIVATE Threads::Threads)
+if(OpenMP_CXX_FOUND)
+    target_link_libraries(test_avx512_product PRIVATE OpenMP::OpenMP_CXX)
+endif()
+target_include_directories(test_avx512_product PRIVATE ${CMAKE_SOURCE_DIR})
+target_compile_features(test_avx512_product PRIVATE cxx_std_17)
+add_test(NAME avx512_product COMMAND test_avx512_product)
+set_tests_properties(avx512_product PROPERTIES TIMEOUT 60 LABELS "scf_extrapolation")
+add_test(NAME avx512_product_avx2 COMMAND test_avx512_product)
+set_tests_properties(avx512_product_avx2 PROPERTIES TIMEOUT 60 ENVIRONMENT "CURCUMA_SIMD=avx2" LABELS "scf_extrapolation")
+
+# Its divide and conquer for tridiagonal matrices (avx512_divide_conquer.h), LAPACK through curcuma_core (Claude Generated, Dec 2026)
+add_executable(test_avx512_divide_conquer test_avx512_divide_conquer.cpp)
+target_link_libraries(test_avx512_divide_conquer PRIVATE curcuma_core)
+if(OpenMP_CXX_FOUND)
+    target_link_libraries(test_avx512_divide_conquer PRIVATE OpenMP::OpenMP_CXX)
+endif()
+target_include_directories(test_avx512_divide_conquer PRIVATE ${CMAKE_SOURCE_DIR})
+target_compile_features(test_avx512_divide_conquer PRIVATE cxx_std_17)
+add_test(NAME avx512_divide_conquer COMMAND test_avx512_divide_conquer)
+set_tests_properties(avx512_divide_conquer PROPERTIES TIMEOUT 120 LABELS "scf_extrapolation")
+add_test(NAME avx512_divide_conquer_avx2 COMMAND test_avx512_divide_conquer)
+set_tests_properties(avx512_divide_conquer_avx2 PROPERTIES TIMEOUT 120 ENVIRONMENT "CURCUMA_SIMD=avx2" LABELS "scf_extrapolation")
+
+# Inverse Cholesky factor in one pass (avx512_inverse_factor.h) (Claude Generated, Dec 2026)
+add_executable(test_avx512_inverse_factor test_avx512_inverse_factor.cpp)
+target_link_libraries(test_avx512_inverse_factor PRIVATE curcuma_core)
+target_include_directories(test_avx512_inverse_factor PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/external)
+target_compile_features(test_avx512_inverse_factor PRIVATE cxx_std_17)
+add_test(NAME avx512_inverse_factor COMMAND test_avx512_inverse_factor)
+set_tests_properties(avx512_inverse_factor PROPERTIES TIMEOUT 60 LABELS "scf_extrapolation")
+add_test(NAME avx512_inverse_factor_avx2 COMMAND test_avx512_inverse_factor)
+set_tests_properties(avx512_inverse_factor_avx2 PROPERTIES TIMEOUT 60 ENVIRONMENT "CURCUMA_SIMD=avx2" LABELS "scf_extrapolation")
+
+# Eigensolve in parts (xtb_eigen_split.cpp): all orbitals made on demand (Claude Generated, Dec 2026)
+add_executable(test_xtb_eigen_split test_xtb_eigen_split.cpp)
+target_link_libraries(test_xtb_eigen_split PRIVATE curcuma_core)
+target_include_directories(test_xtb_eigen_split PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/external)
+target_compile_features(test_xtb_eigen_split PRIVATE cxx_std_17)
+foreach(_split_method gfn1 gfn2)
+    add_test(NAME xtb_eigen_split_${_split_method}
+        COMMAND test_xtb_eigen_split ${_split_method} ${CMAKE_SOURCE_DIR}/test_cases/structures/clusters/jl22-bgal.xtb-gfn2-opt.xyz)
+    set_tests_properties(xtb_eigen_split_${_split_method} PROPERTIES TIMEOUT 120 LABELS "scf_extrapolation;${_split_method}")
+    add_test(NAME xtb_eigen_split_avx2_${_split_method} COMMAND test_xtb_eigen_split ${_split_method} ${CMAKE_SOURCE_DIR}/test_cases/structures/clusters/jl22-bgal.xtb-gfn2-opt.xyz)
+    set_tests_properties(xtb_eigen_split_avx2_${_split_method} PROPERTIES TIMEOUT 120 ENVIRONMENT "CURCUMA_SIMD=avx2" LABELS "scf_extrapolation;${_split_method}")
+endforeach()
+
+# FP64 iterations by rotation of the FP32 orbitals against eigensolves, equal runs bitwise equal (Claude Generated, Dec 2026)
+add_executable(test_xtb_fp64_refine test_xtb_fp64_refine.cpp)
+target_link_libraries(test_xtb_fp64_refine PRIVATE curcuma_core)
+target_include_directories(test_xtb_fp64_refine PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/external)
+target_compile_features(test_xtb_fp64_refine PRIVATE cxx_std_17)
+foreach(_split_method gfn1 gfn2)
+    add_test(NAME xtb_fp64_refine_${_split_method}
+        COMMAND test_xtb_fp64_refine ${_split_method} ${CMAKE_SOURCE_DIR}/test_cases/structures/clusters/jl22-bgal.xtb-gfn2-opt.xyz)
+    add_test(NAME xtb_fp64_refine_cation_${_split_method}
+        COMMAND test_xtb_fp64_refine ${_split_method} ${CMAKE_SOURCE_DIR}/test_cases/structures/clusters/jl22-bgal.xtb-gfn2-opt.xyz 1 1)
+    add_test(NAME xtb_fp64_refine_triplet_${_split_method}
+        COMMAND test_xtb_fp64_refine ${_split_method} ${CMAKE_SOURCE_DIR}/test_cases/structures/clusters/jl22-bgal.xtb-gfn2-opt.xyz 0 2)
+    # spin polarisation: eigensolve in parts of both Fock matrices, gradient against differences
+    add_test(NAME xtb_spin_split_${_split_method}
+        COMMAND test_xtb_fp64_refine ${_split_method} ${CMAKE_SOURCE_DIR}/test_cases/structures/clusters/jl22-bgal.xtb-gfn2-opt.xyz 1 1 spin)
+    set_tests_properties(xtb_spin_split_${_split_method} xtb_fp64_refine_${_split_method} xtb_fp64_refine_cation_${_split_method} xtb_fp64_refine_triplet_${_split_method} PROPERTIES PROCESSORS 4 ENVIRONMENT "GOMP_SPINCOUNT=1000" TIMEOUT 120 LABELS "scf_extrapolation;${_split_method}")
+    # the same with the AVX2 kernels (simd_level.h)
+    add_test(NAME xtb_fp64_refine_avx2_${_split_method} COMMAND test_xtb_fp64_refine ${_split_method} ${CMAKE_SOURCE_DIR}/test_cases/structures/clusters/jl22-bgal.xtb-gfn2-opt.xyz)
+    add_test(NAME xtb_fp64_refine_cation_avx2_${_split_method} COMMAND test_xtb_fp64_refine ${_split_method} ${CMAKE_SOURCE_DIR}/test_cases/structures/clusters/jl22-bgal.xtb-gfn2-opt.xyz 1 1)
+    add_test(NAME xtb_spin_split_avx2_${_split_method} COMMAND test_xtb_fp64_refine ${_split_method} ${CMAKE_SOURCE_DIR}/test_cases/structures/clusters/jl22-bgal.xtb-gfn2-opt.xyz 1 1 spin)
+    set_tests_properties(xtb_fp64_refine_avx2_${_split_method} xtb_fp64_refine_cation_avx2_${_split_method} xtb_spin_split_avx2_${_split_method} PROPERTIES PROCESSORS 4 ENVIRONMENT "GOMP_SPINCOUNT=1000;CURCUMA_SIMD=avx2" TIMEOUT 120 LABELS "scf_extrapolation;${_split_method}")
+endforeach()
+
+# -scf_carry_orbitals: carried orbitals against eigensolves over several geometries (Claude Generated, Dec 2026)
+add_executable(test_xtb_carry_orbitals test_xtb_carry_orbitals.cpp)
+target_link_libraries(test_xtb_carry_orbitals PRIVATE curcuma_core)
+target_include_directories(test_xtb_carry_orbitals PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/external)
+target_compile_features(test_xtb_carry_orbitals PRIVATE cxx_std_17)
+foreach(_carry_mol medium/caffeine clusters/jl22-bgal.xtb-gfn2-opt)
+    foreach(_carry_method gfn1 gfn2)
+        get_filename_component(_carry_name ${_carry_mol} NAME)
+        string(REGEX REPLACE "[.].*" "" _carry_name ${_carry_name})
+        add_test(NAME xtb_carry_orbitals_${_carry_name}_${_carry_method}
+            COMMAND test_xtb_carry_orbitals ${_carry_method} ${CMAKE_SOURCE_DIR}/test_cases/structures/${_carry_mol}.xyz)
+        set_tests_properties(xtb_carry_orbitals_${_carry_name}_${_carry_method} PROPERTIES ENVIRONMENT "GOMP_SPINCOUNT=1000" TIMEOUT 300 LABELS "scf_extrapolation;${_carry_method}")
+    endforeach()
+endforeach()
+foreach(_carry_method gfn1 gfn2)   # the code without blocks of atom pairs, which the processor with AVX-512 products does not take by itself
+    add_test(NAME xtb_carry_orbitals_dense_${_carry_method}
+        COMMAND test_xtb_carry_orbitals ${_carry_method} ${CMAKE_SOURCE_DIR}/test_cases/structures/clusters/jl22-bgal.xtb-gfn2-opt.xyz 5 dense)
+    set_tests_properties(xtb_carry_orbitals_dense_${_carry_method} PROPERTIES PROCESSORS 4 ENVIRONMENT "GOMP_SPINCOUNT=1000" TIMEOUT 300 LABELS "scf_extrapolation;${_carry_method}")
+endforeach()
 
 # Per-molecule ctest entries — track the GFN2 D4 SCF potential vs tblite. Each
 # tolerance is set just above the current state so the suite is green now, and

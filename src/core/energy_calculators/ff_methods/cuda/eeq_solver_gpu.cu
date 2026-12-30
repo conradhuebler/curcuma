@@ -108,8 +108,8 @@ struct EEQSolverGPUImpl {
     /// streams: they are ordered against the legacy default stream but not against each other. A device-RHS
     /// solve that launches its matrix build as the first operation on `stream` therefore needs this wait; the
     /// paths that start with a blocking cudaMemcpy get it implicitly. Measured before this call was added to
-    /// the lu and batched paths: water dimer MD with a second GPU job on the same card gave 29 and 22 different
-    /// trajectories in 40 runs for `lu` and `batched`, 1 for the others.
+    /// the lu path: water dimer MD with a second GPU job on the same card gave 29 different trajectories in 40
+    /// runs for `lu`, 1 for the others.
     /// `allow_input_event`: use the workspace's input-ready event (K3) instead of the legacy barrier, only valid
     /// for the paths that need nothing the event does not cover (the projected PCG).
     void orderAfterWorkspace(bool allow_input_event)
@@ -153,7 +153,7 @@ struct EEQSolverGPUImpl {
     long split_matvecs = 0, split_builds = 0;
     // Claude Generated (Dec 2026): tile split of the FP32 matrix mode (cuda_eeq_fp32 with gpu_split_devices). Each device
     // multiplies a contiguous range of the 128 x 128 tiles of the lower triangle and stores it (2 N^2 / n_gpu bytes per
-    // device) unless free_mode is 1. Used only after setTileSplit(true) (SYCL backend; not run on CUDA). split_N stays 0: the solver
+    // device) unless free_mode is 1. Used only after setTileSplit(true) (SYCL and CUDA). split_N stays 0: the solver
     // sees the FP32 matrix mode, only the build, the products and the local-inverse blocks know about the parts.
     struct TilePart {
         int dev = -1;
@@ -163,12 +163,16 @@ struct EEQSolverGPUImpl {
         CudaBufferBig<float> A;
         CudaBufferBig<double> P;                 ///< tile partials, entries of foreign tiles stay 0
         CudaBuffer<double> x, y, z, alpha, gam, p, out;
-#ifdef USE_SYCL   // blocks of the local inverse on this device (liBuildF32)
-        CudaBuffer<float4> li_xf, li_sphere;
+        // blocks of the local inverse on this device (liBuildF32 on SYCL, liBuildFree on CUDA)
+        CudaBuffer<float4> li_xf;
         CudaBuffer<unsigned int> li_maxabs;
-        CudaBuffer<int> li_nblk, li_nkeep, li_rowptr, li_atoms, li_col, li_fail;
+        CudaBuffer<int> li_nblk, li_rowptr, li_atoms, li_col, li_fail;
+        CudaBuffer<double> li_val, li_ag;
+        double cff_x2 = GFNFF_COUL_FARFIELD_X2;   ///< value of d_cff_x2_eeq on this device (CUDA)
+#ifdef USE_SYCL
+        CudaBuffer<float4> li_sphere;
+        CudaBuffer<int> li_nkeep;
         CudaBufferBig<int> li_list;
-        CudaBuffer<double> li_val;
 #endif
     };
     bool tile_split_req = false;
@@ -182,9 +186,10 @@ struct EEQSolverGPUImpl {
             cudaSetDevice(pp->dev);
             pp->A.free(); pp->P.free();
             pp->x.free(); pp->y.free(); pp->z.free(); pp->alpha.free(); pp->gam.free(); pp->p.free(); pp->out.free();
+            pp->li_xf.free(); pp->li_maxabs.free(); pp->li_val.free(); pp->li_ag.free();
+            for (auto* b : { &pp->li_nblk, &pp->li_rowptr, &pp->li_atoms, &pp->li_col, &pp->li_fail }) b->free();
 #ifdef USE_SYCL
-            pp->li_xf.free(); pp->li_sphere.free(); pp->li_maxabs.free(); pp->li_list.free(); pp->li_val.free();
-            for (auto* b : { &pp->li_nblk, &pp->li_nkeep, &pp->li_rowptr, &pp->li_atoms, &pp->li_col, &pp->li_fail }) b->free();
+            pp->li_sphere.free(); pp->li_nkeep.free(); pp->li_list.free();
 #endif
             if (pp->done)   cudaEventDestroy(pp->done);
             if (pp->stream) cudaStreamDestroy(pp->stream);
@@ -315,45 +320,33 @@ struct EEQSolverGPUImpl {
     CudaBuffer<double> d_b_ref;            ///< [N*nrhs] preserved FP64 RHS
     CudaBuffer<double> d_r_ref;            ///< [N*nrhs] FP64 residual
 
-    // ── WP6: Batched per-fragment Cholesky (nfrag > 1) ──────────────────────
+    // ── Per-fragment blocks: block-Jacobi preconditioner of pcg ─────────────
     // Fragment layout (topology-constant, uploaded once per topology build):
     //   d_frag_sizes[f]        = N_f
     //   d_frag_offsets_A[f]    = prefix sum of N_f² (start in d_A_blocks)
-    //   d_frag_offsets_rhs[f]  = prefix sum of N_f*2 (start in d_rhs_blocks)
     //   d_frag_offsets_pair[f] = prefix sum of N_f*(N_f+1)/2 (thread dispatch)
     //   d_frag_atom_offsets[f] = prefix sum of N_f (atom start per fragment)
     //   d_frag_atom_map[k]     = global atom index for sorted position k
     CudaBuffer<double> d_A_blocks;           ///< [sum N_f²] per-fragment Coulomb blocks
-    CudaBuffer<double> d_rhs_blocks;         ///< [sum N_f*2] per-fragment RHS
-    // Claude Generated (Oct 2026): pristine copy of d_rhs_blocks as uploaded (col0 = 0,
-    // col1 = 1). dpotrs overwrites BOTH columns of d_rhs_blocks with the solution, so the
-    // all-ones constraint column must be restored before every solve; it used to be set only
-    // at topology upload, and from the second call on the solver used Z2 of the previous
-    // step as right-hand side (wrong lambda, MD blow-up on polymer_2x at step 2).
-    CudaBuffer<double> d_rhs_blocks_init;    ///< [sum N_f*2] col0 = 0, col1 = 1 per fragment
     CudaBuffer<int>    d_frag_sizes;         ///< [nfrag]
     CudaBuffer<int>    d_frag_offsets_A;     ///< [nfrag]
-    CudaBuffer<int>    d_frag_offsets_rhs;   ///< [nfrag]
     CudaBuffer<int>    d_frag_offsets_pair;  ///< [nfrag+1]
     CudaBuffer<int>    d_frag_atom_offsets;  ///< [nfrag+1]
     CudaBuffer<int>    d_frag_atom_map;      ///< [N]
     CudaBuffer<double> d_frag_workspace;     ///< [max_frag_ws] reused per-fragment dpotrf
     CudaBuffer<int>    d_frag_info;          ///< [1] dpotrf info per fragment
 
-    // CPU mirrors (computed at uploadFragmentTopology, read during batched solve)
+    // CPU mirrors (computed at uploadFragmentTopology, read by the block-Jacobi build)
     std::vector<int>    h_frag_sizes;
     std::vector<int>    h_frag_offsets_A;
-    std::vector<int>    h_frag_offsets_rhs;
     std::vector<int>    h_frag_offsets_pair;
     std::vector<int>    h_frag_atom_offsets;
     std::vector<int>    h_frag_atom_map;
-    std::vector<double> h_charges_global;    ///< [max_natoms] scatter buffer for Schur output
 
-    int    m_nfrag_batched      = 0;
+    int    m_nfrag_topo         = 0;
     int    m_max_frag_N         = 0;
     int    m_frag_ws_size       = 0;
     bool   m_frag_topo_valid    = false;
-    bool   m_frag_refactored    = false;  ///< cached Cholesky factors valid (lazy solve)
 
     // ── WP7-C: GPU PCG (May 2026) ────────────────────────────────────────────
     // Persistent warm-start buffers (survive across solve calls; invalidated on
@@ -429,10 +422,10 @@ struct EEQSolverGPUImpl {
     CudaBuffer<float4>  d_li_sphere;        ///< [N / 32] spheres of k_li_neighbours_sycl
     CudaBufferBig<int>  d_li_list;          ///< [N * li_list_cap] neighbours within the block radius
     int                 li_list_cap = 96;
+#endif
     bool                li_split_failed = false; ///< a helper device failed (memory): blocks on the first device from then on
     int                 li_helper_fail = 0; ///< fail flag of the helper devices in the last build
-#endif
-    bool                m_li_no_f32 = false;   ///< SYCL: a block failed in FP32, blocks in FP64 from then on
+    bool                m_li_no_f32 = false;   ///< a block failed in FP32, blocks in FP64 from then on
     int                 m_li_N = 0, m_li_nfrag = 0;
     long                m_li_runtime_fallbacks = 0;
     // Claude Generated (Oct 2026): device build of the local inverse (buildLocalInverseOnDevice).
@@ -1033,6 +1026,12 @@ static bool cudaEeqLoads()
 }
 /// -gfnff.dev_cuda_eeq_free_rel 0 restores k_eeq_matvec_free_tiles_f32 (FP64 differences per element) for the FP32 product
 /// without a stored matrix (dev_eeq_gpu_free 1); default: k_eeq_matvec_free_tiles_f32_cu.
+static bool cudaEeqCheckXe()
+{
+    static const bool on = [] { const char* e = curcuma::gfnff::devopt("dev_cuda_eeq_check_xe"); return e && *e && std::string(e) != "0"; }();
+    return on;
+}
+
 static bool cudaEeqFreeRel()
 {
     static const bool off = [] { const char* e = curcuma::gfnff::devopt("dev_cuda_eeq_free_rel"); return e && std::string(e) == "0"; }();
@@ -1044,6 +1043,19 @@ static void cudaFreeReduce(cudaStream_t s, int N, int nT, const double* P, doubl
     else k_eeq_free_reduce<<<(N + 255) / 256, 256, 0, s>>>(N, nT, P, y);
 }
 #endif
+
+/// Claude Generated (Dec 2026): the FP64 check product of the matrix-free CG; CUDA opt-in in FP32 pairs.
+static void launchCheckTiles(unsigned n, cudaStream_t stream, int N, int nT, const double* cx, const double* cy, const double* cz,
+                             const double* alpha, const double* gam, double cutoff_sq, const double* x, double* P, long long t_first)
+{
+#ifndef USE_SYCL
+    if (cudaEeqCheckXe()) {
+        k_eeq_matvec_free_tiles_xe_cu<<<n, 256, 0, stream>>>(N, nT, cx, cy, cz, alpha, gam, cutoff_sq, x, P, t_first);
+        return;
+    }
+#endif
+    k_eeq_matvec_free_tiles<<<n, 256, 0, stream>>>(N, nT, cx, cy, cz, alpha, gam, cutoff_sq, x, P, t_first);
+}
 
 // ============================================================================
 // WP-B (Jun 2026): mixed-precision cast/axpy helpers (FP32 factor + FP64 refine)
@@ -1170,8 +1182,6 @@ EEQSolverGPU::EEQSolverGPU(int max_natoms, bool fp32_matrix, bool packed)
     m_impl->m_h_result_size = initial_h_result;
     checkCudaEEQ(cudaMallocHost(&m_impl->h_info, sizeof(int)), "pinned h_info");
 
-    // WP6: pre-size CPU scatter buffer for batched Schur (host vector, not pinned)
-    m_impl->h_charges_global.resize(max_natoms, 0.0);
 }
 
 EEQSolverGPU::~EEQSolverGPU()
@@ -1255,9 +1265,13 @@ std::string EEQSolverGPU::splitStatus() const
         + " builds, " + std::to_string(I.split_matvecs) + " matvecs";
 }
 
+/// Host copy of d_cff_x2_eeq for the helper devices; reading the symbol would wait for every kernel of the device.
+static double s_cff_x2_eeq_host = GFNFF_COUL_FARFIELD_X2;
+
 void EEQSolverGPU::setFarfieldShortcut(bool on)
 {
     const double x2 = on ? GFNFF_COUL_FARFIELD_X2 : 1.0e300;
+    s_cff_x2_eeq_host = x2;
     checkCudaEEQ(cudaMemcpyToSymbol(d_cff_x2_eeq, &x2, sizeof(double)), "far-field threshold upload");
 }
 
@@ -1842,7 +1856,7 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUSchur(
     bool force_refactor)
 {
     if (!denseMatrixFits(*m_impl, natoms)) return false;   // F10
-    // Only nfrag == 1 supported; multi-fragment needs batched Cholesky (future work)
+    // Only nfrag == 1 supported; several fragments: solveWithDeviceRHSAndGPUSchurGeneral
     if (nfrag != 1) return false;
 
     const int N = natoms;
@@ -2089,8 +2103,8 @@ static void ensureSchurBuffers(EEQSolverGPUImpl& impl, int nfrag)
     if (impl.h_S_general.size() < n2) impl.h_S_general.assign(n2, 0.0);
 }
 
-/// Per-fragment dense blocks (sum N_f^2) and the potrf workspace for the largest fragment, on first use by the batched
-/// solver or the block-Jacobi of pcg; the projected PCG reads neither. False: too large for the int offsets.
+/// Per-fragment dense blocks (sum N_f^2) and the potrf workspace for the largest fragment, on first use by the
+/// block-Jacobi of pcg; the projected PCG does not read them. False: too large for the int offsets.
 /// Claude Generated (Dec 2026).
 static bool ensureFragmentBlocks(EEQSolverGPUImpl& impl)
 {
@@ -2248,10 +2262,10 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUSchurGeneral(
         CurcumaLogger::warn("EEQ WP7-A: fragment topo invalid, aborting");
         return false;
     }
-    if (impl.m_nfrag_batched != nfrag) {
+    if (impl.m_nfrag_topo != nfrag) {
         CurcumaLogger::warn(fmt::format(
-            "EEQ WP7-A: nfrag mismatch (batched={}, requested={}), aborting",
-            impl.m_nfrag_batched, nfrag));
+            "EEQ WP7-A: nfrag mismatch (uploaded={}, requested={}), aborting",
+            impl.m_nfrag_topo, nfrag));
         return false;
     }
     if (impl.d_atom_frag.n < natoms) {
@@ -2469,8 +2483,6 @@ static void buildBlockJacobiFactors(EEQSolverGPUImpl& impl, int nfrag,
     if (total_pairs <= 0) return;
 
     // 1. Build per-fragment Coulomb blocks (column-major) into d_A_blocks.
-    //    Overwrites the WP6 batched factor cache → invalidate it.
-    impl.m_frag_refactored = false;
     {
         int block = 256;
         int grid  = (total_pairs + block - 1) / block;
@@ -2539,8 +2551,8 @@ static inline void applyPrecondPCG(EEQSolverGPUImpl& impl, int N,
 {
     if (impl.m_pcg_block_jacobi_valid) {
         size_t shmem = (size_t)impl.m_max_frag_N * sizeof(double);
-        k_eeq_block_jacobi_apply<<<impl.m_nfrag_batched, 256, shmem, impl.stream>>>(
-            impl.m_nfrag_batched, impl.d_A_blocks.ptr,
+        k_eeq_block_jacobi_apply<<<impl.m_nfrag_topo, 256, shmem, impl.stream>>>(
+            impl.m_nfrag_topo, impl.d_A_blocks.ptr,
             impl.d_frag_sizes.ptr, impl.d_frag_offsets_A.ptr,
             impl.d_frag_atom_offsets.ptr, impl.d_frag_atom_map.ptr, d_r, d_z);
     } else {
@@ -2696,7 +2708,7 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUPCG(
     auto& impl = *m_impl;
     if (nfrag < 1) return false;
     if (!impl.m_frag_topo_valid) return false;
-    if (impl.m_nfrag_batched != nfrag) return false;
+    if (impl.m_nfrag_topo != nfrag) return false;
     if (impl.d_atom_frag.n < natoms) return false;
     ensureConstraintCols(impl, natoms, nfrag);   // Dec 2026: built on first use
     if (impl.d_rhs_constraint_cols.n < natoms * nfrag) return false;
@@ -3036,6 +3048,19 @@ static bool tilesWanted(const EEQSolverGPUImpl& impl, int N)
     return impl.tile_split_req && !impl.split_devs.empty() && !impl.split_failed && N >= impl.split_min_atoms;
 }
 
+/// Claude Generated (Dec 2026): stream of a helper's tiles with the highest priority, so the matvec chain of the CG
+/// starts while the dispersion and list kernels of the same device are still queued (as the stored split, Oct 2026).
+static cudaError_t tileStreamCreate(cudaStream_t* st)
+{
+#ifndef USE_SYCL
+    int lo = 0, hi = 0;
+    cudaDeviceGetStreamPriorityRange(&lo, &hi);
+    return cudaStreamCreateWithPriority(st, cudaStreamDefault, hi);
+#else
+    return cudaStreamCreate(st);
+#endif
+}
+
 /// Equal tile shares, this device takes the first. false = unusable (status set), one device computes.
 static bool tilesPrepare(EEQSolverGPUImpl& impl, int N)
 {
@@ -3060,7 +3085,7 @@ static bool tilesPrepare(EEQSolverGPUImpl& impl, int N)
             P.t1 = all * (h + 1) / nparts;
             if (h == 1) P.t0 = impl.tile_own;
             impl.tile_parts.push_back(std::move(part));
-            if (cudaSetDevice(P.dev) != cudaSuccess || cudaStreamCreate(&P.stream) != cudaSuccess
+            if (cudaSetDevice(P.dev) != cudaSuccess || tileStreamCreate(&P.stream) != cudaSuccess
                 || cudaEventCreateWithFlags(&P.done, cudaEventDisableTiming) != cudaSuccess)
                 throw std::runtime_error("stream/event setup failed on device " + std::to_string(P.dev));
             if (impl.free_mode == 0) P.A.alloc((P.t1 - P.t0) << 14);
@@ -3120,26 +3145,44 @@ static void tilesMatvec(EEQSolverGPUImpl& impl, int N, const double* x, double* 
         cudaStreamWaitEvent(P.stream, impl.ev_split, 0);
         cudaMemcpyPeerAsync(P.p.ptr, P.dev, x, impl.own_device, bytes, P.stream);
         if (exact)
-            k_eeq_matvec_free_tiles<<<n, 256, 0, P.stream>>>(N, nT, P.x.ptr, P.y.ptr, P.z.ptr, P.alpha.ptr, P.gam.ptr,
+            launchCheckTiles(n, P.stream, N, nT, P.x.ptr, P.y.ptr, P.z.ptr, P.alpha.ptr, P.gam.ptr,
                                                              impl.free_cutoff_sq, P.p.ptr, P.P.ptr, P.t0);
+#ifndef USE_SYCL
+        else if (impl.free_mode == 1 && cudaEeqFreeRel())
+            (sh ? k_eeq_matvec_free_tiles_f32_cu<true> : k_eeq_matvec_free_tiles_f32_cu<false>)<<<n, 256, 0, P.stream>>>(
+                N, P.x.ptr, P.y.ptr, P.z.ptr, P.alpha.ptr, P.gam.ptr, impl.free_cutoff_sq, P.p.ptr, P.P.ptr, P.t0);
+#endif
         else if (impl.free_mode == 1)
             (sh ? k_eeq_matvec_free_tiles_f32<true> : k_eeq_matvec_free_tiles_f32<false>)<<<n, 256, 0, P.stream>>>(
                 N, P.x.ptr, P.y.ptr, P.z.ptr, P.alpha.ptr, P.gam.ptr, impl.free_cutoff_sq, P.p.ptr, P.P.ptr, P.t0);
         else
             (sh ? k_eeq_matvec_f32_tiles<true> : k_eeq_matvec_f32_tiles<false>)<<<n, 256, 0, P.stream>>>(N, P.A.ptr, P.p.ptr, P.P.ptr, P.t0);
+#ifndef USE_SYCL
+        cudaFreeReduce(P.stream, N, nT, P.P.ptr, P.out.ptr);
+#else
         k_eeq_free_reduce<<<(N + 255) / 256, 256, 0, P.stream>>>(N, nT, P.P.ptr, P.out.ptr);
+#endif
     }
     cudaSetDevice(impl.own_device);
     const unsigned n = static_cast<unsigned>(impl.tile_own);
     if (exact)
-        k_eeq_matvec_free_tiles<<<n, 256, 0, impl.stream>>>(N, nT, impl.free_cx, impl.free_cy, impl.free_cz, impl.free_alpha,
+        launchCheckTiles(n, impl.stream, N, nT, impl.free_cx, impl.free_cy, impl.free_cz, impl.free_alpha,
                                                             impl.free_gam, impl.free_cutoff_sq, x, impl.d_free_P.ptr, 0LL);
+#ifndef USE_SYCL
+    else if (impl.free_mode == 1 && cudaEeqFreeRel())
+        (sh ? k_eeq_matvec_free_tiles_f32_cu<true> : k_eeq_matvec_free_tiles_f32_cu<false>)<<<n, 256, 0, impl.stream>>>(
+            N, impl.free_cx, impl.free_cy, impl.free_cz, impl.free_alpha, impl.free_gam, impl.free_cutoff_sq, x, impl.d_free_P.ptr, 0LL);
+#endif
     else if (impl.free_mode == 1)
         (sh ? k_eeq_matvec_free_tiles_f32<true> : k_eeq_matvec_free_tiles_f32<false>)<<<n, 256, 0, impl.stream>>>(
             N, impl.free_cx, impl.free_cy, impl.free_cz, impl.free_alpha, impl.free_gam, impl.free_cutoff_sq, x, impl.d_free_P.ptr, 0LL);
     else
         (sh ? k_eeq_matvec_f32_tiles<true> : k_eeq_matvec_f32_tiles<false>)<<<n, 256, 0, impl.stream>>>(N, impl.d_Af.ptr, x, impl.d_free_P.ptr, 0LL);
+#ifndef USE_SYCL
+    cudaFreeReduce(impl.stream, N, nT, impl.d_free_P.ptr, y);
+#else
     k_eeq_free_reduce<<<(N + 255) / 256, 256, 0, impl.stream>>>(N, nT, impl.d_free_P.ptr, y);
+#endif
     // After the launch on this device: with SYCL, submitting a copy between two GPUs blocks until the helper's kernels are done.
     int h = 0;
     for (auto& pp : impl.tile_parts) {
@@ -3349,8 +3392,7 @@ static void freeMatvecCpuShare(EEQSolverGPUImpl& impl, int N, const double* x, d
     impl.d_free_P.ensure(static_cast<size_t>(nT) * N);
     const long long ntiles = static_cast<long long>(B0) * (B0 + 1) / 2;
     if (fp64)
-        k_eeq_matvec_free_tiles<<<static_cast<unsigned>(ntiles), 256, 0, s>>>(
-            N, nT, impl.free_cx, impl.free_cy, impl.free_cz, impl.free_alpha, impl.free_gam, impl.free_cutoff_sq, x,
+        launchCheckTiles(static_cast<unsigned>(ntiles), s, N, nT, impl.free_cx, impl.free_cy, impl.free_cz, impl.free_alpha, impl.free_gam, impl.free_cutoff_sq, x,
             impl.d_free_P.ptr, 0LL);
     else
         (eeqShortF32Sums() ? k_eeq_matvec_free_tiles_f32<true> : k_eeq_matvec_free_tiles_f32<false>)<<<static_cast<unsigned>(ntiles), 256, 0, s>>>(
@@ -3404,8 +3446,7 @@ static void eeqMatvec(EEQSolverGPUImpl& impl, int N, const double* x, double* y,
                 const int nT = (N + 127) / 128;
                 impl.d_free_P.ensure(static_cast<size_t>(nT) * N);
                 const long long ntiles = static_cast<long long>(nT) * (nT + 1) / 2;
-                k_eeq_matvec_free_tiles<<<static_cast<unsigned>(ntiles), 256, 0, impl.stream>>>(
-                    N, nT, impl.free_cx, impl.free_cy, impl.free_cz, impl.free_alpha, impl.free_gam,
+                launchCheckTiles(static_cast<unsigned>(ntiles), impl.stream, N, nT, impl.free_cx, impl.free_cy, impl.free_cz, impl.free_alpha, impl.free_gam,
                     impl.free_cutoff_sq, x, impl.d_free_P.ptr, 0LL);
 #ifndef USE_SYCL
                 cudaFreeReduce(impl.stream, N, nT, impl.d_free_P.ptr, y);
@@ -3824,7 +3865,8 @@ __global__ void k_li_count(int N, const double* __restrict__ cx, const double* _
 // the gathered block is double either way).
 // SRC: 0 = dense column-major A, 1 = FP32 tiled lower triangle (B1), 2 = no matrix, elements from the coordinates with
 // A = [alpha(N), gam(N), cutoff_sq] (B6). The signature is the same for all three.
-template <typename AT, int SRC = 0>
+// WT (Dec 2026): working precision of the block and its solve; float only with SRC 2 (the elements are then formed in float).
+template <typename AT, int SRC = 0, typename WT = double>
 __global__ void k_li_blocks(int N, const int* __restrict__ atoms, int count,
                             const double* __restrict__ cx, const double* __restrict__ cy,
                             const double* __restrict__ cz, const float4* __restrict__ xf,
@@ -3838,16 +3880,16 @@ __global__ void k_li_blocks(int N, const int* __restrict__ atoms, int count,
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, nwarps = blockDim.x >> 5;
     const int bd = blockDim.x;
     const long long npk = static_cast<long long>(n_max) * (n_max + 1) / 2;
-    double* L;
+    WT* L;
     int* idx;
     if (use_global) {
-        L = gscratch + static_cast<long long>(blockIdx.x) * gstride;
+        L = reinterpret_cast<WT*>(gscratch + static_cast<long long>(blockIdx.x) * gstride);
         idx = reinterpret_cast<int*>(li_smem);
     } else {
-        L = li_smem;
-        idx = reinterpret_cast<int*>(li_smem + npk + n_max);
+        L = reinterpret_cast<WT*>(li_smem);
+        idx = reinterpret_cast<int*>(L + npk + n_max);
     }
-    double* x = L + npk;
+    WT* x = L + npk;
     unsigned char* keep = reinterpret_cast<unsigned char*>(idx + n_max);
     int* wlist = reinterpret_cast<int*>(keep + ((n_max + 15) / 16) * 16);   // nwarps * n_max: (j << 1) | kept
 
@@ -3905,8 +3947,25 @@ __global__ void k_li_blocks(int N, const int* __restrict__ atoms, int count,
         }
         // (b) packed lower triangle of B = A[idx, idx] from the device matrix (column-major, lda)
         for (int c = warp; c < n; c += nwarps) {
-            double* Lc = L + li_col(c, n);
-            if constexpr (SRC == 1) {   // B1: tiled lower triangle; idx is ascending, so idx[r] >= idx[c]
+            WT* Lc = L + li_col(c, n);
+            if constexpr (SRC == 2 && sizeof(WT) == sizeof(float)) {
+                const double* ag = reinterpret_cast<const double*>(A);
+                const int jc = idx[c];
+                const float far2 = static_cast<float>(d_cff_x2_eeq), cut2 = static_cast<float>(ag[2 * lda]);
+                for (int r = c + lane; r < n; r += 32) {
+                    const int ir = idx[r];
+                    if (ir == jc) { Lc[r - c] = static_cast<float>(ag[lda + ir] + TSQRT2PI_GPU / sqrt(ag[ir])); continue; }
+                    const float dx = static_cast<float>(cx[ir] - cx[jc]), dy = static_cast<float>(cy[ir] - cy[jc]),
+                                dz = static_cast<float>(cz[ir] - cz[jc]);
+                    const float r2 = dx * dx + dy * dy + dz * dz, asum = static_cast<float>(ag[ir] + ag[jc]);
+                    float a = 0.0f;
+                    if (!(cut2 > 0.0f && r2 > cut2)) {
+                        const float rinv = rsqrtf(r2);
+                        a = r2 >= far2 * asum ? rinv : erff(sqrtf(r2 / asum)) * rinv;
+                    }
+                    Lc[r - c] = a;
+                }
+            } else if constexpr (SRC == 1) {   // B1: tiled lower triangle; idx is ascending, so idx[r] >= idx[c]
                 for (int r = c + lane; r < n; r += 32) Lc[r - c] = A[eeq_tile_index(idx[r], idx[c])];
             } else if constexpr (SRC == 2) {
                 const int jc = idx[c];
@@ -3925,19 +3984,19 @@ __global__ void k_li_blocks(int N, const int* __restrict__ atoms, int count,
         // (c) right-looking Cholesky B = L L^T (same operation order per element as the host
         //     localCholeskyLower). Pivot <= 0: the block is not positive definite.
         for (int kk = 0; kk < n; ++kk) {
-            double* Lk = L + li_col(kk, n);
+            WT* Lk = L + li_col(kk, n);
             if (tid == 0) {
-                const double p = Lk[0];
-                if (!(p > 0.0)) s_fail = 1; else Lk[0] = sqrt(p);
+                const WT p = Lk[0];
+                if (!(p > WT(0))) s_fail = 1; else Lk[0] = sqrt(p);
             }
             __syncthreads();
             if (s_fail) break;
-            const double inv = 1.0 / Lk[0];
+            const WT inv = WT(1) / Lk[0];
             for (int r = kk + 1 + tid; r < n; r += bd) Lk[r - kk] *= inv;
             __syncthreads();
             for (int c = kk + 1 + warp; c < n; c += nwarps) {
-                const double l = Lk[c - kk];
-                double* Lc = L + li_col(c, n);
+                const WT l = Lk[c - kk];
+                WT* Lc = L + li_col(c, n);
                 for (int r = c + lane; r < n; r += 32) Lc[r - c] -= l * Lk[r - kk];
             }
             __syncthreads();
@@ -3947,13 +4006,13 @@ __global__ void k_li_blocks(int N, const int* __restrict__ atoms, int count,
             return;
         }
         // (d) L y = e_k (y_m = 0 for m < k)
-        for (int m = tid; m < n; m += bd) x[m] = (m == k) ? 1.0 : 0.0;
+        for (int m = tid; m < n; m += bd) x[m] = (m == k) ? WT(1) : WT(0);
         __syncthreads();
         for (int c = k; c < n; ++c) {
-            const double* Lc = L + li_col(c, n);
+            const WT* Lc = L + li_col(c, n);
             if (tid == 0) x[c] /= Lc[0];
             __syncthreads();
-            const double xc = x[c];
+            const WT xc = x[c];
             for (int r = c + 1 + tid; r < n; r += bd) x[r] -= Lc[r - c] * xc;
             __syncthreads();
         }
@@ -3961,7 +4020,7 @@ __global__ void k_li_blocks(int N, const int* __restrict__ atoms, int count,
         for (int c = n - 1; c >= 0; --c) {
             if (tid == 0) x[c] /= L[li_col(c, n)];
             __syncthreads();
-            const double xc = x[c];
+            const WT xc = x[c];
             for (int r = tid; r < c; r += bd) x[r] -= L[li_col(r, n) + (c - r)] * xc;
             __syncthreads();
         }
@@ -4162,6 +4221,110 @@ static void liBuildF32(EEQSolverGPUImpl& impl, int N, const double* cx, const do
 }
 #endif
 
+#ifndef USE_SYCL
+/// Blocks of the no-matrix mode (SRC 2) into d_li_G_col / d_li_Gl_val, on all devices of the tile split: every device takes a
+/// range of atoms of equal work (sum of n^3); a row does not depend on the split. WT float: blocks in single precision, the
+/// solution of the CG is checked in FP64 either way. Returns false if a block does not fit the local memory (the caller then
+/// builds as before). Claude Generated (Dec 2026).
+template <typename WT>
+static bool liBuildFree(EEQSolverGPUImpl& impl, int N, const double* cx, const double* cy, const double* cz, double E2, double R2,
+                        const std::vector<int>& nblk, const std::vector<int>& rowptr, int nparts)
+{
+    const int kThreads = liThreads(), nwarps = kThreads / 32, nh = nparts - 1;
+    const auto smemOf = [&](int nb) {
+        return static_cast<size_t>(static_cast<long long>(nb) * (nb + 1) / 2 + nb) * sizeof(WT) + static_cast<size_t>(nb) * 5 + 16
+             + static_cast<size_t>(nwarps) * nb * sizeof(int) + 16;
+    };
+    if (smemOf(*std::max_element(nblk.begin(), nblk.end())) + 1024 > static_cast<size_t>(impl.m_li_max_smem)) return false;
+    std::vector<int> cut(nparts + 1, N);
+    cut[0] = 0;
+    double all = 0.0, sum = 0.0;
+    for (int n : nblk) all += static_cast<double>(n) * n * n;
+    for (int i = 0, k = 1; i < N && k < nparts; ++i) {
+        sum += static_cast<double>(nblk[i]) * nblk[i] * nblk[i];
+        if (sum * nparts >= all * k) cut[k++] = i + 1;
+    }
+    std::vector<std::vector<int>> order(nparts);   // read by the copies until the synchronisation below
+    // one device: the atoms [lo, hi) in classes of block size, each with the local memory of its largest block
+    const auto launch = [&](cudaStream_t st, int part, CudaBuffer<int>& d_atoms, const double* x, const double* y, const double* z,
+                            const float4* xf, const unsigned int* maxabs, const double* ag, const int* d_nblk, const int* d_rowptr,
+                            int* col, double* val, int* fail) {
+        std::vector<int>& o = order[part];
+        std::vector<std::pair<int, int>> classes;   // count, largest block
+        for (int a = 0, b = 32; a < 100000; a = b, b *= 2) {
+            int count = 0, nb = 0;
+            for (int i = cut[part]; i < cut[part + 1]; ++i)
+                if (nblk[i] > a && nblk[i] <= b) { o.push_back(i); ++count; nb = std::max(nb, nblk[i]); }
+            if (count) classes.push_back({ count, nb });
+        }
+        if (o.empty()) return;
+        if (d_atoms.n < static_cast<int>(o.size())) d_atoms.alloc(N);
+        checkCudaEEQ(cudaMemcpyAsync(d_atoms.ptr, o.data(), o.size() * sizeof(int), cudaMemcpyHostToDevice, st), "H2D li atom order");
+        auto kern = k_li_blocks<double, 2, WT>;
+        int begin = 0;
+        for (const auto& c : classes) {
+            const size_t smem = smemOf(c.second);
+            if (smem > 48 * 1024)
+                checkCudaEEQ(cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, static_cast<int>(smem)),
+                             "li smem attribute");
+            kern<<<c.first, kThreads, smem, st>>>(N, d_atoms.ptr + begin, c.first, x, y, z, xf, maxabs, E2, R2, ag, N, d_nblk,
+                                                  d_rowptr, c.second, col, val, fail, 0, nullptr, 0LL);
+            begin += c.first;
+        }
+        checkCudaEEQ(cudaGetLastError(), "launch k_li_blocks (free)");
+    };
+    const auto fillAg = [&](double* dst, const double* alpha, const double* gam, cudaStream_t st) {
+        cudaMemcpyAsync(dst, alpha, N * sizeof(double), cudaMemcpyDeviceToDevice, st);
+        cudaMemcpyAsync(dst + N, gam, N * sizeof(double), cudaMemcpyDeviceToDevice, st);
+        checkCudaEEQ(cudaMemcpyAsync(dst + 2 * N, &impl.free_cutoff_sq, sizeof(double), cudaMemcpyHostToDevice, st), "li free inputs");
+    };
+    for (int h = 0; h < nh; ++h) {   // coordinates, alpha and gam are there since tilesBuild()
+        auto& P = *impl.tile_parts[h];
+        cudaSetDevice(P.dev);
+        if (P.cff_x2 != s_cff_x2_eeq_host) {   // synchronous copy: only when the value changes
+            cudaMemcpyToSymbol(d_cff_x2_eeq, &s_cff_x2_eeq_host, sizeof(double));
+            P.cff_x2 = s_cff_x2_eeq_host;
+        }
+        P.li_xf.ensure(N); P.li_maxabs.ensure(1); P.li_nblk.ensure(N); P.li_rowptr.ensure(N + 1); P.li_fail.ensure(1);
+        P.li_ag.ensure(2 * N + 1);
+        if (P.li_col.n < rowptr[N]) { P.li_col.ensure(rowptr[N] + rowptr[N] / 4); P.li_val.ensure(rowptr[N] + rowptr[N] / 4); }
+        cudaMemsetAsync(P.li_maxabs.ptr, 0, sizeof(unsigned int), P.stream);
+        cudaMemsetAsync(P.li_fail.ptr, 0, sizeof(int), P.stream);
+        checkCudaEEQ(cudaMemcpyAsync(P.li_nblk.ptr, nblk.data(), N * sizeof(int), cudaMemcpyHostToDevice, P.stream), "H2D li nblk helper");
+        checkCudaEEQ(cudaMemcpyAsync(P.li_rowptr.ptr, rowptr.data(), (N + 1) * sizeof(int), cudaMemcpyHostToDevice, P.stream), "H2D li rowptr helper");
+        fillAg(P.li_ag.ptr, P.alpha.ptr, P.gam.ptr, P.stream);
+        k_li_pack_f<<<(N + 255) / 256, 256, 0, P.stream>>>(N, P.x.ptr, P.y.ptr, P.z.ptr, P.li_xf.ptr, P.li_maxabs.ptr);
+        launch(P.stream, h + 1, P.li_atoms, P.x.ptr, P.y.ptr, P.z.ptr, P.li_xf.ptr, P.li_maxabs.ptr, P.li_ag.ptr, P.li_nblk.ptr,
+               P.li_rowptr.ptr, P.li_col.ptr, P.li_val.ptr, P.li_fail.ptr);
+    }
+    if (nh) cudaSetDevice(impl.own_device);
+    if (impl.d_free_ag.n < 2 * N + 1) impl.d_free_ag.alloc(2 * N + 1);
+    fillAg(impl.d_free_ag.ptr, impl.free_alpha, impl.free_gam, impl.stream);
+    launch(impl.stream, 0, impl.d_li_atoms, cx, cy, cz, impl.d_li_xf.ptr, impl.d_li_maxabs.ptr, impl.d_free_ag.ptr,
+           impl.d_li_nblk.ptr, impl.d_li_G_rowptr.ptr, impl.d_li_G_col.ptr, impl.d_li_Gl_val.ptr, impl.d_li_fail.ptr);
+    // Copies back after the launch on this device: submitting them can block until the kernels of the helper are done.
+    int fail = 0;
+    for (int h = 0; h < nh; ++h) {
+        auto& P = *impl.tile_parts[h];
+        cudaSetDevice(P.dev);
+        const size_t e0 = rowptr[cut[h + 1]], n = rowptr[cut[h + 2]] - e0;
+        if (n) {
+            cudaMemcpyPeerAsync(impl.d_li_G_col.ptr + e0, impl.own_device, P.li_col.ptr + e0, P.dev, n * sizeof(int), P.stream);
+            cudaMemcpyPeerAsync(impl.d_li_Gl_val.ptr + e0, impl.own_device, P.li_val.ptr + e0, P.dev, n * sizeof(double), P.stream);
+        }
+        cudaEventRecord(P.done, P.stream);
+        int f = 0;
+        checkCudaEEQ(cudaMemcpyAsync(&f, P.li_fail.ptr, sizeof(int), cudaMemcpyDeviceToHost, P.stream), "D2H li fail helper");
+        checkCudaEEQ(cudaStreamSynchronize(P.stream), "sync li helper");
+        fail = std::max(fail, f);
+    }
+    if (nh) cudaSetDevice(impl.own_device);
+    for (int h = 0; h < nh; ++h) cudaStreamWaitEvent(impl.stream, impl.tile_parts[h]->done, 0);
+    impl.li_helper_fail = fail;
+    return true;
+}
+#endif
+
 /// Test hook -gfnff.dev_localinv_test_indefinite: 1 = G -> -G (negative definite), 2 = G_ii -> -G_ii
 /// for every 10th atom (indefinite), 3 = G unchanged but the true-residual check fails every time.
 /// Only for exercising the fallbacks; 0 / unset = off.
@@ -4240,9 +4403,11 @@ static bool buildLocalInverseOnDevice(EEQSolverGPUImpl& impl, int N, int nfrag, 
         sum_block += nblk[i];
     }
     const int nnz = rowptr[N];
-    if (impl.d_li_G_col.n < nnz) impl.d_li_G_col.alloc(nnz);
-    if (impl.d_li_G_val.n < nnz) impl.d_li_G_val.alloc(nnz);
-    if (impl.d_li_Gl_val.n < nnz) impl.d_li_Gl_val.alloc(nnz);
+    // with a margin (Dec 2026): nnz changes with every build, and the cudaFree of a regrowth waits for every kernel of
+    // the device (12 ms of a 19 ms build at 20736 atoms)
+    if (impl.d_li_G_col.n < nnz) impl.d_li_G_col.alloc(nnz + nnz / 8);
+    if (impl.d_li_G_val.n < nnz) impl.d_li_G_val.alloc(nnz + nnz / 8);
+    if (impl.d_li_Gl_val.n < nnz) impl.d_li_Gl_val.alloc(nnz + nnz / 8);
     checkCudaEEQ(cudaMemcpyAsync(impl.d_li_G_rowptr.ptr, rowptr.data(), (N + 1) * sizeof(int),
                                  cudaMemcpyHostToDevice, s), "H2D li rowptr");
     cudaMemsetAsync(impl.d_li_fail.ptr, 0, sizeof(int), s);
@@ -4275,6 +4440,35 @@ static bool buildLocalInverseOnDevice(EEQSolverGPUImpl& impl, int N, int nfrag, 
             liBuildF32(impl, N, cx, cy, cz, E2, R2, nblk, rowptr, li_order);
         }
         li_done = true;
+    }
+#else
+    // Claude Generated (Dec 2026): no-matrix mode: the blocks on all devices of the tile split (-gfnff.dev_li_split 0 = first
+    // device only) and in FP32 (-gfnff.dev_li_fp32 0 = FP64)
+    static const bool li_f32_wanted = [] { const char* e = curcuma::gfnff::devopt("dev_li_fp32"); return !e || std::string(e) != "0"; }();
+    static const bool split_off = [] { const char* e = curcuma::gfnff::devopt("dev_li_split"); return e && std::string(e) == "0"; }();
+    const bool li_free = impl.fp32_matrix && (impl.free_mode != 0 || impl.tile_N != 0) && impl.split_N == 0;
+    bool li_f32 = false;
+    impl.li_helper_fail = 0;
+    if (li_free) {
+        int nparts = (impl.tile_N == N && !split_off && !impl.li_split_failed) ? 1 + static_cast<int>(impl.tile_parts.size()) : 1;
+        const bool f32 = li_f32_wanted && !impl.m_li_no_f32;
+        const auto build = [&](int np) {
+            return f32 ? liBuildFree<float>(impl, N, cx, cy, cz, E2, R2, nblk, rowptr, np)
+                       : liBuildFree<double>(impl, N, cx, cy, cz, E2, R2, nblk, rowptr, np);
+        };
+        try {
+            li_done = build(nparts);
+        } catch (const std::exception& e) {
+            if (nparts == 1) throw;
+            for (auto& pp : impl.tile_parts) { cudaSetDevice(pp->dev); cudaStreamSynchronize(pp->stream); }
+            cudaSetDevice(impl.own_device);
+            cudaStreamSynchronize(s);
+            cudaGetLastError();
+            impl.li_split_failed = true;
+            fprintf(stderr, "EEQ local inverse: second device unavailable (%s), built on the first one\n", e.what());
+            li_done = build(1);
+        }
+        li_f32 = li_done && f32;
     }
 #endif
     // Buckets of block size (<= 32, <= 64, <= 128, larger), each launch with the shared memory of its
@@ -4392,6 +4586,12 @@ static bool buildLocalInverseOnDevice(EEQSolverGPUImpl& impl, int N, int nfrag, 
         impl.m_li_no_f32 = true;
         return buildLocalInverseOnDevice(impl, N, nfrag, cx, cy, cz, why);
     }
+#else
+    h_fail = std::max(h_fail, impl.li_helper_fail);
+    if (li_f32 && h_fail == 1) {   // a pivot <= 0 in FP32: this system stays with FP64 blocks
+        impl.m_li_no_f32 = true;
+        return buildLocalInverseOnDevice(impl, N, nfrag, cx, cy, cz, why);
+    }
 #endif
     const double build_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     impl.m_li_stats.last_build_ms = build_ms;
@@ -4437,7 +4637,7 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUProjectedPCG(
     auto& impl = *m_impl;
     if (nfrag < 1) return false;
     if (!impl.m_frag_topo_valid) return false;
-    if (impl.m_nfrag_batched != nfrag) return false;
+    if (impl.m_nfrag_topo != nfrag) return false;
     if (impl.d_atom_frag.n < natoms) return false;
     if (impl.d_frag_inv_atoms.n < nfrag) return false;
 
@@ -4844,14 +5044,14 @@ void EEQSolverGPU::deviceMemoryReport(std::vector<std::pair<std::string, std::si
         if (pp) helpers += eeqBufSum(pp->A, pp->x, pp->y, pp->z, pp->alpha, pp->gam, pp->p, pp->yblk, pp->Af, pp->xf, pp->yf);
     out.emplace_back("EEQ split blocks (helper devices, not on this device)", helpers);
     out.emplace_back("EEQ per-atom vectors (alpha, gam, PCG, mixed refine, fragments)",
-                     eeqBufSum(I.d_alpha, I.d_gam, I.d_rhs_f32, I.d_x_ref, I.d_b_ref, I.d_r_ref, I.d_rhs_blocks,
-                               I.d_rhs_blocks_init, I.d_frag_atom_map, I.d_z1_persistent, I.d_pcg_M_inv, I.d_pcg_r,
+                     eeqBufSum(I.d_alpha, I.d_gam, I.d_rhs_f32, I.d_x_ref, I.d_b_ref, I.d_r_ref,
+                               I.d_frag_atom_map, I.d_z1_persistent, I.d_pcg_M_inv, I.d_pcg_r,
                                I.d_pcg_z, I.d_pcg_p, I.d_pcg_Ap, I.d_atom_frag, I.d_frag_idx, I.d_ppcg_q_persistent,
                                I.d_aug_rhs, I.d_aug_piv, I.d_ldlt_piv, I.d_ldlt_piv64, I.d_lu_pivots));
 }
 
 // ============================================================================
-// WP6: uploadFragmentTopology — one-time setup for batched Cholesky (nfrag > 1)
+// uploadFragmentTopology: one-time setup per topology
 // Claude Generated (May 2026)
 // ============================================================================
 
@@ -4863,11 +5063,10 @@ void EEQSolverGPU::uploadFragmentTopology(int nfrag,
     auto& impl = *m_impl;
 
     impl.m_frag_topo_valid       = false;
-    impl.m_frag_refactored       = false;
     impl.m_pcg_warm_valid        = false; // WP7-C: warm-start invalid after topology change
     impl.m_pcg_M_inv_valid       = false; // WP7-C: re-extract M_inv on next solve
     impl.m_pcg_block_jacobi_valid = false; // WP7-D: rebuild block-Jacobi after topology change
-    impl.m_nfrag_batched         = nfrag;
+    impl.m_nfrag_topo            = nfrag;
 
     // --- 1. Count atoms per fragment ---
     impl.h_frag_sizes.assign(nfrag, 0);
@@ -4897,20 +5096,16 @@ void EEQSolverGPU::uploadFragmentTopology(int nfrag,
     // --- 3. Compute prefix sums ---
     int max_frag_N = 0;
     int total_A    = 0;
-    int total_rhs  = 0;
     int total_pair = 0;
     impl.h_frag_offsets_A.resize(nfrag);
-    impl.h_frag_offsets_rhs.resize(nfrag);
     impl.h_frag_offsets_pair.resize(nfrag + 1);
     impl.h_frag_offsets_pair[0] = 0;
 
     for (int f = 0; f < nfrag; ++f) {
         int Nf = impl.h_frag_sizes[f];
         impl.h_frag_offsets_A[f]       = total_A;
-        impl.h_frag_offsets_rhs[f]     = total_rhs;
         impl.h_frag_offsets_pair[f + 1] = total_pair + Nf * (Nf + 1) / 2;
         total_A    += Nf * Nf;
-        total_rhs  += Nf * 2;
         total_pair += Nf * (Nf + 1) / 2;
         if (Nf > max_frag_N) max_frag_N = Nf;
     }
@@ -4919,13 +5114,11 @@ void EEQSolverGPU::uploadFragmentTopology(int nfrag,
     // --- 4. Allocate / upload device buffers ---
     // Claude Generated (Sep 2026, F-4): one fragment is uploaded only for the projected PCG
     // (WP7-E); its per-fragment dense block would be a second N x N matrix (429 MB at 7320 atoms)
-    // that no path reads for nfrag == 1 (the batched solvers run only for nfrag > 1).
+    // that no path reads for nfrag == 1.
     // Dec 2026: d_A_blocks is allocated on first use (ensureFragmentBlocks); released here as alloc() did.
     impl.d_A_blocks.free();
-    if (total_rhs > 0) impl.d_rhs_blocks.alloc(total_rhs);
     impl.d_frag_sizes.alloc(nfrag);
     impl.d_frag_offsets_A.alloc(nfrag);
-    impl.d_frag_offsets_rhs.alloc(nfrag);
     impl.d_frag_offsets_pair.alloc(nfrag + 1);
     impl.d_frag_atom_offsets.alloc(nfrag + 1);
     impl.d_frag_atom_map.alloc(N);
@@ -4933,39 +5126,11 @@ void EEQSolverGPU::uploadFragmentTopology(int nfrag,
 
     impl.d_frag_sizes.upload(impl.h_frag_sizes.data(), nfrag);
     impl.d_frag_offsets_A.upload(impl.h_frag_offsets_A.data(), nfrag);
-    impl.d_frag_offsets_rhs.upload(impl.h_frag_offsets_rhs.data(), nfrag);
     impl.d_frag_offsets_pair.upload(impl.h_frag_offsets_pair.data(), nfrag + 1);
     impl.d_frag_atom_offsets.upload(impl.h_frag_atom_offsets.data(), nfrag + 1);
     impl.d_frag_atom_map.upload(impl.h_frag_atom_map.data(), N);
 
-    // --- 5. Pre-fill col1 (constraint = all-ones per fragment) in d_rhs_blocks ---
-    // Layout: each fragment block is [col0: N_f doubles | col1: N_f doubles]
-    // col1 is the binary indicator (1.0 for every atom in the fragment).
-    {
-        std::vector<double> h_rhs_init(total_rhs, 0.0);
-        for (int f = 0; f < nfrag; ++f) {
-            int Nf     = impl.h_frag_sizes[f];
-            int offset = impl.h_frag_offsets_rhs[f];
-            // col1 starts at offset + Nf
-            for (int k = 0; k < Nf; ++k)
-                h_rhs_init[offset + Nf + k] = 1.0;
-        }
-        checkCudaEEQ(cudaMemcpy(impl.d_rhs_blocks.ptr, h_rhs_init.data(),
-                                 total_rhs * sizeof(double), cudaMemcpyHostToDevice),
-                     "H2D rhs_blocks init");
-        if (total_rhs > 0 && nfrag > 1) {
-            impl.d_rhs_blocks_init.alloc(total_rhs);
-            checkCudaEEQ(cudaMemcpy(impl.d_rhs_blocks_init.ptr, h_rhs_init.data(),
-                                     total_rhs * sizeof(double), cudaMemcpyHostToDevice),
-                         "H2D rhs_blocks_init");
-        }
-    }
-
-    // --- 7. Resize host scatter buffer if needed ---
-    if ((int)impl.h_charges_global.size() < N)
-        impl.h_charges_global.resize(N, 0.0);
-
-    // --- 8. WP7-A: per-atom fragment id + topology-constant indicator columns ---
+    // --- 5. WP7-A: per-atom fragment id + topology-constant indicator columns ---
     // d_atom_frag[i]               = fraglist[i] - 1 (0-indexed)
     // d_rhs_constraint_cols[g·N+i] = 1.0 if fraglist[i]==g+1, else 0.0
     // Dec 2026 (Claude Generated): d_rhs_constraint_cols (N x nfrag doubles) is built on first use by the paths that
@@ -5031,153 +5196,6 @@ void EEQSolverGPU::uploadFragmentTopology(int nfrag,
 bool EEQSolverGPU::isFragmentTopoValid() const
 {
     return m_impl->m_frag_topo_valid;
-}
-
-// ============================================================================
-// WP6: solveWithDeviceRHSAndGPUSchurBatched — batched Cholesky for nfrag > 1
-// Claude Generated (May 2026)
-// ============================================================================
-
-bool EEQSolverGPU::solveWithDeviceRHSAndGPUSchurBatched(
-    int natoms, int nfrag,
-    const double* cx, const double* cy, const double* cz,
-    const double* d_alpha,
-    const double* d_gam,
-    const double* d_rhs_atoms,
-    const std::vector<double>& rhs_constraints,
-    double cutoff_sq,
-    bool force_refactor)
-{
-    auto& impl = *m_impl;
-    if (!impl.m_frag_topo_valid) return false;
-    if (nfrag != impl.m_nfrag_batched) return false;
-    if (nfrag > 1 && !ensureFragmentBlocks(impl)) return false;
-
-    const int N           = natoms;
-    const int total_pairs = impl.h_frag_offsets_pair[nfrag];
-    const int total_rhs   = impl.h_frag_offsets_rhs[nfrag - 1]
-                          + impl.h_frag_sizes[nfrag - 1] * 2;
-
-    const bool do_refactor = force_refactor || !impl.m_frag_refactored;
-
-    impl.orderAfterWorkspace(false);   // parity item 10: no blocking copy before the first kernel on this stream
-
-    // --- 1. Build per-fragment Coulomb blocks (if refactorizing) ---
-    if (do_refactor && total_pairs > 0) {
-        // WP7-D: the batched path overwrites d_A_blocks with Cholesky factors, so any
-        // cached PCG block-Jacobi inverse (also in d_A_blocks) is now stale.
-        impl.m_pcg_block_jacobi_valid = false;
-        int block = 256;
-        int grid  = (total_pairs + block - 1) / block;
-        k_eeq_build_fragment_matrices<<<grid, block, 0, impl.stream>>>(
-            total_pairs, cx, cy, cz, d_alpha, d_gam,
-            impl.d_frag_sizes.ptr, impl.d_frag_offsets_A.ptr,
-            impl.d_frag_offsets_pair.ptr, impl.d_frag_atom_offsets.ptr,
-            impl.d_frag_atom_map.ptr, impl.d_A_blocks.ptr, nfrag, cutoff_sq);
-    }
-
-    // --- 2. Restore col1 = 1 (dpotrs of the previous call overwrote it with Z2), then
-    //        gather the per-step RHS (col0) from global d_rhs_atoms ---
-    if (impl.d_rhs_blocks_init.n < total_rhs) return false;
-    checkCudaEEQ(cudaMemcpyAsync(impl.d_rhs_blocks.ptr, impl.d_rhs_blocks_init.ptr,
-                                  (size_t)total_rhs * sizeof(double),
-                                  cudaMemcpyDeviceToDevice, impl.stream),
-                 "frag D2D rhs_blocks reset");
-    {
-        int block = 256;
-        int grid  = (N + block - 1) / block;
-        k_eeq_gather_rhs_fragments<<<grid, block, 0, impl.stream>>>(
-            N, d_rhs_atoms,
-            impl.d_frag_atom_map.ptr, impl.d_frag_atom_offsets.ptr,
-            impl.d_frag_offsets_rhs.ptr, impl.d_frag_sizes.ptr,
-            impl.d_rhs_blocks.ptr, nfrag);
-    }
-
-    // --- 3. Per-fragment dpotrf + dpotrs (sequential on EEQ stream) ---
-    for (int f = 0; f < nfrag; ++f) {
-        int    Nf      = impl.h_frag_sizes[f];
-        int    A_off   = impl.h_frag_offsets_A[f];
-        int    rhs_off = impl.h_frag_offsets_rhs[f];
-        double* d_Af   = impl.d_A_blocks.ptr + A_off;
-        double* d_Bf   = impl.d_rhs_blocks.ptr + rhs_off;
-
-        if (do_refactor) {
-            checkCusolverEEQ(
-                cusolverDnDpotrf(impl.cusolver_handle,
-                                  CUBLAS_FILL_MODE_LOWER,
-                                  Nf, d_Af, Nf,
-                                  impl.d_frag_workspace.ptr, impl.m_frag_ws_size,
-                                  impl.d_frag_info.ptr),
-                "frag dpotrf");
-
-            checkCudaEEQ(cudaMemcpyAsync(impl.h_info, impl.d_frag_info.ptr, sizeof(int),
-                                          cudaMemcpyDeviceToHost, impl.stream),
-                         "frag download d_info");
-            checkCudaEEQ(cudaStreamSynchronize(impl.stream), "frag sync after potrf");
-
-            if (*impl.h_info != 0) {
-                impl.m_frag_refactored = false;
-                return false;  // fragment not SPD → CPU fallback
-            }
-        }
-
-        // Triangular solve: L·L^T · [z1_f | Z2_f] = [b_f | ones_f]  (2 RHS columns)
-        checkCusolverEEQ(
-            cusolverDnDpotrs(impl.cusolver_handle,
-                              CUBLAS_FILL_MODE_LOWER,
-                              Nf, 2, d_Af, Nf,
-                              d_Bf, Nf,
-                              impl.d_frag_info.ptr),
-            "frag dpotrs");
-    }
-
-    if (do_refactor)
-        impl.m_frag_refactored = true;
-
-    // --- 4. Download all per-fragment solutions (2*N doubles total) ---
-    ensureHResult(impl, total_rhs);
-    checkCudaEEQ(cudaMemcpyAsync(impl.h_result, impl.d_rhs_blocks.ptr,
-                                  total_rhs * sizeof(double),
-                                  cudaMemcpyDeviceToHost, impl.stream),
-                 "frag D2H rhs_blocks");
-    checkCudaEEQ(cudaStreamSynchronize(impl.stream), "frag sync after D2H");
-
-    // --- 5. Host Schur complement per fragment + scatter to global order ---
-    // Each fragment: lambda_f = (sum(z1_f) - rhs_constraints[f]) / sum(Z2_f)
-    //                q_f[k]  = z1_f[k] - Z2_f[k] * lambda_f
-    for (int f = 0; f < nfrag; ++f) {
-        int    Nf      = impl.h_frag_sizes[f];
-        int    rhs_off = impl.h_frag_offsets_rhs[f];
-        double* z1_f   = impl.h_result + rhs_off;
-        double* Z2_f   = impl.h_result + rhs_off + Nf;
-
-        double Cz1 = 0.0, S = 0.0;
-        for (int k = 0; k < Nf; ++k) {
-            Cz1 += z1_f[k];
-            S   += Z2_f[k];
-        }
-
-        double qfrag_f  = (f < (int)rhs_constraints.size()) ? rhs_constraints[f] : 0.0;
-        double lambda_f = (S != 0.0) ? (Cz1 - qfrag_f) / S : 0.0;
-
-        int atom_off = impl.h_frag_atom_offsets[f];
-        for (int k = 0; k < Nf; ++k) {
-            int gi = impl.h_frag_atom_map[atom_off + k];
-            impl.h_charges_global[gi] = z1_f[k] - Z2_f[k] * lambda_f;
-        }
-    }
-
-    // --- 6. Upload global charges to d_rhs[0..N-1] (getDeviceChargesPtr() target) ---
-    if (impl.d_rhs.n < N)
-        impl.d_rhs.alloc(N);
-
-    checkCudaEEQ(cudaMemcpyAsync(impl.d_rhs.ptr, impl.h_charges_global.data(),
-                                  N * sizeof(double),
-                                  cudaMemcpyHostToDevice, impl.stream),
-                 "frag H2D charges");
-    checkCudaEEQ(cudaStreamSynchronize(impl.stream), "frag sync after H2D charges");
-
-    return true;
 }
 
 // ============================================================================
@@ -5250,7 +5268,7 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUAugmentedLU(
     double cutoff_sq)
 {
     auto& impl = *m_impl;
-    if (nfrag < 1 || !impl.m_frag_topo_valid || impl.m_nfrag_batched != nfrag
+    if (nfrag < 1 || !impl.m_frag_topo_valid || impl.m_nfrag_topo != nfrag
         || impl.d_atom_frag.n < natoms) {
         CurcumaLogger::warn("EEQ GPU lu: fragment topology not on the device");
         return false;
@@ -5340,9 +5358,9 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUSchurLDLT(
     double cutoff_sq)
 {
     auto& impl = *m_impl;
-    if (nfrag >= 1 && impl.m_frag_topo_valid && impl.m_nfrag_batched == nfrag && impl.d_atom_frag.n >= natoms)
+    if (nfrag >= 1 && impl.m_frag_topo_valid && impl.m_nfrag_topo == nfrag && impl.d_atom_frag.n >= natoms)
         ensureConstraintCols(impl, natoms, nfrag);   // Dec 2026: built on first use
-    if (nfrag < 1 || !impl.m_frag_topo_valid || impl.m_nfrag_batched != nfrag
+    if (nfrag < 1 || !impl.m_frag_topo_valid || impl.m_nfrag_topo != nfrag
         || impl.d_atom_frag.n < natoms || impl.d_rhs_constraint_cols.n < natoms * nfrag) {
         CurcumaLogger::warn("EEQ GPU ldlt: fragment topology not on the device");
         return false;
@@ -5453,7 +5471,7 @@ bool EEQSolverGPU::solveWithDeviceRHSAndAugmentedSytrf(
     HostSytrsFn /*host_sytrs: the CUDA path solves on the device*/)
 {
     auto& impl = *m_impl;
-    if (nfrag < 1 || !impl.m_frag_topo_valid || impl.m_nfrag_batched != nfrag
+    if (nfrag < 1 || !impl.m_frag_topo_valid || impl.m_nfrag_topo != nfrag
         || impl.d_atom_frag.n < natoms) {
         CurcumaLogger::warn("EEQ GPU sytrf: fragment topology not on the device");
         return false;

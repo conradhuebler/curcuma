@@ -8,9 +8,11 @@
  * (at your option) any later version.
  *
  * Claude Generated (Dec 2026): C ABI of libcurcuma_sycl.so (gpu_plugin.h), the twin of cuda/gpu_plugin_entry_cuda.cpp.
- * GFN-FF only: create_native_xtb returns nullptr, the core then computes gfn1/gfn2 on the CPU and counts it.
+ * gfnff, gfn1 and gfn2.
  */
 #include "gfnff_sycl_method.h"
+#include "xtb_sycl_names.h"
+#include "src/core/energy_calculators/qm_methods/xtb_gpu_method.h"
 
 #include "src/core/curcuma_logger.h"
 #include "src/core/energy_calculators/gpu_plugin_abi.h"
@@ -50,10 +52,18 @@ int curcuma_sycl_device_info(int index, char* buf, int len)
     return static_cast<int>(s.size());
 }
 
-ComputationalMethod* curcuma_sycl_create_native_xtb(int, const char*)
+ComputationalMethod* curcuma_sycl_create_native_xtb(int method_type, const char* config_json)
 {
-    CurcumaLogger::warn("SYCL plugin: gfn1/gfn2 are not implemented on Intel GPUs");
-    return nullptr;
+    if (GFNFFSyclBackend::deviceCount() <= 0) {
+        CurcumaLogger::warn("SYCL plugin: no Intel GPU with FP64, 64-bit atomics and sub-group size 32 found (Level Zero)");
+        return nullptr;
+    }
+    try {
+        return new XtbGpuComputationalMethod(static_cast<curcuma::xtb::MethodType>(method_type), json::parse(config_json ? config_json : "{}"));
+    } catch (const std::exception& e) {
+        CurcumaLogger::error(std::string("SYCL plugin: native xTB construction failed: ") + e.what());
+        return nullptr;
+    }
 }
 
 ComputationalMethod* curcuma_sycl_create_gfnff(const char* config_json)
