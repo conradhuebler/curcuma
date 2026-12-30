@@ -11,7 +11,10 @@ Passes when E_elec (10 decimals) of the device loop agrees with both within --to
 Fock builds). --expect TEXT: both -gpu cuda runs must print TEXT (e.g. that the FP32 phase of
 -qm.gpu_eri_precision mixed ran). Exit 77 (ctest SKIP) when no CUDA plugin / device is usable.
 """
+import os
 import argparse, re, subprocess, sys
+
+BACKEND = os.environ.get("CURCUMA_TEST_GPU", "cuda")  # GPU backend under test (cuda, sycl)
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--curcuma", required=True)
@@ -27,7 +30,8 @@ a = ap.parse_args()
 
 def run(gpu, extra):
     cmd = [a.curcuma, "-sp", a.xyz, "-method", a.method, "-qm.basis", a.basis,
-           "-gpu", gpu, "-qm.threads", "4", "-verbosity", "2", "-no_bmt"] + extra.split()
+           "-gpu", gpu, "-qm.threads", "4", "-verbosity", "2", "-no_bmt"] \
+        + ([] if "-qm.gpu_direct" in extra else ["-qm.gpu_direct", "off"]) + extra.split()  # the stored tensor unless a test asks for direct
     out = subprocess.run(cmd, capture_output=True, text=True, timeout=3000)
     txt = re.sub(r"\x1b\[[0-9;]*m", "", out.stdout + out.stderr)
     # the final result line "E_elec: ... Eh"; the per-iteration lines ("E_elec = ... Eh", printed from
@@ -41,7 +45,7 @@ def run(gpu, extra):
     return float(m.group(1)), int(it.group(1)), txt
 
 
-e_dev, it_dev, txt = run("cuda", a.extra + " -qm.gpu_scf on")
+e_dev, it_dev, txt = run(BACKEND, a.extra + " -qm.gpu_scf on")
 if "no GPU plugin" in txt or "not loadable" in txt:
     print("no usable CUDA device/plugin: skipped")
     sys.exit(77)
@@ -54,7 +58,7 @@ if "GPU fallbacks during this run" in txt:
 for line in txt.splitlines():
     if "QM: device SCF:" in line or "QM: SCF loop" in line:
         print(line.strip())
-e_host, it_host, txt_h = run("cuda", a.extra + " -qm.gpu_scf off")
+e_host, it_host, txt_h = run(BACKEND, a.extra + " -qm.gpu_scf off")
 if "device-resident loop" in txt_h:
     sys.exit("-qm.gpu_scf off still ran the device loop")
 if a.expect and (a.expect not in txt or a.expect not in txt_h):

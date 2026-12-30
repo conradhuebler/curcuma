@@ -28,6 +28,7 @@
 // on the thread schedule (not run-to-run bit-identical).
 
 #include "qm_gpu_eri_kernels.cuh"
+#include "qm_gpu_direct_j.cuh"
 #include "qm_gpu_direct_md.cuh"
 #include "qm_gpu_eri_generic.cuh"  // stage 6b: classes with f/g shells
 
@@ -316,6 +317,16 @@ void launchHermiteClass(int LA, int LB, int LC, int LD, const DevTables& d, cons
     }
 }
 
+/// Buckets of the number of primitive pairs of a shell pair. Lanes of one sub-group run the primitive loops together, so a
+/// launch orders its quartets by contraction length (SYCL only; not measured on CUDA). Claude Generated (Dec 2026).
+#ifdef USE_SYCL
+constexpr int kPrimBuckets = 5;
+inline int primBucket(int n) { return n <= 1 ? 0 : n <= 3 ? 1 : n <= 6 ? 2 : n <= 12 ? 3 : 4; }
+#else
+constexpr int kPrimBuckets = 1;
+inline int primBucket(int) { return 0; }
+#endif
+
 class QmGpuDirectJkCuda final : public qmint::QMGpuJK {
 public:
     QmGpuDirectJkCuda() = default;
@@ -340,6 +351,7 @@ public:
         m_npc = m_cb * m_cb;
         if (qmgpu::maxShellL(t) > 2 && !qmgpu::genInit(t, m_d, m_gen, m_owned, why)) return false;
         m_d.thr = t->screening;
+        qmgpu::jLists(t, m_j);
         m_spherical = false;
         const char* tenv = std::getenv("CURCUMA_QM_GPU_ERI_BLOCK_ONLY");  // diagnostic: block kernel everywhere
         m_thread_ok = threadKernelUsable(t, m_spherical) && !(tenv && tenv[0] == '1');
@@ -349,11 +361,18 @@ public:
         m_sorted_q.resize((size_t)t->npair);
         for (int X = 0; X < m_npc; ++X) {
             std::stable_sort(m_sorted.begin() + m_pc_off[X], m_sorted.begin() + m_pc_off[X + 1],
-                             [&](int a, int b) { return t->pr_schwarz[a] > t->pr_schwarz[b]; });
+                             [&](int a, int b) {
+                                 const int ba = primBucket(t->pr_nprim[a]), bb = primBucket(t->pr_nprim[b]);
+                                 return ba != bb ? ba < bb : t->pr_schwarz[a] > t->pr_schwarz[b];
+                             });
+            for (int bk = 0; bk <= kPrimBuckets; ++bk)   // first pair of each bucket, relative to the class
+                m_bucket_off.push_back((int)(std::partition_point(m_sorted.begin() + m_pc_off[X], m_sorted.begin() + m_pc_off[X + 1],
+                                                 [&](int a) { return primBucket(t->pr_nprim[a]) < bk; }) - (m_sorted.begin() + m_pc_off[X])));
             for (long long k = m_pc_off[X]; k < m_pc_off[X + 1]; ++k) m_sorted_q[k] = t->pr_schwarz[m_sorted[k]];
         }
         const char* penv = std::getenv("CURCUMA_QM_GPU_DIRECT_PROFILE");
         m_profile = penv && penv[0] == '1';
+        m_j.profile = m_profile;
         const char* benv = std::getenv("CURCUMA_QM_GPU_DIRECT_BLOCK_KERNEL");  // diagnostic: old block kernel
         m_block_only = benv && benv[0] == '1';
         // Oct 20 2026: thread-per-quartet McMurchie-Davidson kernels with Hermite tables for every
@@ -391,6 +410,9 @@ public:
         cudaDeviceProp prop{};
         cudaGetDeviceProperties(&prop, device >= 0 ? device : 0);
         cudaDeviceGetAttribute(&m_fp32_ratio, cudaDevAttrSingleToDoublePrecisionPerfRatio, device >= 0 ? device : 0);
+#ifdef USE_SYCL
+        m_fp32_ratio = syclrt::fp32_ratio(device >= 0 ? device : 0);
+#endif
         const char* cenv = std::getenv("CURCUMA_QM_GPU_FP32_CHECK");  // diagnostic: FP32 vs FP64 per class
         m_fp32_check = cenv && cenv[0] == '1';
         m_name = std::string("cuda:") + prop.name;
@@ -435,6 +457,13 @@ public:
         if (m_fp32) return false;
         const auto t0 = std::chrono::steady_clock::now();
         const size_t n2 = (size_t)m_n * m_n;
+        if (m_j_only) {
+            std::vector<double> Pt(Pa, Pa + n2);
+            for (size_t k = 0; k < n2; ++k) Pt[k] += Pb[k];
+            if (!build(Pt.data(), J, Ka)) return false;   // K = 0
+            std::copy(Ka, Ka + n2, Kb);
+            return true;
+        }
         if (!m_Pb && !(alloc(&m_Pb, n2) && alloc(&m_Kb, n2))) return false;
         if (cudaMemcpy(m_P, Pa, n2 * sizeof(double), cudaMemcpyHostToDevice) != cudaSuccess
             || cudaMemcpy(m_Pb, Pb, n2 * sizeof(double), cudaMemcpyHostToDevice) != cudaSuccess)
@@ -509,6 +538,23 @@ public:
     }
     int fp32Ratio() const override { return m_fp32_ratio; }
 
+    /// J without K (qm_gpu_direct_j.cu). Claude Generated (Dec 2026).
+    bool setCoulombOnly(bool on, double fp32_bound, std::string& why) override
+    {
+        m_j_only = false;
+        if (!on) return true;
+        if (!m_j_tried) {
+            m_j_tried = true;
+            m_j.ok = qmgpu::jInit(m_d, m_md, m_md_ok, m_j, m_owned, m_j_why);
+        }
+        if (!m_j.ok) { why = m_j_why; return false; }
+        m_j_fp32_bound = 0.0;
+        if (fp32_bound > 0.0 && setFP32(true)) m_j_fp32_bound = fp32_bound;   // uploads the FP32 Boys table
+        m_fp32 = false;
+        m_j_only = true;
+        return true;
+    }
+
     /// Q-G3 screening threshold of the following builds (host SCF: looser early phase); the
     /// primitive threshold follows as thr * 1e-3, as buildEriGpuTables. Claude Generated (Oct 2026).
     bool setScreening(double thr, bool prim_density) override
@@ -536,6 +582,17 @@ public:
             pmaxKernel<<<(unsigned)((nsn + 127) / 128), 128>>>(m_P, m_first, m_width, m_ns, m_n, m_Pmax, m_pall);
         unsigned long long pall_bits = 0;
         if (cudaMemcpy(&pall_bits, m_pall, sizeof pall_bits, cudaMemcpyDeviceToHost) != cudaSuccess) return false;
+        if (m_j_only) {
+            // The bound of a primitive pair of pairs; the shell quartets of the J/K kernels are screened with thr as a whole, so
+            // their primitive parts get a tenth of it here
+            const auto tj = std::chrono::steady_clock::now();
+            if (!qmgpu::jBuild(m_d, m_md, m_j, 0.1 * m_d.thr, m_j_fp32_bound, m_streams, kStreams)) return false;
+            kms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - tj).count();
+            ++m_j_builds;
+            m_j_total += m_j.interactions;
+            m_j_total64 += m_j.interactions64;
+            return true;
+        }
         double Pall;
         std::memcpy(&Pall, &pall_bits, sizeof Pall);
 
@@ -558,20 +615,27 @@ public:
                 const double* qX = m_sorted_q.data() + x0;
                 const double* qY = m_sorted_q.data() + y0;
                 Launch L{ X, Y, m_row_off.size(), 0, 0 };
-                long long k = nY;  // ket prefix length, non-increasing along the bra list
-                for (long long b = 0; b < nX; ++b) {
-                    if (qX[b] * qY[0] * Pall < thr) break;
-                    while (k > 0 && qX[b] * qY[k - 1] * Pall < thr) --k;
-                    const long long start = (X == Y) ? b : 0;
-                    if (k <= start) {
-                        if (X == Y) break;  // k only shrinks while b grows
-                        continue;
+                // Rows of one launch ordered by the contraction lengths of ket and bra (one bucket: as before), the kets of a bucket
+                // sorted by Schwarz factor. X == Y: positions b <= k only.
+                for (int bkY = 0; bkY < kPrimBuckets; ++bkY)
+                    for (int bkX = 0; bkX < kPrimBuckets; ++bkX) {
+                        if (X == Y && bkY < bkX) continue;
+                        const long long b0 = m_bucket_off[X * (kPrimBuckets + 1) + bkX], b1 = m_bucket_off[X * (kPrimBuckets + 1) + bkX + 1];
+                        const long long k0 = m_bucket_off[Y * (kPrimBuckets + 1) + bkY], k1 = m_bucket_off[Y * (kPrimBuckets + 1) + bkY + 1];
+                        if (b0 == b1 || k0 == k1) continue;
+                        const bool same = X == Y && bkX == bkY;
+                        long long k = k1;  // end of the kets, non-increasing along the bra list
+                        for (long long b = b0; b < b1; ++b) {
+                            if (qX[b] * qY[k0] * Pall < thr) break;
+                            while (k > k0 && qX[b] * qY[k - 1] * Pall < thr) --k;
+                            const long long start = same ? b : k0;
+                            if (k <= start) break;   // k only shrinks while b grows
+                            m_row_off.push_back(L.nq);
+                            m_row_bra.push_back(m_sorted[x0 + b]);
+                            m_row_ket0.push_back((int)start);
+                            L.nq += k - start;
+                        }
                     }
-                    m_row_off.push_back(L.nq);
-                    m_row_bra.push_back(m_sorted[x0 + b]);
-                    m_row_ket0.push_back((int)start);
-                    L.nq += k - start;
-                }
                 L.nrow = (int)(m_row_off.size() - L.row0);
                 if (L.nrow > 0) {
                     launches.push_back(L);
@@ -698,6 +762,19 @@ public:
         }
         out += m_md_ok ? ", large classes: md kernels (Hermite tables " + std::to_string(m_md_bytes / 1000000) + " MB)"
                        : ", large classes: hermite block kernel (md: " + m_md_why + ")";
+        if (m_j_builds > 0) {
+            std::snprintf(buf, sizeof buf, ", %d of them J only: %.3e primitive contributions, %.1f %% in FP64", m_j_builds, (double)m_j_total,
+                          m_j_total > 0 ? 100.0 * (double)m_j_total64 / (double)m_j_total : 0.0);
+            out += buf;
+        }
+        for (int f = 0; f < 2 && m_profile; ++f)
+            for (int p = 0; p < qmgpu::kJClasses; ++p)
+                for (int q = 0; q < qmgpu::kJClasses; ++q)
+                    if (m_j.prof_n[f][p][q] > 0.0) {
+                        std::snprintf(buf, sizeof buf, "\n  J class %d %d %s: %.1f ms, %.3e contributions, %.0f per us", p, q, f ? "fp32" : "fp64",
+                                      m_j.prof_ms[f][p][q], m_j.prof_n[f][p][q], m_j.prof_n[f][p][q] / (1000.0 * m_j.prof_ms[f][p][q]));
+                        out += buf;
+                    }
         if (m_gen.scratch) out += ", f/g classes: generic kernel (" + std::to_string(m_gen.bytes / 1000000) + " MB)";
         if (m_md_dropped > 0.0) {
             std::snprintf(buf, sizeof buf, ", md: d transform entries <= %.1e outside the 5d pattern dropped", m_md_dropped);
@@ -778,6 +855,13 @@ private:
     }
 
     static constexpr int kStreams = 8;
+    // J without K (Dec 2026)
+    qmgpu::JEngine m_j;
+    bool m_j_only = false, m_j_tried = false;
+    std::string m_j_why;
+    double m_j_fp32_bound = 0.0;
+    int m_j_builds = 0;
+    long long m_j_total = 0, m_j_total64 = 0;
     DevTables m_d{};
     std::vector<void*> m_owned;
     std::vector<long long> m_pc_off;
@@ -793,6 +877,7 @@ private:
     double m_rows_ms = 0.0;
     long long m_launched = 0;
     bool m_profile = false;
+    std::vector<int> m_bucket_off;   ///< kPrimBuckets + 1 per pair class
     bool m_block_only = false;
     qmgpu::MdTables m_md{};
     bool m_md_ok = false, m_md_all = false;

@@ -1,0 +1,95 @@
+# Native QM on Intel GPUs (`-gpu sycl`)
+
+🤖 AI-generated, ⚙️ machine-tested on two Intel Arc Pro B70 (Dec 2026). Human production testing is pending.
+
+`hf`, `hf-3c`, `lda`, `pbe`, `b3lyp`, `tpss`, `scan`, the double hybrids, `mp2` and `ri-mp2` run with `-gpu sycl` in a build with
+`-DUSE_SYCL=ON`. The parts are those of the CUDA backend ([QM_GPU_ROADMAP.md](QM_GPU_ROADMAP.md)): stored and integral-direct J/K,
+the resident SCF loop, one- and two-electron gradients, V_xc and its gradient, RI-J, RI-JK, MP2, RI-MP2, ECP, open shell.
+`scripts/cuda2sycl.py` rewrites `qm_methods/cuda/qm_gpu_*.cu` at build time; `sycl/qm_sycl.cpp` compiles one file per object.
+
+## What differs from CUDA
+
+- **Compiled ahead of time.** The J/K and gradient kernels take more than 50 s in the just-in-time compiler. The build therefore
+  contains machine code for `intel_gpu_bmg_g31` (Arc Pro B70); other Intel GPUs translate the `spir64` image at the first start.
+  Add their name to `-DSYCL_GPU_TARGETS`. The files with one kernel per class are split into 7 parts (`QM_MD_PART`).
+- **J/K kernels** (`qm_gpu_direct_md_impl.cuh`, `USE_SYCL` branches): 16 lanes with 256 registers, Boys function without division
+  and exp, J of the bra pair summed over the sub-group before one atomic addition, fewer slices, quartets sorted by contraction length.
+- **Two-electron gradient** (`sycl/qm_gpu_grad_md_sycl.cu`): one lane per quartet instead of one sub-group, the density is folded in
+  before the Hermite recursion, each unordered class pair once. Formulas at the head of the file. Used up to d functions; f and g
+  functions and the MP2 gradient keep the shared kernels.
+- **V_xc** (`qm_gpu_xc.cu`): the AO values stay on the card between the SCF steps (`-qm.gpu_xc_ao_cache`, share of the free memory, 0.3 on
+  SYCL; `-qm.gpu_xc_max_memory_mb` limits it further); in the early SCF steps (until `||dP|| < -qm.gpu_fp32_switch`, from 150 functions on, no warm start)
+  the matrix products of V_xc are FP32, with direct, stored and RI J/K. The last steps are FP64. `-qm.gpu_xc_fp32 on|off|auto`;
+  `on` also works below 150 functions, `auto` is off with `-qm.gpu_eri_precision fp64`.
+  Closed shell with AO screening only.
+- **Integral-direct from 110 functions on** (`-qm.gpu_direct auto`, s, p, d shells): faster than filling the stored tensor. Basis sets
+  with f functions keep the stored tensor as long as it fits, except for functionals without exact exchange (J engine, below). `-qm.gpu_direct off` or `-qm.scf_direct off` restores the tensor.
+- **Coulomb matrix without exchange** (`qm_gpu_direct_j.cu`, `-qm.gpu_j_engine auto|on|off`): functionals without exact exchange (lda, pbe,
+  tpss, scan) need no K, so the density is folded into the Hermite basis once per primitive pair and no shell quartet is formed (J engine).
+  s to g shells and cartesian d functions (then FP64 only). Pairs of Hermite classes with La + Lb + Lc + Ld <= 8 have a compile-time
+  kernel, the others kernels with loops, as the largest ones took 22 minutes to compile. The lists are cut into short segments: a few long
+  tasks left most of the card idle (benzene/def2-TZVP 3.3 against 0.35 s for the J builds). Contributions below 1e-7 Eh are computed in FP32 in every
+  build, with a smaller bound for a strict SCF. The source is shared with CUDA and off there (not compiled, not measured).
+- `eriThreadKernel` (thread per quartet, stored tensor) gives wrong integrals on SYCL, cause not found; it is switched off there and the
+  block kernel does its classes (benzene: 234 against 210 ms in total).
+- **Short launches**: the `xe` driver resets the engine when a kernel does not yield within 640 ms and a second process wants the
+  card. The weight derivative of peo201 (1410 atoms) ran 13 s in one launch and failed that way when other tests shared the card.
+  It is now split by points (`kWgradPairsPerLaunch`, Intel only); the summation order, and so the result, is unchanged. Other
+  long kernels were not checked for this.
+- **Open: occasional engine resets.** The kernel log shows single `xe` engine resets since Dec 26, 2026 also with short kernels and one
+  process per card; cause unknown. 903 short test runs on Dec 30 gave 6 resets and no failure, but one test
+  (`qm_gpu_dft_xc_nh3_lda_vwn5`) failed once in a full group run at the time of a reset and passed 50 repeats.
+
+## Measurements
+
+Dec 29, 2026, def2-SVP, whole `-sp` run in seconds, one run each, 8 threads. CPU: same machine, exact integrals unless RI is named.
+"First port" is the state with the J/K kernels above but without the gradient, V_xc and integral-direct points.
+
+| Molecule | Run | CPU | first port | now |
+|---|---|---|---|---|
+| caffeine (246 functions) | hf | 6.2 | 3.0 | 1.1 |
+| | hf, gradient | 11.3 | 9.7 | 2.2 |
+| | pbe | 9.6 | 4.9 | 1.4 |
+| | b3lyp | 9.3 | 4.7 | 2.2 |
+| | b3lyp, gradient | 15.1 | 12.1 | 3.7 |
+| | hf, `-qm.ri jk` | 0.92 | 0.75 | 0.76 |
+| | pbe, `-qm.ri j` | 3.0 | 4.1 | 1.3 |
+| | ri-mp2 | 7.8 | 3.6 | 1.8 |
+| C18H32O16 (636 functions) | hf | 53.5 | 7.6 | 7.7 |
+| | hf, gradient | - | - | 16.2 |
+| | pbe | - | - | 8.2 |
+| | pbe, `-qm.ri j` | 16.0 | 14.5 | 7.9 |
+| | b3lyp | - | - | 15.0 |
+| | b3lyp, `-qm.ri jk` | - | 23.5 | 18.9 |
+
+FP32 products in V_xc against FP64 throughout (pbe, tpss, b3lyp with RI, both molecules): same energy in all 8 printed decimals, same
+number of iterations (one more at a threshold of 1e-9 and for tpss on C18H32O16).
+
+Meta-GGA, `-qm.ri j`, FP64 against FP32 products, whole run (Dec 30, 2026, one run each): caffeine tpss 4.6 / 2.6 s, scan 3.6 / 2.4 s;
+C18H32O16 tpss 32.5 / 18.2 s (V_xc 29.8 / 15.5 s).
+
+J/K builds of the pbe SCF with and without the J engine (Dec 30, 2026, one run each): caffeine 1.03 / 0.15 s, C18H32O16 8.16 / 0.95 s (whole
+run 16.6 / 8.2 s). With f and g shells, whole run: benzene/def2-TZVP 14.0 / 1.2 s (stored tensor 3.3 s), benzene/def2-QZVPP 8.9 s with
+(stored tensor: not finished after 60 s), caffeine/def2-TZVP 5.3 s with (`-qm.ri j` 3.6 s). Largest deviation of J from the CPU tensor in the first build, benzene: 3.4e-10 (J/K kernels: 1.6e-9).
+
+Two-electron gradient of caffeine alone: 7.57 s with the shared kernel, 0.82 s with the new one (12.1 million quartets), largest
+difference 2.4e-12 Eh/A. HF on 117 atoms (1080 functions): 47 s.
+
+## Tested
+
+- All 111 registered GPU tests of the native QM methods with `CURCUMA_TEST_GPU=sycl` (set by CMake in a build with SYCL and without
+  CUDA): J/K, SCF, gradients against the CPU (1e-9 Eh/Bohr) and against finite differences, V_xc, RI, MP2, ECP, open shell, f and g
+  functions; the 25 tests of `ctest -L sycl` (GFN-FF, gfn1, gfn2), one of them on both cards.
+- Molecules up to 117 atoms by hand; optimisations only of formaldehyde and water.
+
+## Not tested, not implemented
+
+- Periodic cells (`qm_gpu_pbc.cu` is not ported): CPU.
+- At an SCF threshold of 1e-10 the integral-direct SCF of benzene needs more iterations than the CPU run with the stored tensor (pbe 17
+  against 15, b3lyp 19 against 14), same energy.
+- Other Intel GPUs, Windows, two GPUs for one QM calculation, long MD and long optimisations.
+- CUDA: the changed `.cu` files were not compiled with nvcc. Both V_xc levers are off there by default, so its numbers should not change.
+  To measure them: `-qm.gpu_xc_fp32 on`, `-qm.gpu_xc_ao_cache 0.3`, stage times with the environment variable `CURCUMA_QM_GPU_XC_PROFILE=1` and
+  `-verbosity 2`; tests `qm_gpu_dft_scf_benzene_*_fp32xc`. On an RTX 5090 the matrix products take 93 % of V_xc for a meta-GGA (another
+  session, one 28-atom complex, 319 functions, FP64).
+- J with K (HF, hybrids): f and g functions run the generic kernel (one sub-group per quartet): benzene/def2-TZVP direct 9.1 s, stored 2.6 s.

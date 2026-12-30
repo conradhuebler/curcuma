@@ -52,6 +52,10 @@ public:
     /// builds (early SCF phase of -qm.gpu_eri_precision mixed); FP64 accumulation of J/K. False =
     /// not supported (the builder stays FP64). The SCF accepts convergence only on FP64 builds.
     virtual bool setFP32(bool /*on*/) { return false; }
+    /// Integral-direct builders (Claude Generated Dec 2026): the following builds form J only, K comes back as zero (functionals
+    /// without exact exchange). Primitive contributions whose bound is below fp32_bound are computed in FP32 (0 = all FP64), in
+    /// every build. False = not supported for this basis or device, `why` says it; J and K are then formed together as before.
+    virtual bool setCoulombOnly(bool /*on*/, double /*fp32_bound*/, std::string& /*why*/) { return false; }
     /// FP32:FP64 throughput ratio of the device (e.g. 64 on a GeForce RTX 5090, 2 on an HPC card);
     /// 0 = unknown. Used by -qm.gpu_eri_precision auto.
     virtual int fp32Ratio() const { return 0; }

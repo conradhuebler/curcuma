@@ -86,6 +86,11 @@ enum cusolverEigRange_t { CUSOLVER_EIG_RANGE_ALL, CUSOLVER_EIG_RANGE_I, CUSOLVER
     cusolverStatus_t cusolverDn##P##syevdx(cusolverDnHandle_t, cusolverEigMode_t, cusolverEigRange_t, cublasFillMode_t, int, T*, int, T, T, int, int, int*, T*, T*, int, int*);
 SYCLRT_XTB_DECL(D, double)
 SYCLRT_XTB_DECL(S, float)
+enum cublasMath_t { CUBLAS_DEFAULT_MATH = 0 };
+inline cublasStatus_t cublasSetMathMode(cublasHandle_t, unsigned) { return CUBLAS_STATUS_SUCCESS; }
+cublasStatus_t cublasDgemmStridedBatched(cublasHandle_t, cublasOperation_t, cublasOperation_t, int, int, int, const double*, const double*, int, long long, const double*, int, long long, const double*, double*, int, long long, int batch);
+cublasStatus_t cublasDsyr2k(cublasHandle_t, cublasFillMode_t, cublasOperation_t, int, int, const double*, const double*, int, const double*, int, const double*, double*, int);
+cublasStatus_t cublasDger(cublasHandle_t, int, int, const double*, const double*, int, const double*, int, double*, int);
 /// Upper triangle of the symmetric product C = A^T B (n x n), A and B k x n.
 cublasStatus_t syclrtDgemmtUpper(cublasHandle_t, int n, int k, const double* A, int lda, const double* B, int ldb, double* C, int ldc);
 /// Lower triangle of the symmetric product C = A B^T (n x n), A and B n x k.

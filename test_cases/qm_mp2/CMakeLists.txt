@@ -142,3 +142,4 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(qm_gpu_rimp2_benzene qm_gpu_rimp2_formaldehyde_fc qm_gpu_rimp2_benzene_batch1
         PROPERTIES TIMEOUT 1500 LABELS "qm_gpu;gpu;qm_mp2" SKIP_RETURN_CODE 77)
 endif()
+include(${CMAKE_CURRENT_SOURCE_DIR}/../qm_gpu_backend.cmake)

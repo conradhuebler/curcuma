@@ -19,6 +19,8 @@ Exit 0 = pass.
 """
 import argparse, json, os, re, subprocess, sys, tempfile
 
+BACKEND = os.environ.get("CURCUMA_TEST_GPU", "cuda")  # GPU backend under test (cuda, sycl)
+
 ap = argparse.ArgumentParser()
 ap.add_argument("--dump", required=True)
 ap.add_argument("--ref", required=True)
@@ -43,7 +45,7 @@ if a.gpu:
     with tempfile.TemporaryDirectory() as tmp:
         dump = os.path.join(tmp, "grad.txt")
         cmd = [os.path.abspath(a.curcuma), "-sp", xyz, "-method", a.method, "-gradient", "-dump_gradient", dump,
-               "-qm.scf_threshold", "1e-10", "-qm.threads", str(a.threads), "-gpu", "cuda", "-no_bmt", "-verbosity", "2"]
+               "-qm.scf_threshold", "1e-10", "-qm.threads", str(a.threads), "-gpu", BACKEND, "-no_bmt", "-verbosity", "2"]
         if a.fc:
             cmd += ["-qm.frozen_core", "true"]
         cmd += a.extra.split()

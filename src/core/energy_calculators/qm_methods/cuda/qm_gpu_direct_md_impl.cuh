@@ -97,6 +97,23 @@ __host__ __device__ constexpr bool hnz(int L1, int m1, int L2, int m2, int t, in
     return false;
 }
 
+/// Bit h set: hnz of simplex index h, for the ket component pair (m1 m2). Claude Generated (Dec 2026, SYCL).
+template <int L1, int L2>
+struct HnzMask {
+    unsigned long long m[nOut(L1) * nOut(L2)] = {};
+    __host__ __device__ constexpr HnzMask()
+    {
+        for (int k = 0; k < nOut(L1) * nOut(L2); ++k)
+            for (int h = 0; h < nSim(L1 + L2); ++h) {
+                const Tuv y = tuvOf(L1 + L2, h);
+                if (hnz(L1, k / nOut(L2), L2, k % nOut(L2), y.t, y.u, y.v)) m[k] |= 1ull << h;
+            }
+    }
+};
+#ifdef USE_SYCL
+template <int L1, int L2> inline constexpr HnzMask<L1, L2> kHnzMask {};
+#endif
+
 /// Register state (values) of one thread for a mode; see the file header.
 __host__ __device__ constexpr int mdState(int LA, int LB, int LC, int LD, int mode)
 {
@@ -104,13 +121,19 @@ __host__ __device__ constexpr int mdState(int LA, int LB, int LC, int LD, int mo
     return nSim(LA + LB + LC + LD) + (nSim(LA + LB) + nOut(LA) * nOut(LB)) * sc * sd;
 }
 
+#ifdef USE_SYCL   // Arc Pro B70: up to twice the rate with fewer slices, although the registers do not hold the whole state
+constexpr int kMdState1 = 340, kMdState2 = 200;
+#else
+constexpr int kMdState1 = 100, kMdState2 = 160;
+#endif
+
 /// Smallest split whose state fits (fewer lanes first); thresholds by measurement (RTX 5090).
 __host__ __device__ constexpr int mdMode(int LA, int LB, int LC, int LD)
 {
-    if (mdState(LA, LB, LC, LD, 0) <= 100) return 0;
+    if (mdState(LA, LB, LC, LD, 0) <= kMdState1) return 0;
     const int nC = nOut(LC), nD = nOut(LD);
-    const bool c_ok = nC > 1 && mdState(LA, LB, LC, LD, 1) <= 160;
-    const bool d_ok = nD > 1 && mdState(LA, LB, LC, LD, 2) <= 160;
+    const bool c_ok = nC > 1 && mdState(LA, LB, LC, LD, 1) <= kMdState2;
+    const bool d_ok = nD > 1 && mdState(LA, LB, LC, LD, 2) <= kMdState2;
     if (c_ok && d_ok) return nC <= nD ? 1 : 2;
     if (c_ok) return 1;
     if (d_ok) return 2;
@@ -164,17 +187,65 @@ __device__ __forceinline__ void boysF32(float T, float* F, const float* __restri
     }
 }
 
+#ifdef USE_SYCL
+/// F_0..F_L for Intel GPUs, where division, square root and exp are slow: divisions by constants as products, e^-T from the table
+/// values, (2L - 1) F_{L-1} - 2T F_L (its rounding error is relative to F_{L-1}, which the downward recursion does not amplify).
+/// Same grid and Taylor expansion as boysDev; FP32 needs 4 terms (0.025^4 / 24 = 2e-8). Claude Generated (Dec 2026).
+template <typename RT, int L>
+inline void boysIntel(double T, RT* F, const RT* __restrict__ tab, const DevTables& d)
+{
+    constexpr bool F32 = std::is_same<RT, float>::value;
+    constexpr int NT = F32 ? 4 : kNTaylor;
+    if (T >= d.boys_Tmax) {
+        const RT x = static_cast<RT>(T);
+        RT u;
+        if constexpr (F32) u = sycl::rsqrt(x);
+        else u = syclrt::m_rsqrt(x);
+        const RT h = RT(0.5) * u * u;   // 1 / (2T)
+        F[0] = RT(0.88622692545275801365) * u;   // sqrt(pi) / 2
+        if constexpr (L > 0) {
+            const RT eT = sycl::exp(-x);
+            sfor<L>([&](auto N) { constexpr int n = decltype(N)::value; F[n + 1] = (RT(2 * n + 1) * F[n] - eT) * h; });
+        }
+        return;
+    }
+    const int i = static_cast<int>(T * 20.0 + 0.5);   // grid spacing 0.05, checked in mdInit
+    const RT dd = static_cast<RT>(i * d.boys_dT - T);
+    const auto taylor = [&](const RT* f) {
+        constexpr RT inv[kNTaylor] = { RT(1), RT(1), RT(1.0 / 2), RT(1.0 / 3), RT(1.0 / 4), RT(1.0 / 5), RT(1.0 / 6) };
+        RT acc = f[NT - 1];
+        sfor<NT - 1>([&](auto K) { constexpr int k = NT - 2 - decltype(K)::value; acc = sycl::fma(dd * inv[k + 1], acc, f[k]); });
+        return acc;
+    };
+    const RT* f = tab + static_cast<size_t>(i) * (d.boys_ntab + 1) + L;
+    F[L] = taylor(f);
+    if constexpr (L > 0) {
+        const RT T2 = static_cast<RT>(2.0 * T);
+        F[L - 1] = taylor(f - 1);
+        const RT eT = RT(2 * L - 1) * F[L - 1] - T2 * F[L];
+        sfor<L - 1>([&](auto N) { constexpr int n = L - 2 - decltype(N)::value; F[n] = (T2 * F[n + 1] + eT) * RT(1.0 / (2 * n + 1)); });
+    }
+}
+#endif
+
 /// One thread, one quartet (i, j), ket slice PART. Claude Generated (Oct 20 2026).
+/// PART = -1 (SYCL): the slice is the run-time argument part, one body for all slices of a class instead of up to 25 (the
+/// Intel compiler needs minutes per class otherwise). part is the same for the whole group, so the tests do not diverge.
 template <typename RT, int LA, int LB, int LC, int LD, int PART>
-__device__ __forceinline__ void mdBody(const DevTables& d, const MdTables& m, int i, int j, double pthr)
+__device__ __forceinline__ void mdBody(const DevTables& d, const MdTables& m, int i, int j, double pthr, int part = 0,
+                                       double* jab = nullptr)
 {
     constexpr bool F32 = std::is_same<RT, float>::value;
     constexpr int MODE = mdMode(LA, LB, LC, LD);
     constexpr int nA = nOut(LA), nB = nOut(LB), nC = nOut(LC), nD = nOut(LD);
     constexpr int SC = (MODE & 1) ? 1 : nC, SD = (MODE & 2) ? 1 : nD;  // ket components per thread
     constexpr int nDgrp = nD / SD;
+#ifdef USE_SYCL
+    const int c0 = (MODE & 1) ? part / nDgrp : 0, e0 = (MODE & 2) ? part % nDgrp : 0;
+#else
     constexpr int c0 = (MODE & 1) ? PART / nDgrp : 0;
     constexpr int e0 = (MODE & 2) ? PART % nDgrp : 0;
+#endif
     constexpr int L = LA + LB + LC + LD, Lab = LA + LB, Lcd = LC + LD;
     constexpr int NS = nSim(L), NHAB = nSim(Lab), NHCD = nSim(Lcd);
     constexpr int NAB = nA * nB, NG = SC * SD;
@@ -207,6 +278,22 @@ __device__ __forceinline__ void mdBody(const DevTables& d, const MdTables& m, in
             const double qq = d.pp_p[pk];
             RT Wx, Wy, Wz, rho, pref;
             RT Fb[L + 1];
+#ifdef USE_SYCL
+            {   // 1/p and 1/q are part of the Hermite tables F (mdBuildFKernel)
+                const double wx = Px - d.pp_P[3 * pk], wy = Py - d.pp_P[3 * pk + 1], wz = Pz - d.pp_P[3 * pk + 2];
+                Wx = static_cast<RT>(wx);
+                Wy = static_cast<RT>(wy);
+                Wz = static_cast<RT>(wz);
+                RT u;
+                if constexpr (F32) u = sycl::rsqrt(static_cast<float>(p + qq));
+                else u = syclrt::m_rsqrt(p + qq);
+                rho = static_cast<RT>(p) * static_cast<RT>(qq) * u * u;
+                const RT T = rho * (Wx * Wx + Wy * Wy + Wz * Wz);
+                if constexpr (F32) boysIntel<float, L>(T, Fb, m.boys_f32, d);
+                else boysIntel<double, L>(T, Fb, d.boys_f, d);
+                pref = static_cast<RT>(d.pref) * u;
+            }
+#else
             if constexpr (F32) {
                 Wx = (float)(Px - d.pp_P[3 * pk]);
                 Wy = (float)(Py - d.pp_P[3 * pk + 1]);
@@ -224,6 +311,7 @@ __device__ __forceinline__ void mdBody(const DevTables& d, const MdTables& m, in
                 boysDev(L, rho * (Wx * Wx + Wy * Wy + Wz * Wz), Fb, d);
                 pref = d.pref / (p * qq * sqrt(p + qq));
             }
+#endif
             RT bp[L + 1];
             bp[0] = RT(1);
 #pragma unroll
@@ -259,13 +347,28 @@ __device__ __forceinline__ void mdBody(const DevTables& d, const MdTables& m, in
             const RT* Fcd = Ftab + m.F_off[pk];
             // step 2: ket Hermite sums, contracted over the ket primitives
             sfor<SC>([&](auto CI) {
-                constexpr int c = decltype(CI)::value, cc = c0 + c;
+                constexpr int c = decltype(CI)::value;
+#ifdef USE_SYCL
+                const int cc = c0 + c;
+#else
+                constexpr int cc = c0 + c;
+#endif
                 sfor<SD>([&](auto EI) {
-                    constexpr int e = decltype(EI)::value, ee = e0 + e;
+                    constexpr int e = decltype(EI)::value;
+#ifdef USE_SYCL
+                    const int ee = e0 + e;
+                    const unsigned long long mask = kHnzMask<LC, LD>.m[cc * nD + ee];
+#else
+                    constexpr int ee = e0 + e;
+#endif
                     sfor<NHCD>([&](auto HC) {
                         constexpr int hc = decltype(HC)::value;
                         constexpr Tuv y = tuvOf(Lcd, hc);
+#ifdef USE_SYCL
+                        if (mask >> hc & 1) {
+#else
                         if constexpr (hnz(LC, cc, LD, ee, y.t, y.u, y.v)) {
+#endif
                             const RT ev = (((y.t + y.u + y.v) & 1) ? -pref : pref) * __ldg(Fcd + (cc * nD + ee) * NHCD + hc);
                             sfor<NHAB>([&](auto HA) {
                                 constexpr int ha = decltype(HA)::value;
@@ -312,7 +415,11 @@ __device__ __forceinline__ void mdBody(const DevTables& d, const MdTables& m, in
             for (int c = 0; c < SC; ++c)
 #pragma unroll
                 for (int e = 0; e < SD; ++e) s += QG3MD_V(a, b, c, e) * PJ((oC + c) * n + oD + e);
+#ifdef USE_SYCL
+            jab[a * nB + b] = s4 * (double)s;   // added by eriMdKernel for the whole sub-group
+#else
             atomicAdd(&d.J[(oA + a) * n + oB + b], s4 * (double)s);
+#endif
         }
 #pragma unroll
     for (int c = 0; c < SC; ++c)
@@ -405,6 +512,35 @@ constexpr int kMdBlock = 32;
 template <typename RT, int LA, int LB, int LC, int LD>
 __global__ void __launch_bounds__(kMdBlock) eriMdKernel(DevTables d, MdTables m, QSrc src, long long nq)
 {
+#ifdef USE_SYCL
+    // Neighbouring quartets mostly share the bra pair, so all lanes would add to the same J_ab: one sum per sub-group and bra
+    // pair, then one addition to memory (Claude Generated, Dec 2026; (sd|ps) 64 -> 231 quartets/us on an Arc Pro B70).
+    constexpr int NAB = nOut(LA) * nOut(LB);
+    const auto sg = syclrt::tw::get_sub_group();
+    const long long qi = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    int i = 0, j = 0;
+    double pthr = 0.0;
+    bool on = qi < nq && quartetOf<true>(d, src, qi, i, j, pthr);
+    if (blockIdx.y == 0) {
+        const int c = sycl::reduce_over_group(sg, on ? 1 : 0, sycl::plus<int>());
+        if (c > 0 && syclrt::lane() == 0) atomicAdd(d.counter, (unsigned long long)c);
+    }
+    double jab[NAB];
+    if (on) mdBody<RT, LA, LB, LC, LD, -1>(d, m, i, j, pthr, (int)blockIdx.y, jab);
+    constexpr int kNone = 0x7fffffff;
+    for (;;) {
+        const int i0 = sycl::reduce_over_group(sg, on ? i : kNone, sycl::minimum<int>());
+        if (i0 == kNone) break;
+        const bool mine = on && i == i0;
+        double* Jt = d.J + (size_t)d.sh_out_first[d.pr_A[i0]] * d.n_out + d.sh_out_first[d.pr_B[i0]];
+        sfor<NAB>([&](auto K) {
+            constexpr int k = decltype(K)::value, a = k / nOut(LB), b = k % nOut(LB);
+            const double s = sycl::reduce_over_group(sg, mine ? jab[k] : 0.0, sycl::plus<double>());
+            if (syclrt::lane() == 0) atomicAdd(Jt + (size_t)a * d.n_out + b, s);
+        });
+        if (mine) on = false;
+    }
+#else
     const long long qi = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (qi >= nq) return;
     int i, j;
@@ -412,6 +548,7 @@ __global__ void __launch_bounds__(kMdBlock) eriMdKernel(DevTables d, MdTables m,
     if (!quartetOf<true>(d, src, qi, i, j, pthr)) return;
     if (blockIdx.y == 0) countQuartet(d.counter);
     mdDispatch<RT, LA, LB, LC, LD, 0>((int)blockIdx.y, d, m, i, j, pthr);
+#endif
 }
 
 template <typename RT, int LA, int LB, int LC, int LD>
@@ -422,5 +559,20 @@ bool mdLaunchT(const DevTables& d, const MdTables& m, const QSrc& src, long long
     eriMdKernel<RT, LA, LB, LC, LD><<<dim3((unsigned)nb, ns, 1), kMdBlock, 0, st>>>(d, m, src, nq);
     return true;
 }
+
+// Classes compiled by this translation unit. The SYCL build splits the 45 classes over QM_MD_PARTS objects, which
+// compile in parallel; mdLaunch / mdLaunch32 of part 0 ask the other parts. Claude Generated (Dec 2026).
+#ifndef QM_MD_PARTS
+#define QM_MD_PARTS 1
+#define QM_MD_PART 0
+#endif
+template <typename RT, int LA, int LB, int LC, int LD>
+bool mdLaunchHere(const DevTables& d, const MdTables& m, const QSrc& src, long long nq, cudaStream_t st)
+{
+    if constexpr ((((LA * 3 + LB) * 3 + LC) * 3 + LD) % QM_MD_PARTS == QM_MD_PART) return mdLaunchT<RT, LA, LB, LC, LD>(d, m, src, nq, st);
+    else return false;
+}
+#define QM_MD_CAT2(a, b) a##_p##b
+#define QM_MD_CAT(a, b) QM_MD_CAT2(a, b)
 
 } // namespace

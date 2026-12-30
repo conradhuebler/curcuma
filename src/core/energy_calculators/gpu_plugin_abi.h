@@ -151,7 +151,11 @@
 // 64 = Dec 28 2026: XTB gained m_gamma_upper.
 // 65 = Dec 28 2026: planPieces() takes start charges.
 // 66 = Dec 29 2026: EEQSolver and XTB without the EEQ solver batched and the divide-and-conquer SCF.
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 66
+// 67 = Dec 29 2026: QMGpuXC gained the virtual setFP32.
+// 68 = Dec 30 2026: QMGpuXC::setFP32 returns bool.
+// 69 = Dec 30 2026: QMGpuXCSetup::ao_cache_share.
+// 70 = Dec 30 2026: QMGpuJK::setCoulombOnly.
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 70
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

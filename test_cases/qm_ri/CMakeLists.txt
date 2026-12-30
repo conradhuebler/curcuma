@@ -131,3 +131,4 @@ if(Python3_Interpreter_FOUND)
         qm_gpu_ri_compact_emulation_peo8_jk qm_gpu_ri_compact_b3lyp_uw_jk qm_gpu_ri_fit_compact_emulation_peo8_jk qm_gpu_ri_localk_refused
         PROPERTIES TIMEOUT 900 LABELS "qm_ri;qm_gpu;gpu" SKIP_RETURN_CODE 77)
 endif()
+include(${CMAKE_CURRENT_SOURCE_DIR}/../qm_gpu_backend.cmake)

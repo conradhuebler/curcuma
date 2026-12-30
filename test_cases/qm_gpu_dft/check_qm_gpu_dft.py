@@ -27,6 +27,8 @@ Exit 77 (ctest SKIP) when no CUDA plugin / device is usable.
 """
 import argparse, os, re, subprocess, sys, tempfile
 
+BACKEND = os.environ.get("CURCUMA_TEST_GPU", "cuda")  # GPU backend under test (cuda, sycl)
+
 BOHR_IN_ANGSTROM = 0.529177210903  # CODATA 2018, as src/core/units.h
 
 ap = argparse.ArgumentParser()
@@ -52,6 +54,7 @@ ap.add_argument("--tol-rmsd", type=float, default=1e-4)
 ap.add_argument("--allow-fallback", default="")
 ap.add_argument("--dh", action="store_true")
 ap.add_argument("--fallback-name", default="qm_xc")
+ap.add_argument("--expect", action="append", default=[], help="regex the device run must print (Claude Generated, Dec 2026)")
 a = ap.parse_args()
 a.curcuma, a.xyz = os.path.abspath(a.curcuma), os.path.abspath(a.xyz)
 work = tempfile.mkdtemp(prefix="qm_gpu_dft_")
@@ -104,7 +107,7 @@ def no_fallback(txt, what):
 
 ok = True
 if a.mode == "xc":
-    e, it, _, txt, _ = run("cuda", a.dev_extra + " -qm.gpu_scf off", {"CURCUMA_QM_GPU_XC_CHECK": "1"})
+    e, it, _, txt, _ = run(BACKEND, a.dev_extra + " -qm.gpu_scf off", {"CURCUMA_QM_GPU_XC_CHECK": "1"})
     skip_check(txt)
     no_fallback(txt, "device")
     rows = re.findall(r"QM GPU XC check: n=(\d+) points=(\d+) max\|dV\|=(\S+) max\|V\|=(\S+) rel_dV=(\S+) dExc=(\S+) "
@@ -121,7 +124,7 @@ if a.mode == "xc":
           f"max rel|dExc| {worst_e:.2e} (tol {a.tol_exc:.0e}), max|dN| {worst_n:.2e}, points used equal: {same_used}; "
           f"last build dev {rows[-1][12]} ms / cpu {rows[-1][13]} ms  {'ok' if ok else 'FAIL'}")
 elif a.mode == "scf":
-    e_d, it_d, _, txt, _ = run("cuda", a.dev_extra)
+    e_d, it_d, _, txt, _ = run(BACKEND, a.dev_extra)
     skip_check(txt)
     no_fallback(txt, "device")
     if e_d is None or it_d is None:
@@ -133,7 +136,11 @@ elif a.mode == "scf":
         sys.exit("the device-resident SCF loop did not run")
     if a.loop == "host" and dev_loop:
         sys.exit("the device-resident SCF loop ran although the host loop was expected")
-    if "V_xc/E_xc on cuda" not in txt:
+    for rx in a.expect:
+        if not re.search(rx, txt):
+            print(txt[-3000:])
+            sys.exit(f"the device run did not print '{rx}'")
+    if "V_xc/E_xc on " + BACKEND not in txt:
         print(txt[-3000:])
         sys.exit("V_xc did not run on the device")
     tot_d = last_total
@@ -156,7 +163,7 @@ elif a.mode == "scf":
             print(line.strip())
 elif a.mode == "grad":
     env = {"CURCUMA_QM_GPU_XC_CHECK": "1", "CURCUMA_QM_GPU_GRAD_CHECK": "1", "CURCUMA_QM_GPU_RI_GRAD_CHECK": "1"}
-    e_d, it_d, g_d, txt, _ = run("cuda", a.dev_extra, env, dump=True)
+    e_d, it_d, g_d, txt, _ = run(BACKEND, a.dev_extra, env, dump=True)
     skip_check(txt)
     no_fallback(txt, "device")
     m = re.search(r"QM GPU XC grad check: natoms=(\d+) max\|dbasis\|=(\S+) max\|dpoints\|=(\S+) max\|dweights\|=(\S+) "
@@ -211,19 +218,19 @@ elif a.mode == "opt":
         return m
 
     res = {}
-    for gpu in ["cuda", "none"]:
+    for gpu in [BACKEND, "none"]:
         d = os.path.join(work, gpu)
         os.makedirs(d)
         shutil.copy(a.xyz, os.path.join(d, "start.xyz"))
         t0 = time.time()
         r = subprocess.run([a.curcuma, "-opt", "start.xyz", "-method", a.method, "-qm.basis", a.basis, "-gpu", gpu,
                             "-no_bmt", "-verbosity", "1", "-qm.threads", "4", "-qm.scf_threshold", "1e-9",
-                            "-opt.convergence_preset", "tight"] + (a.extra + " " + (a.dev_extra if gpu == "cuda" else a.cpu_extra)).split(),
+                            "-opt.convergence_preset", "tight"] + (a.extra + " " + (a.dev_extra if gpu == BACKEND else a.cpu_extra)).split(),
                            cwd=d, capture_output=True, text=True, timeout=3000,
                            env=dict(os.environ, CURCUMA_QM_SCF_TRACE="1"))
         wall = time.time() - t0
         txt = re.sub(r"\x1b\[[0-9;]*m", "", r.stdout + r.stderr)
-        if gpu == "cuda":
+        if gpu == BACKEND:
             skip_check(txt)
             no_fallback(txt, "device -opt")
             if "2e=device" not in txt:  # CURCUMA_QM_SCF_TRACE line of every gradient
@@ -246,17 +253,17 @@ elif a.mode == "opt":
         if mt:
             e = float(mt[-1].group(1))
         res[gpu] = (e, read_xyz(opt), wall)
-    de = abs(res["cuda"][0] - res["none"][0])
-    rmsd = dist_dev(res["cuda"][1], res["none"][1])
+    de = abs(res[BACKEND][0] - res["none"][0])
+    rmsd = dist_dev(res[BACKEND][1], res["none"][1])
     ok = de <= a.tol_opt_e and rmsd <= a.tol_rmsd
-    print(f"-opt minimum: E(gpu run) {res['cuda'][0]:.10f} E(cpu run) {res['none'][0]:.10f} diff {de:.2e} Eh "
-          f"(tol {a.tol_opt_e:.0e}); max |dr_ij| {rmsd:.2e} A (tol {a.tol_rmsd:.0e}); wall gpu {res['cuda'][2]:.1f} s "
+    print(f"-opt minimum: E(gpu run) {res[BACKEND][0]:.10f} E(cpu run) {res['none'][0]:.10f} diff {de:.2e} Eh "
+          f"(tol {a.tol_opt_e:.0e}); max |dr_ij| {rmsd:.2e} A (tol {a.tol_rmsd:.0e}); wall gpu {res[BACKEND][2]:.1f} s "
           f"cpu {res['none'][2]:.1f} s  {'ok' if ok else 'FAIL'}")
 else:  # fallback
-    e_d, it_d, _, txt, rc = run("cuda", a.dev_extra)
+    e_d, it_d, _, txt, rc = run(BACKEND, a.dev_extra)
     skip_check(txt)
     if a.strict:
-        _, _, _, txt_s, rc_s = run("cuda", a.dev_extra + " -gpu_strict true", dump=a.dh)  # --dh: with a gradient
+        _, _, _, txt_s, rc_s = run(BACKEND, a.dev_extra + " -gpu_strict true", dump=a.dh)  # --dh: with a gradient
         fn = a.fallback_name
         ok = rc_s == 3 and fn in txt_s
         print(f"-gpu_strict true: exit code {rc_s} (expected 3), {fn} named: {fn in txt_s}  {'ok' if ok else 'FAIL'}")
