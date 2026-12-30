@@ -515,6 +515,32 @@ three-body term, the pair list kept over geometries and the multipole matrices c
 Not measured: other cards, multi-GPU, ROCm (no effect there). Not carried over: rotation steps for occupied orbitals only, split
 products, carried orbitals.
 
+## Own tiled density kernel on CUDA
+
+Dec 30, 2026, AI-generated, machine-tested. Opt-in `CURCUMA_GPU_DENSITY_TILES=1`, off by default. With screened pair storage
+`k_density_sp_sym` forms every stored entry of P as one dot product over the occupied columns, about 140 GFlop/s on an RTX A4500
+(2910 atoms). `k_density_sp_tiles` forms 4 x 4 tiles with the rows of one block in shared memory, about 310 to 340 GFlop/s. It also
+computes the entries of a tile that are not stored: stored share 92 % (gfn2, 1410 atoms), 76 % (gfn2, 2910), 94 % (gfn1, 2910).
+The tile list is built on the host once per pair list (20 ms at 1410 atoms, 40 ms at 2910, n = 1).
+
+One RTX A4500, 8 threads. Density build from `CURCUMA_GPU_PROFILE` (synchronised, mean of 10 geometries after the first, n = 1 run);
+MD step without profile (0.5 fs, median of 3, run of 21 steps minus run of 1; 1410 atoms: 41 minus 1, fixed seed):
+
+| system | density, ms: default / tiles | MD step, ms: default / tiles |
+|---|---|---|
+| gfn2, 1410 atoms | 33 / 30 | 959 / 977 |
+| gfn2, 2910 atoms | 186 / 107 | 3401 / 3021 |
+| gfn1, 2910 atoms | 450 / 191 | 6202 / 4974 |
+
+P is equal to the default kernel to the last bit (`check`: max |dP| 0 in these three cases); single point energy and gradient are
+identical. Not measured: other cards, two or more cards (the distributed density does not use it), cells, open shell, ROCm, SYCL (not
+compiled in). No ctest.
+
+The same profiles for the library route of the other products, density per call: at 2910 atoms dense DGEMM 849 / 1397 ms and DSYRK
+(`CURCUMA_GPU_DENSITY_SYRK=1`) 442 / 718 ms (gfn2 / gfn1), both slower than the pattern kernels. Where the storage is dense (gfn1,
+1410 atoms) DSYRK takes 102 ms against 173 ms for the DGEMM default; at 231 atoms gfn1 it is slower (1.7 against 1.1 ms). No own
+kernel was tried for the eigensolver, the Fock products, the rotation or the split products.
+
 ## FP64 pseudo steps for the occupied orbitals on CUDA
 
 Since Dec 28, 2026 CUDA runs the FP64 pseudo steps by default from 250 basis functions on (`-scf_pseudo_diag_fp64`), and in them the

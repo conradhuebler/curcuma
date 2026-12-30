@@ -1450,6 +1450,13 @@ struct XtbGpuContext::Impl {
     CudaBuffer<int>    dSpRow, dSpCol, dSpColPtr, dSpPerm;
     CudaBuffer<int>    dSpUp;        ///< entries with row <= col (Oct 2026: k_density_sp_sym computes these, mirrors via dSpPerm)
     int                sp_nup = 0;
+    // Claude Generated (Dec 2026): tiles of the pattern for k_density_sp_tiles (opt-in CURCUMA_GPU_DENSITY_TILES), made on
+    // first use and after every new pattern: corner of each tile, its stored entries (index and place in the tile).
+    CudaBuffer<int>    dTileR0, dTileFirst, dTileCount, dTileC0, dTileOff, dTileEnt;
+    CudaBuffer<unsigned char> dTileLoc;
+    int                ntiles = 0, ntile_blocks = 0;
+    bool               tiles_ready = false;
+    bool patternDensityTiles(int n, int ncol, double* Psp);
     // Claude Generated (Sep 29, 2026): atom-pair screen for the dense S/H0 build in screened
     // mode. Element kind per atom and the squared element-pair cutoff (the same table the pair
     // pattern is built from, slightly widened), so k_overlap_h0 skips the atom pairs whose
@@ -3312,6 +3319,111 @@ __global__ void k_density_sp_sym(int nup, const int* __restrict__ up, const int*
     Psp[e] = acc;
     Psp[perm[e]] = acc;
 }
+
+#ifndef USE_SYCL
+// Claude Generated (Dec 2026): the entries of k_density_sp_sym, computed in 4 x 4 tiles. One block holds DT_R rows of Cw
+// for DT_KB columns in shared memory, each of its threads forms one tile P(r0..r0+3, c0..c0+3) = sum_k Cw(r,k) C(c,k) in
+// registers and writes the stored entries of the tile. The whole tile is computed also where only part of it is stored.
+constexpr int DT_R = 4, DT_KB = 64, DT_BS = 128;
+__global__ void k_density_sp_tiles(const int* __restrict__ r0, const int* __restrict__ first, const int* __restrict__ count,
+                                   const int* __restrict__ c0, const int* __restrict__ off, const int* __restrict__ ent,
+                                   const unsigned char* __restrict__ loc, const int* __restrict__ perm,
+                                   const double* __restrict__ Cw, const double* __restrict__ C, int n, int ncol,
+                                   double* __restrict__ Psp)
+{
+    __shared__ double sA[DT_KB][DT_R];
+    const int t = threadIdx.x, b = blockIdx.x;
+    const bool busy = t < count[b];
+    const int row = r0[b], tile = busy ? first[b] + t : 0, col = busy ? c0[tile] : 0;
+    double s[DT_R * DT_R];
+#pragma unroll
+    for (int i = 0; i < DT_R * DT_R; ++i) s[i] = 0.0;
+    for (int k0 = 0; k0 < ncol; k0 += DT_KB) {
+        const int kn = min(DT_KB, ncol - k0);
+        __syncthreads();
+        for (int idx = t; idx < kn * DT_R; idx += DT_BS) {
+            const int kk = idx / DT_R, i = idx % DT_R;
+            sA[kk][i] = row + i < n ? Cw[row + i + static_cast<size_t>(k0 + kk) * n] : 0.0;
+        }
+        __syncthreads();
+        if (!busy) continue;
+        for (int kk = 0; kk < kn; ++kk) {
+            const double* __restrict__ Ck = C + static_cast<size_t>(k0 + kk) * n;
+            double bv[DT_R];
+#pragma unroll
+            for (int j = 0; j < DT_R; ++j) bv[j] = col + j < n ? Ck[col + j] : 0.0;
+#pragma unroll
+            for (int i = 0; i < DT_R; ++i) {
+                const double av = sA[kk][i];
+#pragma unroll
+                for (int j = 0; j < DT_R; ++j) s[i * DT_R + j] += av * bv[j];
+            }
+        }
+    }
+    if (!busy) return;
+    for (int j = off[tile]; j < off[tile + 1]; ++j) {
+        const int e = ent[j];
+        const double v = s[loc[j]];
+        Psp[e] = v;
+        Psp[perm[e]] = v;
+    }
+}
+
+bool XtbGpuContext::Impl::patternDensityTiles(int n, int ncol, double* Psp)
+{
+    if (!tiles_ready) {
+        const int nt = (n + DT_R - 1) / DT_R;
+        std::vector<int> count(static_cast<size_t>(nt) * nt, 0);
+        const size_t nnz = h_sp_row.size();
+        auto key = [&](size_t e) { return static_cast<size_t>(h_sp_row[e] / DT_R) * nt + h_sp_col[e] / DT_R; };
+        for (size_t e = 0; e < nnz; ++e)
+            if (h_sp_row[e] <= h_sp_col[e]) ++count[key(e)];
+        std::vector<int> tc, to(1, 0), tile_of(count.size(), -1), br, bf, bc;
+        for (size_t k = 0; k < count.size(); ++k) {
+            if (!count[k]) continue;
+            const int row = static_cast<int>(k / nt) * DT_R, tile = static_cast<int>(tc.size());
+            tile_of[k] = tile;
+            if (br.empty() || br.back() != row || bc.back() == DT_BS) {
+                br.push_back(row);
+                bf.push_back(tile);
+                bc.push_back(0);
+            }
+            ++bc.back();
+            tc.push_back(static_cast<int>(k % nt) * DT_R);
+            to.push_back(to.back() + count[k]);
+        }
+        std::vector<int> fill(to.begin(), to.end() - 1), ent(to.back());
+        std::vector<unsigned char> loc(to.back());
+        for (size_t e = 0; e < nnz; ++e) {
+            if (h_sp_row[e] > h_sp_col[e]) continue;
+            const int j = fill[tile_of[key(e)]]++;
+            ent[j] = static_cast<int>(e);
+            loc[j] = static_cast<unsigned char>((h_sp_row[e] % DT_R) * DT_R + h_sp_col[e] % DT_R);
+        }
+        ntiles = static_cast<int>(tc.size());
+        ntile_blocks = static_cast<int>(br.size());
+        if (ntiles == 0) return false;
+        try {
+            dTileR0.upload(br.data(), ntile_blocks, stream);
+            dTileFirst.upload(bf.data(), ntile_blocks, stream);
+            dTileCount.upload(bc.data(), ntile_blocks, stream);
+            dTileC0.upload(tc.data(), ntiles, stream);
+            dTileOff.upload(to.data(), ntiles + 1, stream);
+            dTileEnt.upload(ent.data(), to.back(), stream);
+            dTileLoc.upload(loc.data(), to.back(), stream);
+        } catch (...) { return false; }
+        if (cudaStreamSynchronize(stream) != cudaSuccess) return false;   // the host vectors end here
+        if (std::strcmp(std::getenv("CURCUMA_GPU_DENSITY_TILES"), "check") == 0)
+            std::fprintf(stderr, "[density tiles] n %d, ncol %d: %d tiles, %.0f %% of their entries stored\n", n, ncol, ntiles,
+                         100.0 * to.back() / (static_cast<double>(ntiles) * DT_R * DT_R));
+        tiles_ready = true;
+    }
+    k_density_sp_tiles<<<ntile_blocks, DT_BS, 0, stream>>>(dTileR0.ptr, dTileFirst.ptr, dTileCount.ptr, dTileC0.ptr,
+                                                           dTileOff.ptr, dTileEnt.ptr, dTileLoc.ptr, dSpPerm.ptr, dCw.ptr,
+                                                           dC.ptr, n, ncol, Psp);
+    return cudaGetLastError() == cudaSuccess;
+}
+#endif
 
 // pop(mu) = sum_nu P(mu,nu) S(mu,nu) from pattern-only P (both at the transposed entry).
 __global__ void k_pop_ao_spP(double* __restrict__ pop, const double* __restrict__ Psp,
@@ -11171,10 +11283,35 @@ bool XtbGpuContext::residentDensityResident(int n, int ncol, double* band_out)
             if (!blocks)
 #endif
             {
+#ifndef USE_SYCL
+            static const char* tiles_env = std::getenv("CURCUMA_GPU_DENSITY_TILES");
+            const bool tiles = tiles_env && *tiles_env && *tiles_env != '0';
+            const bool check = tiles && std::strcmp(tiles_env, "check") == 0;
+            if (tiles && !I.patternDensityTiles(n, ncol, I.dSpP.ptr)) return false;
+            std::vector<double> by_tiles;
+            if (check) {
+                by_tiles.resize(I.sp_nnz);
+                I.dSpP.download(by_tiles.data(), I.sp_nnz, stream);
+                if (cudaStreamSynchronize(stream) != cudaSuccess) return false;
+            }
+            if (!tiles || check)
+#endif
+            {
             const int bs = 256;
             k_density_sp_sym<<<(I.sp_nup + bs - 1) / bs, bs, 0, stream>>>(
                 I.sp_nup, I.dSpUp.ptr, I.dSpRow.ptr, I.dSpCol.ptr, I.dSpPerm.ptr, I.dCw.ptr, I.dC.ptr, n, ncol, I.dSpP.ptr);
             if (cudaGetLastError() != cudaSuccess) return false;
+            }
+#ifndef USE_SYCL
+            if (check) {
+                std::vector<double> plain(I.sp_nnz);
+                I.dSpP.download(plain.data(), I.sp_nnz, stream);
+                if (cudaStreamSynchronize(stream) != cudaSuccess) return false;
+                double m = 0.0;
+                for (size_t e = 0; e < plain.size(); ++e) m = std::max(m, std::abs(plain[e] - by_tiles[e]));
+                std::fprintf(stderr, "[density tiles check] max |dP| %.2e\n", m);
+            }
+#endif
             }
         } else {
             I.dSpP.zero(I.sp_nnz, stream);
@@ -12253,6 +12390,7 @@ bool XtbGpuContext::buildScreenedPairs(const double* xyz_bohr, bool& use_sparse)
                 if (I.h_sp_row[e] <= I.h_sp_col[e]) up.push_back(static_cast<int>(e));
             I.sp_nup = static_cast<int>(up.size());
             I.dSpUp.upload(up.data(), I.sp_nup, I.stream);
+            I.tiles_ready = false;
         }
         I.buildShellPairs(nb, nb_off, colptr, xyz_bohr);
         I.dSpColPtr.upload(colptr.data(), nao + 1, I.stream);
