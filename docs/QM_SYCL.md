@@ -109,3 +109,10 @@ One Arc Pro B70, one run each, SCF loop, same energy and iteration count:
 | C18H32O16 pbe def2-SVP | 636 | 6.2 s | 6.1 s |
 
 Not compiled with nvcc.
+
+## J/K with f shells: slots of the generic kernel (Dec 30, 2026)
+
+Classes with f/g shells run in the generic kernel, whose number of concurrent quartets is `blocks per SM * sms * 4`.
+SYCL uses 16 blocks per SM instead of 4 (CUDA unchanged). Caffeine b3lyp/def2-TZVP, one Arc Pro B70, one run each,
+SCF loop with 4 / 8 / 16 / 32: 146 / 86 / 64 / 62 s, scratch 63 / 90 / 143 / 250 MB, energy -680.25624240 Eh in all.
+Before the change the generic kernel took 92 of 98 s of the J/K kernel time (25 % of the quartets).
