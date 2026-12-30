@@ -31,6 +31,14 @@ HF = ["-qm.basis", a.basis, "-qm.ri", "jk", "-qm.scf_threshold", "1e-10", "-verb
 NAME = os.path.basename(a.xyz)
 
 
+# one row of the SCF table (qm_scf_print.h) without its time column. Claude Generated (Dec 2026)
+SCF_ROW = re.compile(r"\s\d+\s+-?\d+\.\d{10}(?:\s+\d\.\d\de[+-]\d+){3}")
+
+
+def scf_rows(txt):
+    return [m.group() for m in map(SCF_ROW.search, txt.splitlines()) if m]
+
+
 def run(args, threads=4, method="hf"):
     with tempfile.TemporaryDirectory() as tmp:  # own directory: no caches next to the library file
         geom = os.path.join(tmp, "mol.xyz")
@@ -56,7 +64,7 @@ def energy(txt):
 
 
 def scf_lines(txt):
-    return [l for l in txt.splitlines() if "SCF iter" in l or "E_elec:" in l]
+    return scf_rows(txt) + [l for l in txt.splitlines() if "E_elec:" in l]
 
 
 def rows(txt):

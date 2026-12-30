@@ -381,6 +381,8 @@ public:
         // =large keeps eriThreadKernel for the classes with <= 27 cartesian components.
         const char* menv = std::getenv("CURCUMA_QM_GPU_DIRECT_MD");
         m_md_all = !(menv && std::strcmp(menv, "large") == 0);
+        const char* fenv = std::getenv("CURCUMA_QM_GPU_DIRECT_MD_F");  // diagnostic: 0 = generic kernel for the one-f classes
+        m_md_f = !(fenv && fenv[0] == '0');
         if (!(menv && menv[0] == '0') && !m_block_only) {
             size_t mb = 0;
             m_md_ok = qmgpu::mdInit(t, m_d, m_md, m_owned, m_md_why, mb, &m_md_dropped);
@@ -684,8 +686,12 @@ public:
                 cudaEventRecord(pe0, st);
             }
             const bool small = ncomp(LA) * ncomp(LB) * ncomp(LC) * ncomp(LD) <= kThreadKernelMaxNC;
-            bool md = false;
-            if (fg) {  // stage 6b: FP64 generic kernel (also in an FP32 phase: no FP32 f/g instances)
+            bool md_f = false;
+#ifdef USE_SYCL   // fixed instances for the classes with one f shell (also in an FP32 phase: FP64)
+            if (fg && m_md_f && m_md_ok && m_md.f_ok) md_f = qmgpu::mdLaunchF(LA, LB, LC, LD, m_d, m_md, src, L.nq, st);
+#endif
+            bool md = md_f;
+            if (fg && !md_f) {  // stage 6b: FP64 generic kernel (also in an FP32 phase: no FP32 f/g instances)
                 if (!qmgpu::genLaunch(LA, LB, LC, LD, m_d, m_gen, src, L.nq, true, nullptr, st)) return false;
                 if (m_profile) {
                     cudaEventRecord(pe1, st);
@@ -704,12 +710,12 @@ public:
                 }
                 continue;
             }
-            if (m_fp32 && m_fp32_check) {
+            if (m_fp32 && m_fp32_check && !md_f) {
                 if (pe0) { cudaEventDestroy(pe0); cudaEventDestroy(pe1); }
                 if (!checkFP32Class(L.X, L.Y, src, L.nq)) return false;
                 continue;
             }
-            if (m_fp32) md = qmgpu::mdLaunch32(LA, LB, LC, LD, m_d, m_md, src, L.nq, st);
+            if (!md && m_fp32) md = qmgpu::mdLaunch32(LA, LB, LC, LD, m_d, m_md, src, L.nq, st);
             if (!md && m_md_ok && (!small || m_md_all || !m_thread_ok)) md = qmgpu::mdLaunch(LA, LB, LC, LD, m_d, m_md, src, L.nq, st);
             const bool threaded = !md && m_thread_ok && launchThreadClass<true>(LA, LB, LC, LD, m_d, src, L.nq, nullptr, st, m_spherical);
             if (!threaded && !md) {
@@ -730,7 +736,7 @@ public:
                 e.ms += ms;
                 e.launched += L.nq;
                 e.computed += (long long)(c1 - c0);
-                e.kind = (md && m_fp32) ? 4 : md ? 3 : threaded ? 1 : (m_block_only ? 2 : 0);
+                e.kind = (md && m_fp32 && !md_f) ? 4 : md ? 3 : threaded ? 1 : (m_block_only ? 2 : 0);
                 cudaEventDestroy(pe0);
                 cudaEventDestroy(pe1);
             }
@@ -880,7 +886,7 @@ private:
     std::vector<int> m_bucket_off;   ///< kPrimBuckets + 1 per pair class
     bool m_block_only = false;
     qmgpu::MdTables m_md{};
-    bool m_md_ok = false, m_md_all = false;
+    bool m_md_ok = false, m_md_all = false, m_md_f = true;
     std::string m_md_why;
     size_t m_md_bytes = 0;
     struct ProfileEntry { double ms = 0.0; long long launched = 0, computed = 0; int kind = 0; };

@@ -29,6 +29,7 @@
  * This program is free software under GPL-3.0
  */
 
+#include "qm_scf_print.h"
 #include "qm_citations.h"
 #include "qm_engine.h"
 #include "qm_ri.h"
@@ -474,6 +475,7 @@ bool QMEngine::runUSCF()
 
     Matrix Ca, Cb;
     Vector eps_a, eps_b;
+    qmscf::IterationTable table(m_scf_mode, m_last_warm_start ? "warm start" : m_scf_guess);
     for (int iter = 0; iter < m_scf_max_iter; ++iter) {
         m_scf_iterations = iter + 1;
         const auto t_f0 = std::chrono::steady_clock::now();
@@ -527,11 +529,8 @@ bool QMEngine::runUSCF()
         const Matrix Pa_new = spinDensity(Ca, na, m_threads), Pb_new = spinDensity(Cb, nb, m_threads);
         const double delta_P = std::sqrt((Pa_new - Pa).squaredNorm() + (Pb_new - Pb).squaredNorm());
 
-        if (CurcumaLogger::get_verbosity() >= 1)
-            CurcumaLogger::result(fmt::format("UHF iter {:3d}: E_elec = {:.10f} Eh, dE = {:.2e}, |g| = {:.2e}, dP = {:.3e}{}",
-                                              iter + 1, conv.e_prev, conv.have_prev && iter > 0 ? conv.dE : 0.0,
-                                              conv.grad, delta_P,
-                                              shifted_now ? fmt::format(", level shift {:.2f}", lshift.b) : std::string()));
+        table.row(iter + 1, conv.e_prev, delta_P, conv.grad, t_f0,
+                  shifted_now ? fmt::format("level shift {:.2f}", lshift.b) : std::string());
         if (conv.converged(delta_P)) {
             Matrix Pa_fin = Pa_new, Pb_fin = Pb_new;
             if (shifted_now) {  // ScfLevelShift: orbitals, orbital energies and densities from the unshifted F_a, F_b
