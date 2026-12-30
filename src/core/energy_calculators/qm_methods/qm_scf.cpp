@@ -52,6 +52,7 @@
 #include "src/core/charge_extrapolation.h"
 
 #include "native_eigensolver.h"
+#include "qm_orbital_refine.h"
 
 #include <Eigen/Dense>
 #include <fmt/format.h>
@@ -438,6 +439,7 @@ bool QMEngine::runSCF()
     if (device_loop_wanted && m_scf_level_shift > 0.0)
         curcuma::reportGpuFallback("qm_scf", "-qm.scf_level_shift runs in the host SCF loop only");
     if (device_loop_wanted && m_scf_level_shift <= 0.0 && (!isKohnSham() || ensureGpuXC())) {
+        if (m_scf_refine) CurcumaLogger::warn("QM: -qm.scf_refine has no effect in the device-resident SCF loop (host loop only)");
         const Matrix guess = m_density;
         const int r = runSCFDevice(n_occ, direct, use_diis, damping);
         if (r >= 0) return r == 1;
@@ -466,6 +468,14 @@ bool QMEngine::runSCF()
     DirectFockCadence cadence(direct, useEarlyScreening(), useGpuFP32Phase(direct));
     DirectFockCadence xc_low(true, false, useGpuFP32XC());   // only its FP32 phase is used
     // Verified stop (Claude Generated, Oct 27 2026; -qm.scf_verified_stop): see ScfVerifiedStop.
+    OrbitalRefine refine(m_scf_refine);
+    Eigen::MatrixXd refine_SX;
+    Matrix fock_refined;   // Fock matrix of the last rotated iteration
+    double refine_dP = std::numeric_limits<double>::infinity();   // density change of the last iteration
+    if (refine.enabled) {
+        refine.X = m_X;
+        refine_SX = gemmThreaded(Eigen::MatrixXd(m_S), false, refine.X, m_threads);
+    }
     ScfVerifiedStop vstop(m_scf_verified_stop && use_diis && !conv.density_only && !m_scf_tight_now && m_ri_mp_stage == 0);
     // Level shift (Claude Generated, Nov 2026; -qm.scf_level_shift): see ScfLevelShift. `shifted_prev`: the current
     // density came from a shifted diagonalisation (its orbitals C_prev are then not those of F, no verified stop).
@@ -543,6 +553,8 @@ bool QMEngine::runSCF()
             m_scf_last_grad = conv.grad;
             m_direct_thr_now = -1.0;
             m_direct_fp32_now = m_xc_fp32_now = false;
+            if (refine.last && !solveFock(fock_refined, vstop.C_prev, vstop.eps_prev)) return false;   // all orbitals
+            refine.report();
             finishConvergedSCF(vstop.C_prev, vstop.eps_prev, n_occ, iter + 1, vstop.dP_prev, direct,
                                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_scf0).count(),
                                t_fock_ms, t_eig_ms, std::string(), &J_acc, &K_acc);
@@ -563,11 +575,21 @@ bool QMEngine::runSCF()
         Matrix C;
         Vector eps;
         const auto t_e0 = std::chrono::steady_clock::now();
-        if (!solveFock(fock_use, C, eps)) {
+        // -qm.scf_refine (Claude Generated, Dec 2026): rotation of the last orbitals; the first iterations and refused steps diagonalise
+        Eigen::MatrixXd Co;
+        Eigen::VectorXd eo;
+        const bool refined = refine.enabled && !shifted_now && iter > 0 && refine.worthTrying(refine_dP) && refine.step(Eigen::MatrixXd(fock_use), Co, eo, m_threads);
+        if (refined) {
+            C = Co;
+            eps = eo;
+            fock_refined = fock_use;
+        } else if (!solveFock(fock_use, C, eps)) {
             CurcumaLogger::error(fmt::format(
                 "QM SCF: diagonalization failed at iteration {}", iter + 1));
             return false;
         }
+        if (refine.enabled && !refined && !shifted_now) refine.take(refine_SX, Eigen::MatrixXd(C), eps, n_occ, m_threads);
+        if (shifted_now) refine.ready = refine.last = false;
         t_eig_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_e0).count();
 
         // New density from the occupied MOs.
@@ -580,6 +602,7 @@ bool QMEngine::runSCF()
 
         // Convergence: Frobenius norm of the density change.
         const double delta_P = (density_new - m_density).norm();
+        refine_dP = delta_P;
 
         if (CurcumaLogger::get_verbosity() >= 3 && iter < 3) {
             const double trPS = (m_density.cwiseProduct(m_S).sum());
@@ -595,7 +618,8 @@ bool QMEngine::runSCF()
             CurcumaLogger::result(fmt::format("SCF iter {:3d}: E_elec = {:.10f} Eh, dE = {:.2e}, |g| = {:.2e}, dP = {:.3e}{}",
                                               iter + 1, conv.e_prev, conv.have_prev && iter > 0 ? conv.dE : 0.0,
                                               conv.grad, delta_P,
-                                              shifted_now ? fmt::format(", level shift {:.2f}", lshift.b) : std::string()));
+                                              shifted_now ? fmt::format(", level shift {:.2f}", lshift.b)
+                                                  : refined ? fmt::format(", rotated by {:.1e}", refine.angle) : std::string()));
 
         // Never converged on an FP32 RI build (mixed precision): the FP32 noise floor is not the FP64 fixed point
         if (conv.converged(delta_P) && !cadence.early && !cadence.fp32 && !xc_low.fp32 && !riLowPrecision() && !riLocalKApprox()) {
@@ -616,6 +640,17 @@ bool QMEngine::runSCF()
                     CurcumaLogger::info(fmt::format("QM: level shift {:.3f} Eh: converged; final orbitals from the "
                                                     "unshifted Fock matrix", lshift.b));
             }
+            if (refined) {   // all orbitals and the density of the same Fock matrix
+                const auto t_f = std::chrono::steady_clock::now();
+                if (!solveFock(fock_use, C, eps)) return false;
+                density_new = buildDensity(C, n_occ);
+                if (riActive() && m_ri_mode == "jk") {
+                    m_ri_occ_factor = std::sqrt(2.0) * Eigen::MatrixXd(C.leftCols(n_occ));
+                    m_ri_occ_density = density_new;
+                }
+                t_eig_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_f).count();
+            }
+            refine.report();
             m_scf_last_dE = conv.dE;
             m_scf_last_grad = conv.grad;
             riRequestExactBuild();  // mixed-precision RI: the final J/K build is exact FP64

@@ -337,6 +337,9 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(scf_stability, String, "off",
           "Wavefunction stability analysis of the converged native HF/KS SCF: off (default) | check (lowest eigenvalue of the real orbital Hessian (A + B) by a Davidson solve over the virtual x occupied rotations, one J/K build per step: RHF/RKS -> RHF/RKS (singlet) and RHF/RKS -> UHF/UKS (triplet) for a closed shell, UHF/UKS -> UHF/UKS (internal) for an unrestricted SCF; a warning when one is below -1e-5 Eh) | follow (as check, then rotate the orbitals along the unstable mode by exp(K) with the unit-norm eigenvector, as PySCF, re-run the SCF from that density and check again, at most scf_stability_max_follow times; the new solution is kept only if its energy is lower; an RHF -> UHF instability switches this geometry to UHF/UKS, only with -qm.reference auto and a method that allows open shell). KS response: singlet exact (F_xc), triplet and UKS a central difference of the spin V_xc; meta-GGA triplet/UKS not available. Not checked: real -> complex instabilities, RHF -> GHF. Eigenvalues in Eh, of (A + B) (the RHF energy Hessian is 4 (A + B)); reported in the energy decomposition (stability).",
           "SCF", {})
+    PARAM(scf_refine, String, "off",
+          "Closed-shell host SCF loop: off (default) | on (near convergence the occupied orbitals are rotated against the virtual ones instead of a full diagonalisation of the Fock matrix; the converged orbitals always come from a full one). Experimental.",
+          "SCF", {})
     PARAM(scf_stability_max_follow, Int, 3,
           "scf_stability follow: largest number of rotate-and-re-run cycles per geometry.",
           "SCF", {})
@@ -756,6 +759,7 @@ private:
     // Claude Generated (Nov 2026): level shift (-qm.scf_level_shift, 0 = off) and stability analysis (-qm.scf_stability)
     double m_scf_level_shift = 0.0;          // b (Eh) added to the virtual space of the diagonalised Fock matrix
     double m_scf_level_shift_off = 0.0;      // orbital gradient below which the shift is removed (0: at convergence)
+    bool m_scf_refine = false;               // -qm.scf_refine (qm_orbital_refine.h)
     std::string m_scf_stability = "off";     // off | check | follow (qm_stability.cpp)
     int m_scf_stability_max_follow = 3;
     json m_stability_report;                 // last analysis (energy decomposition "stability")
