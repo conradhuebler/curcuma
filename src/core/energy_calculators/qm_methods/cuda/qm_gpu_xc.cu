@@ -397,6 +397,65 @@ __global__ void gradColKernel(const double* __restrict__ ao, const double* __res
     }
 }
 
+/// Orbital products (Dec 30, 2026): Wg(i, j) = Wf(idx[i], j), ns x r column-major from Wf (n x r column-major).
+__global__ void gatherRowsKernel(const double* __restrict__ Wf, int n, const int* __restrict__ idx, int ns, int r,
+                                 double* __restrict__ Wg)
+{
+    const size_t k = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (k >= (size_t)ns * r) return;
+    const int i = (int)(k % ns), j = (int)(k / ns);
+    Wg[k] = Wf[(size_t)idx[i] + (size_t)j * n];
+}
+
+/// Rank factor of a symmetric positive semidefinite P (row-major n x n): P = W W^T by pivoted Cholesky on the largest
+/// remaining diagonal element, W (n x r, column-major) with r ~ n_occ. False when r would exceed rmax or the factor does not
+/// reproduce P to 1e-11 (indefinite P): the caller keeps the full products. Same method as qmxc::factorDensityRank on the
+/// host (qm_xc.cpp); the plugin cannot call it. Claude Generated (Dec 30, 2026).
+static bool factorDensityRankHost(const double* P, int n, int rmax, std::vector<double>& W, int& r)
+{
+    std::vector<double> diag(n);
+    double dmax = 0.0;
+    for (int i = 0; i < n; ++i) {
+        diag[i] = P[(size_t)i * n + i];
+        dmax = std::max(dmax, diag[i]);
+    }
+    if (!(dmax > 0.0)) return false;
+    W.assign((size_t)n * rmax, 0.0);
+    r = 0;
+    std::vector<double> col(n);
+    while (r < rmax) {
+        int p = 0;
+        for (int i = 1; i < n; ++i)
+            if (diag[i] > diag[p]) p = i;
+        const double dp = diag[p];
+        if (dp <= 1.0e-13 * dmax) break;
+        for (int i = 0; i < n; ++i) col[i] = P[(size_t)i * n + p];
+        for (int k = 0; k < r; ++k) {
+            const double lp = W[(size_t)k * n + p];
+            const double* Lk = &W[(size_t)k * n];
+            for (int i = 0; i < n; ++i) col[i] -= Lk[i] * lp;
+        }
+        const double piv = std::sqrt(dp);
+        double* Lr = &W[(size_t)r * n];
+        for (int i = 0; i < n; ++i) {
+            Lr[i] = col[i] / piv;
+            diag[i] -= Lr[i] * Lr[i];
+        }
+        diag[p] = 0.0;
+        ++r;
+    }
+    if (r >= rmax) return false;
+    double pmax = 1.0, res = 0.0;
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j <= i; ++j) {
+            double a = 0.0;
+            for (int k = 0; k < r; ++k) a += W[(size_t)k * n + i] * W[(size_t)k * n + j];
+            res = std::max(res, std::abs(a - P[(size_t)i * n + j]));
+            pmax = std::max(pmax, std::abs(P[(size_t)i * n + j]));
+        }
+    return res <= 1.0e-11 * pmax;
+}
+
 /// AO screening: Ps(i, j) = P(idx[i], idx[j]) (ns x ns, column-major; P n x n symmetric).
 __global__ void gatherKernel(const double* __restrict__ P, int n, const int* __restrict__ idx, int ns, double* __restrict__ Ps)
 {
@@ -985,6 +1044,7 @@ public:
         }
         m_B = (int)B;
         const size_t plane = (size_t)m_B * ncol;
+        m_xcol = (int)ncol;
         ok = alloc(&m_ao, plane * m_nder) && alloc(&m_X, plane * nxp) && alloc(&m_Y, plane * nxp) && alloc(&m_ZP, plane)
             && alloc(&m_c0, (size_t)m_B) && alloc(&m_cx, (size_t)m_B) && alloc(&m_cy, (size_t)m_B) && alloc(&m_cz, (size_t)m_B)
             && alloc(&m_spoint, 3 * np) && (!m_mgga || alloc(&m_ct, (size_t)m_B));
@@ -1016,8 +1076,31 @@ public:
     {
         const size_t bytes = (size_t)m_nbf * m_nbf * sizeof(double);
         if (cudaMemcpy(m_P, P, bytes, cudaMemcpyHostToDevice) != cudaSuccess) return false;
+        prepareOrbitalProducts(P);
+        struct OrbOff { int& r; ~OrbOff() { r = 0; } } orb_off { m_orb_r };
         if (!vxcDevice(m_P, m_V, out)) return false;
         return cudaMemcpy(V, m_V, bytes, cudaMemcpyDeviceToHost) == cudaSuccess;
+    }
+
+    /// Orbital products of the meta-GGA V_xc (Dec 30, 2026, CURCUMA_QM_GPU_XC_ORB=0 switches it off): from the host density
+    /// P = W W^T (rank r ~ n_occ) the forward products run as [phi, d_k phi] W (n x r) instead of [phi, d_k phi] P (n x n);
+    /// rho, grad rho, tau are the same sums over r orbitals (densityXCMetaKernel with ao = X = the orbital planes). The
+    /// result equals the P form to rounding. Only the host entry vxc() uses it; the FP32 phase keeps the P form.
+    void prepareOrbitalProducts(const double* P)
+    {
+        m_orb_r = 0;
+        static const bool off = [] { const char* e = std::getenv("CURCUMA_QM_GPU_XC_ORB"); return e && e[0] == '0'; }();
+        if (off || !m_mgga || m_low || m_fxc || m_spin) return;
+        const int n = m_nbf;
+        const int rmax = (3 * n) / 5;
+        std::vector<double> W;
+        int r = 0;
+        if (rmax < 8 || !factorDensityRankHost(P, n, rmax, W, r)) return;
+        if (r > m_xcol) return;  // the orbital planes must fit the X buffer (screened groups keep fewer columns)
+        if (!m_Wf && (!alloc(&m_Wf, (size_t)n * rmax) || !alloc(&m_Wg, (size_t)n * rmax))) return;
+        if (cudaMemcpy(m_Wf, W.data(), (size_t)n * r * sizeof(double), cudaMemcpyHostToDevice) != cudaSuccess) return;
+        m_orb_r = r;
+        m_orb_rmax = rmax;
     }
 
     bool vxcDevice(const double* dP, double* dV, qmint::QMGpuXCScalars& out) override
@@ -1550,7 +1633,11 @@ private:
             aoKernel<<<dim3(g1(g.count, 128), g.nsh), 128>>>(m_sh, m_pts, g.begin, g.count, deriv, g.ns, m_B, m_ao,
                                                          m_g_shells + g.sh_off, m_g_cols + g.sh_off, m_g_bstart + g.bstart_off,
                                                          m_g_mask + g.mask_off, g.nblk);
-        gatherKernel<<<g1((size_t)g.ns * g.ns), 256>>>(dP, m_nbf, m_g_idx + g.idx_off, g.ns, m_Ps);
+        const bool orb = m_orb_r > 0 && mode == 0 && m_mgga;
+        if (orb)
+            m_orb_idx = m_g_idx + g.idx_off;
+        else
+            gatherKernel<<<g1((size_t)g.ns * g.ns), 256>>>(dP, m_nbf, m_g_idx + g.idx_off, g.ns, m_Ps);
         if (cudaGetLastError() != cudaSuccess) return false;
         profile(0);
         if (m_mgga) return metaDensity(m_Ps, g.ns, g.begin, g.count, mode);
@@ -1650,6 +1737,24 @@ private:
     {
         const double one = 1.0, zero = 0.0;
         const long long plane = (long long)ns * m_B;
+        if (m_orb_r > 0 && mode == 0 && !m_low) {  // orbital products: Psi = [phi, d_k phi] Wg, r columns per plane
+            const int r = m_orb_r;
+            const double* Wg = nullptr;
+            if (ns == m_nbf && m_groups.empty())
+                Wg = m_Wf;
+            else {
+                gatherRowsKernel<<<g1((size_t)ns * r), 256>>>(m_Wf, m_nbf, m_orb_idx, ns, r, m_Wg);
+                Wg = m_Wg;
+            }
+            if (cublasDgemmStridedBatched(m_cublas, CUBLAS_OP_N, CUBLAS_OP_N, count, r, ns, &one, m_ao, m_B, plane, Wg, ns, 0,
+                                          &zero, m_X, m_B, (long long)r * m_B, 4) != CUBLAS_STATUS_SUCCESS)
+                return false;
+            profile(1);
+            densityXCMetaKernel<<<g1(count, 128), 128>>>(m_X, m_X, r, m_B, count, begin, m_w, m_terms, m_rho_min, mode, m_c0, m_cx,
+                                                         m_cy, m_cz, m_ct, m_exw, m_ecw, m_ne, m_used, m_edens);
+            profile(2);
+            return cudaGetLastError() == cudaSuccess;
+        }
         if (m_low) {
             if (!blockProduct(CUBLAS_OP_N, count, ns, ns, m_ao, P, ns, 4, m_X, m_B)) return false;
         } else if (cublasDgemmStridedBatched(m_cublas, CUBLAS_OP_N, CUBLAS_OP_N, count, ns, ns, &one, m_ao, m_B, plane, P, ns, 0,
@@ -1790,6 +1895,10 @@ private:
            *m_red = nullptr, *m_P = nullptr, *m_V = nullptr, *m_W = nullptr, *m_gfun = nullptr, *m_gpts = nullptr, *m_ao = nullptr,
            *m_X = nullptr, *m_Y = nullptr, *m_ZP = nullptr, *m_c0 = nullptr, *m_cx = nullptr, *m_cy = nullptr, *m_cz = nullptr,
            *m_spoint = nullptr;
+    // orbital products (Dec 30, 2026): P = Wf Wf^T, r = m_orb_r columns (0 = off), Wg = gathered rows of one group
+    double *m_Wf = nullptr, *m_Wg = nullptr;
+    int m_orb_r = 0, m_orb_rmax = 0, m_xcol = 0;
+    const int* m_orb_idx = nullptr;
     int m_mgga = 0;          // meta-GGA (WP11 stage 3): m_X has 4 planes, m_ct the per-point v_tau coefficient
     double* m_ct = nullptr;
     // double-hybrid gradient (WP12 stage 3): second density planes, dZ, D or P2 (full and gathered), directional
