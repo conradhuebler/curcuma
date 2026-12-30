@@ -13,7 +13,7 @@ scripts/qm_dh_grad_pyscf_reference.py. Gradients in Eh/Bohr; standard library on
   pyscf --case C   analytic gradient with grid response vs FD of the PySCF double-hybrid energy (reference.json)
   orca --case C    250x1454 frozen-core gradient vs ORCA 6.1 EnGrad (reference_orca.json, --tol) and vs the stored
                    curcuma gradient (1e-9)
-  translation / rotation / update   as qm_dft_grad; threads: 1 vs 4 vs 8 threads bitwise (RI and canonical)
+  translation / rotation / update   as qm_dft_grad; threads: 1 vs 4 vs 8 threads bitwise (RI and canonical); listed cases 1e-12 (THREAD_ROUNDING)
   opt --case M_F   curcuma -opt -method F: final max|g| and the PySCF-minimum check (if stored)
   direct --case C --screening X   integral-direct J/K (forced, eri_screening X) vs the stored tensor: Z-vector converged
                    (residual <= 1e-10, at most 2x the stored iterations + 2) and max|g_direct - g_stored| <= --tol; the
@@ -33,6 +33,13 @@ TC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 XYZ = {"H2O": "qm_1e/H2O.xyz", "NH3": "qm_1e/NH3.xyz", "CH4": "qm_1e/CH4.xyz", "HF": "qm_1e/HF.xyz",
        "benzene": "qm_hf3c/benzene.xyz", "H2O_distorted": "qm_grad/H2O_distorted.xyz",
        "formaldehyde_distorted": "qm_grad/formaldehyde_distorted.xyz"}
+
+
+# Thread gate (operator decision, Dec 30 2026): bitwise; 1e-12 only for a case with a documented cause.
+# Since b7cddff8 the engine sets BLAS to -threads, and threaded MKL changes the last bits with the thread count
+# (both cases pass bitwise with that coupling disabled; observed max|dg| 4.5e-16 and 1.4e-14 Eh/Bohr).
+THREAD_ROUNDING = {"NH3_b2plyp", "benzene_dsd-pbep86-d3bj"}
+THREAD_TOL = 1e-12  # Eh and Eh/Bohr
 
 
 def run(exe, args, timeout=3000):
@@ -188,8 +195,13 @@ def main():
         mol, opts = parse_case(a.case)
         out = run(a.exe, ["threads", os.path.join(TC, XYZ[mol])] + opts)
         # since Oct 31 2026 mp2GradientHost uses fixed chunks, so RI and canonical PT2 are both gated bitwise
+        gate = "bitwise"
         ok = out["bitwise"] is True
-        print(f"{a.case}: 1 vs 4 vs 8 threads max|dg| {out['max_dg']:.1e}, bitwise {out['bitwise']} (gate: bitwise) "
+        if a.case in THREAD_ROUNDING:
+            gate = f"{THREAD_TOL:.0e}"
+            de = max(abs(out["energy_1"] - out[k]) for k in ("energy_4", "energy_8"))
+            ok = out["max_dg"] <= THREAD_TOL and de <= THREAD_TOL
+        print(f"{a.case}: 1 vs 4 vs 8 threads max|dg| {out['max_dg']:.1e}, bitwise {out['bitwise']} (gate: {gate}) "
               f"{'OK' if ok else 'FAIL'}")
     elif a.check == "direct":  # Claude Generated (Oct 31 2026)
         mol, opts = parse_case(a.case)
