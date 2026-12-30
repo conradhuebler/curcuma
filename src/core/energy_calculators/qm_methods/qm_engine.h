@@ -910,6 +910,8 @@ private:
     mutable bool m_ri_failed = false;
     mutable std::shared_ptr<qmri::RIJK> m_ri_erf;  ///< K of erf(omega r)/r fitted with the erf metric (range-separated hybrids)
     mutable bool m_ri_erf_failed = false;
+    mutable std::shared_ptr<qmint::QMGpuRI> m_gpu_ri_erf_dev;  ///< device copy of the erf-fit tensor (K only)
+    bool gpuRIBuildErf(const Matrix& P, Matrix& Ke) const;
     mutable double m_ri_build_ms = 0.0;
     mutable long m_ri_builds = 0;
     mutable double m_ri_factor_ms = 0.0;

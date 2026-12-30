@@ -7162,6 +7162,7 @@ void QMEngine::resetRI()
     m_ri.reset();
     m_ri_failed = false;
     m_ri_erf.reset();
+    m_gpu_ri_erf_dev.reset();
     m_ri_erf_failed = false;
     m_gpu_ri_dev.reset();
     m_gpu_ri_dev_compact = false;
@@ -7684,13 +7685,13 @@ bool QMEngine::ensureRI() const
         opt.k_tau = m_ri_k_tau;
         opt.k_loc = m_ri_k_loc;        // Claude Generated (Nov 21 2026, lever 1)
         opt.k_blocks = m_ri_k_blocks;
-        if (opt.k_local && gpuRequested() && m_gpu_ri != "off" && m_gpu_ri != "false" && !m_gpu_ri_failed) {
+        if (opt.k_local && gpuDeviceRequested() && m_gpu_ri != "off" && m_gpu_ri != "false" && !m_gpu_ri_failed) {
             m_gpu_ri_failed = true;
             curcuma::reportGpuFallback("qm_ri", "-qm.ri_k_local: the local RI-K has no device path, CPU RI builds");
         }
         // -qm.gpu_ri_kernel compact (Claude Generated, Nov 2026): the device takes the column-compact tensor as the CPU
         // builds it, so the setup stores it whenever it applies (as -qm.ri_colcompact true) unless it was switched off
-        const bool ri_dev = gpuRequested() && m_gpu_ri != "off" && m_gpu_ri != "false" && !m_gpu_ri_failed;
+        const bool ri_dev = gpuDeviceRequested() && m_gpu_ri != "off" && m_gpu_ri != "false" && !m_gpu_ri_failed;
         const bool cc_on_dev = ri_dev && m_gpu_ri_kernel == "compact" && m_ri_mode == "jk";
         const bool cc_dev = ri_dev && !cc_on_dev;
         if (cc_dev && m_ri_colcompact != "false") opt.colcompact = "false";
@@ -7719,20 +7720,20 @@ bool QMEngine::ensureRI() const
             !(m_ri_occ_threshold > 0.0) && !(m_ri_qcomp_threshold > 0.0)) {
             const double np = (double)m_nbf * (m_nbf + 1) / 2.0, N = (double)riAuxCount(sh, !m_cartesian_d);
             const double mb64 = N * np * 8.0 / 1.0e6, mb32 = mb64 / 2.0;
-            const bool dev_cap = gpuRequested() && m_gpu_max_memory_mb > 0.0;
+            const bool dev_cap = gpuDeviceRequested() && m_gpu_max_memory_mb > 0.0;
             fp32 = (mb64 > ri_limit && mb32 <= ri_limit) ||
                    (dev_cap && mb64 > m_gpu_max_memory_mb && mb32 <= m_gpu_max_memory_mb && mb32 <= ri_limit);
         }
         opt.fp32 = fp32;
         // host limit only: the setup prefers the column-compact FP64 tensor when that fits (Nov 19 2026)
-        opt.fp32_auto = fp32 && m_ri_mixed_precision == "auto" && !gpuRequested();
+        opt.fp32_auto = fp32 && m_ri_mixed_precision == "auto" && !gpuDeviceRequested();
         // -qm.gpu_ri_fit (Claude Generated, Oct 2026): the B = L^-1 T solve on the device when the RI
         // contractions will run there too. Failure before any write: host solve; after a partial write:
         // setup repeated without the device. Both counted as qm_ri_fit.
         const bool off = [](const std::string& v) { return v == "off" || v == "false"; }(m_gpu_ri_fit);
         const bool ri_off = m_gpu_ri == "off" || m_gpu_ri == "false";
         std::string fit_backend;
-        if (m_ri_mode == "jk" && !off && !ri_off && !m_gpu_ri_fit_failed && !m_gpu_ri_failed && gpuRequested()) {
+        if (m_ri_mode == "jk" && !off && !ri_off && !m_gpu_ri_fit_failed && !m_gpu_ri_failed && gpuDeviceRequested()) {
             fit_backend = m_gpu;
             if (fit_backend == "none" || !gpu_plugin::available(fit_backend)) {
                 curcuma::reportGpuFallback("qm_ri_fit", "no GPU plugin for -gpu " + m_gpu);
@@ -7807,7 +7808,7 @@ bool QMEngine::ensureRI() const
     m_ri_fp32_best = 0.0;
     m_ri_fp32_stall = 0;
     m_ri_fp32_builds = 0;
-    if ((m_ri->batched() || m_ri->fp32()) && gpuRequested() && m_gpu_ri != "off" && m_gpu_ri != "false" && !m_gpu_ri_failed) {
+    if ((m_ri->batched() || m_ri->fp32()) && gpuDeviceRequested() && m_gpu_ri != "off" && m_gpu_ri != "false" && !m_gpu_ri_failed) {
         const std::string backend = m_gpu;
         if (backend == "none" || !gpu_plugin::available(backend))
             curcuma::reportGpuFallback("qm_ri", "no GPU plugin for -gpu " + m_gpu);
@@ -7936,7 +7937,7 @@ void QMEngine::buildJK(const Matrix& P, Matrix& J, Matrix& K) const
             return;
         }
         Matrix Je, Ke;
-        m_ri_erf->build(P, Je, &Ke, nullptr);
+        if (!gpuRIBuildErf(P, Ke)) m_ri_erf->build(P, Je, &Ke, nullptr);
         K += (m_xc.exact_exchange_lr / m_xc.exact_exchange) * Ke;
     }
     m_ri_build_ms += msGlue(t0);
@@ -7947,9 +7948,42 @@ void QMEngine::buildJK(const Matrix& P, Matrix& J, Matrix& K) const
 // Any device error: counted fallback "qm_ri", CPU from then on. Since Oct 2026 the tensor may also be FP32
 // (ri_mixed_precision) or streamed from host memory (-qm.gpu_ri_stream, qm_gpu_ri_lowmem.cu); batched storage
 // has no tensor, there the device only takes the exchange solve (installDeviceExchange).
+// Long-range exchange of a range-separated hybrid on the device (GQC-Rxn-3c, Claude Generated, Dec 30, 2026): K_erf from
+// the erf-fit tensor B (stored FP64, packed, mode jk) with the same device exchange contraction as the main fit
+// (QMGpuRI::exchange). False = host build (counted fallback "qm_ri" on a device error).
+bool QMEngine::gpuRIBuildErf(const Matrix& P, Matrix& Ke) const
+{
+    if (m_gpu_ri_failed || m_gpu_ri == "off" || m_gpu_ri == "false" || !gpuDeviceRequested() || !m_ri_erf) return false;
+    if (!m_ri_erf->storedFP64() || m_ri_erf->fp32() || m_ri_erf->batched() || m_ri_erf->sparse()) return false;
+    auto fail = [&](const std::string& what) {
+        m_gpu_ri_failed = true;
+        m_gpu_ri_erf_dev.reset();
+        curcuma::reportGpuFallback("qm_ri", what);
+        return false;
+    };
+    if (!m_gpu_ri_erf_dev) {
+        if (m_gpu == "none" || !gpu_plugin::available(m_gpu)) return fail("no GPU plugin for -gpu " + m_gpu);
+        std::string why;
+        const auto t0 = std::chrono::steady_clock::now();
+        m_gpu_ri_erf_dev = gpu_plugin::createQmRI(m_gpu, m_ri_erf->tensor().data(), (int)m_ri_erf->tensor().rows(), m_ri_erf->n(),
+                                                  m_gpu_device, why);
+        if (!m_gpu_ri_erf_dev) return fail("device erf RI setup not possible: " + why);
+        if (CurcumaLogger::get_verbosity() >= 2)
+            CurcumaLogger::info(fmt::format("QM: erf-fitted exchange contractions on {} ({:.1f} MB tensor uploaded in {:.1f} ms)",
+                                            m_gpu_ri_erf_dev->name(), m_ri_erf->tensorMB(), msGlue(t0)));
+    }
+    Eigen::MatrixXd V;
+    int npos = 0;
+    qmri::RIJK::factorDensity(P, V, npos);
+    Matrix Kd = Matrix::Zero(m_ri_erf->n(), m_ri_erf->n());
+    if (!m_gpu_ri_erf_dev->exchange(V.data(), (int)V.cols(), npos, Kd.data())) return fail("device erf exchange build failed");
+    Ke = Kd;
+    return true;
+}
+
 bool QMEngine::gpuRIBuild(const Matrix& P, Matrix& J, Matrix* K, const Eigen::MatrixXd* Vocc) const
 {
-    if (m_gpu_ri_failed || m_gpu_ri == "off" || m_gpu_ri == "false" || !gpuRequested()) return false;
+    if (m_gpu_ri_failed || m_gpu_ri == "off" || m_gpu_ri == "false" || !gpuDeviceRequested()) return false;
     if (m_ri->batched()) return false;
     if (m_ri->sparse()) {  // Claude Generated (Nov 2026): no device path for the sparse tensor, counted once
         m_gpu_ri_failed = true;

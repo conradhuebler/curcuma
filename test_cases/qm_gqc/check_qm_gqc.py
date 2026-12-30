@@ -8,7 +8,7 @@ Claude Generated (Dec 2026). AI-generated, machine-tested.
   fd               fully assembled gradient of H2O (z of O, y of H) vs central differences at h = 0.002 and 0.001 A,
                    Richardson-extrapolated, 2e-7 Eh/Bohr
   fd_ri            as fd with -qm.ri jk (erf-fitted exchange gradient)
-  energy_gpu, gradient_gpu  as energy/gradient with -gpu cuda (XC on the device)
+  energy_gpu, gradient_gpu, energy_ri_gpu  as energy/gradient/energy_ri with -gpu cuda (XC and RI contractions on the device)
   refuse           cosx and -qm.gpu_scf are errors, not wrong numbers
 Usage: check_qm_gqc.py CURCUMA_EXE REFERENCE_JSON <check> [case]
 """
@@ -68,9 +68,11 @@ if check in ("energy", "gradient", "energy_gpu", "gradient_gpu"):
     print("%s gradient max diff vs PySCF %.2e Eh/Bohr" % (case, d))
     sys.exit(0 if d < 5e-8 else 1)
 
-if check == "energy_ri":
+if check in ("energy_ri", "energy_ri_gpu"):
+    gpu = check.endswith("_gpu")  # device RI contractions (main fit and erf fit) and device XC
     c = ref[case]
-    r, _ = run(c["atoms"], c["charge"], ["-qm.ri", "jk", "-verbosity", "1"], tag=case + "_ri", gradient=False, spin=c.get("spin", 0))
+    r, _ = run(c["atoms"], c["charge"], ["-qm.ri", "jk", "-verbosity", "1"] + (["-gpu", "cuda", "-gpu_strict", "true"] if gpu else []),
+               tag=case + "_ri" + ("_gpu" if gpu else ""), gradient=False, spin=c.get("spin", 0))
     m = re.search(r"gqc-rxn-3c Final Energy: (\S+) Eh", r.stdout)
     if not m:
         fail("no energy; stdout tail: " + r.stdout[-400:])
