@@ -91,6 +91,13 @@ with the switch: 125 of 126 at 44 bits (the one red test, `qm_gpu_dft_scf_benzen
 unknown); at 40 bits two double-hybrid gradient tests missed their 1e-11 limit (F_xc build 1.07e-11). Not on by default (operator
 decision), not compiled with SYCL, not run on other cards or CUDA versions.
 
+With `-qm.gpu_ri_emulation on|auto` (existing switch of the RI-JK products, [QM_RI_GPU_2026-11.md](QM_RI_GPU_2026-11.md)) on top: ED14 19.5 s (`on`)
+and 19.2 s (`auto`) against 20.6 s with the V_xc switch alone, ED10 unchanged at 12.4-12.8 s; E_elec equal to the native value
+to 1e-11 Eh in all runs. Profile of that ED14 run (nsys, one run): 13.7 s of device kernels in 19 s; the largest block is
+the operand splitting of the emulation (27 %), then the integer products (16 %); the remaining AO evaluation and density kernels
+are 1.7 s. The FP32 phase of V_xc (`-qm.gpu_xc_fp32 on`) covers 4 of the 22 coarse-stage builds and none of the 12 main builds
+(it is skipped on a warm start): 43.5 to 42.2 s native, one run. `-qm.gpu_xc_ao_cache 0.3`: 42.9 s native, one run.
+
 ## What was not tested
 
 - Other grids than sg3 (99,590); molecules beyond these four; elements beyond Cl and I; Z 57-72 (guarded); anions; larger systems and timings.
