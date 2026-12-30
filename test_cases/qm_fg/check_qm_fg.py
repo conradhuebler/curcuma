@@ -93,10 +93,10 @@ def device_present(backend):
     return r.returncode == 0 and (backend == "cuda" or "gfx" in r.stdout)
 
 
-def plugin_dir(start, backend):
-    """Directory holding libcurcuma_<backend>.so: CURCUMA_PLUGIN_DIR or up to four levels above `start`."""
+def gpu_available(a):
+    """libcurcuma_<backend>.so in CURCUMA_PLUGIN_DIR or next to dump_qm_energy's build tree, and a device; else exit 77."""
     cands = [os.environ.get("CURCUMA_PLUGIN_DIR", "")]
-    d = os.path.dirname(os.path.abspath(start))
+    d = os.path.dirname(os.path.abspath(a.dump))
     for _ in range(4):  # dump_qm_energy lives in <build>/test_cases/qm_basis_embed
         cands.append(d)
         d = os.path.dirname(d)
@@ -324,6 +324,7 @@ def check_threads(a):
 
 
 def main():
+    global BACKEND
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", required=True, choices=["ref", "fd", "gpu", "gpudev", "kernel", "threads"])
     ap.add_argument("--case", required=True)
@@ -337,7 +338,7 @@ def main():
                     help="reference file (default: qm_fg/reference.json; test_cases/qm_ecp passes its own)")
     ap.add_argument("--gpu", action="store_true", help="ref/fd: run the device path (stage 6b)")
     # Claude Generated (Nov 2026, QM ROCm WP2): device backend; CURCUMA_QM_GPU_BACKEND sets the default for a ctest run
-    ap.add_argument("--gpu-backend", default=os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"),
+    ap.add_argument("--gpu-backend", default=BACKEND,
                     help="device backend of the GPU runs: cuda or rocm (default cuda, or $CURCUMA_QM_GPU_BACKEND)")
     ap.add_argument("--gradient", action="store_true", help="gpudev: also compare the gradient")
     ap.add_argument("--allow", nargs="*", default=[], help="counted GPU fallbacks that may occur")
@@ -346,8 +347,8 @@ def main():
     ap.add_argument("--charge", type=int, default=None, help="fd: molecular charge instead of the case's")
     ap.add_argument("--spin", type=int, default=None, help="fd: unpaired electrons instead of the case's")
     a = ap.parse_args()
-    if a.gpu_backend not in ("cuda", "rocm"):
-        ap.error("--gpu-backend / CURCUMA_QM_GPU_BACKEND must be cuda or rocm, not " + a.gpu_backend)
+    if a.gpu_backend not in ("cuda", "rocm", "sycl"):
+        ap.error("--gpu-backend / CURCUMA_QM_GPU_BACKEND must be cuda, rocm or sycl, not " + a.gpu_backend)
     GPU["backend"] = a.gpu_backend
     BACKEND = a.gpu_backend
     if a.gtol is None:

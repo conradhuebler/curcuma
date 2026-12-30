@@ -175,15 +175,17 @@ def cli_energy(curcuma, xyz, functional, extra):
 
 
 def main():
+    global BACKEND
     ap = argparse.ArgumentParser()
     ap.add_argument("--exe", required=True)
     ap.add_argument("--ref", required=True)
     ap.add_argument("--check", required=True)
     ap.add_argument("--case", default="H2O_tpss_sg1")
     ap.add_argument("--curcuma", default="")
-    ap.add_argument("--gpu", default=os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"), choices=["cuda", "rocm"],
+    ap.add_argument("--gpu", default=BACKEND, choices=["cuda", "rocm", "sycl"],
                     help="device backend of --check gpu (default cuda or $CURCUMA_QM_GPU_BACKEND)")
     a = ap.parse_args()
+    BACKEND = a.gpu
     ref = json.load(open(a.ref))
     tc = os.path.join(os.path.dirname(os.path.abspath(a.ref)), "..")
     xyzs = {"H2O": "qm_1e/H2O.xyz", "NH3": "qm_1e/NH3.xyz", "CH4": "qm_1e/CH4.xyz", "benzene": "qm_hf3c/benzene.xyz"}

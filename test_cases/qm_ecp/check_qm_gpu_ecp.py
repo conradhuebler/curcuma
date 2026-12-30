@@ -58,11 +58,12 @@ def gpu_available(dump, gpu):
             ok = subprocess.run(["nvidia-smi", "-L"] if BACKEND == "cuda" else ["true"], capture_output=True, text=True).returncode == 0
         except OSError:
             ok = False
-    elif ok:
+    elif ok and gpu == "rocm":
         ok = rocm_device()
     if not ok:
         print("skip: no %s plugin found (%s) or no %s device" % (gpu.upper(), cands, gpu.upper()))
         sys.exit(77)
+    lib = "libcurcuma_%s.so" % gpu
     entry = "curcuma_%s_create_qm_ecp_v1" % gpu
     if gpu != "cuda" and not plugin_exports(os.path.join(pdir, lib), entry):
         print("skip: %s has no entry point %s (QM ROCm port, docs/QM_ROCM_STATUS.md)" % (lib, entry))
@@ -93,6 +94,7 @@ def run(a, xyz, method, qm, gpu):
 
 
 def main():
+    global BACKEND
     ap = argparse.ArgumentParser()
     ap.add_argument("--case", required=True)
     ap.add_argument("--dump", required=True)
@@ -107,11 +109,12 @@ def main():
     ap.add_argument("--egtol", type=float, default=1e-11)
     ap.add_argument("--allow", nargs="*", default=[], help="counted fallbacks that may occur (never qm_ecp)")
     # Claude Generated (Nov 2026, QM ROCm WP0): device backend; CURCUMA_QM_GPU_BACKEND sets the default for a ctest run
-    ap.add_argument("--gpu", default=os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"), choices=["cuda", "rocm"],
+    ap.add_argument("--gpu", default=BACKEND, choices=["cuda", "rocm", "sycl"],
                     help="device backend (default cuda, or $CURCUMA_QM_GPU_BACKEND)")
     a = ap.parse_args()
-    if a.gpu not in ("cuda", "rocm"):  # a default from $CURCUMA_QM_GPU_BACKEND is not checked by choices
-        ap.error("--gpu / CURCUMA_QM_GPU_BACKEND must be cuda or rocm, not " + a.gpu)
+    BACKEND = a.gpu
+    if a.gpu not in ("cuda", "rocm", "sycl"):  # a default from $CURCUMA_QM_GPU_BACKEND is not checked by choices
+        ap.error("--gpu / CURCUMA_QM_GPU_BACKEND must be cuda, rocm or sycl, not " + a.gpu)
     gpu_available(a.dump, a.gpu)
     ref = json.load(open(a.reference))["cases"][a.case]
     xyz = os.path.join(TC, ref["xyz"])

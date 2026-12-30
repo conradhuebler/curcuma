@@ -370,6 +370,7 @@ REF_XYZ = {}
 
 
 def main():
+    global BACKEND
     ap = argparse.ArgumentParser()
     ap.add_argument("--exe", required=True)
     ap.add_argument("--ref", required=True)
@@ -377,9 +378,10 @@ def main():
     ap.add_argument("--curcuma", required=True)
     ap.add_argument("--check", required=True)
     ap.add_argument("--case", default="")
-    ap.add_argument("--gpu", default=os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"), choices=["cuda", "rocm"],
+    ap.add_argument("--gpu", default=BACKEND, choices=["cuda", "rocm", "sycl"],
                     help="device backend of --check gpu (default cuda or $CURCUMA_QM_GPU_BACKEND)")
     a = ap.parse_args()
+    BACKEND = a.gpu
     ref = json.load(open(a.ref))
     for e in ref["energies"].values():
         REF_XYZ[e["molecule"]] = e["xyz"]

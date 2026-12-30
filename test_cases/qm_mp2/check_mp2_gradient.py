@@ -39,11 +39,11 @@ ap.add_argument("--gpu", action="store_true")
 ap.add_argument("--curcuma", default="")
 ap.add_argument("--tol-dev", type=float, default=1e-9)
 # Claude Generated (Nov 2026, QM ROCm WP7): device backend; CURCUMA_QM_GPU_BACKEND sets the default for a ctest run
-ap.add_argument("--gpu-backend", default=os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"),
+ap.add_argument("--gpu-backend", default=BACKEND,
                 help="device backend of --gpu: cuda or rocm (default cuda, or $CURCUMA_QM_GPU_BACKEND)")
 a = ap.parse_args()
-if a.gpu_backend not in ("cuda", "rocm"):
-    ap.error("--gpu-backend / CURCUMA_QM_GPU_BACKEND must be cuda or rocm, not " + a.gpu_backend)
+if a.gpu_backend not in ("cuda", "rocm", "sycl"):
+    ap.error("--gpu-backend / CURCUMA_QM_GPU_BACKEND must be cuda, rocm or sycl, not " + a.gpu_backend)
 GB = a.gpu_backend
 BACKEND = GB
 BOHR = 0.529177210903
