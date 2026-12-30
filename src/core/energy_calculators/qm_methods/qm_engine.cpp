@@ -163,6 +163,12 @@ QMEngine::QMEngine(QMFunctional functional, const json& config)
     }
     if (config.contains("gpu_eri") && config["gpu_eri"].is_boolean())
         m_gpu_eri = config["gpu_eri"].get<bool>();
+    if (config.contains("gpu_j_engine")) {
+        if (config["gpu_j_engine"].is_boolean())
+            m_gpu_j_engine = config["gpu_j_engine"].get<bool>() ? "on" : "off";
+        else if (config["gpu_j_engine"].is_string())
+            m_gpu_j_engine = config["gpu_j_engine"].get<std::string>();
+    }
     if (config.contains("gpu_direct")) {
         // Accept a CLI boolean too (-qm.gpu_direct true/false).
         if (config["gpu_direct"].is_boolean())
@@ -279,6 +285,11 @@ QMEngine::QMEngine(QMFunctional functional, const json& config)
     if (config.contains("scf_level_shift_off") && config["scf_level_shift_off"].is_number())
         m_scf_level_shift_off = std::max(0.0, config["scf_level_shift_off"].get<double>());
     // Claude Generated (Nov 2026): stability analysis (qm_stability.cpp)
+    if (config.contains("scf_refine") && config["scf_refine"].is_string()) {
+        const std::string mode = config["scf_refine"].get<std::string>();
+        if (mode != "on" && mode != "off") throw std::invalid_argument(fmt::format("scf_refine '{}' is unknown; use off or on", mode));
+        m_scf_refine = mode == "on";
+    }
     if (config.contains("scf_stability") && config["scf_stability"].is_string()) {
         m_scf_stability = config["scf_stability"].get<std::string>();
         std::transform(m_scf_stability.begin(), m_scf_stability.end(), m_scf_stability.begin(), ::tolower);
