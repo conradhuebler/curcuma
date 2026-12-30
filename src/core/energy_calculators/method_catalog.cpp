@@ -104,7 +104,7 @@ const std::vector<MethodParamGroup> kGroups = {
       "Flat -scf_threshold, -scf_mode, ... land here. The correlation step needs a converged SCF; scf_allow_unconverged has no effect." },
     { "qm_cpu", "Performance (CPU)", "qm", { "threads", "eri_screening", "scf_direct", "eri_max_memory_mb", "eri_prim_density" }, {},
       "The global -threads also reaches the engine (top-level key)." },
-    { "qm_gpu", "GPU (-gpu cuda)", "qm", { "gpu_eri", "gpu_direct", "gpu_max_memory_mb", "gpu_scf", "gpu_scf_min_nbf", "gpu_grad",
+    { "qm_gpu", "GPU (-gpu cuda)", "qm", { "gpu_eri", "gpu_direct", "gpu_j_engine", "gpu_max_memory_mb", "gpu_scf", "gpu_scf_min_nbf", "gpu_grad",
                                             "gpu_grad1e", "gpu_ecp", "gpu_eri_precision", "gpu_fp32_switch" }, {},
       "Only with -gpu cuda; every device failure falls back to the CPU and is counted." },
     { "qm_gpu_xc", "GPU (-gpu cuda)", "qm", { "gpu_xc", "gpu_xc_max_memory_mb", "gpu_xc_block_points", "gpu_xc_fp32", "gpu_xc_ao_cache" }, {},

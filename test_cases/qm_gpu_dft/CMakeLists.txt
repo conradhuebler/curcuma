@@ -71,6 +71,24 @@ if(Python3_Interpreter_FOUND)
             --expect "[1-9][0-9]* builds with FP32" --expect "[1-9][0-9]* groups kept" --tol-it 3)
         list(APPEND _qd_tests qm_gpu_dft_scf_benzene_${_m}_fp32xc)
     endforeach()
+    # Coulomb matrix without exchange (J engine, qm_gpu_direct_j.cu), switched on by name; closed and open shell. Claude Generated (Dec 2026)
+    foreach(_case benzene_pbe:BENZ:pbe:0 benzene_tpss:BENZ:tpss:0 h2o_lda:H2O:lda:0 formaldehyde_pbe_triplet:FORM:pbe:2)
+        string(REPLACE ":" ";" _p ${_case})
+        list(GET _p 0 _n)
+        list(GET _p 1 _mol)
+        list(GET _p 2 _m)
+        list(GET _p 3 _spin)
+        set(_allow "")
+        set(_expect "[1-9][0-9]* of them J only")
+        if(NOT _spin EQUAL 0)
+            set(_expect "Coulomb matrix alone")   # that loop prints no builder statistics
+            set(_allow --allow-fallback qm_uhf_scf)   # the open-shell SCF loop runs on the host
+        endif()
+        add_test(NAME qm_gpu_dft_scf_${_n}_jengine COMMAND ${Python3_EXECUTABLE} ${_QD} --curcuma $<TARGET_FILE:curcuma>
+            --xyz ${_QD_${_mol}} --mode scf --method ${_m} "--extra=-spin ${_spin}" "--cpu-extra=-qm.scf_direct on"
+            "--dev-extra=-qm.gpu_scf on -qm.gpu_direct on -qm.gpu_j_engine on" --expect "${_expect}" --tol-it 4 ${_allow})
+        list(APPEND _qd_tests qm_gpu_dft_scf_${_n}_jengine)
+    endforeach()
     # G3: gradients (LDA/PBE: kx = 0, B3LYP: kx = 0.2), without grid response, small blocks
     foreach(_case h2o_lda:H2O:lda h2o_pbe:H2O:pbe h2o_b3lyp:H2O:b3lyp formaldehyde_pbe:FORM:pbe benzene_b3lyp:BENZ:b3lyp)
         string(REPLACE ":" ";" _p ${_case})

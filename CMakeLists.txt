@@ -1223,6 +1223,8 @@ if(USE_CUDA)
         src/core/energy_calculators/qm_methods/cuda/qm_gpu_direct_md.cu
         # Claude Generated (Oct 2026, Q-G5): FP32 instances of those kernels (early SCF phase, -qm.gpu_eri_precision)
         src/core/energy_calculators/qm_methods/cuda/qm_gpu_direct_fp32.cu
+        # Claude Generated (Dec 2026): Coulomb matrix without exchange (J engine)
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_direct_j.cu
         # Claude Generated (Nov 2026, stage 6b): generic ERI kernel for the classes with f/g shells (Q-G2 and Q-G3)
         src/core/energy_calculators/qm_methods/cuda/qm_gpu_eri_generic.cu
         # Claude Generated (Oct 2026): native QM device-resident SCF loop (Q-G4), cuBLAS/cuSOLVER only
@@ -1659,7 +1661,7 @@ if(USE_SYCL)
     file(MAKE_DIRECTORY ${_gen})
     set(_gen_files "")
     # native QM (hf, DFT, RI, MP2, gradients, ECP; docs/QM_SYCL.md); the periodic part (qm_gpu_pbc.cu) is not ported
-    set(_qm_src qm_gpu_jk.cu qm_gpu_eri.cu qm_gpu_eri_generic.cu qm_gpu_direct.cu qm_gpu_direct_md.cu qm_gpu_direct_fp32.cu
+    set(_qm_src qm_gpu_jk.cu qm_gpu_eri.cu qm_gpu_eri_generic.cu qm_gpu_direct.cu qm_gpu_direct_md.cu qm_gpu_direct_fp32.cu qm_gpu_direct_j.cu
         qm_gpu_scf.cu qm_gpu_grad.cu qm_gpu_grad1e.cu qm_gpu_xc.cu qm_gpu_ri.cu qm_gpu_ri_fit.cu qm_gpu_ri_lowmem.cu
         qm_gpu_ri_grad.cu qm_gpu_mp2.cu qm_gpu_mp2_grad.cu qm_gpu_rimp2.cu qm_gpu_ecp.cu
         qm_gpu_grad_md_sycl.cu)   # two-electron gradient written for Intel GPUs (used by qm_gpu_grad.cu)
@@ -1716,7 +1718,7 @@ if(USE_SYCL)
     # one object per QM source; the files with one kernel per class (J/K, gradient) in 7 parts
     set(_qm_objs "")
     foreach(_f ${_qm_src})
-        if(_f MATCHES "(direct_(md|fp32)|grad_md_sycl)\\.cu$")
+        if(_f MATCHES "(direct_(md|fp32|j)|grad_md_sycl)\\.cu$")
             foreach(_p 0 1 2 3 4 5 6)
                 list(APPEND _qm_objs "${_f}@${_p}")
             endforeach()

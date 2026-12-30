@@ -162,6 +162,12 @@ QMEngine::QMEngine(QMFunctional functional, const json& config)
     }
     if (config.contains("gpu_eri") && config["gpu_eri"].is_boolean())
         m_gpu_eri = config["gpu_eri"].get<bool>();
+    if (config.contains("gpu_j_engine")) {
+        if (config["gpu_j_engine"].is_boolean())
+            m_gpu_j_engine = config["gpu_j_engine"].get<bool>() ? "on" : "off";
+        else if (config["gpu_j_engine"].is_string())
+            m_gpu_j_engine = config["gpu_j_engine"].get<std::string>();
+    }
     if (config.contains("gpu_direct")) {
         // Accept a CLI boolean too (-qm.gpu_direct true/false).
         if (config["gpu_direct"].is_boolean())

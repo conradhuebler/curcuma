@@ -24,6 +24,10 @@ the resident SCF loop, one- and two-electron gradients, V_xc and its gradient, R
   Closed shell with AO screening only.
 - **Integral-direct from 110 functions on** (`-qm.gpu_direct auto`, s, p, d shells): faster than filling the stored tensor. Basis sets
   with f functions keep the stored tensor as long as it fits. `-qm.gpu_direct off` or `-qm.scf_direct off` restores the tensor.
+- **Coulomb matrix without exchange** (`qm_gpu_direct_j.cu`, `-qm.gpu_j_engine auto|on|off`): functionals without exact exchange (lda, pbe,
+  tpss, scan) need no K, so the density is folded into the Hermite basis once per primitive pair and no shell quartet is formed (J engine).
+  s, p and d shells; with f or g shells J and K are formed together as before. Contributions below 1e-7 Eh are computed in FP32 in every
+  build, with a smaller bound for a strict SCF. The source is shared with CUDA and off there (not compiled, not measured).
 - `eriThreadKernel` (thread per quartet, stored tensor) gives wrong integrals on SYCL, cause not found; it is switched off there and the
   block kernel does its classes (benzene: 234 against 210 ms in total).
 - **Short launches**: the `xe` driver resets the engine when a kernel does not yield within 640 ms and a second process wants the
@@ -51,7 +55,7 @@ Dec 29, 2026, def2-SVP, whole `-sp` run in seconds, one run each, 8 threads. CPU
 | | ri-mp2 | 7.8 | 3.6 | 1.8 |
 | C18H32O16 (636 functions) | hf | 53.5 | 7.6 | 7.7 |
 | | hf, gradient | - | - | 16.2 |
-| | pbe | - | - | 16.6 |
+| | pbe | - | - | 8.5 |
 | | pbe, `-qm.ri j` | 16.0 | 14.5 | 7.9 |
 | | b3lyp | - | - | 15.0 |
 | | b3lyp, `-qm.ri jk` | - | 23.5 | 18.9 |
@@ -61,6 +65,9 @@ number of iterations (one more at a threshold of 1e-9 and for tpss on C18H32O16)
 
 Meta-GGA, `-qm.ri j`, FP64 against FP32 products, whole run (Dec 30, 2026, one run each): caffeine tpss 4.6 / 2.6 s, scan 3.6 / 2.4 s;
 C18H32O16 tpss 32.5 / 18.2 s (V_xc 29.8 / 15.5 s).
+
+J/K builds of the pbe SCF with and without the J engine (Dec 30, 2026, one run each): caffeine 1.03 / 0.42 s, C18H32O16 8.16 / 1.25 s (whole
+run 16.6 / 8.5 s). Largest deviation of J from the CPU tensor in the first build, benzene: 3.4e-10 (J/K kernels: 1.6e-9).
 
 Two-electron gradient of caffeine alone: 7.57 s with the shared kernel, 0.82 s with the new one (12.1 million quartets), largest
 difference 2.4e-12 Eh/A. HF on 117 atoms (1080 functions): 47 s.

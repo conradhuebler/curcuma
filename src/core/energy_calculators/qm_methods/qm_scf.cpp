@@ -757,8 +757,8 @@ void QMEngine::finishConvergedSCF(const Matrix& C, const Vector& eps, int n_occ,
             device_stats.empty() ? std::string() : ", device-resident loop"));
         CurcumaLogger::info(fmt::format("QM: SCF loop {:.1f} ms, of which Fock (J/K) builds {:.1f} ms, eigensolve{} {:.1f} ms{}",
             loop_ms, fock_ms, device_stats.empty() ? "" : " + density", eig_ms,
-            direct ? fmt::format(" (integral-direct{}, {} shell quartets computed)",
-                                 m_gpu_djk ? " on " + m_gpu_djk->name() : std::string(), m_direct_quartets)
+            direct ? fmt::format(" (integral-direct{}, {})", m_gpu_djk ? " on " + m_gpu_djk->name() : std::string(),
+                                 m_gpu_djk && m_gpu_j_only ? std::string("J only") : fmt::format("{} shell quartets computed", m_direct_quartets))
                    : std::string()));
         if (!device_stats.empty()) CurcumaLogger::info("QM: device SCF: " + device_stats);
         if (m_gpu_djk) CurcumaLogger::info("QM: device direct J/K: " + m_gpu_djk->stats());
@@ -1765,6 +1765,7 @@ bool QMEngine::useGpuFP32Phase(bool direct) const
         return false;
     };
     if (!gpuDirectAllowed() || !ensureGpuDirect()) return unavailable("needs the device integral-direct J/K");
+    if (m_gpu_j_only) return false;   // the J engine chooses FP32 per contribution, in every build
     // auto: FP64-poor device and not a small basis (benzene, 114 functions, was 16 % slower with the
     // FP32 phase: one extra iteration outweighs the cheaper builds; naphthalene, 180, 10 % faster)
     constexpr int kFP32AutoMinNbf = 150;
@@ -2003,9 +2004,36 @@ bool QMEngine::gpuDirectAllowed() const
     return gpuRequested() && m_gpu_direct != "off" && !m_gpu_direct_failed;
 }
 
+void QMEngine::configureJEngine(bool report) const
+{
+    // J engine (Claude Generated, Dec 2026; -qm.gpu_j_engine): a functional without exact exchange needs no K
+    m_gpu_j_only = false;
+    std::string mode = m_gpu_j_engine;
+    std::transform(mode.begin(), mode.end(), mode.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+    const bool j_on = mode == "on" || mode == "true";
+    if (report && !j_on && mode != "auto" && mode != "off" && mode != "false") {
+        CurcumaLogger::warn(fmt::format("QM: unknown -qm.gpu_j_engine '{}' (use auto|on|off); using auto", m_gpu_j_engine));
+    }
+    if (!j_on && mode != "off" && mode != "false") mode = "auto";
+    if (isKohnSham() && m_xc.exact_exchange == 0.0 && (j_on || (mode == "auto" && m_gpu == "sycl"))) {
+        // FP32 below this bound (Eh per primitive contribution). Its rounding is noise for the SCF: with 1e-7 benzene/pbe needed 28 to
+        // 59 iterations instead of 20 at a density threshold of 1e-10, so a strict SCF gets a smaller
+        // bound, and so does the tight SCF before a gradient.
+        const double fp32_bound = std::min({ 1.0e-7, m_scf_threshold, m_scf_tight_now ? 1.0e-8 : 1.0 });
+        std::string jwhy;
+        m_gpu_j_only = m_gpu_djk->setCoulombOnly(true, m_gpu_eri_precision == "fp64" ? 0.0 : fp32_bound, jwhy);
+        if (report && CurcumaLogger::get_verbosity() >= 2)
+            CurcumaLogger::info(m_gpu_j_only ? std::string("QM: no exact exchange: Coulomb matrix alone (J engine)")
+                                             : "QM: J engine not used (" + jwhy + "), J and K together");
+    }
+}
+
 bool QMEngine::ensureGpuDirect() const
 {
-    if (m_gpu_djk) return true;
+    if (m_gpu_djk) {
+        configureJEngine(false);   // the threshold of this SCF may differ
+        return true;
+    }
     if (!gpuDirectAllowed()) return false;
     const std::string backend = m_gpu;
     if (backend == "none" || !gpu_plugin::available(backend)) {
@@ -2034,6 +2062,7 @@ bool QMEngine::ensureGpuDirect() const
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(),
             std::chrono::duration<double, std::milli>(t1 - t0).count()));
     }
+    configureJEngine(true);
     return true;
 }
 
