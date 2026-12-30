@@ -54,13 +54,13 @@ ap.add_argument("--tol-grad", type=float, default=5e-10)
 ap.add_argument("--expect", default="", help="--check storage: text that must appear in the variant's output (one or more, '|'-separated)")
 ap.add_argument("--gpu", action="store_true", help="--check storage: the variant runs with -gpu <backend> (exit 77 without device)")
 # Claude Generated (Nov 2026, QM ROCm WP6): device backend; CURCUMA_QM_GPU_BACKEND sets the default for a ctest run
-ap.add_argument("--gpu-backend", default=os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"),
+ap.add_argument("--gpu-backend", default=BACKEND,
                 help="device backend of the GPU checks: cuda or rocm (default cuda, or $CURCUMA_QM_GPU_BACKEND)")
 ap.add_argument("--xyz", default="", help="--check gpu_cpu: structure file (default: the --mol structure)")
 ap.add_argument("--base-extra", default="", help="--check gpu_cpu: flags of both runs (one string, use --base-extra=...)")
 a = ap.parse_args()
-if a.gpu_backend not in ("cuda", "rocm"):
-    ap.error("--gpu-backend / CURCUMA_QM_GPU_BACKEND must be cuda or rocm, not " + a.gpu_backend)
+if a.gpu_backend not in ("cuda", "rocm", "sycl"):
+    ap.error("--gpu-backend / CURCUMA_QM_GPU_BACKEND must be cuda, rocm or sycl, not " + a.gpu_backend)
 GB = a.gpu_backend
 BACKEND = GB
 

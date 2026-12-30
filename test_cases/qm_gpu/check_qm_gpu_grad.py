@@ -43,11 +43,12 @@ ap.add_argument("--fd", action="store_true")
 ap.add_argument("--fd-step", type=float, default=1e-4, help="Angstrom")
 ap.add_argument("--tol-fd", type=float, default=1e-7, help="Eh/Angstrom (h = 1e-4: 2.1e-8 measured for H2O)")
 # Claude Generated (Nov 2026, QM ROCm WP0): device backend; CURCUMA_QM_GPU_BACKEND sets the default for a whole ctest run
-ap.add_argument("--gpu", default=os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"), choices=["cuda", "rocm"],
+ap.add_argument("--gpu", default=BACKEND, choices=["cuda", "rocm", "sycl"],
                 help="device backend of the GPU runs (default cuda, or $CURCUMA_QM_GPU_BACKEND)")
 a = ap.parse_args()
-if a.gpu not in ("cuda", "rocm"):  # a default from $CURCUMA_QM_GPU_BACKEND is not checked by choices
-    ap.error("--gpu / CURCUMA_QM_GPU_BACKEND must be cuda or rocm, not " + a.gpu)
+if a.gpu not in ("cuda", "rocm", "sycl"):  # a default from $CURCUMA_QM_GPU_BACKEND is not checked by choices
+    ap.error("--gpu / CURCUMA_QM_GPU_BACKEND must be cuda, rocm or sycl, not " + a.gpu)
+BACKEND = a.gpu
 
 
 def plugin_lacks(entries):

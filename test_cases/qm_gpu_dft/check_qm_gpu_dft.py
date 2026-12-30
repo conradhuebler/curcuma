@@ -56,9 +56,11 @@ ap.add_argument("--allow-fallback", default="")
 ap.add_argument("--dh", action="store_true")
 ap.add_argument("--fallback-name", default="qm_xc")
 ap.add_argument("--expect", action="append", default=[], help="regex the device run must print (Claude Generated, Dec 2026)")
+ap.add_argument("--gpu", default=BACKEND, choices=["cuda", "rocm", "sycl"])
 a = ap.parse_args()
-if a.gpu not in ("cuda", "rocm"):  # a default from $CURCUMA_QM_GPU_BACKEND is not checked by choices
-    ap.error("--gpu / CURCUMA_QM_GPU_BACKEND must be cuda or rocm, not " + a.gpu)
+if a.gpu not in ("cuda", "rocm", "sycl"):  # a default from $CURCUMA_QM_GPU_BACKEND is not checked by choices
+    ap.error("--gpu / CURCUMA_QM_GPU_BACKEND must be cuda, rocm or sycl, not " + a.gpu)
+BACKEND = a.gpu
 a.curcuma, a.xyz = os.path.abspath(a.curcuma), os.path.abspath(a.xyz)
 work = tempfile.mkdtemp(prefix="qm_gpu_dft_")
 

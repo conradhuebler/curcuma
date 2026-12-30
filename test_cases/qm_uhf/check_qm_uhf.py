@@ -89,6 +89,8 @@ def device_present(backend):
 def gpu_available(a):
     """libcurcuma_<backend>.so next to curcuma (CURCUMA_PLUGIN_DIR) and a device of the backend; else exit 77."""
     pdir = a.plugin_dir or (os.path.dirname(a.curcuma) if a.curcuma else "")
+    global BACKEND
+    BACKEND = a.gpu_backend
     ok = bool(pdir) and os.path.exists(os.path.join(pdir, "libcurcuma_%s.so" % BACKEND))
     if ok:
         try:
@@ -100,8 +102,7 @@ def gpu_available(a):
         sys.exit(77)
     os.environ["CURCUMA_PLUGIN_DIR"] = pdir
     GPU["backend"] = a.gpu_backend
-    BACKEND = a.gpu_backend
-    GPU["plugin"] = os.path.join(pdir, lib)
+    GPU["plugin"] = os.path.join(pdir, "libcurcuma_%s.so" % BACKEND)
 
 
 def run_dump(dump, xyz, method, qm, charge=0, spin=0, gradient=False, threads=1, expect_fail=False, gpu=None):
@@ -397,13 +398,13 @@ def main():
     ap.add_argument("--coords", nargs="*", default=["0:x", "1:y", "2:z"])
     ap.add_argument("--reference", default=os.path.join(HERE, "reference.json"))
     ap.add_argument("--gpu", action="store_true", help="ref/fd: run the device path (stage 6a)")
-    ap.add_argument("--gpu-backend", default=os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"),
+    ap.add_argument("--gpu-backend", default=BACKEND,
                     help="device backend cuda|rocm (default cuda, or $CURCUMA_QM_GPU_BACKEND)")
     ap.add_argument("--plugin-dir", default="", help="directory of libcurcuma_<backend>.so (default: that of --curcuma)")
     ap.add_argument("--extra-qm", nargs="*", default=[], help="gpu, fd: extra -qm settings KEY=VALUE")
     a = ap.parse_args()
-    if a.gpu_backend not in ("cuda", "rocm"):
-        ap.error("--gpu-backend / CURCUMA_QM_GPU_BACKEND must be cuda or rocm, not " + a.gpu_backend)
+    if a.gpu_backend not in ("cuda", "rocm", "sycl"):
+        ap.error("--gpu-backend / CURCUMA_QM_GPU_BACKEND must be cuda, rocm or sycl, not " + a.gpu_backend)
     if a.gpu or a.check == "gpu":
         gpu_available(a)
         GPU["on"] = a.gpu

@@ -21,11 +21,12 @@ ap.add_argument("--tol-eri", type=float, default=1e-12)
 ap.add_argument("--tol-e", type=float, default=1e-9)
 ap.add_argument("--extra", default="", help="extra curcuma flags, e.g. -qm.cartesian_d true (one string, use --extra=...)")
 # Claude Generated (Nov 2026, QM ROCm WP0): device backend; CURCUMA_QM_GPU_BACKEND sets the default for a whole ctest run
-ap.add_argument("--gpu", default=os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"), choices=["cuda", "rocm"],
+ap.add_argument("--gpu", default=BACKEND, choices=["cuda", "rocm", "sycl"],
                 help="device backend of the GPU runs (default cuda, or $CURCUMA_QM_GPU_BACKEND)")
 a = ap.parse_args()
-if a.gpu not in ("cuda", "rocm"):  # a default from $CURCUMA_QM_GPU_BACKEND is not checked by choices
-    ap.error("--gpu / CURCUMA_QM_GPU_BACKEND must be cuda or rocm, not " + a.gpu)
+if a.gpu not in ("cuda", "rocm", "sycl"):  # a default from $CURCUMA_QM_GPU_BACKEND is not checked by choices
+    ap.error("--gpu / CURCUMA_QM_GPU_BACKEND must be cuda, rocm or sycl, not " + a.gpu)
+BACKEND = a.gpu
 
 
 def plugin_lacks(entries):
