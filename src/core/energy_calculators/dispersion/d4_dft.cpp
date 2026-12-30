@@ -42,6 +42,12 @@ const std::vector<D4DftParams>& d4DftParameters()
         // numbers; ORCA 6.1 revDSD-PBEP86-D4/2021 uses a2 = 4.2014 (fitted from its printed energies, WP12 doc).
         { "revdsd-pbep86", 0.5917, 0.0, 0.371, 4.201, 1.0,
           "Mehta et al., Can. J. Chem. 101, 656 (2023), DOI 10.1139/cjc-2022-0277, Table 1 (PZ81); s8 0, c_ATM 1" },
+        // GQC-Rxn-3c (Dec 2026): s6 = s9 = 1, s8 = 217/771, a1 = 9/20, a2 = 9/2 (Bohr) from the frozen v1.3
+        // specification of the reference repository (manifests/v13/gqc_rxn_3c_v13_frozen.json); the reference
+        // evaluates D4 with the dftd4 library (EEQ, ATM) for these numbers. Fit: Shen, Zhu, Zeng, preprint 2026
+        // (reference unchecked, docs/GQC_RXN_3C.md)
+        { "gqc-rxn-3c", 1.0, 217.0 / 771.0, 9.0 / 20.0, 9.0 / 2.0, 1.0,
+          "GQC-Rxn-3c frozen v1.3 specification (jinzhezenggroup/gqc-rxn-3c): s8 217/771, a1 9/20, a2 9/2; D4 model: Caldeweyher et al., JCP 150, 154122 (2019), DOI 10.1063/1.5090222" },
     };
     return table;
 }

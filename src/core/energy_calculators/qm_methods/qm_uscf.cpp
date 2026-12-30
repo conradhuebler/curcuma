@@ -189,7 +189,27 @@ bool QMEngine::resolveSpinState()
 // J[Pa + Pb], K[Pa], K[Pb]
 // =================================================================================
 
+// Range-separated hybrid (GQC-Rxn-3c, Dec 2026, Claude Generated): K'_s = K_s + (a_LR/a_SR) K_erf[P_s] on the exact path;
+// the RI paths (buildJK per spin) add the erf part themselves.
 void QMEngine::buildJKSpin(const Matrix& Pa, const Matrix& Pb, Matrix& J, Matrix& Ka, Matrix& Kb) const
+{
+    buildJKSpinBase(Pa, Pb, J, Ka, Kb);
+    static const bool two_pass = [] {
+        const char* e = std::getenv("CURCUMA_QM_UHF_TWO_PASS");
+        return e && e[0] == '1';
+    }();
+    if (!m_pbc && !riActive() && !two_pass && isKohnSham() && m_xc.omega > 0.0 && m_xc.exact_exchange_lr != 0.0
+        && m_xc.exact_exchange != 0.0) {
+        const double c = m_xc.exact_exchange_lr / m_xc.exact_exchange;
+        Matrix Ke;
+        buildKErf(Pa, Ke);
+        Ka += c * Ke;
+        buildKErf(Pb, Ke);
+        Kb += c * Ke;
+    }
+}
+
+void QMEngine::buildJKSpinBase(const Matrix& Pa, const Matrix& Pb, Matrix& J, Matrix& Ka, Matrix& Kb) const
 {
     if (m_pbc) {  // QM_PERIODIC U1 (Nov 2026): periodic RI J of Pa + Pb, K per spin (each with its Madelung term)
         Matrix Ja, Jb;
@@ -281,7 +301,7 @@ bool QMEngine::gpuBuildJKSpin(qmint::QMGpuJK* dev, const Matrix& Pa, const Matri
 // -qm.gpu_xc off) or on a device error (counted qm_xc by gpuXCFailed; the CPU path runs from then on).
 bool QMEngine::gpuXCSpin(const Matrix& Pa, const Matrix& Pb, qmxc::XCResultSpin& out) const
 {
-    if (m_xc_frozen_grid || !ensureGpuXC()) return false;
+    if (m_xc_frozen_grid || !ensureGpuXC()) return false;  // spin meta-GGA V_xc on the device since Dec 30, 2026 (gradient: host)
     const auto t0 = std::chrono::steady_clock::now();
     const int n = m_nbf;
     const Matrix A = Pa, B = Pb;  // row-major, contiguous (symmetric: same as column-major)
@@ -669,6 +689,24 @@ bool QMEngine::computeGradientUHF()
         g2 = qmint::gradientTwoElectronUHF(m_gto_basis, Pac, Pbc, kx, m_atomcount, m_threads, m_eri_screening,
                                            m_Q.size() != 0 ? &m_Q : nullptr);
     }
+    if (ks && m_xc.omega > 0.0 && m_xc.exact_exchange_lr != 0.0) {
+        // range-separated hybrid (GQC-Rxn-3c): long-range exchange per spin, E_K = -(a_LR/2) sum_s sum P_s P_s (mn|erf|ls);
+        // the closed-shell function takes P_total with weight -(kx/4) P P, so P = 2 P_s and kx = a_LR/2 per spin
+        if (!be2.empty()) {
+            m_gradient = Matrix::Zero(m_atomcount, 3);
+            m_gradient_failed = true;
+            m_gradient_error = "range-separated exchange (gqc-rxn-3c): the gradient exists for the CPU only (no -gpu)";
+            CurcumaLogger::error("QM: " + m_gradient_error);
+            return false;
+        }
+        const Matrix* Qp = m_Q.size() != 0 ? &m_Q : nullptr;
+        if (!(ri && m_ri_mode == "jk")) {
+            g2 += qmint::gradientTwoElectronErfExchange(m_gto_basis, Matrix(2.0 * Pac), 0.5 * m_xc.exact_exchange_lr, m_xc.omega,
+                                                    m_atomcount, m_threads, m_eri_screening, Qp);
+            g2 += qmint::gradientTwoElectronErfExchange(m_gto_basis, Matrix(2.0 * Pbc), 0.5 * m_xc.exact_exchange_lr, m_xc.omega,
+                                                    m_atomcount, m_threads, m_eri_screening, Qp);
+        }
+    }
     const auto t2 = std::chrono::steady_clock::now();
     const Matrix gn = calculateCoreRepulsionGradient();
     std::string info_xc;
@@ -684,7 +722,7 @@ bool QMEngine::computeGradientUHF()
             return false;
         }
         // stage 6a: device spin XC gradient incl. the grid response (QMGpuXC::gradientSpin); CPU on failure (counted)
-        if (!m_xc_frozen_grid && ensureGpuXC()) {
+        if (!m_xc_frozen_grid && !m_xc.needsTau() && ensureGpuXC()) {
             const Matrix A = m_density_a, B = m_density_b;
             Matrix gb = Matrix::Zero(m_atomcount, 3), gp = gb, gw = gb;
             long long used = 0;

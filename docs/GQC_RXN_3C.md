@@ -1,0 +1,112 @@
+# GQC-Rxn-3c (native, stages 1 and 2)
+
+`-method gqc-rxn-3c`: the density functional GQC-Rxn-3c v1.3 of the repository
+[jinzhezenggroup/gqc-rxn-3c](https://github.com/jinzhezenggroup/gqc-rxn-3c) (MIT licence), implemented natively.
+
+> AI-generated (🤖), machine-tested (⚙️). **Human production testing is pending.** Not ✅ TESTED.
+
+## What it is
+
+Sum of three parts, as in the reference implementation:
+
+1. Range-separated hybrid meta-GGA of the omega-B97M-V type without VV10: omega = 3/10 Bohr^-1, exact exchange 1/10 at short
+   and 1 at long range; exchange with Gill-type erf attenuation, Stoll split of PW92 (modified, libxc constants) correlation,
+   16 rational polynomial coefficients (`gqcRxn3cFunctional()`, kernels `GQC_X`/`GQC_C` in `qm_xc_kernels.h`).
+2. DFT-D4, own parameters (s6 1, s8 217/771, a1 9/20, a2 9/2, s9 1; row in `d4DftParameters()`), EEQ(2019) charges.
+3. 1-SRB: pairwise short-range basis correction (`gqc_srb.{h,cpp}`), radii of Pyykko and Atsumi.
+
+Basis: `ma-def2-SVP-pol` (built in, default of the method; name case-sensitive): def2-SV(P) with def2-SVP on H, plus one
+diffuse s and one diffuse p primitive (exponent/3) on Z >= 2, def2-ECP for Rb-Rn. The recipe is the minimal augmentation of
+Zheng, Xu, Truhlar; it reproduces the primitive exponents of PySCF's `ma-def2-svp` (differences: rounding at the 7th decimal).
+The set is derived in `scripts/qm_basis_export_tables.py` (`ma_def2_svp_pol`).
+
+## How the range separation is done
+
+E_x^HF = a_SR K[1/r] + a_LR K[erf(omega r)/r]. All Fock and energy code multiplies K by `exact_exchange` (a_SR), so
+`buildJKExact` returns K' = K + (a_LR/a_SR) K_erf (linear in P: incremental direct builds stay valid). The erf integrals use
+the McMurchie-Davidson kernels with rho -> rho omega^2/(omega^2 + rho) in the Boys argument and the R recursion and the
+prefactor times sqrt(omega^2/(omega^2 + rho)) (`mdQuartet`, `mdQuartetT`, `quartetGradientMD`). The gradient adds
+`gradientTwoElectronErfExchange` (K part only, weighted by `exact_exchange_lr`).
+
+## What was tested
+
+Reference: PySCF 2.15.1 with the plugin of the repository, density fitting replaced by exact integrals, unpruned grid
+(99,590) = `-qm.grid sg3`, `small_rho_cutoff` 0 (script `scripts/qm_gqc_pyscf_reference.py`, values in
+`test_cases/qm_gqc/reference.json`). `ctest -L qm_gqc`:
+
+| System | Probes | Energy vs reference | Gradient vs reference |
+|---|---|---|---|
+| H2O | basics | 4e-10 Eh (5e-9 first run, 8 printed digits) | 6.5e-9 Eh/Bohr |
+| CH3Cl | Cl, 3rd row | 2.6e-9 Eh | 2e-9 Eh/Bohr |
+| NH4+ | charge +1 | 6e-10 Eh | < 1e-9 Eh/Bohr |
+| HI | def2-ECP on I | 4e-10 Eh | 1e-8 Eh/Bohr |
+
+Finite-difference gate on the fully assembled surface (H2O, `-dump_gradient` vs central differences of `-sp` energies, two
+step sizes, Richardson): O z and H y agree to better than 1e-7 Eh/Bohr (test `qm_gqc_fd`).
+Refused with an error (test `qm_gqc_refuse`): `-qm.exchange_method cosx`, `-qm.gpu_scf true`, `-qm.gpu_jk true`, periodic cell.
+
+## GPU (stage 4, closed shell only, XC on the device)
+
+`-gpu cuda` runs V_xc and the XC gradient (closed shell) on the device through the shared kernel header `qm_xc_kernels.h` (`GQC_X`, `GQC_C` are in the device switch); J/K, the SCF loop, RI, the 2e gradient and ECP stay on the host because the erf exchange has no device kernel (`QMEngine::rangeSeparated()` turns the other device paths off, `gpuDeviceRequested()` keeps the XC one). UKS keeps its XC on the host (no spin meta kernels on the device). Energies and gradients equal the host ones in the tests (`qm_gqc_gpu_*`, RTX 5090, six molecules; ED10 of MOR41, 28 atoms: -620.63107941 Eh both). Measured on one RTX 5090 (FP64 throughput 1/64 of FP32): V_xc build 1.83 s on the device against 2.45 s on 24 host cores (TPSS on the device: the same 1.84 s, B3LYP 0.53 s), total 51 s against 66 s. The XC part therefore stays the main cost; a card with full FP64 rate (H200) was not tried. With `-qm.ri jk` the RI contractions run on the device too, for the main fit and for the erf fit (`QMEngine::gpuRIBuildErf`, `QMGpuRI::exchange` on the erf tensor B; test `qm_gqc_gpu_energy_ri_*`, `-gpu_strict true`); ED10: 137 ms per J/K build with both fits, 3.4 s of 51 s in total, so the device XC product stages remain the bottleneck (profile on the 5090, 30 V_xc builds: X = phi P 19.9 s, W = phi^T Y 31.6 s, point kernel 2.4 s; B3LYP 3.0 / 4.5 / 0.8 s). The gradient still uses the host RI. Not done: erf exchange for the exact (non-RI) direct J/K on the device (the direct kernels belong to the Intel/CUDA work on `devel/methods`), UKS on the device, ROCm/Vulkan not tested.
+
+## Open shell (UKS, stage 3)
+
+`-spin N` runs UKS: spin-resolved point kernel `evaluatePointSpinMeta` (`qm_xc_spin.cpp`) after `evaluate_b97m_rsh_xc_vxc` of the reference repository (variables rho_a, rho_b, sigma_aa, sigma_bb, tau_a, tau_b; exchange and same-spin correlation per spin channel, opposite-spin part from PW92 with zeta and the mean of the reduced variables). Meta V_xc and gradient (tau term, second AO derivatives) extend `buildVxcSpin`/`buildXCGradientSpin`; the erf exchange is added per spin (`buildJKSpin`; gradient with P = 2 P_s). Against PySCF with the plugin (same grid, exact integrals): planar CH3 doublet and O2 triplet, energies and forces (`qm_gqc_energy_ch3`, `_o2`, `qm_gqc_gradient_*`); FD gate for CH3 (`qm_gqc_fd_uks`). CPU only. OH (degenerate Pi state) is not used as a test: its SCF lands in different symmetry-broken states at neighbouring geometries. Not tested: other multiplicities, charged radicals, GPU (refused).
+
+## Density fitting (stage 2)
+
+`-qm.ri jk` fits J and K with `def2-universal-JKFIT` as the reference plugin does (PySCF DF). The long-range exchange is fitted
+separately: 3-index integrals (P|mn) and metric (P|Q) both of erf(omega r)/r (`RIOptions::omega`, `QMEngine::ensureRIErf`,
+`pairBlock`; plain stored setup, reference 3-index kernel), as PySCF's range-separated DF does. Energies with `-qm.ri jk` against the
+plugin's own DF (same grid, `energy_df` in `reference.json`): H2O, CH3Cl, NH4+, HI within 3e-8 Eh (limit = the 8 printed decimals);
+so the DF numbers of the plugin are reproduced, not the paper's (not compared). `-qm.ri j` (fitted J, exact K incl. erf) also works.
+The gradient with `-qm.ri jk` (stage 3) differentiates the erf-fitted energy: `derivBlock` and the metric derivative carry the erf operator (`Pair::omega`, rho -> rho w^2/(w^2+rho), prefactor sqrt(w^2/(w^2+rho))); `QMEngine::riGradientErf` forms D_erf(P, a_LR) - D_erf(P, 0). FD gate with `-qm.ri jk`: H2O (6e-11 Eh/Bohr) and CH3 UKS (`qm_gqc_fd_ri`, `qm_gqc_fd_ri_uks`); not compared with PySCF DF forces. With `-qm.ri j` it is the exact-K one.
+
+## Comparison with published numbers (MOR41, Dec 30, 2026)
+
+The authors' repository ships per-reaction predictions of v1.3 for MOR41 (`manifests/v13/MOR41_v13.json`, MIT licence, plugin with grid level 3 and density fitting). `scripts/gqc_mor41_compare.py` computes the same reaction energies with `-qm.ri jk` (sg3, closed shell, TM complexes with def2-ECP from Rb on) and compares. 22 of the 41 reactions (all with structures of up to 39 atoms: ids 1-6, 10-13, 15, 18-21, 23, 29, 32, 36, 37, 39, 40): curcuma minus published MAE **0.019 kcal/mol**, max 0.052, mean difference +0.008. Against the DLPNO reference both give 1.97 kcal/mol MAE on this subset (the paper's full-set MAE is 1.98). Not computed: the 19 reactions with structures of 46-120 atoms (30-60 min per structure at 6 threads in the native code); full-set MAE, maximum and the open-shell sets (ROST61) are not compared. Published MAEs of other sets (BH9, GMTKN55, CYCLO70, MOBH28) were not reproduced. The data in the repository are the authors' own results, so this checks the implementation against the plugin on 22 more reactions, not the plugin against experiment.
+
+## CPU speed (Dec 30, 2026)
+
+Profile of the host run (24 cores, `-qm.ri jk`): the V_xc build is the cost, 2.5 s per iteration for a 28-atom Ru complex (319 basis functions, 1.6 million points) and 4 s for a 51-atom one (403 functions, 3 million points, ED14 of MOR41); the RI-JK setup is 0.6 s. The V_xc build is dense matrix products at close to the peak of the cores, so only fewer expensive iterations help. `-qm.scf_pre_grid` (default `auto` = `sg1` for `gqc-rxn-3c` from 200 basis functions on) converges first on the coarse grid to ||dP|| 3e-2 (`-qm.scf_pre_threshold`) and continues from that density on the real grid. ED14: 144 s to 82 s, energy equal to 8 digits (-2557.32059421 Eh); the hand-over threshold was scanned (1e-1: 90 s, 3e-3: 84 s, 3e-4: 92 s), `-qm.scf_level_shift 0.3` and `-qm.scf_guess sad` gave no gain (n = 1 molecule). Tests `qm_gqc_pre_*` (energy and gradient against PySCF with the option set). `-qm.xc_orbital_products` (auto = on for gqc-rxn-3c): rho, grad rho and tau from the orbital values phi W (W: pivoted-Cholesky factor of P, 53 of 319 columns on ED10) instead of phi P, and the backward step as one product with k = 4 x points; V_xc 2.6 s to 2.3 s per build on ED10, energy unchanged. `-qm.xc_block_points` (auto = 32 for gqc-rxn-3c, 128 otherwise): smaller blocks keep the block matrices in cache, 2.3 s to 1.7 s (scan 16: 1.76, 24: 1.67, 32: 1.70, 48: 1.92, 64: 2.03, 128: 2.31, 256: 2.93, 384: 3.51 s). Together with the pre-SCF ED14 takes 63 s (144 s at the start of the day), the 8-digit energies of six MOR41 structures computed before the changes (`/tmp` regression script, AcCl, Bz, COD, ED01, ED10, PR10) are unchanged. `-qm.xc_ao_cache_mb` (auto = 12 % of the available memory, at most 32 GB, used only when all blocks fit) keeps the AO values between iterations (V_xc 1.55 to 1.44 s per build on ED10, bitwise equal); the tau term of the backward step as two rank updates (SYRK, split by the sign of v_tau; half the flops of a general product): 1.44 to 1.12 s. The scatter of the block matrices into the chunk matrix (15 % of a build) adds only the lower triangle in runs of consecutive functions and forms X + X^T + T on the way: 1.12 to 1.03 and 0.93 s; `-qm.xc_ao_threshold` for gqc-rxn-3c 1e-10 instead of 1e-12 (ED10: energy 2e-11 Eh, gradient 6e-12 Eh/Angstrom, 9 %): 0.87 s per build, 2.6 s at the start. RI exchange of the main fit and the erf fit share one factor of the density (pivoted Cholesky, 3 ms instead of the 62 ms eigensolve), J/K per iteration 307 to 266 ms. ED14 (51 atoms, 403 functions) in total: 144 s at the start of the day, 43 s now (24 cores; V_xc 66 %, RI-JK 25 %). Tried without gain and removed: a coarse-grid SCF with the grid difference frozen at the stage-1 density (the final-grid SCF still needs 8 iterations from a nearly converged density because DIIS restarts), mixed-precision RI (slower on this CPU), level shift, `sad` guess, ADIIS, DIIS subspace 4 and 12, grid blocks above 32 points. The fine stage still needs about 10 iterations because of the tight criterion (orbital gradient 3e-6). Not done: symmetric products (SYRK) for the tau term (at most 19 % of the XC cost, sign of v_tau needs a split), AO screening is already on.
+
+## CUDA: orbital products in the meta-GGA V_xc (Dec 30, 2026)
+
+`qm_gpu_xc.cu` (`prepareOrbitalProducts`, `gatherRowsKernel`, `factorDensityRankHost`): in the host entry `vxc()` of a meta-GGA the density is factored P = W W^T (pivoted Cholesky on the host, r ~ n_occ), and the forward products run as [phi, d_k phi] W (n x r) instead of [phi, d_k phi] P (n x n); `densityXCMetaKernel` is reused with ao = X = the orbital planes. Used when r <= 0.6 n and not in the FP32 phase; `CURCUMA_QM_GPU_XC_ORB=0` switches it off. RTX 5090, ED10, gqc-rxn-3c, `-qm.ri jk`: forward stage 15.7 s to 4.5 s, total 48.9 s to 36.9 s, energy -620.63107941 Eh unchanged, 24 SCF iterations both; tests `qm_gpu_dft_*` tpss/scan/gqc 42/42. The backward product (W = phi^T Y, 25 s) is unchanged.
+
+## CUDA: open-shell meta-GGA V_xc (Dec 30, 2026)
+
+The spin-polarised GQC kernel (`gqcChannel`, `evaluatePointSpinMetaTerms`) moved from `qm_xc_spin.cpp` into `qm_xc_spin_kernels.h` (host and device from one source); `qm_gpu_xc.cu` has `densitySpinMetaKernel` and `vxcSpinMeta` (per block [phi, d_k phi] Pa and Pb, then the four DGEMMs per spin as in the closed shell). UKS V_xc of GQC now runs on the device; the XC gradient of open-shell meta-GGAs stays on the host (`gradientSpin` returns false, `qm_uscf.cpp` keeps its host gate). O2 triplet (`-spin 2`, sg3): -151.91933924 Eh on the device and on the CPU; `ctest -L "qm_gpu_uhf|qm_uks|qm_gqc"` 96/96 (RTX 5090). Not measured: speed on a large radical, no AO screening or orbital products for open shell.
+
+## What was not tested
+
+- Other grids than sg3 (99,590); molecules beyond these four; elements beyond Cl and I; Z 57-72 (guarded); anions; larger systems and timings.
+- Agreement with the **paper's** numbers (only the plugin's DF energies were compared); exact and fitted energies differ by about 2.2e-5 Eh for H2O.
+- RI-JK on larger systems, timings and memory of the erf fit (it is a second, unoptimised tensor).
+- Geometry optimisation, MD, Hessian with this method.
+
+## Not implemented
+
+CUDA/ROCm/Vulkan, periodic cells, COSX, the exchange part on the
+reference kernel `quartetGradient` (only the Hermite-matrix kernel carries the erf operator), the `qm_xc_fxc` second-derivative
+jets (no double-hybrid or response use).
+
+## References
+
+Each entry below was checked for existence (title, authors, journal, DOI) against Crossref; the content of the papers was **not**
+read, so that the attribution of a formula to a paper is not confirmed by this document.
+
+- GQC-Rxn-3c v1.3: repository above (parameters, form, PySCF plugin). The preprint named in the repository was not found; the
+  `arXiv:submit/...` string there is a submission number, not an arXiv identifier. **Reference unchecked.**
+- N. Mardirossian, M. Head-Gordon, J. Chem. Phys. 144, 214110 (2016), DOI 10.1063/1.4952647 (omega-B97M-V)
+- N. Mardirossian, M. Head-Gordon, J. Chem. Phys. 142, 074111 (2015), DOI 10.1063/1.4907719 (B97M-V)
+- P. M. W. Gill, R. D. Adamson, J. A. Pople, Mol. Phys. 88, 1005 (1996), DOI 10.1080/00268979609484488 (Coulomb attenuation)
+- J. P. Perdew, Y. Wang, Phys. Rev. B 45, 13244 (1992), DOI 10.1103/PhysRevB.45.13244 (PW92)
+- S. Lehtola et al., SoftwareX 7, 1 (2018), DOI 10.1016/j.softx.2017.11.002 (libxc constants)
+- J. Zheng, X. Xu, D. G. Truhlar, Theor. Chem. Acc. 128, 295 (2011), DOI 10.1007/s00214-010-0846-z (ma-def2)
+- F. Weigend, R. Ahlrichs, Phys. Chem. Chem. Phys. 7, 3297 (2005), DOI 10.1039/B508541A (def2)
+- P. Pyykko, M. Atsumi, Chem. Eur. J. 15, 186 (2009), DOI 10.1002/chem.200800987 (radii)
+- E. Caldeweyher et al., J. Chem. Phys. 150, 154122 (2019), DOI 10.1063/1.5090222 (D4)
+- The link of the 1-SRB form to the HF-3c SRB (Sure, Grimme 2013) is **not checked**; the formula is taken from the repository.
+- Code origin: functional constants, SRB radii table and D4 parameters were copied from the repository (MIT); the ma-def2 data
+  derive from the Basis Set Exchange def2 sets (docs/THIRD_PARTY_NOTICES.md).

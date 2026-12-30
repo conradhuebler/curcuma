@@ -16,6 +16,7 @@
 #include "src/tools/pbc_utils.h"
 #include "src/core/energy_calculators/dispersion/d4_dft.h"
 #include "qm_citations.h"
+#include "gqc_srb.h"
 
 #include <fmt/format.h>
 
@@ -64,7 +65,13 @@ QMMethod::QMMethod(QMFunctional functional, const json& config, bool with_d4_nam
     , m_calculation_done(false)
     , m_last_energy(0.0)
 {
-    const json ec = engineConfig(config);
+    json ec = engineConfig(config);
+    if (functional == QMFunctional::GQC) {
+        // GQC-Rxn-3c is defined with ma-def2-svp-pol; another basis is allowed when given explicitly (-qm.basis)
+        const bool user_basis = config.contains("basis") || (config.contains("qm") && config["qm"].contains("basis"))
+            || (config.contains("dft") && config["dft"].contains("basis"));
+        if (!user_basis) ec["basis"] = "ma-def2-SVP-pol";
+    }
     m_engine = std::make_unique<QMEngine>(functional, ec);
     m_method_name = m_engine->getMethodNameStr();
 
@@ -77,7 +84,8 @@ QMMethod::QMMethod(QMFunctional functional, const json& config, bool with_d4_nam
     std::string disp = "auto";
     if (ec.contains("dispersion") && ec["dispersion"].is_string()) disp = ec["dispersion"].get<std::string>();
     std::transform(disp.begin(), disp.end(), disp.begin(), ::tolower);
-    bool want_d4 = with_d4_name;
+    // GQC-Rxn-3c is the functional plus D4 plus 1-SRB: D4 is part of the method (-qm.dispersion none drops it)
+    bool want_d4 = with_d4_name || functional == QMFunctional::GQC;
     if (disp == "d4")
         want_d4 = true;
     else if (disp == "none")
@@ -92,8 +100,9 @@ QMMethod::QMMethod(QMFunctional functional, const json& config, bool with_d4_nam
                                         + " (pbe, b3lyp, tpss, scan and the double hybrids b2plyp, b2gp-plyp, "
                                           "revdsd-pbep86)");
         m_d4 = std::make_unique<curcuma::dispersion::D4DftDispersion>(*p);
-        m_method_name += "-d4";
+        if (functional != QMFunctional::GQC) m_method_name += "-d4";
         qmcite::d4Dft();
+        if (functional == QMFunctional::GQC) qmcite::gqcRxn3c();
     }
 
     if (CurcumaLogger::get_verbosity() >= 2) {
@@ -231,6 +240,14 @@ double QMMethod::calculateEnergy(bool gradient)
                                               m_d4->params().s6, m_d4->params().s8, m_d4->params().a1,
                                               m_d4->params().a2, m_d4->params().s9));
         m_last_energy += m_e_disp;
+        if (m_engine->getFunctional() == QMFunctional::GQC) {
+            // 1-SRB (gqc_srb.h): pairwise basis correction of GQC-Rxn-3c
+            const std::vector<int> zs(m_molecule.m_atoms.begin(), m_molecule.m_atoms.end());
+            m_e_srb = gqc::srbEnergyGradient(zs, geom_bohr, gradient ? &m_srb_gradient_bohr : nullptr);
+            m_last_energy += m_e_srb;
+            if (CurcumaLogger::get_verbosity() >= 1)
+                CurcumaLogger::result(fmt::format("  E(1-SRB)       = {:.12f} Eh", m_e_srb));
+        }
         if (CurcumaLogger::get_verbosity() >= 1)
             CurcumaLogger::energy_abs(m_last_energy, "total " + m_method_name + " energy");
     }
@@ -247,8 +264,12 @@ Matrix QMMethod::getGradient() const
         return Matrix::Zero(m_molecule.AtomCount(), 3);  // no analytic gradient for this functional
     // The engine works in Eh/Bohr; ComputationalMethod::getGradient() is Eh/Angstrom
     // (dE/dx[A] = dE/dx[Bohr] * Bohr-per-Angstrom), see Known Issue #28.
-    if (m_d4 && m_d4_gradient_bohr.rows() == m_molecule.AtomCount())
-        return (m_engine->gradientBohr() + m_d4_gradient_bohr) * CurcumaUnit::Length::ANGSTROM_TO_BOHR;
+    if (m_d4 && m_d4_gradient_bohr.rows() == m_molecule.AtomCount()) {
+        Matrix g = m_engine->gradientBohr() + m_d4_gradient_bohr;
+        if (m_engine->getFunctional() == QMFunctional::GQC && m_srb_gradient_bohr.rows() == m_molecule.AtomCount())
+            g += m_srb_gradient_bohr;
+        return g * CurcumaUnit::Length::ANGSTROM_TO_BOHR;
+    }
     return m_engine->gradientBohr() * CurcumaUnit::Length::ANGSTROM_TO_BOHR;
 }
 
@@ -299,6 +320,10 @@ json QMMethod::getEnergyDecomposition() const
     if (m_d4) {
         decomp["dispersion"] = m_e_disp;  // WP12 stage 4; nuclear_repulsion above then holds E_nn + E_disp
         if (decomp.contains("nuclear_repulsion")) decomp["nuclear_repulsion"] = decomp["nuclear_repulsion"].get<double>() - m_e_disp;
+        if (m_engine->getFunctional() == QMFunctional::GQC) {
+            decomp["srb"] = m_e_srb;
+            if (decomp.contains("nuclear_repulsion")) decomp["nuclear_repulsion"] = decomp["nuclear_repulsion"].get<double>() - m_e_srb;
+        }
     }
     return decomp;
 }

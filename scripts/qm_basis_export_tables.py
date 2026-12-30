@@ -96,6 +96,7 @@ SETS = [
     ("def2-SVP", "orbital", "def2-svp.1.tm.bz2", "def2_sv"),
     ("def2-SV(P)", "orbital", "def2-sv(p).1.tm.bz2", "def2_sv"),
     ("def2-SVPD", "orbital", "def2-svpd.1.tm.bz2", "def2_sv"),
+    ("ma-def2-SVP-pol", "orbital", "derived: def2-SV(P) + def2-SVP (H) + diffuse s,p", "def2_sv"),
     ("def2-TZVP", "orbital", "def2-tzvp.1.tm.bz2", "def2_tzv"),
     ("def2-TZVPP", "orbital", "def2-tzvpp.1.tm.bz2", "def2_tzv"),
     ("def2-TZVPD", "orbital", "def2-tzvpd.1.tm.bz2", "def2_tzv"),
@@ -125,7 +126,7 @@ SETS = [
     ("MINIX-ECP", "ecp", "def2-ECP + STUTTGART_RLC-ECP", "minix"),
 ]
 FAMILIES = [
-    ("def2_sv", "def2-SVP, def2-SV(P), def2-SVPD"),
+    ("def2_sv", "def2-SVP, def2-SV(P), def2-SVPD, ma-def2-SVP-pol"),
     ("def2_tzv", "def2-TZVP, def2-TZVPP, def2-TZVPD, def2-TZVPPD"),
     ("def2_qzv", "def2-QZVP, def2-QZVPP, def2-QZVPD, def2-QZVPPD"),
     ("def2_mtzv", "def2-mTZVP, def2-mTZVPP"),
@@ -174,7 +175,7 @@ MINIX_RLC_ECP = set("in sn sb te i xe tl pb bi po at".split())
 MINIX_ECP_ORCA_MINUS_G = {("po", 2)}
 # literature per family (keys of src/core/citation_database.cpp; BibTeX copied into the header)
 FAMILY_CITES = {
-    "def2_sv": ["def2_basis", "def2_sv_1992", "def2_diffuse", "bse_2019"],
+    "def2_sv": ["def2_basis", "def2_sv_1992", "def2_diffuse", "ma_def2", "bse_2019"],
     "def2_tzv": ["def2_basis", "def2_diffuse", "bse_2019"],
     "def2_qzv": ["def2_basis", "def2_qzvp_2003", "def2_diffuse", "bse_2019"],
     "def2_mtzv": ["def2_mtzvp", "def2_mtzvpp", "bse_2019"],
@@ -410,6 +411,30 @@ def minis_shells(js, z):
         for tok, e in zip(shells[-1][1], exps):
             assert float(tok[0]) == e, "exponent not exact at 10 decimals"
     return shells
+
+
+def ma_def2_svp_pol(sv, svp):
+    """ma-def2-SVP-pol (Claude Generated, Dec 2026): def2-SV(P) with the def2-SVP hydrogen, plus one diffuse s and one
+    diffuse p primitive on every element with Z >= 2, exponent = (smallest exponent of that l)/3 (minimal augmentation,
+    Zheng, Xu, Truhlar, Theor. Chem. Acc. 2011, 128, 295; no diffuse functions on H). The recipe reproduces the primitive
+    exponents of PySCF's ma-def2-svp for all 72 elements Z = 1-86 tested (differences = rounding at the 7th decimal);
+    the 'ma-def2-svp-pol' of the GQC-Rxn-3c repository is this set, so the name is that of the functional's basis.
+    Shells are appended after the def2 shells (the energy does not depend on the order)."""
+    out = {}
+    for el in sv:
+        z = SYMBOLS.index(el) + 1
+        if z > 86:
+            continue
+        if el == "h":
+            out[el] = [(l, list(p)) for l, p in svp[el]]
+            continue
+        shells = [(l, list(p)) for l, p in sv[el]]
+        for l in (0, 1):
+            es = [num(e) for ll, p in shells if ll == l for e, _ in p]
+            if es:
+                shells.append((l, [("%.10E" % (min(es) / 3.0), "1.0000000")]))
+        out[el] = shells
+    return out
 
 
 def minix_from_bse(js, sv, svp):
@@ -695,6 +720,8 @@ def notice(w, title, license_text, family_sets, cite_keys):
             path = BSE_DATA + s["src"] + " (H-Ar), data/AHLRICHS_VDZ (K-Zn), " + BSE_TM + "def2-svp.1.tm.bz2 (Ga-Rn)"
         elif s["name"] == "MINIX-ECP":
             path = BSE_TM + "def2-ecp.1.tm.bz2, data/STUTTGART_RLC-ECP (In-Xe, Tl-At)"
+        elif s["name"] == "ma-def2-SVP-pol":
+            path = "derived from the def2-SV(P) and def2-SVP entries above plus one diffuse s and p primitive (exponent/3, see ma_def2_svp_pol in the generator)"
         else:
             path = BSE_TM + s["src"]
         w.append(" *   %-22s <- %s  (%s)" % (s["name"], path, s["range"]))
@@ -822,6 +849,11 @@ def build(cache, report):
             data = minix_from_bse(fetch_json(BSE_DATA + src, cache), compose_bse("AHLRICHS_VDZ.0.table.json", cache), svp)
             ecp, s["bse"] = {}, None
             s["ecp"] = "MINIX-ECP"
+        elif name == "ma-def2-SVP-pol":
+            data = ma_def2_svp_pol(next(x for x in sets if x["name"] == "def2-SV(P)")["data"],
+                                   next(x for x in sets if x["name"] == "def2-SVP")["data"])
+            ecp, s["bse"] = {}, None
+            s["ecp"] = "def2-ECP"
         elif name == "MINIX-ECP":
             data, s["bse"] = {}, None
             ecp = minix_ecp(ecp_ref, compose_bse("STUTTGART_RLC-ECP.0.table.json", cache))
@@ -858,7 +890,7 @@ def build(cache, report):
 
     # (2) ECP sections of the orbital .tm files == def2-ECP; json ECP components
     for s in sets:
-        if s["kind"] == "orbital" and not s["name"].startswith("MINIX"):
+        if s["kind"] == "orbital" and not s["name"].startswith("MINIX") and not s["name"].startswith("ma-def2"):
             if s["ecp_lines"]:
                 for el, lines in s["ecp_lines"].items():
                     assert lines == ecp_ref[el], (s["name"], el, "ECP section differs from def2-ECP")
@@ -882,7 +914,9 @@ def build(cache, report):
         print("%-21s %-9s %-24s %6s %9s  %s" % ("set", "format", "elements", "count", "chars", "check vs BSE json"))
         for s in sets:
             c = s.get("check")
-            if c is None:
+            if c is None and s["name"] == "ma-def2-SVP-pol":
+                chk = "derived (Zheng/Xu/Truhlar recipe), exponents equal PySCF's ma-def2-svp to rounding: see docs/GQC_RXN_3C.md"
+            elif c is None:
                 chk = ("MINIX: BSE MINI-scaled renormalised + ORCA p/d (H-Ar), Ahlrichs VDZ (K-Zn), def2-SVP (Ga-Rn);"
                        " H-Ne equals qm_methods/MINIX.dat" if s["name"] == "MINIX" else
                        "MINIX-ECP: def2-ECP + Stuttgart RLC (In-Xe, Tl-At), f local")

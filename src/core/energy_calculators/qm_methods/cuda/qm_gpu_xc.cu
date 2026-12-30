@@ -397,6 +397,65 @@ __global__ void gradColKernel(const double* __restrict__ ao, const double* __res
     }
 }
 
+/// Orbital products (Dec 30, 2026): Wg(i, j) = Wf(idx[i], j), ns x r column-major from Wf (n x r column-major).
+__global__ void gatherRowsKernel(const double* __restrict__ Wf, int n, const int* __restrict__ idx, int ns, int r,
+                                 double* __restrict__ Wg)
+{
+    const size_t k = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (k >= (size_t)ns * r) return;
+    const int i = (int)(k % ns), j = (int)(k / ns);
+    Wg[k] = Wf[(size_t)idx[i] + (size_t)j * n];
+}
+
+/// Rank factor of a symmetric positive semidefinite P (row-major n x n): P = W W^T by pivoted Cholesky on the largest
+/// remaining diagonal element, W (n x r, column-major) with r ~ n_occ. False when r would exceed rmax or the factor does not
+/// reproduce P to 1e-11 (indefinite P): the caller keeps the full products. Same method as qmxc::factorDensityRank on the
+/// host (qm_xc.cpp); the plugin cannot call it. Claude Generated (Dec 30, 2026).
+static bool factorDensityRankHost(const double* P, int n, int rmax, std::vector<double>& W, int& r)
+{
+    std::vector<double> diag(n);
+    double dmax = 0.0;
+    for (int i = 0; i < n; ++i) {
+        diag[i] = P[(size_t)i * n + i];
+        dmax = std::max(dmax, diag[i]);
+    }
+    if (!(dmax > 0.0)) return false;
+    W.assign((size_t)n * rmax, 0.0);
+    r = 0;
+    std::vector<double> col(n);
+    while (r < rmax) {
+        int p = 0;
+        for (int i = 1; i < n; ++i)
+            if (diag[i] > diag[p]) p = i;
+        const double dp = diag[p];
+        if (dp <= 1.0e-13 * dmax) break;
+        for (int i = 0; i < n; ++i) col[i] = P[(size_t)i * n + p];
+        for (int k = 0; k < r; ++k) {
+            const double lp = W[(size_t)k * n + p];
+            const double* Lk = &W[(size_t)k * n];
+            for (int i = 0; i < n; ++i) col[i] -= Lk[i] * lp;
+        }
+        const double piv = std::sqrt(dp);
+        double* Lr = &W[(size_t)r * n];
+        for (int i = 0; i < n; ++i) {
+            Lr[i] = col[i] / piv;
+            diag[i] -= Lr[i] * Lr[i];
+        }
+        diag[p] = 0.0;
+        ++r;
+    }
+    if (r >= rmax) return false;
+    double pmax = 1.0, res = 0.0;
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j <= i; ++j) {
+            double a = 0.0;
+            for (int k = 0; k < r; ++k) a += W[(size_t)k * n + i] * W[(size_t)k * n + j];
+            res = std::max(res, std::abs(a - P[(size_t)i * n + j]));
+            pmax = std::max(pmax, std::abs(P[(size_t)i * n + j]));
+        }
+    return res <= 1.0e-11 * pmax;
+}
+
 /// AO screening: Ps(i, j) = P(idx[i], idx[j]) (ns x ns, column-major; P n x n symmetric).
 __global__ void gatherKernel(const double* __restrict__ P, int n, const int* __restrict__ idx, int ns, double* __restrict__ Ps)
 {
@@ -848,6 +907,69 @@ __global__ void densitySpinKernel(const double* __restrict__ ao, const double* _
     if (mode == 1) edens[p] = ok ? ex + ec : 0.0;
 }
 
+/// Open-shell meta-GGA (GQC-Rxn-3c, Dec 30, 2026): densitySpinKernel with tau_s = 1/2 sum_k d_k phi (d_k phi P_s) from the four
+/// planes of Xa and Xb, the functional qmxc::kern::evaluatePointSpinMetaTerms (v = d e / d (ra, rb, saa, sab, sbb, ta, tb)), mode 0
+/// only: c0_s = w v_rho_s / 2, c_s = w (2 v_sigma_ss grad rho_s + v_sigma_ab grad rho_s'), ct_s = w v_tau_s / 4.
+__global__ void densitySpinMetaKernel(const double* __restrict__ ao, const double* __restrict__ Xa, const double* __restrict__ Xb,
+                                      int nbf, int B, int count, int begin, const double* __restrict__ wgt, DevTerms terms,
+                                      double rho_min, double* __restrict__ ca0, double* __restrict__ cax, double* __restrict__ cay,
+                                      double* __restrict__ caz, double* __restrict__ cb0, double* __restrict__ cbx,
+                                      double* __restrict__ cby, double* __restrict__ cbz, double* __restrict__ cta,
+                                      double* __restrict__ ctb, double* __restrict__ exw, double* __restrict__ ecw,
+                                      double* __restrict__ ne, double* __restrict__ used)
+{
+    const int q = blockIdx.x * blockDim.x + threadIdx.x;
+    if (q >= count) return;
+    const size_t plane = (size_t)nbf * B;
+    double ra = 0.0, rb = 0.0, ga[3] = { 0.0, 0.0, 0.0 }, gb[3] = { 0.0, 0.0, 0.0 }, ta = 0.0, tb = 0.0;
+    for (int m = 0; m < nbf; ++m) {
+        const size_t i = (size_t)m * B + q;
+        const double xa = Xa[i], xb = Xb[i];
+        ra += ao[i] * xa;
+        rb += ao[i] * xb;
+        for (int k = 0; k < 3; ++k) {
+            const double d = ao[(k + 1) * plane + i];
+            ga[k] += d * xa;
+            gb[k] += d * xb;
+            ta += d * Xa[(k + 1) * plane + i];
+            tb += d * Xb[(k + 1) * plane + i];
+        }
+    }
+    for (int k = 0; k < 3; ++k) {
+        ga[k] *= 2.0;
+        gb[k] *= 2.0;
+    }
+    ta *= 0.5;
+    tb *= 0.5;
+    const double saa = ga[0] * ga[0] + ga[1] * ga[1] + ga[2] * ga[2];
+    const double sbb = gb[0] * gb[0] + gb[1] * gb[1] + gb[2] * gb[2];
+    const double sab = ga[0] * gb[0] + ga[1] * gb[1] + ga[2] * gb[2];
+    double ex = 0.0, ec = 0.0, v[7];
+    const bool ok = qmxc::kern::evaluatePointSpinMetaTerms(terms.t, terms.n, rho_min, ra, rb, saa, sbb, ta, tb, ex, ec, v);
+    const int p = begin + q;
+    const double w = wgt[p];
+    ne[p] = w * (ra + rb);
+    exw[p] = ok ? w * ex : 0.0;
+    ecw[p] = ok ? w * ec : 0.0;
+    used[p] = ok ? 1.0 : 0.0;
+    ca0[q] = ok ? 0.5 * w * v[0] : 0.0;
+    cb0[q] = ok ? 0.5 * w * v[1] : 0.0;
+    double ua[3] = { 0.0, 0.0, 0.0 }, ub[3] = { 0.0, 0.0, 0.0 };
+    if (ok)
+        for (int k = 0; k < 3; ++k) {
+            ua[k] = w * (2.0 * v[2] * ga[k] + v[3] * gb[k]);
+            ub[k] = w * (2.0 * v[4] * gb[k] + v[3] * ga[k]);
+        }
+    cax[q] = ua[0];
+    cay[q] = ua[1];
+    caz[q] = ua[2];
+    cbx[q] = ub[0];
+    cby[q] = ub[1];
+    cbz[q] = ub[2];
+    cta[q] = ok ? 0.25 * w * v[5] : 0.0;
+    ctb[q] = ok ? 0.25 * w * v[6] : 0.0;
+}
+
 /// Open shell (stage 6a): point part of both spins, spoint[(begin + q) 3 + k] = -2 sum_s sum_m T^s_k(q, m) (gradTerms of
 /// the closed-shell kernels per spin, alpha summed first as on the CPU). Claude Generated (Nov 2026).
 __global__ void gradRowSpinKernel(const double* __restrict__ ao, const double* __restrict__ ZPa, const double* __restrict__ Xa,
@@ -902,8 +1024,8 @@ public:
         m_fxc = s.fxc;
         m_spin = s.spin;
         if (m_nbf <= 0 || m_npts <= 0 || m_na <= 0) { why = "empty grid or basis"; return false; }
-        if (m_spin && (m_mgga || m_fxc || s.screen_nblocks > 0)) {
-            why = "open-shell XC setup with a meta-GGA, the double-hybrid buffers or AO screening (not implemented)";
+        if (m_spin && (m_fxc || s.screen_nblocks > 0)) {
+            why = "open-shell XC setup with the double-hybrid buffers or AO screening (not implemented)";
             return false;
         }
         if (m_mgga && !m_gga) { why = "meta-GGA setup without the GGA flag"; return false; }
@@ -969,7 +1091,7 @@ public:
         // the expression (and with it the block size of LDA/GGA/meta-GGA) is the one of before
         // stage 6a: with spin the beta X and ZP planes and four coefficient vectors more
         const double per_point = m_fxc ? 8.0 * ((double)ncol * (m_nder + 1 + 2 * nxp + nxp + 1) + (m_mgga ? 9.0 : 8.0) + 5.0)
-                               : m_spin ? 8.0 * ((double)ncol * (m_nder + 1 + 2 * nxp + 2) + 8.0 + 4.0)
+                               : m_spin ? 8.0 * ((double)ncol * (m_nder + 1 + 2 * nxp + 2 + (m_mgga ? nxp - 1 : 0)) + 8.0 + 4.0)
                                         : 8.0 * ((double)ncol * (m_nder + 1 + 2 * nxp) + (m_mgga ? 9.0 : 8.0));
         long long B = s.block_points > 0 ? s.block_points : (long long)(budget / per_point);
         B = std::min<long long>(B, ((long long)np + 127) / 128 * 128);
@@ -985,6 +1107,7 @@ public:
         }
         m_B = (int)B;
         const size_t plane = (size_t)m_B * ncol;
+        m_xcol = (int)ncol;
         ok = alloc(&m_ao, plane * m_nder) && alloc(&m_X, plane * nxp) && alloc(&m_Y, plane * nxp) && alloc(&m_ZP, plane)
             && alloc(&m_c0, (size_t)m_B) && alloc(&m_cx, (size_t)m_B) && alloc(&m_cy, (size_t)m_B) && alloc(&m_cz, (size_t)m_B)
             && alloc(&m_spoint, 3 * np) && (!m_mgga || alloc(&m_ct, (size_t)m_B));
@@ -993,7 +1116,7 @@ public:
                 && alloc(&m_dx, (size_t)m_B) && alloc(&m_dy, (size_t)m_B) && alloc(&m_dz, (size_t)m_B)
                 && (!m_mgga || alloc(&m_dt, (size_t)m_B));
         if (ok && m_spin)  // stage 6a: beta density, its accumulator and V, X and ZP planes, coefficient vectors
-            ok = alloc(&m_Pb, nb * nb) && alloc(&m_Wb, nb * nb) && alloc(&m_Vb, nb * nb) && alloc(&m_Xb, plane)
+            ok = alloc(&m_Pb, nb * nb) && alloc(&m_Wb, nb * nb) && alloc(&m_Vb, nb * nb) && alloc(&m_Xb, plane * nxp) && (!m_mgga || alloc(&m_ctb, (size_t)m_B))
                 && alloc(&m_ZPb, plane) && alloc(&m_b0, (size_t)m_B) && alloc(&m_bx, (size_t)m_B) && alloc(&m_by, (size_t)m_B)
                 && alloc(&m_bz, (size_t)m_B);
         if (ok && screened) {
@@ -1016,8 +1139,31 @@ public:
     {
         const size_t bytes = (size_t)m_nbf * m_nbf * sizeof(double);
         if (cudaMemcpy(m_P, P, bytes, cudaMemcpyHostToDevice) != cudaSuccess) return false;
+        prepareOrbitalProducts(P);
+        struct OrbOff { int& r; ~OrbOff() { r = 0; } } orb_off { m_orb_r };
         if (!vxcDevice(m_P, m_V, out)) return false;
         return cudaMemcpy(V, m_V, bytes, cudaMemcpyDeviceToHost) == cudaSuccess;
+    }
+
+    /// Orbital products of the meta-GGA V_xc (Dec 30, 2026, CURCUMA_QM_GPU_XC_ORB=0 switches it off): from the host density
+    /// P = W W^T (rank r ~ n_occ) the forward products run as [phi, d_k phi] W (n x r) instead of [phi, d_k phi] P (n x n);
+    /// rho, grad rho, tau are the same sums over r orbitals (densityXCMetaKernel with ao = X = the orbital planes). The
+    /// result equals the P form to rounding. Only the host entry vxc() uses it; the FP32 phase keeps the P form.
+    void prepareOrbitalProducts(const double* P)
+    {
+        m_orb_r = 0;
+        static const bool off = [] { const char* e = std::getenv("CURCUMA_QM_GPU_XC_ORB"); return e && e[0] == '0'; }();
+        if (off || !m_mgga || m_low || m_fxc || m_spin) return;
+        const int n = m_nbf;
+        const int rmax = (3 * n) / 5;
+        std::vector<double> W;
+        int r = 0;
+        if (rmax < 8 || !factorDensityRankHost(P, n, rmax, W, r)) return;
+        if (r > m_xcol) return;  // the orbital planes must fit the X buffer (screened groups keep fewer columns)
+        if (!m_Wf && (!alloc(&m_Wf, (size_t)n * rmax) || !alloc(&m_Wg, (size_t)n * rmax))) return;
+        if (cudaMemcpy(m_Wf, W.data(), (size_t)n * r * sizeof(double), cudaMemcpyHostToDevice) != cudaSuccess) return;
+        m_orb_r = r;
+        m_orb_rmax = rmax;
     }
 
     bool vxcDevice(const double* dP, double* dV, qmint::QMGpuXCScalars& out) override
@@ -1306,6 +1452,7 @@ public:
             return false;
         const int deriv = m_gga ? 1 : 0;
         const double one = 1.0, zero = 0.0;
+        if (m_mgga) return vxcSpinMeta(Va, Vb, out, t0);
         for (int begin = 0; begin < m_npts; begin += m_B) {
             const int count = std::min(m_B, m_npts - begin);
             if (!spinDensity(begin, count, deriv, 0)) return false;
@@ -1329,12 +1476,52 @@ public:
         return cudaGetLastError() == cudaSuccess;
     }
 
+    /// Open-shell meta-GGA V_xc (GQC-Rxn-3c, Dec 30, 2026): per block the AO values with first derivatives, [phi, d_k phi] Pa and Pb
+    /// (strided-batched, four planes each), densitySpinMetaKernel, then per spin the same four DGEMMs as the closed-shell
+    /// metaVxcProduct (Y plane 0 from combineKernel, planes 1..3 ct_s d_k phi), V_s = W_s + W_s^T. No orbital products, no
+    /// screening, FP64 only. Claude Generated.
+    bool vxcSpinMeta(double* Va, double* Vb, qmint::QMGpuXCScalars& out, std::chrono::steady_clock::time_point t0)
+    {
+        const int n = m_nbf;
+        const size_t bytes = (size_t)n * n * sizeof(double);
+        const double one = 1.0, zero = 0.0;
+        const long long plane = (long long)n * m_B;
+        for (int begin = 0; begin < m_npts; begin += m_B) {
+            const int count = std::min(m_B, m_npts - begin);
+            aoKernel<<<dim3(g1(count, 128), m_nshell), 128>>>(m_sh, m_pts, begin, count, 1, n, m_B, m_ao, nullptr, nullptr, nullptr,
+                                                              nullptr, 0);
+            if (cudaGetLastError() != cudaSuccess) return false;
+            if (cublasDgemmStridedBatched(m_cublas, CUBLAS_OP_N, CUBLAS_OP_N, count, n, n, &one, m_ao, m_B, plane, m_P, n, 0, &zero,
+                                          m_X, m_B, plane, 4) != CUBLAS_STATUS_SUCCESS
+                || cublasDgemmStridedBatched(m_cublas, CUBLAS_OP_N, CUBLAS_OP_N, count, n, n, &one, m_ao, m_B, plane, m_Pb, n, 0,
+                                             &zero, m_Xb, m_B, plane, 4) != CUBLAS_STATUS_SUCCESS)
+                return false;
+            densitySpinMetaKernel<<<g1(count, 128), 128>>>(m_ao, m_X, m_Xb, n, m_B, count, begin, m_w, m_terms, m_rho_min, m_c0, m_cx,
+                                                           m_cy, m_cz, m_b0, m_bx, m_by, m_bz, m_ct, m_ctb, m_exw, m_ecw, m_ne,
+                                                           m_used);
+            for (int s = 0; s < 2; ++s) {
+                combineKernel<<<g1((size_t)m_B * n), 256>>>(m_ao, n, m_B, count, 1, s ? m_b0 : m_c0, s ? m_bx : m_cx, s ? m_by : m_cy,
+                                                            s ? m_bz : m_cz, m_Y);
+                if (!metaVxcProduct(n, count, s ? m_Wb : m_W, begin != 0, s ? m_ctb : m_ct)) return false;
+            }
+        }
+        symmetrizeKernel<<<g1((size_t)n * n), 256>>>(m_W, m_V, n);
+        symmetrizeKernel<<<g1((size_t)n * n), 256>>>(m_Wb, m_Vb, n);
+        if (!energySums(out)) return false;
+        if (cudaMemcpy(Va, m_V, bytes, cudaMemcpyDeviceToHost) != cudaSuccess
+            || cudaMemcpy(Vb, m_Vb, bytes, cudaMemcpyDeviceToHost) != cudaSuccess)
+            return false;
+        ++m_nvxc;
+        m_t_vxc += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        return cudaGetLastError() == cudaSuccess;
+    }
+
     // Stage 6a (Claude Generated, Nov 2026): spin XC gradient, the device version of qmxc::buildXCGradientSpin plus the
     // grid response (point part and Becke weight derivative of e_x + e_c), see the file header.
     bool gradientSpin(const double* Pa, const double* Pb, bool response, double* g_basis, double* g_points,
                       double* g_weights, long long& points_used) override
     {
-        if (!m_spin) return false;
+        if (!m_spin || m_mgga) return false;  // the spin meta-GGA gradient runs on the host
         const auto t0 = std::chrono::steady_clock::now();
         const int n = m_nbf;
         const size_t bytes = (size_t)n * n * sizeof(double);
@@ -1550,7 +1737,11 @@ private:
             aoKernel<<<dim3(g1(g.count, 128), g.nsh), 128>>>(m_sh, m_pts, g.begin, g.count, deriv, g.ns, m_B, m_ao,
                                                          m_g_shells + g.sh_off, m_g_cols + g.sh_off, m_g_bstart + g.bstart_off,
                                                          m_g_mask + g.mask_off, g.nblk);
-        gatherKernel<<<g1((size_t)g.ns * g.ns), 256>>>(dP, m_nbf, m_g_idx + g.idx_off, g.ns, m_Ps);
+        const bool orb = m_orb_r > 0 && mode == 0 && m_mgga;
+        if (orb)
+            m_orb_idx = m_g_idx + g.idx_off;
+        else
+            gatherKernel<<<g1((size_t)g.ns * g.ns), 256>>>(dP, m_nbf, m_g_idx + g.idx_off, g.ns, m_Ps);
         if (cudaGetLastError() != cudaSuccess) return false;
         profile(0);
         if (m_mgga) return metaDensity(m_Ps, g.ns, g.begin, g.count, mode);
@@ -1650,6 +1841,24 @@ private:
     {
         const double one = 1.0, zero = 0.0;
         const long long plane = (long long)ns * m_B;
+        if (m_orb_r > 0 && mode == 0 && !m_low) {  // orbital products: Psi = [phi, d_k phi] Wg, r columns per plane
+            const int r = m_orb_r;
+            const double* Wg = nullptr;
+            if (ns == m_nbf && m_groups.empty())
+                Wg = m_Wf;
+            else {
+                gatherRowsKernel<<<g1((size_t)ns * r), 256>>>(m_Wf, m_nbf, m_orb_idx, ns, r, m_Wg);
+                Wg = m_Wg;
+            }
+            if (cublasDgemmStridedBatched(m_cublas, CUBLAS_OP_N, CUBLAS_OP_N, count, r, ns, &one, m_ao, m_B, plane, Wg, ns, 0,
+                                          &zero, m_X, m_B, (long long)r * m_B, 4) != CUBLAS_STATUS_SUCCESS)
+                return false;
+            profile(1);
+            densityXCMetaKernel<<<g1(count, 128), 128>>>(m_X, m_X, r, m_B, count, begin, m_w, m_terms, m_rho_min, mode, m_c0, m_cx,
+                                                         m_cy, m_cz, m_ct, m_exw, m_ecw, m_ne, m_used, m_edens);
+            profile(2);
+            return cudaGetLastError() == cudaSuccess;
+        }
         if (m_low) {
             if (!blockProduct(CUBLAS_OP_N, count, ns, ns, m_ao, P, ns, 4, m_X, m_B)) return false;
         } else if (cublasDgemmStridedBatched(m_cublas, CUBLAS_OP_N, CUBLAS_OP_N, count, ns, ns, &one, m_ao, m_B, plane, P, ns, 0,
@@ -1667,11 +1876,11 @@ private:
     /// combineTauKernel): four DGEMMs accumulated in fixed order on one stream. A strided-batched GEMM into scratch
     /// plus a sum was 3x slower on the RTX 5090 (benzene 150x974: 9.2 s instead of 3.1 s for 13 builds).
     /// Claude Generated (Oct 2026).
-    bool metaVxcProduct(int ns, int count, double* Wb, bool accumulate)
+    bool metaVxcProduct(int ns, int count, double* Wb, bool accumulate, const double* ct = nullptr)
     {
         const double one = 1.0, zero = 0.0;
         const size_t plane = (size_t)ns * m_B;
-        combineTauKernel<<<g1(3 * plane), 256>>>(m_ao, ns, m_B, count, m_ct, m_Y);
+        combineTauKernel<<<g1(3 * plane), 256>>>(m_ao, ns, m_B, count, ct ? ct : m_ct, m_Y);
         if (m_low && !accumulate) {  // early SCF steps (setFP32): as blockProduct, the four terms summed in FP32 (Dec 2026)
             const float onef = 1.0f, zerof = 0.0f;
             for (int k = 0; k < 4; ++k) {
@@ -1790,8 +1999,13 @@ private:
            *m_red = nullptr, *m_P = nullptr, *m_V = nullptr, *m_W = nullptr, *m_gfun = nullptr, *m_gpts = nullptr, *m_ao = nullptr,
            *m_X = nullptr, *m_Y = nullptr, *m_ZP = nullptr, *m_c0 = nullptr, *m_cx = nullptr, *m_cy = nullptr, *m_cz = nullptr,
            *m_spoint = nullptr;
+    // orbital products (Dec 30, 2026): P = Wf Wf^T, r = m_orb_r columns (0 = off), Wg = gathered rows of one group
+    double *m_Wf = nullptr, *m_Wg = nullptr;
+    int m_orb_r = 0, m_orb_rmax = 0, m_xcol = 0;
+    const int* m_orb_idx = nullptr;
     int m_mgga = 0;          // meta-GGA (WP11 stage 3): m_X has 4 planes, m_ct the per-point v_tau coefficient
     double* m_ct = nullptr;
+    double* m_ctb = nullptr;  // open-shell meta-GGA: v_tau coefficient of the beta spin (m_ct holds alpha)
     // double-hybrid gradient (WP12 stage 3): second density planes, dZ, D or P2 (full and gathered), directional
     // coefficients
     int m_fxc = 0;

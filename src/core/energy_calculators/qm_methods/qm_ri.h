@@ -119,7 +119,7 @@ Eigen::MatrixXd harmonicTransform(int L);
 
 /// @brief Two-index Coulomb metric J_PQ = (P|Q) over the auxiliary shells (cartesian, or spherical
 /// with harmonicTransform per shell). No normalisation applied. Validation and setup use it.
-Matrix coulombMetric(const std::vector<Shell>& aux, bool spherical, int threads = 1);
+Matrix coulombMetric(const std::vector<Shell>& aux, bool spherical, int threads = 1, double omega = 0.0);
 
 // ---------------------------------------------------------------------------
 // Packed storage of symmetric orbital-pair quantities (Claude Generated, Oct 2026)
@@ -145,6 +145,9 @@ void packContractionWeights(const Matrix& P, std::vector<double>& w);
 
 struct RIOptions {
     std::string mode = "jk";             ///< j | jk
+    /// > 0: fit the long-range operator erf(omega r)/r instead of 1/r, in the 3-index integrals AND the metric (PySCF's
+    /// range-separated DF; Claude Generated, Dec 2026, GQC-Rxn-3c). Needs kernel3c reference; J of such a fit is not used.
+    double omega = 0.0;
     std::string metric = "cholesky";     ///< cholesky | eigen
     double metric_cutoff = 1.0e-10;      ///< eigen: drop eigenvalues of the Coulomb-normalised metric below this
     double screening = 1.0e-12;          ///< skip (mn|P) shell blocks with sqrt((mn|mn)) sqrt((P|P)) below it
@@ -617,6 +620,10 @@ Matrix gradientTwoElectron(const std::vector<GTO::Orbital>& basis, const Matrix&
                            double screening, const Matrix* Q = nullptr);
 /// @brief Exact two-electron gradient of a Kohn-Sham energy (Eh/Bohr): Coulomb part plus kx times the exchange part,
 /// D = P_mn P_ls - (kx/4) (P_ml P_ns + P_ms P_nl); kx = a_x of a hybrid (0.2 for B3LYP), 0 for LDA/GGA, 1 = the RHF
+/// Derivative of the long-range exchange -(kx/4) sum P_ml P_ns (mn|erf(omega r)/r|ls) of a range-separated functional
+/// (GQC-Rxn-3c); Hermite-matrix kernel only, CPU. Claude Generated (Dec 2026).
+Matrix gradientTwoElectronErfExchange(const std::vector<GTO::Orbital>& basis, const Matrix& P, double kx, double omega,
+                                      int natoms, int threads, double screening, const Matrix* Q = nullptr);
 /// gradientTwoElectron. Same kernel. Claude Generated (Oct 2026, WP8).
 Matrix gradientTwoElectronScaled(const std::vector<GTO::Orbital>& basis, const Matrix& P, double kx, int natoms,
                                  int threads = 1, double screening = 0.0, const Matrix* Q = nullptr);

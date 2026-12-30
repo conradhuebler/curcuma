@@ -659,6 +659,7 @@ set(curcuma_core_SRC
         src/core/energy_calculators/qm_methods/qm_ecp.cpp
         src/core/energy_calculators/qm_methods/qm_basis_embedded.cpp
         src/core/energy_calculators/qm_methods/gcp.cpp
+        src/core/energy_calculators/qm_methods/gqc_srb.cpp
         src/core/energy_calculators/qm_methods/hf3c_method.cpp
         src/core/energy_calculators/qm_methods/qm_mp2.cpp
         src/core/energy_calculators/qm_methods/qm_mp2_grad.cpp

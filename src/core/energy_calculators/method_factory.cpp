@@ -665,7 +665,7 @@ const std::vector<MethodDescriptor>& MethodFactory::methodTable()
         // Claude Generated: native ab-initio QM engine. Each level is its own method
         // name; it is fixed here, never a parameter. Shared settings live in -qm.*
         // (the pre-Sep-2026 -dft.* scope is still merged).
-        { {"hf", "lda", "pbe", "b3lyp", "tpss", "scan", "pbe-d4", "b3lyp-d4", "tpss-d4", "scan-d4"}, "Quantum Methods (native)",
+        { {"hf", "lda", "pbe", "b3lyp", "tpss", "scan", "pbe-d4", "b3lyp-d4", "tpss-d4", "scan-d4", "gqc-rxn-3c"}, "Quantum Methods (native)",
           "Native ab-initio QM: hf = closed-shell RHF (validated vs ORCA); lda/pbe/b3lyp = closed-shell Kohn-Sham with analytic gradient (b3lyp VWN per -qm.vwn_variant, default vwn5); tpss/scan = closed-shell meta-GGA (WP11); -d4 = + native DFT-D4 (EEQ, ATM; energy and gradient, CPU; WP12 stage 4)",
           always, {{"Native", always}},
           [](const std::string& name, const json& c) -> std::unique_ptr<ComputationalMethod> {
@@ -677,6 +677,7 @@ const std::vector<MethodDescriptor>& MethodFactory::methodTable()
                                     : (m == "pbe")   ? QMFunctional::PBE
                                     : (m == "tpss")  ? QMFunctional::TPSS
                                     : (m == "scan")  ? QMFunctional::SCAN
+                                    : (m == "gqc-rxn-3c") ? QMFunctional::GQC
                                                      : QMFunctional::B3LYP;
               CurcumaLogger::success("Method '" + name + "' resolved to native QM engine");
               return std::make_unique<QMMethod>(f, c, d4); } },
