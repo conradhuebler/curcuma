@@ -120,6 +120,9 @@ public:
     virtual bool weightGradient(const double* f, double* g) = 0;
     /// One ASCII line of cumulative device timings.
     virtual std::string stats() const { return std::string(); }
+    /// The density of the next vxcDevice call is P = (s C)(s C)^T with C = n x r on this device (column-major): the
+    /// products may then run over r orbitals. Optional. Claude Generated (Dec 30, 2026).
+    virtual void setOrbitalFactor(const double* dC, int r, double s) { (void)dC, (void)r, (void)s; }
     /// XC kernel response (double-hybrid Z-vector, WP12 stage 3): V = F_xc[D] = d/dt V_xc[P + t D] at t = 0 for the
     /// HOST densities P (the KS density) and D (symmetric), the quantity of qmxc::buildFxc (qm_xc_fxc.h) with the
     /// second derivatives of qmxc::fxc::evaluatePointFxc (qm_xc_fxc_kernels.h). V n x n, overwritten. False when the

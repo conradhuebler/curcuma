@@ -299,6 +299,7 @@ public:
 
     bool setDensity(const double* P) override
     {
+        m_factor_ok = false;
         return cudaMemcpy(m_P, P, (size_t)m_n * m_n * sizeof(double), cudaMemcpyHostToDevice) == cudaSuccess;
     }
 
@@ -319,6 +320,7 @@ public:
         if (m_xc) {
             // Kohn-Sham: V_xc always from the full current density (not incremental), as the host loop
             qmint::QMGpuXCScalars sc;
+            if (m_factor_ok) m_xc->setOrbitalFactor(m_C, m_nocc, std::sqrt(2.0));   // m_P = 2 C_occ C_occ^T
             if (!m_xc->vxcDevice(m_P, m_V, sc)) return false;
             m_exc = sc.ex + sc.ec;
             ++m_nxc;
@@ -476,6 +478,7 @@ public:
     {
         const size_t nn = (size_t)m_n * m_n;
         dampKernel<<<grid1(nn), 256>>>(m_P, m_Pn, damping, nn);
+        m_factor_ok = damping == 0.0 && m_nocc > 0;   // a damped density is not the product of the current orbitals
         return cudaGetLastError() == cudaSuccess;
     }
 
@@ -571,6 +574,7 @@ private:
     cusolverDnHandle_t m_cusolver = nullptr;
     cudaEvent_t m_ev[6] = {};
     std::vector<void*> m_owned;
+    bool m_factor_ok = false;   // m_P = 2 C_occ C_occ^T with the orbitals in m_C (V_xc orbital products)
     double *m_H = nullptr, *m_S = nullptr, *m_X = nullptr, *m_P = nullptr, *m_Pn = nullptr, *m_Pref = nullptr,
            *m_dP = nullptr, *m_J = nullptr, *m_K = nullptr, *m_dJ = nullptr, *m_dK = nullptr, *m_F = nullptr,
            *m_HF = nullptr, *m_Fuse = nullptr, *m_T1 = nullptr, *m_T2 = nullptr, *m_C = nullptr, *m_eps = nullptr,
