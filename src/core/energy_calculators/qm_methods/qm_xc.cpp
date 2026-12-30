@@ -539,6 +539,41 @@ void buildXCGradientScreened(const qmgrid::MolecularGrid& grid, const qmgrid::AO
     out.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
+using RowMat = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+
+/// Rank factor of a symmetric positive semidefinite density matrix: P = W diag(s) W^T with s = 1 and W (n x r), r ~ number
+/// of occupied orbitals (pivoted Cholesky on the largest remaining diagonal; stops when it falls below 1e-13 * the largest).
+/// False when the factor does not reproduce P to 1e-11 (P indefinite) or r is close to n: the caller then uses the full
+/// products. Claude Generated (Dec 30, 2026): the forward half of the meta-GGA V_xc then costs r/n of the full one.
+bool factorDensity(const Eigen::MatrixXd& P, Eigen::MatrixXd& W, Eigen::VectorXd& s)
+{
+    const int n = static_cast<int>(P.rows());
+    Eigen::VectorXd diag = P.diagonal();
+    const double dmax = diag.maxCoeff();
+    if (!(dmax > 0.0)) return false;
+    const int rmax = (3 * n) / 4;
+    Eigen::MatrixXd L(n, rmax);
+    int r = 0;
+    while (r < rmax) {
+        int p = 0;
+        const double dp = diag.maxCoeff(&p);
+        if (dp <= 1.0e-13 * dmax) break;
+        Eigen::VectorXd col = P.col(p);
+        if (r > 0) col -= L.leftCols(r) * L.row(p).head(r).transpose();
+        const double piv = std::sqrt(dp);
+        L.col(r) = col / piv;
+        diag -= L.col(r).cwiseAbs2();
+        diag(p) = 0.0;
+        ++r;
+    }
+    if (r >= rmax) return false;  // no saving (or rank larger than 3n/4)
+    W = L.leftCols(r);
+    s = Eigen::VectorXd::Ones(r);
+    const Eigen::MatrixXd Pr = W * W.transpose();
+    const double res = (Pr - P).cwiseAbs().maxCoeff();
+    return res <= 1.0e-11 * std::max(1.0, P.cwiseAbs().maxCoeff());
+}
+
 /**
  * buildVxc for a meta-GGA functional (WP11 stage 1). Blocks: those of an active AO screen (kept functions only), else
  * uniform `block`-point blocks with all functions. Per block: rho, grad rho, tau = 1/2 sum_k (d_k phi P d_k phi^T)_qq,
@@ -590,6 +625,9 @@ void buildVxcMeta(const qmgrid::MolecularGrid& grid, const qmgrid::AOEvaluator& 
         nchunks = std::max(1, nchunks / 2);
     }
     const Eigen::MatrixXd Pd(P);
+    Eigen::MatrixXd Wf;  // orbital products: P = Wf diag(sf) Wf^T
+    Eigen::VectorXd sf;
+    const bool orb = f.orbital_products && factorDensity(Pd, Wf, sf);
     std::vector<Eigen::MatrixXd> Vc(nchunks);
     std::vector<double> exc_c(nchunks, 0.0), ec_c(nchunks, 0.0), ne_c(nchunks, 0.0);
     std::vector<long> used_c(nchunks, 0);
@@ -623,16 +661,55 @@ void buildVxcMeta(const qmgrid::MolecularGrid& grid, const qmgrid::AOEvaluator& 
                 cols.resize(n);
                 for (int m = 0; m < n; ++m) cols[m] = m;
             }
-            const Eigen::MatrixXd phi(blk.phi);  // count x ns, column-major
-            const Eigen::MatrixXd d[3] = { Eigen::MatrixXd(blk.dx), Eigen::MatrixXd(blk.dy), Eigen::MatrixXd(blk.dz) };
-            const Eigen::MatrixXd Ps = gatherP(Pd, cols);
+            const int ns = static_cast<int>(cols.size());
+            Eigen::MatrixXd phi;
+            Eigen::MatrixXd d[3];
+            RowMat A;  // orbital products: [phi; d_x phi; d_y phi; d_z phi], (4 count) x ns
             Vector rho, sigma, tau = Vector::Zero(count);
-            densitySubset(phi, d, Ps, rho, &grad, Pphi);
-            sigma = grad.rowwise().squaredNorm();
-            // tau_q = 1/2 sum_k sum_mn P_mn d_k phi_qm d_k phi_qn
-            for (int k = 0; k < 3; ++k) {
-                const Eigen::MatrixXd dP = d[k] * Ps;
-                for (int q = 0; q < count; ++q) tau(q) += 0.5 * d[k].row(q).dot(dP.row(q));
+            if (orb) {
+                A.resize(4 * count, ns);
+                A.topRows(count) = blk.phi;
+                A.middleRows(count, count) = blk.dx;
+                A.middleRows(2 * count, count) = blk.dy;
+                A.bottomRows(count) = blk.dz;
+                Eigen::MatrixXd Ws(ns, Wf.cols());
+                for (int i = 0; i < ns; ++i) Ws.row(i) = Wf.row(cols[i]);
+                const RowMat Psi = A * Ws;  // (4 count) x r
+                const int r = static_cast<int>(Psi.cols());
+                rho = Vector::Zero(count);
+                grad = Matrix::Zero(count, 3);
+                for (int q = 0; q < count; ++q) {
+                    double rq = 0.0, tq = 0.0, gk[3] = { 0.0, 0.0, 0.0 };
+                    const double* p0 = &Psi(q, 0);
+                    for (int i = 0; i < r; ++i) rq += sf(i) * p0[i] * p0[i];
+                    for (int k = 0; k < 3; ++k) {
+                        const double* pk = &Psi((k + 1) * count + q, 0);
+                        double g = 0.0, t = 0.0;
+                        for (int i = 0; i < r; ++i) {
+                            g += sf(i) * p0[i] * pk[i];
+                            t += sf(i) * pk[i] * pk[i];
+                        }
+                        gk[k] = 2.0 * g;
+                        tq += 0.5 * t;
+                    }
+                    rho(q) = rq;
+                    for (int k = 0; k < 3; ++k) grad(q, k) = gk[k];
+                    tau(q) = tq;
+                }
+                sigma = grad.rowwise().squaredNorm();
+            } else {
+                phi = Eigen::MatrixXd(blk.phi);  // count x ns, column-major
+                d[0] = Eigen::MatrixXd(blk.dx);
+                d[1] = Eigen::MatrixXd(blk.dy);
+                d[2] = Eigen::MatrixXd(blk.dz);
+                const Eigen::MatrixXd Ps = gatherP(Pd, cols);
+                densitySubset(phi, d, Ps, rho, &grad, Pphi);
+                sigma = grad.rowwise().squaredNorm();
+                // tau_q = 1/2 sum_k sum_mn P_mn d_k phi_qm d_k phi_qn
+                for (int k = 0; k < 3; ++k) {
+                    const Eigen::MatrixXd dP = d[k] * Ps;
+                    for (int q = 0; q < count; ++q) tau(q) += 0.5 * d[k].row(q).dot(dP.row(q));
+                }
             }
             Vector ex, ec, vrho, vsigma, vtau;
             evaluateXCMeta(f, rho, sigma, tau, rho_threshold, ex, ec, vrho, vsigma, vtau);
@@ -655,14 +732,32 @@ void buildVxcMeta(const qmgrid::MolecularGrid& grid, const qmgrid::AOEvaluator& 
                 }
             }
             if (!any) continue;
-            Eigen::MatrixXd Y = (0.5 * wv).asDiagonal() * phi;
-            Y.noalias() += gx.asDiagonal() * d[0];
-            Y.noalias() += gy.asDiagonal() * d[1];
-            Y.noalias() += gz.asDiagonal() * d[2];
-            Eigen::MatrixXd X = phi.transpose() * Y;
-            X += X.transpose().eval();
-            for (int k = 0; k < 3; ++k) X.noalias() += d[k].transpose() * (wt.asDiagonal() * d[k]);
-            const int ns = static_cast<int>(cols.size());
+            Eigen::MatrixXd X;
+            if (orb) {
+                // X = A^T B with B = [Y; wt/2 d_x; wt/2 d_y; wt/2 d_z]: one product with k = 4 count; X + X^T doubles the
+                // (symmetric) tau part, hence the factor 1/2 (wt already holds w v_tau / 2)
+                RowMat B(4 * count, ns);
+                for (int q = 0; q < count; ++q) {
+                    const double wq = 0.5 * wv(q), hq = 0.5 * wt(q);
+                    for (int m = 0; m < ns; ++m) {
+                        const double ph = A(q, m), x = A(count + q, m), y = A(2 * count + q, m), z = A(3 * count + q, m);
+                        B(q, m) = wq * ph + gx(q) * x + gy(q) * y + gz(q) * z;
+                        B(count + q, m) = hq * x;
+                        B(2 * count + q, m) = hq * y;
+                        B(3 * count + q, m) = hq * z;
+                    }
+                }
+                X = A.transpose() * B;
+                X += X.transpose().eval();
+            } else {
+                Eigen::MatrixXd Y = (0.5 * wv).asDiagonal() * phi;
+                Y.noalias() += gx.asDiagonal() * d[0];
+                Y.noalias() += gy.asDiagonal() * d[1];
+                Y.noalias() += gz.asDiagonal() * d[2];
+                X = phi.transpose() * Y;
+                X += X.transpose().eval();
+                for (int k = 0; k < 3; ++k) X.noalias() += d[k].transpose() * (wt.asDiagonal() * d[k]);
+            }
             lc.resize(ns);
             for (int i = 0; i < ns; ++i) lc[i] = pos[cols[i]];
             for (int j = 0; j < ns; ++j)

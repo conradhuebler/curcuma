@@ -398,6 +398,12 @@ QMEngine::QMEngine(QMFunctional functional, const json& config)
     if (config.contains("xc_density_threshold") && config["xc_density_threshold"].is_number())
         m_xc_rho_threshold = std::max(0.0, config["xc_density_threshold"].get<double>());
     if (config.contains("scf_pre_grid") && config["scf_pre_grid"].is_string()) m_scf_pre_grid = config["scf_pre_grid"].get<std::string>();
+    if (config.contains("xc_orbital_products") && config["xc_orbital_products"].is_string())
+        m_xc_orbital_products = config["xc_orbital_products"].get<std::string>();
+    m_xc.orbital_products = m_xc_orbital_products == "on" || m_xc_orbital_products == "true"
+        || (m_xc_orbital_products == "auto" && m_functional == QMFunctional::GQC);
+    if (config.contains("xc_block_points") && config["xc_block_points"].is_number())
+        m_xc_block_points = std::max(0, static_cast<int>(config["xc_block_points"].get<double>()));
     if (config.contains("scf_pre_threshold") && config["scf_pre_threshold"].is_number())
         m_scf_pre_threshold = config["scf_pre_threshold"].get<double>();
     if (config.contains("xc_ao_threshold") && config["xc_ao_threshold"].is_number())  // AO screening (Oct 2026)

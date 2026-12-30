@@ -1367,7 +1367,7 @@ bool QMEngine::ensureXCGrid() const
     if (m_xc_ao_threshold > 0.0 && !m_pbc) {  // the Bloch evaluator maps several shells onto one function: no screen
         const auto ts = std::chrono::steady_clock::now();
         std::vector<int> begin, count;
-        qmgrid::sortGridBlocks(m_xc_grid, 128, begin, count);
+        qmgrid::sortGridBlocks(m_xc_grid, xcBlockPoints(), begin, count);
         if (!qmgrid::buildBlockScreen(m_xc_grid, m_xc_ao, m_xc_ao_threshold, begin, count, m_xc_screen, why)) {
             m_xc_screen = qmgrid::BlockScreen();
             if (CurcumaLogger::get_verbosity() >= 1)

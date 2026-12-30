@@ -140,6 +140,9 @@ struct XCFunctional {
     double omega = 0.0;
     double exact_exchange_lr = 0.0;
     std::vector<XCTerm> terms;        ///< empty = no density functional (HF)
+    /// CPU meta-GGA V_xc: rho, grad rho, tau from the orbital products phi U (U: rank factor of P, ~n_occ columns) instead of
+    /// phi P (n columns); same result to rounding (-qm.xc_orbital_products). Claude Generated (Dec 30, 2026).
+    bool orbital_products = false;
     /// True when there is any density-functional part (else the SCF is plain HF).
     bool hasXC() const { return !terms.empty(); }
     /// GGA: the kernels need sigma = |grad rho|^2 (AO derivatives on the grid) and return v_sigma (also true for a

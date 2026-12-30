@@ -123,6 +123,12 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(scf_pre_grid, String, "auto",
           "Kohn-Sham closed shell: converge first on this coarse grid (a level name such as sg1 or a RADIALxANGULAR pair such as 35x110) to a loose density threshold, then continue from that density on the grid of -qm.grid until the usual convergence. The final energy and gradient are those of the -qm.grid grid; only the number of expensive iterations drops (the grid is the main cost of a meta-GGA iteration). off = one SCF on -qm.grid. auto (default) = sg1 for gqc-rxn-3c from 200 basis functions on (measured: 144 s to 81 s for a 51-atom Ru complex, same energy to 8 digits), off for every other method. Not used for open shell, periodic cells or a wavefunction restart.",
           "XC", {})
+    PARAM(xc_orbital_products, String, "auto",
+          "CPU meta-GGA V_xc: form rho, grad rho and tau from the orbital values phi U (U = rank factor of the density matrix, about n_occ columns) instead of phi P (all basis functions): the forward products cost n_occ/n of the full ones and the backward step is one product of k = 4 x points. The result equals the full-product one to rounding (~1e-13), not bitwise. on | off | auto (default: on for gqc-rxn-3c, off for tpss/scan until their PySCF tests have been re-run with it).",
+          "XC", {})
+    PARAM(xc_block_points, Int, 0,
+          "Grid points per block of the CPU exchange-correlation build (the blocks are the unit of AO screening and of the matrix products; the block matrices should stay in cache). 0 = auto: 32 with the orbital products (gqc-rxn-3c), else 128. Measured on a 28-atom complex: 64 points 2.0 s, 128 points 2.3 s, 256 points 2.9 s, 32 points 1.7 s per meta-GGA V_xc build. Changes the summation order, so energies agree to rounding only.",
+          "XC", {})
     PARAM(scf_pre_threshold, Double, 3.0e-2,
           "||dP||_F at which the -qm.scf_pre_grid stage hands over to the final grid.",
           "XC", {})
@@ -689,6 +695,8 @@ private:
     // energy of one iteration share one grid pass.
     qmxc::XCFunctional m_xc;                 // a_x = 1, no XC for HF
     double m_xc_rho_threshold = 1.0e-12;     // -qm.xc_density_threshold
+    int m_xc_block_points = 0;                   // -qm.xc_block_points (0 = auto)
+    std::string m_xc_orbital_products = "auto";  // -qm.xc_orbital_products
     std::string m_scf_pre_grid = "auto";      // -qm.scf_pre_grid (Dec 2026)
     double m_scf_pre_threshold = 3.0e-2;      // -qm.scf_pre_threshold
     double m_xc_ao_threshold = 1.0e-12;      // -qm.xc_ao_threshold (AO screening, Oct 2026; 0 = off)
@@ -1136,7 +1144,8 @@ private:
     // GPU J/K (Q-G1/Q-G2): ensureGpuJK() creates the device builder once per geometry --
     // device-built tensor first, else CPU tensor + upload; gpuBuildJK() runs one Fock build.
     bool gpuRequested() const;  ///< device J/K, SCF loop, 2e gradient, RI: false for a range-separated hybrid (host erf K)
-    bool gpuDeviceRequested() const;  ///< -gpu names a usable backend (XC alone may use it for a range-separated hybrid)
+    bool gpuDeviceRequested() const;
+    int xcBlockPoints() const { return m_xc_block_points > 0 ? m_xc_block_points : (m_xc.orbital_products ? 32 : 128); }  ///< points per AO block of the CPU XC part  ///< -gpu names a usable backend (XC alone may use it for a range-separated hybrid)
     bool rangeSeparated() const { return m_xc.omega > 0.0 && m_xc.exact_exchange_lr != 0.0; }
     bool hostTensorAllowed() const;
     bool ensureGpuJK() const;
