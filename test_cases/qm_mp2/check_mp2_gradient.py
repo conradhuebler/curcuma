@@ -11,15 +11,17 @@ Claude Generated (Oct 2026). Runs `dump_qm_gradient <xyz> --method <mp2|scs-mp2|
       analytic MP2 gradient itself differs from its own FD by up to 1.1e-7 on H2O) and |E - E_PySCF| <= 1e-8 Eh;
   (b) with --fd: max |g - FD(own energy)| <= --tol-fd (central difference, h = 1e-4 Bohr);
   (c) |sum over atoms of g| <= 1e-9 per component (translational invariance).
---gpu (with --curcuma): runs `curcuma -sp -gradient -dump_gradient -gpu cuda` instead (Eh/Angstrom, converted)
+--gpu (with --curcuma): runs `curcuma -sp -gradient -dump_gradient -gpu <backend>` instead (Eh/Angstrom, converted)
 with CURCUMA_QM_GPU_GRAD_CHECK=1; the 2e derivative part must have run on the device, no fallback may be
 reported, and the printed device-vs-CPU difference of the 2e part must be <= --tol-dev (1e-9 Eh/Bohr); exit 77
-(ctest SKIP) without a usable CUDA plugin/device.
+(ctest SKIP) without a usable plugin/device of the backend.
+--gpu-backend cuda|rocm (default cuda, or $CURCUMA_QM_GPU_BACKEND; QM ROCm WP7): for a backend other than cuda a run
+that reports a plugin entry point the backend's plugin lacks ("no entry point") also exits 77.
 Exit 0 = pass.
 """
 import argparse, json, os, re, subprocess, sys, tempfile
 
-BACKEND = os.environ.get("CURCUMA_TEST_GPU", "cuda")  # GPU backend under test (cuda, sycl)
+BACKEND = os.environ.get("CURCUMA_TEST_GPU", os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"))  # GPU backend under test (cuda, rocm, sycl)
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--dump", required=True)
@@ -36,7 +38,14 @@ ap.add_argument("--extra", default="")
 ap.add_argument("--gpu", action="store_true")
 ap.add_argument("--curcuma", default="")
 ap.add_argument("--tol-dev", type=float, default=1e-9)
+# Claude Generated (Nov 2026, QM ROCm WP7): device backend; CURCUMA_QM_GPU_BACKEND sets the default for a ctest run
+ap.add_argument("--gpu-backend", default=os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"),
+                help="device backend of --gpu: cuda or rocm (default cuda, or $CURCUMA_QM_GPU_BACKEND)")
 a = ap.parse_args()
+if a.gpu_backend not in ("cuda", "rocm"):
+    ap.error("--gpu-backend / CURCUMA_QM_GPU_BACKEND must be cuda or rocm, not " + a.gpu_backend)
+GB = a.gpu_backend
+BACKEND = GB
 BOHR = 0.529177210903
 
 R = json.load(open(a.ref))["cases"][a.mol]
@@ -52,13 +61,14 @@ if a.gpu:
         env = dict(os.environ, CURCUMA_QM_GPU_GRAD_CHECK="1")
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=5000, cwd=tmp, env=env)
         txt = re.sub(r"\x1b\[[0-9;]*m", "", p.stdout + p.stderr)
-        if "no GPU plugin" in txt or "not loadable" in txt:
-            print("no usable CUDA device/plugin: skipped")
+        if ("no GPU plugin" in txt or "not loadable" in txt or "cudaSetDevice failed" in txt
+                or "hipSetDevice failed" in txt or (GB != "cuda" and "no entry point" in txt)):
+            print(f"no usable {GB} device/plugin (or entry point): skipped")
             sys.exit(77)
         if p.returncode != 0 or not os.path.exists(dump):
             print(" ".join(cmd))
             print(txt[-3000:])
-            sys.exit("curcuma -sp -gradient -gpu cuda failed")
+            sys.exit("curcuma -sp -gradient -gpu " + GB + " failed")
         L = open(dump).read().splitlines()
     m = re.search(r"QM GPU MP2 grad check: .*max\|dev-cpu\|=(\S+)", txt)
     for line in txt.splitlines():

@@ -2,13 +2,15 @@
 """ctest checker of the ECP matrix and ECP gradient on the device (ctest -L qm_gpu_ecp). Standard library only.
 
 One case of qm_ecp/reference.json (optionally with --qm KEY=VALUE overrides, --charge/--spin), run by dump_qm_energy:
-  1. CPU path and device path (--gpu cuda, CURCUMA_QM_GPU_ECP_CHECK=1) of the same binary: energy |dE| <= --etol
+  1. CPU path and device path (--gpu, default cuda, CURCUMA_QM_GPU_ECP_CHECK=1) of the same binary: energy |dE| <= --etol
      (default 1e-10 Eh), gradient max |dg| <= --gtol (default 1e-10 Eh/Bohr);
   2. the device run's own comparison lines (same density, same geometry): ECP matrix max |V_dev - V_cpu| <= --vtol
      (default floor 1e-13 Eh, else 5e-15 of max|V|), radial orders identical
      (orders_equal=1), ECP gradient max |g_dev - g_cpu| <= --egtol (default 1e-11 Eh/Bohr);
   3. no counted qm_ecp fallback (the device ECP must run) and no other fallback except those in --allow.
 Exit 77 (skip) without libcurcuma_cuda.so (CURCUMA_PLUGIN_DIR or the build tree) or without a CUDA device.
+--gpu rocm (or CURCUMA_QM_GPU_BACKEND=rocm; Nov 2026, QM ROCm WP0): the same with libcurcuma_rocm.so and a ROCm
+device (rocminfo lists a gfx agent); also exit 77 when that plugin does not export curcuma_rocm_create_qm_ecp_v1.
 
 Claude Generated (Nov 2026).
 """
@@ -19,13 +21,31 @@ import re
 import subprocess
 import sys
 
-BACKEND = os.environ.get("CURCUMA_TEST_GPU", "cuda")  # GPU backend under test (cuda, sycl)
+BACKEND = os.environ.get("CURCUMA_TEST_GPU", os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"))  # GPU backend under test (cuda, rocm, sycl)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TC = os.path.normpath(os.path.join(HERE, ".."))
 
 
-def gpu_available(dump):
+def rocm_device():
+    """A ROCm GPU agent is visible (rocminfo lists a gfx name). Claude Generated (Nov 2026)."""
+    try:
+        r = subprocess.run(["rocminfo"], capture_output=True, text=True)
+    except OSError:
+        return False
+    return r.returncode == 0 and re.search(r"Name:\s+gfx", r.stdout) is not None
+
+
+def plugin_exports(path, symbol):
+    """True when the plugin exports `symbol`, or when nm is unavailable (the run then decides). Claude Generated (Nov 2026)."""
+    try:
+        r = subprocess.run(["nm", "-D", "--defined-only", path], capture_output=True, text=True)
+    except OSError:
+        return True
+    return r.returncode != 0 or re.search(r"\s" + symbol + r"$", r.stdout, re.M) is not None
+
+
+def gpu_available(dump, gpu):
     cands = [os.environ.get("CURCUMA_PLUGIN_DIR", "")]
     d = os.path.dirname(os.path.abspath(dump))
     for _ in range(4):
@@ -33,13 +53,19 @@ def gpu_available(dump):
         d = os.path.dirname(d)
     pdir = next((c for c in cands if c and os.path.exists(os.path.join(c, "libcurcuma_%s.so" % BACKEND))), "")
     ok = bool(pdir)
-    if ok:
+    if ok and gpu == "cuda":
         try:
             ok = subprocess.run(["nvidia-smi", "-L"] if BACKEND == "cuda" else ["true"], capture_output=True, text=True).returncode == 0
         except OSError:
             ok = False
+    elif ok:
+        ok = rocm_device()
     if not ok:
-        print("skip: no CUDA plugin found (%s) or no CUDA device" % cands)
+        print("skip: no %s plugin found (%s) or no %s device" % (gpu.upper(), cands, gpu.upper()))
+        sys.exit(77)
+    entry = "curcuma_%s_create_qm_ecp_v1" % gpu
+    if gpu != "cuda" and not plugin_exports(os.path.join(pdir, lib), entry):
+        print("skip: %s has no entry point %s (QM ROCm port, docs/QM_ROCM_STATUS.md)" % (lib, entry))
         sys.exit(77)
     os.environ["CURCUMA_PLUGIN_DIR"] = pdir
 
@@ -80,8 +106,13 @@ def main():
     ap.add_argument("--vtol", type=float, default=1e-13)
     ap.add_argument("--egtol", type=float, default=1e-11)
     ap.add_argument("--allow", nargs="*", default=[], help="counted fallbacks that may occur (never qm_ecp)")
+    # Claude Generated (Nov 2026, QM ROCm WP0): device backend; CURCUMA_QM_GPU_BACKEND sets the default for a ctest run
+    ap.add_argument("--gpu", default=os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"), choices=["cuda", "rocm"],
+                    help="device backend (default cuda, or $CURCUMA_QM_GPU_BACKEND)")
     a = ap.parse_args()
-    gpu_available(a.dump)
+    if a.gpu not in ("cuda", "rocm"):  # a default from $CURCUMA_QM_GPU_BACKEND is not checked by choices
+        ap.error("--gpu / CURCUMA_QM_GPU_BACKEND must be cuda or rocm, not " + a.gpu)
+    gpu_available(a.dump, a.gpu)
     ref = json.load(open(a.reference))["cases"][a.case]
     xyz = os.path.join(TC, ref["xyz"])
     qm = dict(ref["qm"])

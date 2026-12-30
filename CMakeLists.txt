@@ -1593,6 +1593,74 @@ if(USE_ROCM)
     add_custom_target(curcuma_hip_gfnff DEPENDS ${_hip_ff_obj})
     set_source_files_properties(${_hip_ff_obj} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
 
+    # ---- native QM engine device TUs: hipcc -c qm_methods/rocm/qm_hip_*.hip -> .o ----------
+    # Claude Generated (Nov 2026, QM ROCm WP0, docs/QM_ROCM_WP.md): HIP mirrors of cuda/qm_gpu_*.cu,
+    # one custom command per source, same flags as the two TUs above. QM_HIP_HEADERS lists every
+    # header these TUs include (no implicit header scanning, see the DEPENDS comment above); each
+    # package appends its sources and headers. qm_hip_smoke.hip only compiles the common header and
+    # exports curcuma_rocm_qm_probe.
+    set(_qm_hip_dir ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/rocm)
+    set(QM_HIP_SOURCES
+        ${_qm_hip_dir}/qm_hip_smoke.hip
+        ${_qm_hip_dir}/qm_hip_jk.hip
+        ${_qm_hip_dir}/qm_hip_eri.hip
+        ${_qm_hip_dir}/qm_hip_eri_generic.hip
+        ${_qm_hip_dir}/qm_hip_direct.hip
+        ${_qm_hip_dir}/qm_hip_direct_md.hip
+        ${_qm_hip_dir}/qm_hip_direct_fp32.hip
+        ${_qm_hip_dir}/qm_hip_scf.hip
+        ${_qm_hip_dir}/qm_hip_grad.hip
+        ${_qm_hip_dir}/qm_hip_grad1e.hip
+        ${_qm_hip_dir}/qm_hip_xc.hip
+        ${_qm_hip_dir}/qm_hip_ri.hip
+        ${_qm_hip_dir}/qm_hip_ri_fit.hip
+        ${_qm_hip_dir}/qm_hip_ri_lowmem.hip
+        ${_qm_hip_dir}/qm_hip_ri_grad.hip
+        ${_qm_hip_dir}/qm_hip_mp2.hip
+        ${_qm_hip_dir}/qm_hip_rimp2.hip
+        ${_qm_hip_dir}/qm_hip_mp2_grad.hip
+        ${_qm_hip_dir}/qm_hip_ecp.hip)
+    set(QM_HIP_HEADERS
+        ${_qm_hip_dir}/qm_hip_common.hiph
+        ${_qm_hip_dir}/qm_hip_jk.hiph
+        ${_qm_hip_dir}/qm_hip_eri_kernels.hiph
+        ${_qm_hip_dir}/../qm_gpu_backend.h
+        ${_qm_hip_dir}/qm_hip_eri_generic.hiph
+        ${_qm_hip_dir}/qm_hip_direct_md.hiph
+        ${_qm_hip_dir}/qm_hip_direct_md_impl.hiph
+        ${_qm_hip_dir}/../qm_gpu_scf_backend.h
+        ${_qm_hip_dir}/../qm_gpu_xc_backend.h
+        ${_qm_hip_dir}/../qm_gpu_grad_backend.h
+        ${_qm_hip_dir}/../qm_gpu_grad1e_backend.h
+        ${_qm_hip_dir}/../qm_xc_kernels.h
+        ${_qm_hip_dir}/../qm_xc_spin_kernels.h
+        ${_qm_hip_dir}/../qm_xc_fxc_kernels.h
+        ${_qm_hip_dir}/../qm_gpu_ri_backend.h
+        ${_qm_hip_dir}/../qm_gpu_ri_lowmem_backend.h
+        ${_qm_hip_dir}/../qm_gpu_ri_grad_backend.h
+        ${_qm_hip_dir}/../qm_gpu_mp2_backend.h
+        ${_qm_hip_dir}/../qm_gpu_rimp2_backend.h
+        ${_qm_hip_dir}/../qm_gpu_mp2_grad_backend.h
+        ${_qm_hip_dir}/../qm_ecp_kernels.h
+        ${_qm_hip_dir}/../qm_gpu_ecp_backend.h)
+    set(_qm_hip_objs "")
+    foreach(_qm_src IN LISTS QM_HIP_SOURCES)
+        get_filename_component(_qm_name ${_qm_src} NAME)
+        set(_qm_obj ${CMAKE_CURRENT_BINARY_DIR}/${_qm_name}.o)
+        add_custom_command(
+            OUTPUT  ${_qm_obj}
+            COMMAND ${HIPCC_EXECUTABLE} -c -fPIC -O2 -std=c++17 ${_rocm_offload_flags}
+                    ${_hipcc_defs} ${_hipcc_incs}
+                    ${_qm_src} -o ${_qm_obj}
+            DEPENDS ${_qm_src} ${QM_HIP_HEADERS}
+            COMMENT "Compiling HIP QM ${_qm_name} with hipcc (arch ${ROCM_GPU_ARCH})"
+            VERBATIM)
+        set_source_files_properties(${_qm_obj} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+        list(APPEND _qm_hip_objs ${_qm_obj})
+    endforeach()
+    add_custom_target(curcuma_hip_qm DEPENDS ${_qm_hip_objs})
+
+
     # ---- GFN-FF device Ewald TU (Claude Generated, Nov 24, 2026, ROCm parity B1): HIP port of cuda/ewald_gpu.cu,
     # its own translation unit so the GFN-FF kernels above are not recompiled with it. Same DEPENDS rule.
     set(_hip_ew_src ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/ff_methods/rocm/ewald_hip.hip)
@@ -1613,7 +1681,7 @@ if(USE_ROCM)
     add_custom_target(curcuma_hip_ewald DEPENDS ${_hip_ew_obj})
     set_source_files_properties(${_hip_ew_obj} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
 
-    # ---- the loadable plugin: g++ host wrappers + C entry points + the two hipcc objects
+    # ---- the loadable plugin: g++ host wrappers + C entry points + the hipcc objects
     # Undefined core symbols (XTB, FFWorkspace, CurcumaLogger, ...) resolve against the
     # -rdynamic curcuma executable at dlopen time, exactly like libcurcuma_cuda.so.
     add_library(curcuma_rocm SHARED
@@ -1622,8 +1690,9 @@ if(USE_ROCM)
         src/core/energy_calculators/qm_methods/rocm/gpu_plugin_entry_rocm.cpp
         ${_hip_ctx_obj}
         ${_hip_ff_obj}
+        ${_qm_hip_objs}
         ${_hip_ew_obj})
-    add_dependencies(curcuma_rocm curcuma_hip_ctx curcuma_hip_gfnff curcuma_hip_ewald)
+    add_dependencies(curcuma_rocm curcuma_hip_ctx curcuma_hip_gfnff curcuma_hip_qm curcuma_hip_ewald)
     target_include_directories(curcuma_rocm PRIVATE ${PROJECT_SOURCE_DIR} /opt/rocm/include)
     target_link_libraries(curcuma_rocm PRIVATE ${ROCM_HIP_RT} ${ROCM_ROCSOLVER} ${ROCM_ROCBLAS})
     # __HIP_PLATFORM_AMD__: the g++-compiled wrappers include <hip/hip_runtime.h> (host-side

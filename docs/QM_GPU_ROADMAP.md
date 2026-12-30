@@ -190,8 +190,8 @@ C8H18, C20-C80 equal the old code to all 10 printed decimals on the GPU-direct p
 faster from the guess alone); `ctest -L "qm_gpu|qm_2e|qm_1e|qm_hf3c|qm_grad|qm_mp2|qm_ri|qm_lmp2|qm_ccsd"` 259/259 (the two
 `qm_opt_hf3c_*` with the venv python). Not tested: other elements than H, C, O at this size, 3D-compact systems (more
 quartets per pair), other GPUs (a data-centre FP64 card shifts the balance), basis sets other than def2-SVP/MINIX,
-warm-started geometry sequences of large systems, `-qm.scf_threshold` below 1e-6 at this size, ROCm/Vulkan (no entry
-point). Not implemented: multipole far field for J (the n^2 wall), FP32 for small quartets (Q-G5), a faster kernel for
+warm-started geometry sequences of large systems, `-qm.scf_threshold` below 1e-6 at this size, Vulkan (no entry
+point; ROCm: ported Nov 2026, run on one gfx1200 card only, [QM_ROCM.md](QM_ROCM.md)). Not implemented: multipole far field for J (the n^2 wall), FP32 for small quartets (Q-G5), a faster kernel for
 the large classes (still ~80 % of the build time). (The last two followed on Oct 20, below.)
 
 **Thread-per-quartet McMurchie-Davidson kernels for every class (Oct 20, 2026; AI-generated, machine-tested, RTX 5090
@@ -304,7 +304,7 @@ point 1.44 -> 1.15 s; energy -230.5359772878 identical to 10 decimals (= PySCF).
 "686 -> 179 ms" first recorded here was wrong (cause not reconstructed; the 10.8 ms were already seen
 in the Q-G2 session). The ERI build (617 ms) is the dominant cost, which is what Q-G2 addresses.
 `ctest -L qm_gpu` (CPU vs GPU, 1e-9 Eh; skipped without a device). Not tested: other GPUs,
-ROCm/Vulkan (no QM entry point). The tensor must fit in device memory (n <= ~250 on a 32 GB card);
+Vulkan (no QM entry point; ROCm: ported Nov 2026, run on one gfx1200 card only, [QM_ROCM.md](QM_ROCM.md)). The tensor must fit in device memory (n <= ~250 on a 32 GB card);
 beyond that Q-G3 takes over.
 
 **Q-G2 (Oct 2026, 🤖 AI-generated, ⚙️ machine-tested; RTX 5090 only)**: with `-gpu cuda` the stored
@@ -341,7 +341,7 @@ themselves are latency-bound (one quartet's primitives run serially). `ctest -L 
 (tensor <= 1e-12, energy <= 1e-9 vs CPU, incl. cartesian, unscreened, HF-3c/MINIX) and `qm_gpu_jk_*`.
 `-opt -method hf-3c -gpu cuda` (formaldehyde) reaches the same minimum energy as the CPU (6 dp printed).
 
-Not tested / not implemented: other GPUs and compute capabilities, ROCm/Vulkan (no QM entry point),
+Not tested / not implemented: other GPUs and compute capabilities, Vulkan (no QM entry point; ROCm: ported Nov 2026, run on one gfx1200 card only, [QM_ROCM.md](QM_ROCM.md)),
 f functions (CPU fallback), systems beyond naphthalene (the tensor must fit into device memory; ~260
 functions on a 32 GB card), multi-GPU, the analytic gradient (2e part on the CPU at the time; on the device since Q-G7), timings with an
 sm_120-native build. The block kernel for d classes is a first, unoptimised version (benzene: ~2/3 of the
@@ -413,7 +413,7 @@ functions it is slower than the CPU (81 class launches per build). The cost is t
 kernel itself: naphthalene device-direct computes 71.7 M quartets in 3.37 s over 17 builds, the Q-G2
 tensor build 5.2 M quartets in 250 ms, both ~21 quartets per microsecond, so the digest adds little.
 
-Not tested: other GPUs and compute capabilities, ROCm/Vulkan (no entry point), f functions (CPU
+Not tested: other GPUs and compute capabilities, Vulkan (no entry point; ROCm: ported Nov 2026, run on one gfx1200 card only, [QM_ROCM.md](QM_ROCM.md)), f functions (CPU
 fallback), systems beyond 274 functions, other basis sets than def2-SVP and MINIX, multi-GPU, the
 gradient (2e part stays on the CPU), an sm_120-native build. Not reproducible bit for bit: the
 atomics make the last bits of J/K schedule-dependent; the computed quartet count of the incremental
@@ -494,7 +494,7 @@ per iteration (host DIIS matrix products and eigensolve), which is < 1 % of an S
 integral-direct; the stage matters only if J/K become much cheaper (Q-G5) or n grows well beyond 274.
 
 Not tested: other GPUs (a consumer card has a low FP64 rate; a data-centre card may change the balance,
-not measured), ROCm/Vulkan (no entry point), n > 274, other basis sets than def2-SVP and MINIX, open shell (not
+not measured), Vulkan (no entry point; ROCm: ported Nov 2026, run on one gfx1200 card only, [QM_ROCM.md](QM_ROCM.md)), n > 274, other basis sets than def2-SVP and MINIX, open shell (not
 implemented anywhere), linear-dependent bases (X built on the host as before, no canonical orthogonalisation
 with dropped vectors), multi-GPU, the device loop inside MD.
 Not implemented: the DIIS subspace solve on the device (m x m, host), device-side gradient (CPU at the time; 2e part on the device since Q-G7),
@@ -573,8 +573,8 @@ gradients, GPU 13.4 s vs CPU 203.5 s (4 threads) / 76.5 s (24 threads), final -2
 the benzene GPU run the 2e gradients took 5.4 s and the CPU 1e part 3.3 s: the 1e part is now the next
 cost (it is O(n^2 natoms) with no screening).
 
-Not tested: other GPUs (consumer card, low FP64 rate; a data-centre card will shift the numbers), ROCm/Vulkan
-(no entry point), f functions (none in the basis files; the table builder refuses L > 2 and the CPU runs),
+Not tested: other GPUs (consumer card, low FP64 rate; a data-centre card will shift the numbers), Vulkan
+(no entry point; ROCm: ported Nov 2026, run on one gfx1200 card only, [QM_ROCM.md](QM_ROCM.md)), f functions (none in the basis files; the table builder refuses L > 2 and the CPU runs),
 more than 26 atoms / 274 functions, basis sets other than def2-SVP and MINIX, open shell (not implemented
 anywhere), MD with the device gradient, `-gpu_strict`. Not implemented: 1e gradient on the device (added as
 Q-G8), primitive screening, batching of several primitive quartets per warp in entry mode (the warp runs one at a time;
@@ -659,7 +659,7 @@ decimals, final -230.536045 Eh): 13.4 s before (Q-G7 binary, 1e on the CPU 3.29 
 (formaldehyde, 17 gradients, 16 warm-started SCFs): same final geometry as the CPU run to the printed 6 decimals,
 -113.115469 Eh.
 
-Not tested: other GPUs, ROCm/Vulkan (no entry point), f functions (none in the basis files; refused, CPU),
+Not tested: other GPUs, Vulkan (no entry point; ROCm: ported Nov 2026, run on one gfx1200 card only, [QM_ROCM.md](QM_ROCM.md)), f functions (none in the basis files; refused, CPU),
 basis sets other than def2-SVP and MINIX, more than 26 atoms, open shell (not implemented anywhere), point charges
 or effective nuclear charges other than Z (the operator uses the element number, as the CPU), more than 400 atoms
 (global-atomics branch of the kernel never ran), MD with the device gradient, `-gpu_strict`. Not implemented:
@@ -774,8 +774,7 @@ Reproducibility: with the stored device tensor the SCF energy and the XC gradien
 (atomics, Q-G3) the last bits change from run to run (gradient norm in the 13th digit, direct energy 4e-13 Eh). Not
 enforced (the gfn* rules of GPU_REPRODUCIBILITY.md do not cover the native QM).
 
-Not tested: other GPUs (only the RTX 5090), ROCm and Vulkan (no entry point; `qm_xc_kernels.h` is written to compile
-with hipcc, neither built nor tested), multi-GPU, systems above caffeine (24 atoms, 246 functions), grids other than
+Not tested: other GPUs (only the RTX 5090), Vulkan (no entry point; ROCm: ported Nov 2026, run on one gfx1200 card only, [QM_ROCM.md](QM_ROCM.md): `qm_xc_kernels.h` compiles unchanged with hipcc), multi-GPU, systems above caffeine (24 atoms, 246 functions), grids other than
 sg1 and the forced block sizes 64/96 points, the Stratmann partition on the device, cartesian d (`-qm.cartesian_d`),
 basis sets other than def2-SVP, MD. Not implemented: a J-only device 2e gradient with its own screen for LDA/PBE
 (kx = 0 only drops the exchange products), FP32 phases of the XC part. (AO screening and the weight derivative
@@ -879,7 +878,7 @@ comes from those J/K paths, not from the screening, and was there before.
 Not tested: basis sets other than def2-SVP (diffuse functions: the bound stays rigorous, the gain smaller), grids
 other than sg0/sg1, cartesian d, the Stratmann partition with screening, compact 3D molecules above 66 atoms (only
 chains were timed), a transform that mixes shells (screening then switches itself off with a warning; not
-exercised), other GPUs than the RTX 5090, ROCm. Not implemented: screening of the Becke weight derivative (it is
+exercised), other GPUs than the RTX 5090 (ROCm: ported Nov 2026, run on one gfx1200 card only, [QM_ROCM.md](QM_ROCM.md)). Not implemented: screening of the Becke weight derivative (it is
 O(npts natoms^2) on CPU and GPU and dominates every XC gradient from ~60 atoms on), point screening by weight.
 
 
@@ -989,7 +988,7 @@ MP2 gradient avoids by rebuilding the tensor. Part of the caffeine speed-up (8.3
 3.4x, 2.9x. `-opt` benzene (sg1, default criteria): dsd-pbep86-d3bj CPU 69.5 s / GPU 15.7 s, b2plyp 80.5 / 18.0 s, final
 energies of the optimised structures (`-sp` on the CPU) equal at 12 decimals (-231.549022022659, -231.818464545902 Eh).
 
-Not tested: other GPUs than the RTX 5090, ROCm/Vulkan (no entry point), molecules above caffeine, `-md`, canonical PT2
+Not tested: other GPUs than the RTX 5090, Vulkan (no entry point; ROCm: ported Nov 2026, run on one gfx1200 card only, [QM_ROCM.md](QM_ROCM.md)), molecules above caffeine, `-md`, canonical PT2
 gradient above benzene on the device (n^4 Gamma upload), Stratmann partition, cartesian d, `-qm.xc_ao_threshold 0` with the
 new kernels, multi-GPU. Not implemented: the PT2 intermediates on the device, tau from the occupied orbitals (as for the
 meta-GGAs), FP32 phases.
@@ -1073,7 +1072,7 @@ bit-identical; GPU gradients differ by <= 4.4e-14 Eh/Bohr, the size of their own
 benzene with the old binary); integral-direct energies at 4 threads differ run to run in both binaries (host
 `omp critical` order, device atomics), CPU direct at 1 thread is md5-identical. `ctest -L qm_` 978/978 passed.
 
-Not tested: other GPUs than the RTX 5090, multi-GPU, ROCm and Vulkan (no open-shell entry points, untouched), molecules
+Not tested: other GPUs than the RTX 5090, multi-GPU, Vulkan (no open-shell entry points, untouched; ROCm: ported Nov 2026, run on one gfx1200 card only, [QM_ROCM.md](QM_ROCM.md)), molecules
 above caffeine+, `-md` with `-gpu cuda` on an open shell (`-opt` only one smoke run: b3lyp CH3 radical, sg1, converged in
 13 steps, last gradient norm 1.5e-5 Eh/Bohr; no ctest), f/g bases on
 the device (fallback), ECP open shells on the device (the ECP gradient stays host), `-qm.gpu_eri_precision` FP32 phases
@@ -1157,7 +1156,7 @@ section 4.6: the CPU ECP cost grows with (ECP centres) x (functions)^2 and reach
 CPU f/g path (task step 5, not done): H2O def2-QZVPP HF energy 3.85 s and energy + gradient 18.6 s on 1 thread (generic
 `mdQuartet` for l_a + l_b > 4 and the general gradient path); no contained, bitwise-verifiable change was attempted.
 
-Not tested: other GPUs than the RTX 5090, multi-GPU, ROCm and Vulkan (no f/g kernels there, untouched), h orbital shells
+Not tested: other GPUs than the RTX 5090, multi-GPU, Vulkan (no f/g kernels there, untouched; ROCm: ported Nov 2026, run on one gfx1200 card only, [QM_ROCM.md](QM_ROCM.md)), h orbital shells
 (the parser rejects them), auxiliary h in the RI gradient (refused, counted `qm_ri_grad`), FP32 phases of f/g classes
 (they run FP64), molecules larger than caffeine, `-opt`/`-md` with f/g bases on the GPU, the low-memory RI modes with
 f/g. Compile time (nvcc -ptx per TU, eight TUs in parallel, before / after): `qm_gpu_eri.cu` 832 / 825 s,
@@ -1242,7 +1241,7 @@ must be run once on the final build. FD gate of the assembled device gradient (4
 1.3e-10, UHF HI+ SVP 5.9e-11 Eh/Bohr. ctest `-L qm_gpu_ecp` (14 tests, 77 = skip without CUDA plugin/device; fails on a
 counted `qm_ecp`); CPU `-L "qm_z|qm_ecp"` 29/29 with the new floor.
 
-Not tested / not done: other GPUs than the RTX 5090, ROCm and Vulkan (no ECP kernels there), multi-GPU, `-opt`/`-md`
+Not tested / not done: other GPUs than the RTX 5090, Vulkan (no ECP kernels there; ROCm: ported Nov 2026, run on one gfx1200 card only, [QM_ROCM.md](QM_ROCM.md)), multi-GPU, `-opt`/`-md`
 with ECP on the GPU, ECP molecules larger than C6I6 TZVP (486 functions), elements whose def2-ECP has l_proj 5 other
 than Ce, MINIX-ECP (hf-3c) on the device (same code path, not compared separately), the per-element ECP of the atomic
 guess (`qm_scf.cpp`, stays CPU, cached per element), the device path for MP2 and double-hybrid gradients with ECP (same

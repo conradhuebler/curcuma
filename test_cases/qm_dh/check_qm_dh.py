@@ -17,6 +17,10 @@ Gates (definitions as in check_qm_mgga.py; measured values in docs/DFT_ROADMAP/W
              decimals) |E|, |g| <= 1e-9; analytic gradient vs 4-point FD of the D4 energy <= 1e-10 Eh/Bohr
   dhd4 / ksd4  method with D4 - method without = the D4 term (energy 1e-12 Eh, gradient 1e-12 Eh/Bohr); dhd4 with
              --fd: whole-method gradient vs 4-point FD of its energy <= 5e-10 Eh/Bohr (moving grid, VWN5-P86)
+Device backend of --check gpu (QM ROCm WP5, Nov 2026): --gpu cuda|rocm, default cuda or $CURCUMA_QM_GPU_BACKEND. For
+a backend other than cuda a run that reports a missing plugin entry point (stage not ported, docs/QM_ROCM_STATUS.md)
+exits 77; the cuda behaviour is unchanged.
+
 Claude Generated (Oct 2026, WP12 stage 1).
 """
 import argparse
@@ -29,7 +33,7 @@ import subprocess
 import sys
 import tempfile
 
-BACKEND = os.environ.get("CURCUMA_TEST_GPU", "cuda")  # GPU backend under test (cuda, sycl)
+BACKEND = os.environ.get("CURCUMA_TEST_GPU", os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"))  # GPU backend under test (cuda, rocm, sycl)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TC = os.path.dirname(HERE)
@@ -334,7 +338,11 @@ def check_gpu(a, case):
             rc0, cpu = curcuma_run(a, base, tmp)
             rc1, gpu = curcuma_run(a, base + ["-gpu", BACKEND], tmp)
             if "no GPU plugin" in gpu or "plugin" in gpu and "not available" in gpu:
-                print("no CUDA plugin/device: skipped")
+                print(f"no {a.gpu.upper()} plugin/device: skipped")
+                sys.exit(77)
+            # QM ROCm WP5 (Nov 2026): another backend without the entry point of a stage is skipped as well
+            if a.gpu != "cuda" and "no entry point" in gpu:
+                print(f"{a.gpu} plugin lacks an entry point of this run: skipped")
                 sys.exit(77)
             rx = re.compile(r"E\(" + re.escape(fn) + r"\)\s+=\s+(-?\d+\.\d+)")
             mc, mg = rx.search(cpu), rx.search(gpu)
@@ -369,6 +377,8 @@ def main():
     ap.add_argument("--curcuma", required=True)
     ap.add_argument("--check", required=True)
     ap.add_argument("--case", default="")
+    ap.add_argument("--gpu", default=os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"), choices=["cuda", "rocm"],
+                    help="device backend of --check gpu (default cuda or $CURCUMA_QM_GPU_BACKEND)")
     a = ap.parse_args()
     ref = json.load(open(a.ref))
     for e in ref["energies"].values():
