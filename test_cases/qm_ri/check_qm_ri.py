@@ -31,6 +31,8 @@ Plain python3 (no numpy): parses E_elec and E_nn (verbosity 2, 10 decimals).
 """
 import argparse, json, os, re, shutil, subprocess, sys, tempfile
 
+BACKEND = os.environ.get("CURCUMA_TEST_GPU", "cuda")  # GPU backend under test (cuda, sycl)
+
 ap = argparse.ArgumentParser()
 ap.add_argument("--curcuma", required=True)
 ap.add_argument("--ref", required=True)
@@ -195,7 +197,7 @@ if a.check == "gpu_grad":
     gref = gradient_ref()["cases"][a.mol][a.ri]
     with tempfile.TemporaryDirectory() as tmp:
         dump = os.path.join(tmp, "g.txt")
-        rc, txt = run(hf + ["-qm.ri", a.ri, "-gpu", "cuda", "-qm.threads", "4", "-gradient", "-dump_gradient", dump],
+        rc, txt = run(hf + ["-qm.ri", a.ri, "-gpu", BACKEND, "-qm.threads", "4", "-gradient", "-dump_gradient", dump],
                       env={"CURCUMA_QM_GPU_RI_GRAD_CHECK": "1"})
         if "no GPU plugin" in txt or "not loadable" in txt or "cudaSetDevice failed" in txt:
             print("no usable CUDA device/plugin: skipped")
@@ -216,7 +218,7 @@ if a.check == "gpu_grad":
     sys.exit(0 if ok else 1)
 
 if a.check == "gpu":
-    rc, txt = run(hf + ["-qm.ri", a.ri, "-gpu", "cuda", "-qm.threads", "4"], env={"CURCUMA_QM_GPU_RI_CHECK": "1"})
+    rc, txt = run(hf + ["-qm.ri", a.ri, "-gpu", BACKEND, "-qm.threads", "4"], env={"CURCUMA_QM_GPU_RI_CHECK": "1"})
     if "no GPU plugin" in txt or "not loadable" in txt or "cudaSetDevice failed" in txt:
         print("no usable CUDA device/plugin: skipped")
         sys.exit(77)
@@ -250,7 +252,7 @@ if a.check == "storage":
     if out0.returncode != 0:
         print(t0[-3000:])
         sys.exit("reference run failed")
-    var = hf + ["-qm.ri", a.ri, "-qm.threads", "4"] + (["-gpu", "cuda"] if a.gpu else [])
+    var = hf + ["-qm.ri", a.ri, "-qm.threads", "4"] + (["-gpu", BACKEND] if a.gpu else [])
     rc, txt = run(var)
     if a.gpu and ("no GPU plugin" in txt or "not loadable" in txt or "cudaSetDevice failed" in txt):
         print("no usable CUDA device/plugin: skipped")
@@ -290,7 +292,7 @@ if a.check == "gpu_cpu":
     if rc0 != 0:
         print(t0[-3000:])
         sys.exit("CPU reference run failed")
-    rc, txt = runx(base + ["-gpu", "cuda"] + a.extra.split(), env={"CURCUMA_QM_GPU_RI_CHECK": "1"})
+    rc, txt = runx(base + ["-gpu", BACKEND] + a.extra.split(), env={"CURCUMA_QM_GPU_RI_CHECK": "1"})
     if "no GPU plugin" in txt or "not loadable" in txt or "cudaSetDevice failed" in txt:
         print("no usable CUDA device/plugin: skipped")
         sys.exit(77)
@@ -316,7 +318,7 @@ if a.check == "gpu_cpu":
 if a.check == "gpu_localk":
     # Claude Generated (Nov 2026, docs/QM_RI_GPU_2026-11.md): -qm.ri_k_local has no device path. With -gpu cuda the RI
     # builds run on the CPU and the fallback is counted (never a silent device run); -gpu_strict true stops with an error.
-    flags = hf + ["-qm.ri", "jk", "-qm.threads", "4", "-qm.ri_k_local", "true", "-gpu", "cuda"]
+    flags = hf + ["-qm.ri", "jk", "-qm.threads", "4", "-qm.ri_k_local", "true", "-gpu", BACKEND]
     rc1, t1 = run(flags)
     if "no GPU plugin" in t1 or "not loadable" in t1 or "cudaSetDevice failed" in t1:
         print("no usable CUDA device/plugin: skipped")

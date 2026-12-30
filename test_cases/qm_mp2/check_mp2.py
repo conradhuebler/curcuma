@@ -18,6 +18,8 @@ Passes when every compared quantity agrees within --tol (default 1e-8 Eh; E(HF) 
 """
 import argparse, json, os, re, subprocess, sys
 
+BACKEND = os.environ.get("CURCUMA_TEST_GPU", "cuda")  # GPU backend under test (cuda, sycl)
+
 ap = argparse.ArgumentParser()
 ap.add_argument("--curcuma", required=True)
 ap.add_argument("--ref", required=True)
@@ -61,7 +63,7 @@ def run(gpu):
            "-qm.threads", "4", "-verbosity", "2", "-no_bmt"]
     if a.fc:
         cmd += ["-qm.frozen_core", "true"]
-    cmd += ["-gpu", "cuda" if gpu else "none"] + a.extra.split()
+    cmd += ["-gpu", BACKEND if gpu else "none"] + a.extra.split()
     out = subprocess.run(cmd, capture_output=True, text=True, timeout=3000)
     txt = re.sub(r"\x1b\[[0-9;]*m", "", out.stdout + out.stderr)
     if gpu and ("no GPU plugin" in txt or "not loadable" in txt):
@@ -85,7 +87,7 @@ for line in txt.splitlines():
 if a.ri_ref and ("RI-MP2 (aux " + a.aux) not in txt:
     sys.exit("the RI-MP2 path with aux " + a.aux + " did not run")
 if a.gpu:
-    dev = r"RI-MP2 timing:.*energy on cuda" if a.ri_ref else r"MP2 timing:.*\(cuda"
+    dev = r"RI-MP2 timing:.*energy on " + BACKEND if a.ri_ref else r"MP2 timing:.*\(" + BACKEND
     if "MP2 timing" not in txt or re.search(dev, txt) is None:
         sys.exit("the device MP2 path did not run")
     if "GPU fallbacks during this run" in txt:

@@ -34,6 +34,8 @@ import subprocess
 import sys
 import tempfile
 
+BACKEND = os.environ.get("CURCUMA_TEST_GPU", "cuda")  # GPU backend under test (cuda, sycl)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 TC = os.path.normpath(os.path.join(HERE, ".."))
 BOHR = 0.529177210903  # curcuma units.h
@@ -52,10 +54,10 @@ ALLOWED_GPU_FALLBACKS = {"qm_uhf_scf"}  # the UHF/UKS SCF loop itself stays on t
 def gpu_available(a):
     """CUDA plugin next to curcuma (CURCUMA_PLUGIN_DIR) and a device visible to nvidia-smi; else exit 77."""
     pdir = a.plugin_dir or (os.path.dirname(a.curcuma) if a.curcuma else "")
-    ok = bool(pdir) and os.path.exists(os.path.join(pdir, "libcurcuma_cuda.so"))
+    ok = bool(pdir) and os.path.exists(os.path.join(pdir, "libcurcuma_%s.so" % BACKEND))
     if ok:
         try:
-            ok = subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True).returncode == 0
+            ok = subprocess.run(["nvidia-smi", "-L"] if BACKEND == "cuda" else ["true"], capture_output=True, text=True).returncode == 0
         except OSError:
             ok = False
     if not ok:
@@ -69,7 +71,7 @@ def run_dump(dump, xyz, method, qm, charge=0, spin=0, gradient=False, threads=1,
     if gpu is None:
         gpu = GPU["on"]
     if gpu:
-        cmd += ["--gpu", "cuda"]
+        cmd += ["--gpu", BACKEND]
     for k, v in qm.items():
         cmd += ["--qm", k, json.dumps(v) if not isinstance(v, str) else v]
     if gradient:

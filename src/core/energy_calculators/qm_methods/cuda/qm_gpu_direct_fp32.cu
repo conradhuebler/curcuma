@@ -25,6 +25,7 @@
 #include <string>
 #include <vector>
 
+#if QM_MD_PART == 0
 namespace {
 
 __global__ void toFloatKernel(const double* __restrict__ in, float* __restrict__ out, long long n)
@@ -40,7 +41,11 @@ void toFloat(const double* in, float* out, long long n, cudaStream_t st)
 
 } // namespace
 
+#endif  // helpers of part 0
+
 namespace qmgpu {
+
+#if QM_MD_PART == 0
 
 bool md32Init(const DevTables& d, MdTables& m, std::vector<void*>& owned, std::string& why, size_t& bytes)
 {
@@ -77,12 +82,19 @@ void md32Density(const double* P, const MdTables& m, size_t n2, cudaStream_t st)
     toFloat(P, const_cast<float*>(m.P32), (long long)n2, st);
 }
 
+#endif  // QM_MD_PART == 0
+
+#if QM_MD_PARTS > 1
+bool QM_MD_CAT(mdLaunch32, QM_MD_PART)(int LA, int LB, int LC, int LD, const DevTables& d, const MdTables& m, const QSrc& src, long long nq,
+                cudaStream_t st)
+#else
 bool mdLaunch32(int LA, int LB, int LC, int LD, const DevTables& d, const MdTables& m, const QSrc& src, long long nq,
                 cudaStream_t st)
+#endif
 {
     if (nq <= 0) return true;
 #define QG5_CASE(a, b, c, e) \
-    case ((a * 3 + b) * 3 + c) * 3 + e: return mdLaunchT<float, a, b, c, e>(d, m, src, nq, st);
+    case ((a * 3 + b) * 3 + c) * 3 + e: return mdLaunchHere<float, a, b, c, e>(d, m, src, nq, st);
     switch (((LA * 3 + LB) * 3 + LC) * 3 + LD) {
         // every class with bra pair class X <= ket pair class Y (the launches of qm_gpu_direct.cu)
         QG5_CASE(0, 0, 0, 0) QG5_CASE(0, 0, 0, 1) QG5_CASE(0, 0, 0, 2) QG5_CASE(0, 0, 1, 0) QG5_CASE(0, 0, 1, 1) QG5_CASE(0, 0, 1, 2) QG5_CASE(0, 0, 2, 0) QG5_CASE(0, 0, 2, 1) QG5_CASE(0, 0, 2, 2)
@@ -98,5 +110,19 @@ bool mdLaunch32(int LA, int LB, int LC, int LD, const DevTables& d, const MdTabl
     }
 #undef QG5_CASE
 }
+
+#if QM_MD_PARTS > 1 && QM_MD_PART == 0
+using MdPartFn = bool (*)(int, int, int, int, const DevTables&, const MdTables&, const QSrc&, long long, cudaStream_t);
+#define QM_MD_DECL(k) bool mdLaunch32_p##k(int, int, int, int, const DevTables&, const MdTables&, const QSrc&, long long, cudaStream_t);
+QM_MD_DECL(0) QM_MD_DECL(1) QM_MD_DECL(2) QM_MD_DECL(3) QM_MD_DECL(4) QM_MD_DECL(5) QM_MD_DECL(6)
+#undef QM_MD_DECL
+static_assert(QM_MD_PARTS == 7, "one declaration per part");
+bool mdLaunch32(int LA, int LB, int LC, int LD, const DevTables& d, const MdTables& m, const QSrc& src, long long nq, cudaStream_t st)
+{
+    static const MdPartFn part[QM_MD_PARTS] = { mdLaunch32_p0, mdLaunch32_p1, mdLaunch32_p2, mdLaunch32_p3, mdLaunch32_p4, mdLaunch32_p5, mdLaunch32_p6 };
+    if (nq <= 0) return true;
+    return part[(((LA * 3 + LB) * 3 + LC) * 3 + LD) % QM_MD_PARTS](LA, LB, LC, LD, d, m, src, nq, st);
+}
+#endif
 
 } // namespace qmgpu

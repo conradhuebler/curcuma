@@ -36,9 +36,9 @@ if(Python3_Interpreter_FOUND)
     endforeach()
     # G2: SCF energies
     add_test(NAME qm_gpu_dft_scf_benzene_pbe_devloop COMMAND ${Python3_EXECUTABLE} ${_QD} --curcuma $<TARGET_FILE:curcuma>
-        --xyz ${_QD_BENZ} --mode scf --method pbe --loop device "--dev-extra=-qm.gpu_scf on")
+        --xyz ${_QD_BENZ} --mode scf --method pbe --loop device "--dev-extra=-qm.gpu_scf on -qm.gpu_direct off")
     add_test(NAME qm_gpu_dft_scf_benzene_b3lyp_devloop COMMAND ${Python3_EXECUTABLE} ${_QD} --curcuma $<TARGET_FILE:curcuma>
-        --xyz ${_QD_BENZ} --mode scf --method b3lyp --loop device "--dev-extra=-qm.gpu_scf on")
+        --xyz ${_QD_BENZ} --mode scf --method b3lyp --loop device "--dev-extra=-qm.gpu_scf on -qm.gpu_direct off")
     add_test(NAME qm_gpu_dft_scf_h2o_lda_devloop COMMAND ${Python3_EXECUTABLE} ${_QD} --curcuma $<TARGET_FILE:curcuma>
         --xyz ${_QD_H2O} --mode scf --method lda --loop device "--dev-extra=-qm.gpu_scf on")
     add_test(NAME qm_gpu_dft_scf_benzene_b3lyp_direct COMMAND ${Python3_EXECUTABLE} ${_QD} --curcuma $<TARGET_FILE:curcuma>
@@ -58,6 +58,19 @@ if(Python3_Interpreter_FOUND)
     list(APPEND _qd_tests qm_gpu_dft_scf_benzene_pbe_devloop qm_gpu_dft_scf_benzene_b3lyp_devloop qm_gpu_dft_scf_h2o_lda_devloop
         qm_gpu_dft_scf_benzene_b3lyp_direct qm_gpu_dft_scf_benzene_pbe_rij qm_gpu_dft_scf_benzene_b3lyp_rijk
         qm_gpu_dft_scf_formaldehyde_pbe_blocks)
+    # FP32 products in the early V_xc builds and kept AO values, switched on by name (benzene is below the size of 'auto'; both are
+    # off by default with CUDA). Claude Generated (Dec 2026)
+    foreach(_case pbe:host:j tpss:host:j b3lyp:device:off)
+        string(REPLACE ":" ";" _p ${_case})
+        list(GET _p 0 _m)
+        list(GET _p 1 _loop)
+        list(GET _p 2 _ri)
+        add_test(NAME qm_gpu_dft_scf_benzene_${_m}_fp32xc COMMAND ${Python3_EXECUTABLE} ${_QD} --curcuma $<TARGET_FILE:curcuma>
+            --xyz ${_QD_BENZ} --mode scf --method ${_m} --loop ${_loop} "--extra=-qm.ri ${_ri}"
+            "--dev-extra=-qm.gpu_scf on -qm.gpu_direct off -qm.gpu_xc_fp32 on -qm.gpu_xc_ao_cache 0.3"
+            --expect "[1-9][0-9]* builds with FP32" --expect "[1-9][0-9]* groups kept" --tol-it 3)
+        list(APPEND _qd_tests qm_gpu_dft_scf_benzene_${_m}_fp32xc)
+    endforeach()
     # G3: gradients (LDA/PBE: kx = 0, B3LYP: kx = 0.2), without grid response, small blocks
     foreach(_case h2o_lda:H2O:lda h2o_pbe:H2O:pbe h2o_b3lyp:H2O:b3lyp formaldehyde_pbe:FORM:pbe benzene_b3lyp:BENZ:b3lyp)
         string(REPLACE ":" ";" _p ${_case})
@@ -246,3 +259,4 @@ add_test(NAME qm_gpu_dft_wgrad_peo201_stratmann COMMAND test_qm_gpu_wgrad --xyz 
 set_tests_properties(qm_gpu_dft_wgrad_caffeine_sg0 qm_gpu_dft_wgrad_peo201_becke qm_gpu_dft_wgrad_peo201_stratmann
     PROPERTIES TIMEOUT 1500 LABELS "qm_gpu_dft;gpu" SKIP_RETURN_CODE 77
     ENVIRONMENT "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:curcuma>:$ENV{LD_LIBRARY_PATH}")
+include(${CMAKE_CURRENT_SOURCE_DIR}/../qm_gpu_backend.cmake)

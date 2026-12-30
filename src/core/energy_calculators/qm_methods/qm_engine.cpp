@@ -209,6 +209,12 @@ QMEngine::QMEngine(QMFunctional functional, const json& config)
         m_gpu_xc_max_memory_mb = config["gpu_xc_max_memory_mb"].get<double>();
     if (config.contains("gpu_xc_block_points") && config["gpu_xc_block_points"].is_number())
         m_gpu_xc_block_points = std::max(0, static_cast<int>(std::lround(config["gpu_xc_block_points"].get<double>())));
+    if (config.contains("gpu_xc_fp32") && config["gpu_xc_fp32"].is_string())
+        m_gpu_xc_fp32 = config["gpu_xc_fp32"].get<std::string>();
+    if (config.contains("gpu_xc_fp32") && config["gpu_xc_fp32"].is_boolean())
+        m_gpu_xc_fp32 = config["gpu_xc_fp32"].get<bool>() ? "on" : "off";
+    if (config.contains("gpu_xc_ao_cache") && config["gpu_xc_ao_cache"].is_number())
+        m_gpu_xc_ao_cache = std::min(0.9, config["gpu_xc_ao_cache"].get<double>());
     if (config.contains("gpu_scf_min_nbf") && config["gpu_scf_min_nbf"].is_number())
         m_gpu_scf_min_nbf = static_cast<int>(std::lround(config["gpu_scf_min_nbf"].get<double>()));
     if (config.contains("gpu_max_memory_mb") && config["gpu_max_memory_mb"].is_number())

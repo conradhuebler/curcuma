@@ -186,6 +186,12 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(gpu_xc_block_points, Int, 0,
           "With gpu_xc: grid points per streamed block (multiple of 32; 0 = from the memory budget, at most 32768). With AO screening (xc_ao_threshold > 0) the largest number of points per streamed group of screened blocks (0 = 2048). For testing the block streaming; the results do not depend on it beyond rounding of V_xc (with screening also the kept functions of a group change, within the screening error).",
           "Performance", {})
+    PARAM(gpu_xc_fp32, String, "auto",
+          "With gpu_xc (closed shell, AO screening): matrix products of V_xc in FP32 while ||dP||_F >= gpu_fp32_switch; density, functional, sums and the last SCF steps stay FP64. on | off | auto (default) = on with -gpu sycl from 150 basis functions, off on the other backends (not measured there); gpu_eri_precision fp64 also switches auto off. Cold starts only.",
+          "Performance", {})
+    PARAM(gpu_xc_ao_cache, Double, -1.0,
+          "With gpu_xc (AO screening): share of the free device memory (0 - 0.9) that keeps AO values between the SCF steps; 0 = off, -1 (default) = 0.3 with -gpu sycl, 0 on the other backends (not measured there). gpu_xc_max_memory_mb limits it further.",
+          "Performance", {})
     // WP10 (Claude Generated, Oct 2026): density fitting, implementation in qm_ri.cpp
     PARAM(ri, String, "off",
           "Density fitting (resolution of the identity) for the two-electron part: off (exact integrals, the reference) | j (RI-J: Coulomb from the fit, exchange exact) | jk (RI-JK: Coulomb and exchange from the fit, Weigend 2002). A method variant: energies differ from the exact path by the fitting error (about 1e-5 Eh per atom). The analytic gradient is the derivative of the RI energy (fitted integrals and metric differentiated; RI-J keeps the exact exchange gradient).",
@@ -777,6 +783,7 @@ private:
     std::string m_gpu_eri_precision = "auto";  // fp64 | fp32 | mixed | auto
     double m_gpu_fp32_switch = 1.0e-3;         // ||dP|| that ends the FP32 phase
     mutable bool m_direct_fp32_now = false;    // next device direct build in FP32 (host loop)
+    mutable bool m_xc_fp32_now = false;        // next device V_xc with FP32 products (host loop)
     // Warm start (Sep 2026): occupied MOs of the last converged SCF and the atoms
     // they belong to; used as the guess for the next geometry of the same molecule.
     bool m_scf_warm_start = true;
@@ -848,6 +855,8 @@ private:
     std::string m_gpu_xc = "auto";
     double m_gpu_xc_max_memory_mb = 0.0;
     int m_gpu_xc_block_points = 0;
+    std::string m_gpu_xc_fp32 = "auto";       // on | off | auto (-qm.gpu_xc_fp32)
+    double m_gpu_xc_ao_cache = -1.0;          // share of the free device memory, < 0 = backend default
     mutable std::unique_ptr<qmint::QMGpuXC> m_gpu_xc_obj;
     mutable bool m_gpu_xc_failed = false;
     /// Device XC object of the current geometry (created on first use); false = CPU XC (failure counted once).
@@ -1123,6 +1132,7 @@ private:
     /// K[erf(omega r)/r] of a range-separated functional, integral-direct on the CPU (Dec 2026).
     void buildKErf(const Matrix& P, Matrix& K) const;
     bool useDirectSCF() const;
+    bool basisHasFShells() const;   ///< any shell with l > 2
     // GPU J/K (Q-G1/Q-G2): ensureGpuJK() creates the device builder once per geometry --
     // device-built tensor first, else CPU tensor + upload; gpuBuildJK() runs one Fock build.
     bool gpuRequested() const;  ///< device J/K, SCF loop, 2e gradient, RI: false for a range-separated hybrid (host erf K)
@@ -1162,6 +1172,7 @@ private:
     // fractionally occupied atomic RHF densities (one small SCF per element in its own basis).
     Matrix buildAtomicHFGuess() const;
     bool useEarlyScreening() const;
+    bool useGpuFP32XC() const;                // start with FP32 products in the device V_xc, J/K builds FP64
     bool useGpuFP32Phase(bool direct) const;  // -qm.gpu_eri_precision: start this SCF with FP32 builds
     double gpuFP32Switch() const;             // ||dP|| that ends the FP32 phase           // -qm.scf_early_screening applies to this SCF
     // Density the SCF starts from, selected by m_scf_guess.

@@ -1659,13 +1659,21 @@ if(USE_SYCL)
     set(_gen ${CMAKE_CURRENT_BINARY_DIR}/sycl_gen)
     file(MAKE_DIRECTORY ${_gen})
     set(_gen_files "")
+    # native QM (hf, DFT, RI, MP2, gradients, ECP; docs/QM_SYCL.md); the periodic part (qm_gpu_pbc.cu) is not ported
+    set(_qm_src qm_gpu_jk.cu qm_gpu_eri.cu qm_gpu_eri_generic.cu qm_gpu_direct.cu qm_gpu_direct_md.cu qm_gpu_direct_fp32.cu
+        qm_gpu_scf.cu qm_gpu_grad.cu qm_gpu_grad1e.cu qm_gpu_xc.cu qm_gpu_ri.cu qm_gpu_ri_fit.cu qm_gpu_ri_lowmem.cu
+        qm_gpu_ri_grad.cu qm_gpu_mp2.cu qm_gpu_mp2_grad.cu qm_gpu_rimp2.cu qm_gpu_ecp.cu
+        qm_gpu_grad_md_sycl.cu)   # two-electron gradient written for Intel GPUs (used by qm_gpu_grad.cu)
+    file(GLOB _qm_hdr RELATIVE ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/cuda CONFIGURE_DEPENDS
+        ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/cuda/qm_gpu_*.cuh)
+    list(APPEND _qm_hdr qm_gpu_jk_cuda.h)
     foreach(_f gfnff_kernels.cu eeq_solver_gpu.cu ewald_gpu.cu ff_workspace_gpu.cu gfnff_kernels.cuh gfnff_kernels_sycl.cu
-            xtb_gpu_context.cu xtb_gpu_integrals_device.cuh)
+            xtb_gpu_context.cu xtb_gpu_integrals_device.cuh ${_qm_src} ${_qm_hdr})
         set(_o ${_gen}/${_f})
         set(_i ${_cu}/${_f})
-        if(_f STREQUAL "gfnff_kernels_sycl.cu")   # pair kernels tuned for Intel GPUs, started instead of the CUDA ones
+        if(_f MATCHES "_sycl\\.cu$")   # pair kernels tuned for Intel GPUs, started instead of the CUDA ones
             set(_i ${_sy}/${_f})
-        elseif(_f MATCHES "^xtb_")
+        elseif(_f MATCHES "^(xtb|qm)_")
             set(_i ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/cuda/${_f})
         endif()
         if(_f MATCHES "\\.cu$")
@@ -1680,7 +1688,10 @@ if(USE_SYCL)
 
     # -fp-model=precise: the icpx default is fast-math, which removes the NaN checks of the kernels.
     # -fsycl-id-queries-range=size_t: grid x block exceeds 2^31 from about 70000 atoms on.
-    set(_sy_flags -fsycl -fsycl-id-queries-range=size_t -fsycl-targets=${SYCL_GPU_TARGETS} -fPIC -O2 -std=c++17 -fp-model=precise -DUSE_CUDA -DUSE_SYCL -DMKL_ILP64 -DFMT_HEADER_ONLY=1
+    # -fno-sycl-rdc: no kernel uses code of another file, so the device code is compiled with its object (parallel in make,
+    # only for the files that changed) instead of all at once in the link.
+    set(_sy_split -fno-sycl-rdc -fsycl-device-code-split=per_kernel -fsycl-max-parallel-link-jobs=2)
+    set(_sy_flags -fsycl -fsycl-id-queries-range=size_t -fsycl-targets=${SYCL_GPU_TARGETS} ${_sy_split} -fPIC -O2 -std=c++17 -fp-model=precise -DUSE_CUDA -DUSE_SYCL -DMKL_ILP64 -DFMT_HEADER_ONLY=1
         "-D$<JOIN:$<TARGET_PROPERTY:curcuma_core,COMPILE_DEFINITIONS>,$<SEMICOLON>-D>")
     if(NOT CURCUMA_EIGEN_ALIGN EQUAL 0)
         list(APPEND _sy_flags -DEIGEN_MAX_ALIGN_BYTES=${CURCUMA_EIGEN_ALIGN})
@@ -1703,16 +1714,47 @@ if(USE_SYCL)
             COMMAND_EXPAND_LISTS VERBATIM)
         list(APPEND _sy_objs ${_o})
     endforeach()
+    # one object per QM source; the files with one kernel per class (J/K, gradient) in 7 parts
+    set(_qm_objs "")
+    foreach(_f ${_qm_src})
+        if(_f MATCHES "(direct_(md|fp32)|grad_md_sycl)\\.cu$")
+            foreach(_p 0 1 2 3 4 5 6)
+                list(APPEND _qm_objs "${_f}@${_p}")
+            endforeach()
+        else()
+            list(APPEND _qm_objs "${_f}@-")
+        endif()
+    endforeach()
+    foreach(_q ${_qm_objs})
+        string(REGEX REPLACE "@.*" "" _f ${_q})
+        string(REGEX REPLACE ".*@" "" _p ${_q})
+        set(_o ${CMAKE_CURRENT_BINARY_DIR}/${_f}.sycl.o)
+        set(_part "")
+        if(NOT _p STREQUAL "-")
+            set(_o ${CMAKE_CURRENT_BINARY_DIR}/${_f}.p${_p}.sycl.o)
+            set(_part -DQM_MD_PARTS=7 -DQM_MD_PART=${_p})
+        endif()
+        add_custom_command(OUTPUT ${_o}
+            COMMAND ${ICPX_EXECUTABLE} ${_sy_flags} -w ${_part} "-DQM_SYCL_FILE=\"${_f}.h\"" ${_sy_incs}
+                    -I${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods
+                    -I${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/cuda
+                    -MD -MF ${_o}.d -c ${_sy}/qm_sycl.cpp -o ${_o}
+            DEPENDS ${_sy}/qm_sycl.cpp ${_gen_files} ${_gen}/flags.txt
+            DEPFILE ${_o}.d
+            COMMENT "Compiling ${_q} with icpx"
+            COMMAND_EXPAND_LISTS VERBATIM)
+        list(APPEND _sy_objs ${_o})
+    endforeach()
     set(_sy_lib ${CMAKE_BINARY_DIR}/libcurcuma_sycl.so)
     add_custom_command(OUTPUT ${_sy_lib}
-        COMMAND ${ICPX_EXECUTABLE} -fsycl -fsycl-id-queries-range=size_t -fsycl-targets=${SYCL_GPU_TARGETS} -shared -fPIC -fsycl-device-code-split=per_kernel -fsycl-max-parallel-link-jobs=8 ${_sy_objs} -o ${_sy_lib}
+        COMMAND ${ICPX_EXECUTABLE} -fsycl -fsycl-id-queries-range=size_t -fsycl-targets=${SYCL_GPU_TARGETS} -shared -fPIC -fno-sycl-rdc -fsycl-device-code-split=per_kernel -fsycl-max-parallel-link-jobs=8 ${_sy_objs} -o ${_sy_lib}
                 -L${_mkl_lib} -lmkl_sycl_blas -lmkl_sycl_lapack -lmkl_sycl_dft -lmkl_intel_ilp64 -lmkl_sequential -lmkl_core
                 -Wl,-rpath,${_mkl_lib} -Wl,-rpath,${_icpx_root}/../lib
         DEPENDS ${_sy_objs}
         COMMENT "Linking libcurcuma_sycl.so"
         VERBATIM)
     add_custom_target(curcuma_sycl ALL DEPENDS ${_sy_lib})
-    message(STATUS "SYCL enabled: gfnff -gpu sycl via loadable libcurcuma_sycl.so (${ICPX_EXECUTABLE})")
+    message(STATUS "SYCL enabled: gfnff, gfn1, gfn2 and native QM with -gpu sycl via loadable libcurcuma_sycl.so (${ICPX_EXECUTABLE})")
 endif()
 
 # Claude Generated (June 2026): Vulkan compute backend (gfn1/gfn2 -gpu vulkan).

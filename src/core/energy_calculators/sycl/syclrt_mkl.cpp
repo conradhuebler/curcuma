@@ -494,6 +494,19 @@ cufftResult cufftDestroy(cufftHandle h)
     return CUFFT_SUCCESS;
 }
 
+cublasStatus_t cublasDgemmStridedBatched(cublasHandle_t h, cublasOperation_t ta, cublasOperation_t tb, int m, int n, int k, const double* a, const double* A, int lda,
+    long long sa, const double* B, int ldb, long long sb, const double* b, double* C, int ldc, long long sc, int batch)
+{
+    return blas(h, [&](sycl::queue& q) { bl::gemm_batch(q, tr(ta), tr(tb), m, n, k, scalar(h, q, a), A, lda, sa, B, ldb, sb, scalar(h, q, b), C, ldc, sc, batch); });
+}
+cublasStatus_t cublasDsyr2k(cublasHandle_t h, cublasFillMode_t u, cublasOperation_t t, int n, int k, const double* a, const double* A, int lda, const double* B, int ldb, const double* b, double* C, int ldc)
+{
+    return blas(h, [&](sycl::queue& q) { bl::syr2k(q, up(u), tr(t), n, k, scalar(h, q, a), A, lda, B, ldb, scalar(h, q, b), C, ldc); });
+}
+cublasStatus_t cublasDger(cublasHandle_t h, int m, int n, const double* a, const double* x, int ix, const double* y, int iy, double* A, int lda)
+{
+    return blas(h, [&](sycl::queue& q) { bl::ger(q, m, n, scalar(h, q, a), x, ix, y, iy, A, lda); });
+}
 cublasStatus_t syclrtDgemmtUpper(cublasHandle_t h, int n, int k, const double* A, int lda, const double* B, int ldb, double* C, int ldc)
 {
     return blas(h, [&](sycl::queue& q) {

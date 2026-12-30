@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#if QM_MD_PART == 0
 namespace {
 
 /// F tables: one thread per (primitive pair, a'b'). Claude Generated (Oct 20 2026).
@@ -39,6 +40,11 @@ __global__ void mdBuildFKernel(DevTables d, const int* __restrict__ ppA, const i
     const int npA = d.sh_nprim[A], npB = d.sh_nprim[B];
     const int tA = d.sh_T_off[A], tB = d.sh_T_off[B];
     double* out = F + F_off[k] + (long long)ab * nh;
+#ifdef USE_SYCL
+    const double fac = 1.0 / d.pp_p[k];   // mdBody then needs no division per primitive quartet
+#else
+    constexpr double fac = 1.0;
+#endif
     for (int h = 0; h < nh; ++h) out[h] = 0.0;
     for (int a = 0; a < ncA; ++a) {
         const double ta = tA < 0 ? (a == am ? 1.0 : 0.0) : d.T[tA + a * oa + am];
@@ -48,7 +54,7 @@ __global__ void mdBuildFKernel(DevTables d, const int* __restrict__ ppA, const i
             const double tb = tB < 0 ? (b == bm ? 1.0 : 0.0) : d.T[tB + b * ob + bm];
             if (tb == 0.0) continue;
             const int* lb = d.lmn + d.sh_lmn_off[B] + 3 * b;
-            const double w = ta * tb * d.coef[d.sh_coef_off[A] + a * npA + ia] * d.coef[d.sh_coef_off[B] + b * npB + ib];
+            const double w = fac * ta * tb * d.coef[d.sh_coef_off[A] + a * npA + ia] * d.coef[d.sh_coef_off[B] + b * npB + ib];
             int h = 0;
             for (int t = 0; t <= Lab; ++t)
                 for (int u = 0; u <= Lab - t; ++u)
@@ -63,7 +69,11 @@ __global__ void mdBuildFKernel(DevTables d, const int* __restrict__ ppA, const i
 
 } // namespace
 
+#endif  // helpers of part 0
+
 namespace qmgpu {
+
+#if QM_MD_PART == 0
 
 bool mdInit(const qmint::QMGpuEriTables* t, const DevTables& d, MdTables& m, std::vector<void*>& owned,
             std::string& why, size_t& bytes, double* dropped)
@@ -71,6 +81,9 @@ bool mdInit(const qmint::QMGpuEriTables* t, const DevTables& d, MdTables& m, std
     m = MdTables{};
     bytes = 0;
     if (dropped) *dropped = 0.0;
+#ifdef USE_SYCL
+    if (t->boys_dT != 0.05) { why = "Boys grid"; return false; }   // boysIntel
+#endif
     // component order (compile-time pattern) and 5d d shells with the transform pattern of inSupp
     for (int sh = 0; sh < t->nshell; ++sh) {
         const int Ls = t->sh_L[sh];
@@ -143,12 +156,19 @@ bool mdInit(const qmint::QMGpuEriTables* t, const DevTables& d, MdTables& m, std
     return true;
 }
 
+#endif  // QM_MD_PART == 0
+
+#if QM_MD_PARTS > 1
+bool QM_MD_CAT(mdLaunch, QM_MD_PART)(int LA, int LB, int LC, int LD, const DevTables& d, const MdTables& m, const QSrc& src, long long nq,
+              cudaStream_t st)
+#else
 bool mdLaunch(int LA, int LB, int LC, int LD, const DevTables& d, const MdTables& m, const QSrc& src, long long nq,
               cudaStream_t st)
+#endif
 {
     if (nq <= 0) return true;
 #define QG3MD_CASE(a, b, c, e) \
-    case ((a * 3 + b) * 3 + c) * 3 + e: return mdLaunchT<double, a, b, c, e>(d, m, src, nq, st);
+    case ((a * 3 + b) * 3 + c) * 3 + e: return mdLaunchHere<double, a, b, c, e>(d, m, src, nq, st);
     switch (((LA * 3 + LB) * 3 + LC) * 3 + LD) {
         // every class with bra pair class X <= ket pair class Y (the launches of qm_gpu_direct.cu)
         QG3MD_CASE(0, 0, 0, 0) QG3MD_CASE(0, 0, 0, 1) QG3MD_CASE(0, 0, 0, 2) QG3MD_CASE(0, 0, 1, 0) QG3MD_CASE(0, 0, 1, 1) QG3MD_CASE(0, 0, 1, 2) QG3MD_CASE(0, 0, 2, 0) QG3MD_CASE(0, 0, 2, 1) QG3MD_CASE(0, 0, 2, 2)
@@ -164,5 +184,19 @@ bool mdLaunch(int LA, int LB, int LC, int LD, const DevTables& d, const MdTables
     }
 #undef QG3MD_CASE
 }
+
+#if QM_MD_PARTS > 1 && QM_MD_PART == 0
+using MdPartFn = bool (*)(int, int, int, int, const DevTables&, const MdTables&, const QSrc&, long long, cudaStream_t);
+#define QM_MD_DECL(k) bool mdLaunch_p##k(int, int, int, int, const DevTables&, const MdTables&, const QSrc&, long long, cudaStream_t);
+QM_MD_DECL(0) QM_MD_DECL(1) QM_MD_DECL(2) QM_MD_DECL(3) QM_MD_DECL(4) QM_MD_DECL(5) QM_MD_DECL(6)
+#undef QM_MD_DECL
+static_assert(QM_MD_PARTS == 7, "one declaration per part");
+bool mdLaunch(int LA, int LB, int LC, int LD, const DevTables& d, const MdTables& m, const QSrc& src, long long nq, cudaStream_t st)
+{
+    static const MdPartFn part[QM_MD_PARTS] = { mdLaunch_p0, mdLaunch_p1, mdLaunch_p2, mdLaunch_p3, mdLaunch_p4, mdLaunch_p5, mdLaunch_p6 };
+    if (nq <= 0) return true;
+    return part[(((LA * 3 + LB) * 3 + LC) * 3 + LD) % QM_MD_PARTS](LA, LB, LC, LD, d, m, src, nq, st);
+}
+#endif
 
 } // namespace qmgpu

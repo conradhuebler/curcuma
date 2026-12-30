@@ -4,7 +4,10 @@
 Claude Generated (Oct 2026). Exit 77 (ctest SKIP) when no GPU plugin / device is usable.
 The energy must agree with the CPU path to --tol Eh; the GPU run must not report a fallback.
 """
+import os
 import argparse, re, subprocess, sys
+
+BACKEND = os.environ.get("CURCUMA_TEST_GPU", "cuda")  # GPU backend under test (cuda, sycl)
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--curcuma", required=True)
@@ -18,7 +21,8 @@ a = ap.parse_args()
 
 def run(gpu):
     cmd = [a.curcuma, "-sp", a.xyz, "-method", a.method, "-qm.basis", a.basis,
-           "-gpu", gpu, "-qm.threads", "2", "-verbosity", "2", "-no_bmt"] + a.extra.split()
+           "-gpu", gpu, "-qm.threads", "2", "-verbosity", "2", "-no_bmt"] \
+        + ([] if "-qm.gpu_direct" in a.extra else ["-qm.gpu_direct", "off"]) + a.extra.split()  # the stored tensor unless a test asks for direct
     out = subprocess.run(cmd, capture_output=True, text=True, timeout=1200)
     txt = re.sub(r"\x1b\[[0-9;]*m", "", out.stdout + out.stderr)
     m = re.search(r"Single Point Energy = (-?\d+\.\d+)", txt)
@@ -28,8 +32,8 @@ def run(gpu):
 
 
 e_cpu, _ = run("none")
-e_gpu, txt = run("cuda")
-if "J/K on cuda" not in txt:
+e_gpu, txt = run(BACKEND)
+if "J/K on " + BACKEND not in txt:
     print("no usable CUDA device/plugin: skipped"); sys.exit(77)
 d = abs(e_cpu - e_gpu)
 print(f"CPU {e_cpu:.8f}  GPU {e_gpu:.8f}  diff {d:.2e}")

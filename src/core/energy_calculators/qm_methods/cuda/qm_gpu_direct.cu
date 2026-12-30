@@ -316,6 +316,16 @@ void launchHermiteClass(int LA, int LB, int LC, int LD, const DevTables& d, cons
     }
 }
 
+/// Buckets of the number of primitive pairs of a shell pair. Lanes of one sub-group run the primitive loops together, so a
+/// launch orders its quartets by contraction length (SYCL only; not measured on CUDA). Claude Generated (Dec 2026).
+#ifdef USE_SYCL
+constexpr int kPrimBuckets = 5;
+inline int primBucket(int n) { return n <= 1 ? 0 : n <= 3 ? 1 : n <= 6 ? 2 : n <= 12 ? 3 : 4; }
+#else
+constexpr int kPrimBuckets = 1;
+inline int primBucket(int) { return 0; }
+#endif
+
 class QmGpuDirectJkCuda final : public qmint::QMGpuJK {
 public:
     QmGpuDirectJkCuda() = default;
@@ -349,7 +359,13 @@ public:
         m_sorted_q.resize((size_t)t->npair);
         for (int X = 0; X < m_npc; ++X) {
             std::stable_sort(m_sorted.begin() + m_pc_off[X], m_sorted.begin() + m_pc_off[X + 1],
-                             [&](int a, int b) { return t->pr_schwarz[a] > t->pr_schwarz[b]; });
+                             [&](int a, int b) {
+                                 const int ba = primBucket(t->pr_nprim[a]), bb = primBucket(t->pr_nprim[b]);
+                                 return ba != bb ? ba < bb : t->pr_schwarz[a] > t->pr_schwarz[b];
+                             });
+            for (int bk = 0; bk <= kPrimBuckets; ++bk)   // first pair of each bucket, relative to the class
+                m_bucket_off.push_back((int)(std::partition_point(m_sorted.begin() + m_pc_off[X], m_sorted.begin() + m_pc_off[X + 1],
+                                                 [&](int a) { return primBucket(t->pr_nprim[a]) < bk; }) - (m_sorted.begin() + m_pc_off[X])));
             for (long long k = m_pc_off[X]; k < m_pc_off[X + 1]; ++k) m_sorted_q[k] = t->pr_schwarz[m_sorted[k]];
         }
         const char* penv = std::getenv("CURCUMA_QM_GPU_DIRECT_PROFILE");
@@ -391,6 +407,9 @@ public:
         cudaDeviceProp prop{};
         cudaGetDeviceProperties(&prop, device >= 0 ? device : 0);
         cudaDeviceGetAttribute(&m_fp32_ratio, cudaDevAttrSingleToDoublePrecisionPerfRatio, device >= 0 ? device : 0);
+#ifdef USE_SYCL
+        m_fp32_ratio = syclrt::fp32_ratio(device >= 0 ? device : 0);
+#endif
         const char* cenv = std::getenv("CURCUMA_QM_GPU_FP32_CHECK");  // diagnostic: FP32 vs FP64 per class
         m_fp32_check = cenv && cenv[0] == '1';
         m_name = std::string("cuda:") + prop.name;
@@ -558,20 +577,27 @@ public:
                 const double* qX = m_sorted_q.data() + x0;
                 const double* qY = m_sorted_q.data() + y0;
                 Launch L{ X, Y, m_row_off.size(), 0, 0 };
-                long long k = nY;  // ket prefix length, non-increasing along the bra list
-                for (long long b = 0; b < nX; ++b) {
-                    if (qX[b] * qY[0] * Pall < thr) break;
-                    while (k > 0 && qX[b] * qY[k - 1] * Pall < thr) --k;
-                    const long long start = (X == Y) ? b : 0;
-                    if (k <= start) {
-                        if (X == Y) break;  // k only shrinks while b grows
-                        continue;
+                // Rows of one launch ordered by the contraction lengths of ket and bra (one bucket: as before), the kets of a bucket
+                // sorted by Schwarz factor. X == Y: positions b <= k only.
+                for (int bkY = 0; bkY < kPrimBuckets; ++bkY)
+                    for (int bkX = 0; bkX < kPrimBuckets; ++bkX) {
+                        if (X == Y && bkY < bkX) continue;
+                        const long long b0 = m_bucket_off[X * (kPrimBuckets + 1) + bkX], b1 = m_bucket_off[X * (kPrimBuckets + 1) + bkX + 1];
+                        const long long k0 = m_bucket_off[Y * (kPrimBuckets + 1) + bkY], k1 = m_bucket_off[Y * (kPrimBuckets + 1) + bkY + 1];
+                        if (b0 == b1 || k0 == k1) continue;
+                        const bool same = X == Y && bkX == bkY;
+                        long long k = k1;  // end of the kets, non-increasing along the bra list
+                        for (long long b = b0; b < b1; ++b) {
+                            if (qX[b] * qY[k0] * Pall < thr) break;
+                            while (k > k0 && qX[b] * qY[k - 1] * Pall < thr) --k;
+                            const long long start = same ? b : k0;
+                            if (k <= start) break;   // k only shrinks while b grows
+                            m_row_off.push_back(L.nq);
+                            m_row_bra.push_back(m_sorted[x0 + b]);
+                            m_row_ket0.push_back((int)start);
+                            L.nq += k - start;
+                        }
                     }
-                    m_row_off.push_back(L.nq);
-                    m_row_bra.push_back(m_sorted[x0 + b]);
-                    m_row_ket0.push_back((int)start);
-                    L.nq += k - start;
-                }
                 L.nrow = (int)(m_row_off.size() - L.row0);
                 if (L.nrow > 0) {
                     launches.push_back(L);
@@ -793,6 +819,7 @@ private:
     double m_rows_ms = 0.0;
     long long m_launched = 0;
     bool m_profile = false;
+    std::vector<int> m_bucket_off;   ///< kPrimBuckets + 1 per pair class
     bool m_block_only = false;
     qmgpu::MdTables m_md{};
     bool m_md_ok = false, m_md_all = false;
