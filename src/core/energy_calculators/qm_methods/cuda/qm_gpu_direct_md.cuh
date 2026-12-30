@@ -31,6 +31,7 @@ struct MdTables {
     const float* boys_f32 = nullptr;
     long long nF = 0;     ///< number of F entries (set by mdInit)
     long long nBoys = 0;  ///< number of Boys table entries (set by mdInit)
+    bool f_ok = false;    ///< F also holds the pairs of one f shell (SYCL, mdLaunchF)
 };
 
 /// Build the F tables on the device from the uploaded tables d (needs t for the pair -> primitive
@@ -44,6 +45,13 @@ bool mdInit(const qmint::QMGpuEriTables* t, const DevTables& d, MdTables& m, std
 /// this class has no instance (the caller uses its old kernel).
 bool mdLaunch(int LA, int LB, int LC, int LD, const DevTables& d, const MdTables& m, const QSrc& src, long long nq,
               cudaStream_t st);
+
+#ifdef USE_SYCL
+/// FP64 instances of mdLaunch for the classes with exactly one f shell (qm_gpu_direct_md_f.cu); false if the class has
+/// none. Needs m.f_ok. Claude Generated (Dec 2026).
+bool mdLaunchF(int LA, int LB, int LC, int LD, const DevTables& d, const MdTables& m, const QSrc& src, long long nq,
+               cudaStream_t st);
+#endif
 
 /// FP32 phase (qm_gpu_direct_fp32.cu, Claude Generated Oct 20 2026): FP32 copies of F and of the
 /// Boys table (once), a device buffer for the FP32 density; false + reason on a device error.

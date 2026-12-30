@@ -28,8 +28,9 @@ __global__ void mdBuildFKernel(DevTables d, const int* __restrict__ ppA, const i
     const int k = (int)(g / maxab), ab = (int)(g % maxab);
     const int A = ppA[k], B = ppB[k];
     const int ncA = d.sh_ncomp[A], ncB = d.sh_ncomp[B];
-    if (ncA > 6 || ncB > 6) return;  // stage 6b: f/g pairs have no md table (generic kernel, qm_gpu_eri_generic.cu)
-    const int LA = ncA == 1 ? 0 : ncA == 3 ? 1 : 2, LB = ncB == 1 ? 0 : ncB == 3 ? 1 : 2;
+    // stage 6b: g and f-f pairs (on CUDA every f pair) have no md table (generic kernel, qm_gpu_eri_generic.cu)
+    if (ncA > ncomp(kMdMaxL) || ncB > ncomp(kMdMaxL) || (ncA == 10 && ncB == 10)) return;
+    const int LA = ncA == 1 ? 0 : ncA == 3 ? 1 : ncA == 6 ? 2 : 3, LB = ncB == 1 ? 0 : ncB == 3 ? 1 : ncB == 6 ? 2 : 3;
     const int oa = nOut(LA), ob = nOut(LB);
     if (ab >= oa * ob) return;
     const int am = ab / ob, bm = ab % ob;
@@ -85,9 +86,23 @@ bool mdInit(const qmint::QMGpuEriTables* t, const DevTables& d, MdTables& m, std
     if (t->boys_dT != 0.05) { why = "Boys grid"; return false; }   // boysIntel
 #endif
     // component order (compile-time pattern) and 5d d shells with the transform pattern of inSupp
+    bool f_ok = kMdMaxL > 2;  // an f shell with another layout only switches the f classes off
     for (int sh = 0; sh < t->nshell; ++sh) {
         const int Ls = t->sh_L[sh];
-        if (Ls > 2) continue;  // stage 6b: f/g shells are never in an md class
+        if (Ls > kMdMaxL) continue;  // stage 6b: these shells are never in an md class
+        if (Ls == 3) {
+            f_ok = f_ok && t->sh_T_off[sh] >= 0 && t->sh_out_width[sh] == 7;
+            for (int c = 0; c < t->sh_ncomp[sh]; ++c)
+                for (int ax = 0; ax < 3; ++ax) f_ok = f_ok && t->lmn[t->sh_lmn_off[sh] + 3 * c + ax] == mdCpow(Ls, c, ax);
+            for (int a = 0; a < t->sh_ncomp[sh] && f_ok; ++a)
+                for (int mm = 0; mm < 7; ++mm) {
+                    const double v = std::fabs(t->T[t->sh_T_off[sh] + a * 7 + mm]);
+                    if (v == 0.0 || inSupp(3, mm, a)) continue;
+                    if (v > 1.0e-14) f_ok = false;
+                    else if (dropped && v > *dropped) *dropped = v;
+                }
+            continue;
+        }
         for (int c = 0; c < t->sh_ncomp[sh]; ++c)
             for (int ax = 0; ax < 3; ++ax)
                 if (t->lmn[t->sh_lmn_off[sh] + 3 * c + ax] != cpow(Ls, c, ax)) { why = "component order"; return false; }
@@ -116,7 +131,8 @@ bool mdInit(const qmint::QMGpuEriTables* t, const DevTables& d, MdTables& m, std
     for (int i = 0; i < t->npair; ++i) {
         const int A = t->pr_A[i], B = t->pr_B[i];
         const int LA = t->sh_L[A], LB = t->sh_L[B];
-        const long long sz = (LA > 2 || LB > 2) ? 0 : (long long)nOut(LA) * nOut(LB) * nSim(LA + LB);
+        const bool none = LA > kMdMaxL || LB > kMdMaxL || (LA == 3 && LB == 3) || (!f_ok && (LA == 3 || LB == 3));
+        const long long sz = none ? 0 : (long long)nOut(LA) * nOut(LB) * nSim(LA + LB);
         for (int k = t->pr_prim_off[i]; k < t->pr_prim_off[i] + t->pr_nprim[i]; ++k) {
             ppA[k] = A;
             ppB[k] = B;
@@ -140,7 +156,7 @@ bool mdInit(const qmint::QMGpuEriTables* t, const DevTables& d, MdTables& m, std
         return false;
     }
     if (npp > 0) {
-        const int maxab = 25;
+        const int maxab = nOut(kMdMaxL) * nOut(2);
         const long long nthr = (long long)npp * maxab;
         mdBuildFKernel<<<(unsigned)((nthr + 127) / 128), 128>>>(d, dA, dB, doff, Fd, npp, maxab);
         if (cudaDeviceSynchronize() != cudaSuccess || cudaGetLastError() != cudaSuccess) {
@@ -148,6 +164,7 @@ bool mdInit(const qmint::QMGpuEriTables* t, const DevTables& d, MdTables& m, std
             return false;
         }
     }
+    m.f_ok = f_ok;
     m.F = Fd;
     m.F_off = doff;
     m.nF = tot;

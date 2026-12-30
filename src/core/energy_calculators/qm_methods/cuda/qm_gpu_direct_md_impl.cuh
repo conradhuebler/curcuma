@@ -58,7 +58,25 @@ namespace {
 
 using qmgpu::MdTables;
 
-__host__ __device__ constexpr int nOut(int L) { return L == 2 ? 5 : ncomp(L); }
+/// Highest shell momentum with Hermite tables and md kernels: f only in the SYCL build (qm_gpu_direct_md_f.cu, classes
+/// with exactly one f shell). Claude Generated (Dec 2026).
+#ifdef USE_SYCL
+constexpr int kMdMaxL = 3;
+#else
+constexpr int kMdMaxL = 2;
+#endif
+
+__host__ __device__ constexpr int nOut(int L) { return L >= 2 ? 2 * L + 1 : ncomp(L); }
+
+/// cpow extended to f shells (parser order: lexicographic, x power descending, then y).
+__host__ __device__ constexpr int mdCpow(int L, int c, int ax)
+{
+    if (L < 3) return cpow(L, c, ax);
+    for (int x = L; x >= 0; --x)
+        for (int y = L - x; y >= 0; --y)
+            if (c-- == 0) return ax == 0 ? x : ax == 1 ? y : L - x - y;
+    return 0;
+}
 __host__ __device__ constexpr int nSim(int L) { return (L + 1) * (L + 2) * (L + 3) / 6; }
 
 /// (t, u, v) of simplex index h (layout of sidx: t, then u, then v).
@@ -76,9 +94,15 @@ __host__ __device__ constexpr Tuv tuvOf(int L, int h)
 
 /// Is cartesian component k (parser order) part of active component m of a shell L?
 /// s, p: identity; d (always 5d here): z2 {xx,yy,zz}, xz, yz, x2-y2 {xx,yy}, xy -- the pattern of
-/// buildSphericalTransform (qm_integrals.cpp), verified against the uploaded T in mdInit.
+/// buildSphericalTransform (qm_integrals.cpp); f (7 solid harmonics, m = 0, +1, -1, +2, -2, +3, -3): the monomials of
+/// solidHarmonic (qm_spherical_fg.cpp). Both verified against the uploaded T in mdInit.
 __host__ __device__ constexpr bool inSupp(int L, int m, int k)
 {
+    if (L == 3) {
+        constexpr int mask[7] = { 1 << 2 | 1 << 7 | 1 << 9, 1 << 0 | 1 << 3 | 1 << 5, 1 << 1 | 1 << 6 | 1 << 8,
+                                  1 << 2 | 1 << 7, 1 << 4, 1 << 0 | 1 << 3, 1 << 1 | 1 << 6 };
+        return mask[m] >> k & 1;
+    }
     return L < 2 ? (m == k) : (m == 0 ? k < 3 : m == 1 ? k == 4 : m == 2 ? k == 5 : m == 3 ? k < 2 : k == 3);
 }
 
@@ -89,8 +113,8 @@ __host__ __device__ constexpr bool hnz(int L1, int m1, int L2, int m2, int t, in
         if (!inSupp(L1, m1, a)) continue;
         for (int b = 0; b < ncomp(L2); ++b) {
             if (!inSupp(L2, m2, b)) continue;
-            if (t <= cpow(L1, a, 0) + cpow(L2, b, 0) && u <= cpow(L1, a, 1) + cpow(L2, b, 1)
-                && v <= cpow(L1, a, 2) + cpow(L2, b, 2))
+            if (t <= mdCpow(L1, a, 0) + mdCpow(L2, b, 0) && u <= mdCpow(L1, a, 1) + mdCpow(L2, b, 1)
+                && v <= mdCpow(L1, a, 2) + mdCpow(L2, b, 2))
                 return true;
         }
     }

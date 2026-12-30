@@ -259,7 +259,7 @@ def check_gpu(a):
     rc, out = cli(["-gpu", BACKEND])
     if "no GPU plugin" in out or "plugin" in out and "not found" in out or "no CUDA device" in out:
         print(out[-2000:])
-        print("skip: no usable %s plugin/device" % b.upper())
+        print("skip: no usable %s plugin/device" % BACKEND.upper())
         sys.exit(77)
     rc0, out0 = cli([])
     def energy(o):
@@ -268,8 +268,8 @@ def check_gpu(a):
     e, e0 = energy(out), energy(out0)
     print(out[-3000:])
     if rc != 0 or e is None or e0 is None:
-        raise SystemExit("FAILED: -gpu %s run did not finish (rc %d)" % (b, rc))
-    print("CPU %.8f  -gpu %s %.8f  diff %+.1e" % (e0, b, e, e - e0))
+        raise SystemExit("FAILED: -gpu %s run did not finish (rc %d)" % (BACKEND, rc))
+    print("CPU %.8f  -gpu %s %.8f  diff %+.1e" % (e0, BACKEND, e, e - e0))
     if abs(e - e0) > 1e-8:
         raise SystemExit("FAILED: GPU energy differs from the CPU")
 
