@@ -73,6 +73,14 @@ if a.polish:
     LK += ["-qm.ri_k_polish", "true"]
 
 
+# one row of the SCF table (qm_scf_print.h) without its time column. Claude Generated (Dec 2026)
+SCF_ROW = re.compile(r"\s\d+\s+-?\d+\.\d{10}(?:\s+\d\.\d\de[+-]\d+){3}")
+
+
+def scf_rows(txt):
+    return [m.group() for m in map(SCF_ROW.search, txt.splitlines()) if m]
+
+
 def run(args, threads=None, env=None, base=None, xyz_text=None, dump=False):
     """One curcuma -sp call in its own directory; returns (rc, text, gradient rows or None, energy line of the dump)."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -113,11 +121,11 @@ def energy(txt):
 
 
 def scf_lines(txt):
-    return [l for l in txt.splitlines() if "SCF iter" in l or "E_elec:" in l]
+    return scf_rows(txt) + [l for l in txt.splitlines() if "E_elec:" in l]
 
 
 def iters(txt):
-    return len([l for l in txt.splitlines() if "SCF iter" in l])
+    return len(scf_rows(txt))
 
 
 def stats(txt):
