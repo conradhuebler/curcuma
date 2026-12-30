@@ -830,4 +830,4 @@ transposed `gemv` repeated bitwise.
 
 - Large-system modes, long MD, `-gpu_eigen_strategy`, NPT.
 - Builds without a host LAPACK, periodic cells above 192 atoms.
-- Native ab-initio QM. The CUDA source got three explicit `nullptr` arguments and other include paths, not compiled with nvcc.
+- Native ab-initio QM has its own page: [QM_SYCL.md](QM_SYCL.md). The CUDA source got three explicit `nullptr` arguments and other include paths, not compiled with nvcc.

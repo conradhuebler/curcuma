@@ -52,6 +52,7 @@
 #include "src/core/charge_extrapolation.h"
 
 #include "native_eigensolver.h"
+#include "qm_orbital_refine.h"
 
 #include <Eigen/Dense>
 #include <fmt/format.h>
@@ -438,6 +439,7 @@ bool QMEngine::runSCF()
     if (device_loop_wanted && m_scf_level_shift > 0.0)
         curcuma::reportGpuFallback("qm_scf", "-qm.scf_level_shift runs in the host SCF loop only");
     if (device_loop_wanted && m_scf_level_shift <= 0.0 && (!isKohnSham() || ensureGpuXC())) {
+        if (m_scf_refine) CurcumaLogger::warn("QM: -qm.scf_refine has no effect in the device-resident SCF loop (host loop only)");
         const Matrix guess = m_density;
         const int r = runSCFDevice(n_occ, direct, use_diis, damping);
         if (r >= 0) return r == 1;
@@ -464,7 +466,16 @@ bool QMEngine::runSCF()
     // (DirectFockCadence).
     Matrix J_acc, K_acc, P_ref;
     DirectFockCadence cadence(direct, useEarlyScreening(), useGpuFP32Phase(direct));
+    DirectFockCadence xc_low(true, false, useGpuFP32XC());   // only its FP32 phase is used
     // Verified stop (Claude Generated, Oct 27 2026; -qm.scf_verified_stop): see ScfVerifiedStop.
+    OrbitalRefine refine(m_scf_refine);
+    Eigen::MatrixXd refine_SX;
+    Matrix fock_refined;   // Fock matrix of the last rotated iteration
+    double refine_dP = std::numeric_limits<double>::infinity();   // density change of the last iteration
+    if (refine.enabled) {
+        refine.X = m_X;
+        refine_SX = gemmThreaded(Eigen::MatrixXd(m_S), false, refine.X, m_threads);
+    }
     ScfVerifiedStop vstop(m_scf_verified_stop && use_diis && !conv.density_only && !m_scf_tight_now && m_ri_mp_stage == 0);
     // Level shift (Claude Generated, Nov 2026; -qm.scf_level_shift): see ScfLevelShift. `shifted_prev`: the current
     // density came from a shifted diagonalisation (its orbitals C_prev are then not those of F, no verified stop).
@@ -475,6 +486,7 @@ bool QMEngine::runSCF()
         vstop.force_full = false;
         m_direct_thr_now = cadence.early ? m_scf_early_screening : -1.0;
         m_direct_fp32_now = cadence.fp32;
+        m_xc_fp32_now = xc_low.fp32;
         if (cadence.fp32) ++cadence.fp32_builds;
         if (full) {
             buildJKForSCF(P, J_acc, K_acc);
@@ -535,12 +547,14 @@ bool QMEngine::runSCF()
         // Verified stop: this full build of P_n meets every condition -> P_n, F(P_n) and the orbitals C_(n-1)
         // that P_n was built from are the result; no further diagonalisation and no final build.
         if (!shifted_prev
-            && vstop.accept(conv, cadence.since_full == 0 && !cadence.early && !cadence.fp32 && !riLowPrecision() && !riLocalKApprox())) {
+            && vstop.accept(conv, cadence.since_full == 0 && !cadence.early && !cadence.fp32 && !xc_low.fp32 && !riLowPrecision() && !riLocalKApprox())) {
             riLocalKAccepted();  // -qm.ri_k_polish: later builds of this geometry stay dense
             m_scf_last_dE = conv.dE;
             m_scf_last_grad = conv.grad;
             m_direct_thr_now = -1.0;
-            m_direct_fp32_now = false;
+            m_direct_fp32_now = m_xc_fp32_now = false;
+            if (refine.last && !solveFock(fock_refined, vstop.C_prev, vstop.eps_prev)) return false;   // all orbitals
+            refine.report();
             finishConvergedSCF(vstop.C_prev, vstop.eps_prev, n_occ, iter + 1, vstop.dP_prev, direct,
                                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_scf0).count(),
                                t_fock_ms, t_eig_ms, std::string(), &J_acc, &K_acc);
@@ -561,11 +575,21 @@ bool QMEngine::runSCF()
         Matrix C;
         Vector eps;
         const auto t_e0 = std::chrono::steady_clock::now();
-        if (!solveFock(fock_use, C, eps)) {
+        // -qm.scf_refine (Claude Generated, Dec 2026): rotation of the last orbitals; the first iterations and refused steps diagonalise
+        Eigen::MatrixXd Co;
+        Eigen::VectorXd eo;
+        const bool refined = refine.enabled && !shifted_now && iter > 0 && refine.worthTrying(refine_dP) && refine.step(Eigen::MatrixXd(fock_use), Co, eo, m_threads);
+        if (refined) {
+            C = Co;
+            eps = eo;
+            fock_refined = fock_use;
+        } else if (!solveFock(fock_use, C, eps)) {
             CurcumaLogger::error(fmt::format(
                 "QM SCF: diagonalization failed at iteration {}", iter + 1));
             return false;
         }
+        if (refine.enabled && !refined && !shifted_now) refine.take(refine_SX, Eigen::MatrixXd(C), eps, n_occ, m_threads);
+        if (shifted_now) refine.ready = refine.last = false;
         t_eig_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_e0).count();
 
         // New density from the occupied MOs.
@@ -578,6 +602,7 @@ bool QMEngine::runSCF()
 
         // Convergence: Frobenius norm of the density change.
         const double delta_P = (density_new - m_density).norm();
+        refine_dP = delta_P;
 
         if (CurcumaLogger::get_verbosity() >= 3 && iter < 3) {
             const double trPS = (m_density.cwiseProduct(m_S).sum());
@@ -593,10 +618,11 @@ bool QMEngine::runSCF()
             CurcumaLogger::result(fmt::format("SCF iter {:3d}: E_elec = {:.10f} Eh, dE = {:.2e}, |g| = {:.2e}, dP = {:.3e}{}",
                                               iter + 1, conv.e_prev, conv.have_prev && iter > 0 ? conv.dE : 0.0,
                                               conv.grad, delta_P,
-                                              shifted_now ? fmt::format(", level shift {:.2f}", lshift.b) : std::string()));
+                                              shifted_now ? fmt::format(", level shift {:.2f}", lshift.b)
+                                                  : refined ? fmt::format(", rotated by {:.1e}", refine.angle) : std::string()));
 
         // Never converged on an FP32 RI build (mixed precision): the FP32 noise floor is not the FP64 fixed point
-        if (conv.converged(delta_P) && !cadence.early && !cadence.fp32 && !riLowPrecision() && !riLocalKApprox()) {
+        if (conv.converged(delta_P) && !cadence.early && !cadence.fp32 && !xc_low.fp32 && !riLowPrecision() && !riLocalKApprox()) {
             riLocalKAccepted();  // -qm.ri_k_polish: the final build and later ones of this geometry are dense
             if (shifted_now) {
                 // Level shift (ScfLevelShift): the returned orbitals, orbital energies and density come from the
@@ -614,12 +640,23 @@ bool QMEngine::runSCF()
                     CurcumaLogger::info(fmt::format("QM: level shift {:.3f} Eh: converged; final orbitals from the "
                                                     "unshifted Fock matrix", lshift.b));
             }
+            if (refined) {   // all orbitals and the density of the same Fock matrix
+                const auto t_f = std::chrono::steady_clock::now();
+                if (!solveFock(fock_use, C, eps)) return false;
+                density_new = buildDensity(C, n_occ);
+                if (riActive() && m_ri_mode == "jk") {
+                    m_ri_occ_factor = std::sqrt(2.0) * Eigen::MatrixXd(C.leftCols(n_occ));
+                    m_ri_occ_density = density_new;
+                }
+                t_eig_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_f).count();
+            }
+            refine.report();
             m_scf_last_dE = conv.dE;
             m_scf_last_grad = conv.grad;
             riRequestExactBuild();  // mixed-precision RI: the final J/K build is exact FP64
             m_density = density_new;
             m_direct_thr_now = -1.0;
-            m_direct_fp32_now = false;
+            m_direct_fp32_now = m_xc_fp32_now = false;
             finishConvergedSCF(C, eps, n_occ, iter + 1, delta_P, direct,
                                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_scf0).count(),
                                t_fock_ms, t_eig_ms, std::string());
@@ -647,11 +684,12 @@ bool QMEngine::runSCF()
             diis.dropIncrementalEntries();
             conv.resetEnergy();  // the energy of the truncated exchange is not comparable with the dense one
         }
+        if (xc_low.endFP32(delta_P, gpuFP32Switch())) conv.resetEnergy();   // the Fock matrices stay in the DIIS subspace
         if (cadence.observe(delta_P)) {
             reportIncrementalStall(iter, cadence.best_dP, m_eri_screening);
             diis.dropIncrementalEntries();  // keep only Fock matrices from full builds
         }
-        vstop.afterStep(conv, delta_P, direct && !cadence.early && !cadence.fp32 && !riLowPrecision());
+        vstop.afterStep(conv, delta_P, direct && !cadence.early && !cadence.fp32 && !xc_low.fp32 && !riLowPrecision());
         vstop.C_prev = std::move(C);
         vstop.eps_prev = std::move(eps);
         shifted_prev = shifted_now;
@@ -675,7 +713,7 @@ bool QMEngine::runSCF()
     // Ran out of iterations: keep the last density/Fock for diagnostics.
     if (!m_wf_save.empty()) wfWrite(m_scf_iterations, false, &m_density, nullptr, nullptr, false);
     m_direct_thr_now = -1.0;
-    m_direct_fp32_now = false;
+    m_direct_fp32_now = m_xc_fp32_now = false;
     m_fock = buildFock(m_density);
     m_e_elec = scfEnergy(m_density, m_fock);
     return false;
@@ -754,8 +792,8 @@ void QMEngine::finishConvergedSCF(const Matrix& C, const Vector& eps, int n_occ,
             device_stats.empty() ? std::string() : ", device-resident loop"));
         CurcumaLogger::info(fmt::format("QM: SCF loop {:.1f} ms, of which Fock (J/K) builds {:.1f} ms, eigensolve{} {:.1f} ms{}",
             loop_ms, fock_ms, device_stats.empty() ? "" : " + density", eig_ms,
-            direct ? fmt::format(" (integral-direct{}, {} shell quartets computed)",
-                                 m_gpu_djk ? " on " + m_gpu_djk->name() : std::string(), m_direct_quartets)
+            direct ? fmt::format(" (integral-direct{}, {})", m_gpu_djk ? " on " + m_gpu_djk->name() : std::string(),
+                                 m_gpu_djk && m_gpu_j_only ? std::string("J only") : fmt::format("{} shell quartets computed", m_direct_quartets))
                    : std::string()));
         if (!device_stats.empty()) CurcumaLogger::info("QM: device SCF: " + device_stats);
         if (m_gpu_djk) CurcumaLogger::info("QM: device direct J/K: " + m_gpu_djk->stats());
@@ -828,12 +866,14 @@ int QMEngine::runSCFDevice(int n_occ, bool direct, bool use_diis, double damping
     m_scf_converged = false;
     m_scf_iterations = 0;
     DirectFockCadence cadence(direct, useEarlyScreening(), useGpuFP32Phase(direct));
+    DirectFockCadence xc_low(true, false, useGpuFP32XC());   // only its FP32 phase is used
     ScfConvergence conv = makeConvergence(m_scf_convergence == "density", m_scf_threshold, m_scf_energy_threshold,
                                           m_scf_tight_now ? m_scf_gradient_threshold_tight : m_scf_gradient_threshold);
     // screening of the device direct builder (early phase / eri_screening, primitive mode) and the
     // integral precision (Q-G5: FP32 phase / FP64)
     auto setJKScreening = [&](bool early) {
         if (direct && !jk->setFP32(cadence.fp32)) cadence.fp32 = false;  // builder without FP32: FP64 throughout
+        if (m_gpu_xc_obj) m_gpu_xc_obj->setFP32(xc_low.fp32);
         if (direct && !jk->setScreening(early ? m_scf_early_screening : m_eri_screening, m_eri_prim_density)) {
             cadence.early = false;  // builder without the hook: final threshold throughout
             return false;
@@ -897,7 +937,7 @@ int QMEngine::runSCFDevice(int n_occ, bool direct, bool use_diis, double damping
         }
         // Verified stop (host loop: the same test): the current device P, its J/K and the orbitals of the last
         // eigensolve are the result.
-        if (vstop.accept(conv, cadence.since_full == 0 && !cadence.early && !cadence.fp32)) {
+        if (vstop.accept(conv, cadence.since_full == 0 && !cadence.early && !cadence.fp32 && !xc_low.fp32)) {
             m_scf_last_dE = conv.dE;
             m_scf_last_grad = conv.grad;
             cadence.fp32 = false;
@@ -941,7 +981,7 @@ int QMEngine::runSCFDevice(int n_occ, bool direct, bool use_diis, double damping
                                              direct ? fmt::format(", {} quartets", jk->lastQuartets()) : std::string(),
                                              diis_ms, eig_ms));
 
-        if (conv.converged(delta_P) && !cadence.early && !cadence.fp32) {
+        if (conv.converged(delta_P) && !cadence.early && !cadence.fp32 && !xc_low.fp32) {
             m_scf_last_dE = conv.dE;
             m_scf_last_grad = conv.grad;
             cadence.fp32 = false;
@@ -966,11 +1006,12 @@ int QMEngine::runSCFDevice(int n_occ, bool direct, bool use_diis, double damping
             diis.dropIncrementalEntries();  // Fock matrices of FP32 builds leave the subspace
             conv.resetEnergy();
         }
+        if (xc_low.endFP32(delta_P, gpuFP32Switch())) conv.resetEnergy();   // the Fock matrices stay in the DIIS subspace
         if (cadence.observe(delta_P)) {
             reportIncrementalStall(iter, cadence.best_dP, m_eri_screening);
             diis.dropIncrementalEntries();  // keep only Fock matrices from full builds
         }
-        vstop.afterStep(conv, delta_P, direct && !cadence.early && !cadence.fp32);
+        vstop.afterStep(conv, delta_P, direct && !cadence.early && !cadence.fp32 && !xc_low.fp32);
         if (!dev.acceptDensity(damping)) return fail("density update");
 
         // Wavefunction I/O (Claude Generated, Dec 2026): the density that the next iteration starts from is downloaded only
@@ -1477,6 +1518,7 @@ bool QMEngine::ensureGpuXC() const
     su.stratmann = stratmann ? 1 : 0;
     su.max_device_mb = m_gpu_xc_max_memory_mb;
     su.block_points = m_gpu_xc_block_points;
+    su.ao_cache_share = m_gpu_xc_ao_cache >= 0.0 ? m_gpu_xc_ao_cache : (m_gpu == "sycl" ? 0.3 : 0.0);
     if (m_xc_screen.active() && !m_open_shell) {  // AO screening (Oct 2026): the host blocks and shell lists of the sorted grid
         su.screen_nblocks = m_xc_screen.nblocks();
         su.screen_begin = m_xc_screen.begin.data();
@@ -1618,6 +1660,7 @@ const qmxc::XCResult& QMEngine::xcFor(const Matrix& P) const
         qmint::QMGpuXCScalars sc;
         Matrix V(m_nbf, m_nbf);
         const Matrix Pc = P;  // contiguous row-major
+        m_gpu_xc_obj->setFP32(m_xc_fp32_now);
         if (m_gpu_xc_obj->vxc(Pc.data(), V.data(), sc)) {
             m_xc_last.V = V;
             m_xc_last.ex = sc.ex;
@@ -1757,6 +1800,7 @@ bool QMEngine::useGpuFP32Phase(bool direct) const
         return false;
     };
     if (!gpuDirectAllowed() || !ensureGpuDirect()) return unavailable("needs the device integral-direct J/K");
+    if (m_gpu_j_only) return false;   // the J engine chooses FP32 per contribution, in every build
     // auto: FP64-poor device and not a small basis (benzene, 114 functions, was 16 % slower with the
     // FP32 phase: one extra iteration outweighs the cheaper builds; naphthalene, 180, 10 % faster)
     constexpr int kFP32AutoMinNbf = 150;
@@ -1769,11 +1813,41 @@ bool QMEngine::useGpuFP32Phase(bool direct) const
     return true;
 }
 
+// Claude Generated (Dec 2026): FP32 matrix products in the early V_xc builds of a Kohn-Sham SCF whose J/K builds are FP64 (RI, stored
+// tensor). Same rules as the FP32 integrals (-qm.gpu_eri_precision, ends at gpuFP32Switch); V_xc is built from the whole density
+// every time, so nothing of these builds is carried into the FP64 ones.
+bool QMEngine::useGpuFP32XC() const
+{
+    constexpr int kFP32AutoMinNbf = 150;
+    std::string mode = m_gpu_xc_fp32;
+    std::transform(mode.begin(), mode.end(), mode.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+    const bool on = mode == "on" || mode == "true";
+    if (!on && mode != "auto" && mode != "off" && mode != "false") {
+        static bool warned = false;
+        if (!warned && CurcumaLogger::get_verbosity() >= 1) {
+            warned = true;
+            CurcumaLogger::warn(fmt::format("QM: unknown -qm.gpu_xc_fp32 '{}' (use auto|on|off); using auto", m_gpu_xc_fp32));
+        }
+        mode = "auto";
+    }
+    if (!isKohnSham() || m_open_shell || m_last_warm_start) return false;
+    if (!on && (mode != "auto" || m_gpu != "sycl" || m_gpu_eri_precision == "fp64" || m_nbf < kFP32AutoMinNbf)) return false;
+    if (!ensureGpuXC()) return false;   // it decides whether V_xc runs on the device at all
+    const bool can = m_gpu_xc_obj->setFP32(true);
+    m_gpu_xc_obj->setFP32(false);
+    return can;
+}
+
 double QMEngine::gpuFP32Switch() const
 {
     std::string mode = m_gpu_eri_precision;
     std::transform(mode.begin(), mode.end(), mode.begin(), [](unsigned char c) { return (char)std::tolower(c); });
     return mode == "fp32" ? std::min(m_gpu_fp32_switch, 1.0e-5) : m_gpu_fp32_switch;
+}
+
+bool QMEngine::basisHasFShells() const
+{
+    return std::any_of(m_gto_basis.begin(), m_gto_basis.end(), [](const GTO::Orbital& o) { return o.type > GTO::DYZ; });
 }
 
 // Claude Generated (Sep 2026): -qm.scf_direct on|off|auto. auto keeps the stored
@@ -1784,6 +1858,13 @@ bool QMEngine::useDirectSCF() const
     if (m_gpu_direct == "on" && gpuRequested() && !m_gpu_direct_failed) return true;
     if (m_scf_direct == "on" || m_scf_direct == "true") return true;
     if (m_scf_direct == "off" || m_scf_direct == "false") return false;
+    // Intel GPUs: with s, p and d functions the direct builds of a whole SCF cost less than filling the stored tensor (Arc Pro
+    // B70, HF/def2-SVP: 114 functions 0.27 against 0.30 s, 246 functions 1.4 against 3.0 s); f and g functions go through
+    // the generic kernels, there the tensor wins (benzene/def2-TZVP 2.6 against 9.1 s), except for the J engine. Claude Generated (Dec 2026)
+    constexpr int kSyclDirectMinNbf = 110;
+    if (m_scf_direct == "auto" && m_gpu == "sycl" && m_gpu_direct == "auto" && !m_gpu_direct_failed && !m_gpu_failed
+        && m_nbf >= kSyclDirectMinNbf && (!basisHasFShells() || wantsJEngine(false)))
+        return true;
     if (m_scf_direct != "auto" && CurcumaLogger::get_verbosity() >= 1)
         CurcumaLogger::warn(fmt::format("QM: unknown -qm.scf_direct '{}' (use auto|on|off); using auto", m_scf_direct));
     if (hostTensorAllowed()) return false;
@@ -1958,9 +2039,39 @@ bool QMEngine::gpuDirectAllowed() const
     return gpuRequested() && m_gpu_direct != "off" && !m_gpu_direct_failed;
 }
 
+// J engine (Claude Generated, Dec 2026; -qm.gpu_j_engine): a functional without exact exchange needs no K
+bool QMEngine::wantsJEngine(bool report) const
+{
+    std::string mode = m_gpu_j_engine;
+    std::transform(mode.begin(), mode.end(), mode.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+    if (!isKohnSham() || m_xc.exact_exchange != 0.0 || mode == "off" || mode == "false") return false;
+    if (mode == "on" || mode == "true") return true;
+    if (report && mode != "auto") CurcumaLogger::warn(fmt::format("QM: unknown -qm.gpu_j_engine '{}' (use auto|on|off); using auto", m_gpu_j_engine));
+    return m_gpu == "sycl";
+}
+
+void QMEngine::configureJEngine(bool report) const
+{
+    m_gpu_j_only = false;
+    if (wantsJEngine(report)) {
+        // FP32 below this bound (Eh per primitive contribution). Its rounding is noise for the SCF: with 1e-7 benzene/pbe needed 28 to
+        // 59 iterations instead of 20 at a density threshold of 1e-10, so a strict SCF gets a smaller
+        // bound, and so does the tight SCF before a gradient.
+        const double fp32_bound = std::min({ 1.0e-7, m_scf_threshold, m_scf_tight_now ? 1.0e-8 : 1.0 });
+        std::string jwhy;
+        m_gpu_j_only = m_gpu_djk->setCoulombOnly(true, m_gpu_eri_precision == "fp64" ? 0.0 : fp32_bound, jwhy);
+        if (report && CurcumaLogger::get_verbosity() >= 2)
+            CurcumaLogger::info(m_gpu_j_only ? std::string("QM: no exact exchange: Coulomb matrix alone (J engine)")
+                                             : "QM: J engine not used (" + jwhy + "), J and K together");
+    }
+}
+
 bool QMEngine::ensureGpuDirect() const
 {
-    if (m_gpu_djk) return true;
+    if (m_gpu_djk) {
+        configureJEngine(false);   // the threshold of this SCF may differ
+        return true;
+    }
     if (!gpuDirectAllowed()) return false;
     const std::string backend = m_gpu;
     if (backend == "none" || !gpu_plugin::available(backend)) {
@@ -1989,6 +2100,7 @@ bool QMEngine::ensureGpuDirect() const
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(),
             std::chrono::duration<double, std::milli>(t1 - t0).count()));
     }
+    configureJEngine(true);
     return true;
 }
 

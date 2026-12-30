@@ -31,6 +31,18 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(qm_levelshift_h2o_hf qm_levelshift_h2o_hf_plain qm_levelshift_h2_b3lyp qm_levelshift_ch3_uhf
                          qm_levelshift_o3_hf qm_levelshift_rescue_o3_hf qm_levelshift_rescue_n2_r2.0_hf
                          PROPERTIES TIMEOUT 600 LABELS "qm_stability")
+    # rotation of the orbitals instead of full diagonalisations (-qm.scf_refine): heavy cores, ECP, RI-JK, small gap (O3),
+    # verified stop (integral-direct). Claude Generated (Dec 2026)
+    set(_REF ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_qm_refine.py --dump $<TARGET_FILE:dump_qm_energy>)
+    add_test(NAME qm_refine_h2o_hf COMMAND ${_REF} --xyz structures/small/water.xyz)
+    add_test(NAME qm_refine_br2_hf COMMAND ${_REF} --xyz structures/small/dibromine.xyz)
+    add_test(NAME qm_refine_hbr_pbe COMMAND ${_REF} --xyz structures/small/hydrogen-bromide.xyz --method pbe --extra grid=sg1)
+    add_test(NAME qm_refine_ch3i_ecp_hf COMMAND ${_REF} --xyz structures/small/iodomethane.xyz)
+    add_test(NAME qm_refine_ch3i_ecp_rijk COMMAND ${_REF} --xyz structures/small/iodomethane.xyz --extra ri=jk)
+    add_test(NAME qm_refine_ch3i_direct COMMAND ${_REF} --xyz structures/small/iodomethane.xyz --extra scf_direct=on)
+    add_test(NAME qm_refine_o3_hf COMMAND ${_REF} --xyz structures/small/ozone.xyz)
+    set_tests_properties(qm_refine_h2o_hf qm_refine_br2_hf qm_refine_hbr_pbe qm_refine_ch3i_ecp_hf qm_refine_ch3i_ecp_rijk
+                         qm_refine_ch3i_direct qm_refine_o3_hf PROPERTIES TIMEOUT 120 LABELS "qm_stability")
     # stability analysis: eigenvalues against PySCF's dense (A + B), stable and unstable cases
     foreach(_case h2o_hf h2_r2.0_hf h2_r2.0_uhf h2o_r1.8_hf o3_hf n2_r2.0_hf ch3_uhf)
         add_test(NAME qm_stability_ref_${_case} COMMAND ${_STAB} --check ref --case ${_case})

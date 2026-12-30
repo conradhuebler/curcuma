@@ -160,11 +160,13 @@ int main(int argc, char** argv)
     su.a_adjust = a_adj.data();
     su.stratmann = stratmann ? 1 : 0;
     su.block_points = 1024;  // small AO blocks: the test needs little device memory besides the weight scratch
-    if (!gpu_plugin::available("cuda")) {
-        std::printf("no CUDA plugin: skipped\n");
+    const char* env = std::getenv("CURCUMA_TEST_GPU");
+    const std::string backend = env ? env : "cuda";
+    if (!gpu_plugin::available(backend)) {
+        std::printf("no %s plugin: skipped\n", backend.c_str());
         return 77;
     }
-    auto dev = gpu_plugin::createQmXC("cuda", su, 0, why);
+    auto dev = gpu_plugin::createQmXC(backend, su, 0, why);
     if (!dev) {
         std::printf("no device XC object (%s): skipped\n", why.c_str());
         return 77;
