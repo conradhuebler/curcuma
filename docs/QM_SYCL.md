@@ -17,9 +17,10 @@ the resident SCF loop, one- and two-electron gradients, V_xc and its gradient, R
 - **Two-electron gradient** (`sycl/qm_gpu_grad_md_sycl.cu`): one lane per quartet instead of one sub-group, the density is folded in
   before the Hermite recursion, each unordered class pair once. Formulas at the head of the file. Used up to d functions; f and g
   functions and the MP2 gradient keep the shared kernels.
-- **V_xc** (`qm_gpu_xc.cu`): the AO values stay on the card between the SCF steps (at most 30 % of the free memory, less with
-  `-qm.gpu_xc_max_memory_mb`); in the early SCF steps (until `||dP|| < -qm.gpu_fp32_switch`, from 150 functions on, no warm start)
-  the matrix products of V_xc are FP32, with direct, stored and RI J/K. The last steps are FP64; `-qm.gpu_eri_precision fp64` switches it off.
+- **V_xc** (`qm_gpu_xc.cu`): the AO values stay on the card between the SCF steps (`-qm.gpu_xc_ao_cache`, share of the free memory, 0.3 on
+  SYCL; `-qm.gpu_xc_max_memory_mb` limits it further); in the early SCF steps (until `||dP|| < -qm.gpu_fp32_switch`, from 150 functions on, no warm start)
+  the matrix products of V_xc are FP32, with direct, stored and RI J/K. The last steps are FP64. `-qm.gpu_xc_fp32 on|off|auto`;
+  `on` also works below 150 functions, `auto` is off with `-qm.gpu_eri_precision fp64`.
   Closed shell with AO screening only.
 - **Integral-direct from 110 functions on** (`-qm.gpu_direct auto`, s, p, d shells): faster than filling the stored tensor. Basis sets
   with f functions keep the stored tensor as long as it fits. `-qm.gpu_direct off` or `-qm.scf_direct off` restores the tensor.
@@ -56,7 +57,10 @@ Dec 29, 2026, def2-SVP, whole `-sp` run in seconds, one run each, 8 threads. CPU
 | | b3lyp, `-qm.ri jk` | - | 23.5 | 18.9 |
 
 FP32 products in V_xc against FP64 throughout (pbe, tpss, b3lyp with RI, both molecules): same energy in all 8 printed decimals, same
-number of iterations (one more at a threshold of 1e-9).
+number of iterations (one more at a threshold of 1e-9 and for tpss on C18H32O16).
+
+Meta-GGA, `-qm.ri j`, FP64 against FP32 products, whole run (Dec 30, 2026, one run each): caffeine tpss 4.6 / 2.6 s, scan 3.6 / 2.4 s;
+C18H32O16 tpss 32.5 / 18.2 s (V_xc 29.8 / 15.5 s).
 
 Two-electron gradient of caffeine alone: 7.57 s with the shared kernel, 0.82 s with the new one (12.1 million quartets), largest
 difference 2.4e-12 Eh/A. HF on 117 atoms (1080 functions): 47 s.
@@ -74,6 +78,8 @@ difference 2.4e-12 Eh/A. HF on 117 atoms (1080 functions): 47 s.
 - At an SCF threshold of 1e-10 the integral-direct SCF of benzene needs more iterations than the CPU run with the stored tensor (pbe 17
   against 15, b3lyp 19 against 14), same energy.
 - Other Intel GPUs, Windows, two GPUs for one QM calculation, long MD and long optimisations.
-- CUDA: the changed `.cu` files were not compiled with nvcc. The CUDA branches keep the old values (`kAOCacheShare` 0, `kFP32Products`
-  false, one contraction bucket), so its numbers should not change; both levers are untested there.
+- CUDA: the changed `.cu` files were not compiled with nvcc. Both V_xc levers are off there by default, so its numbers should not change.
+  To measure them: `-qm.gpu_xc_fp32 on`, `-qm.gpu_xc_ao_cache 0.3`, stage times with the environment variable `CURCUMA_QM_GPU_XC_PROFILE=1` and
+  `-verbosity 2`; tests `qm_gpu_dft_scf_benzene_*_fp32xc`. On an RTX 5090 the matrix products take 93 % of V_xc for a meta-GGA (another
+  session, one 28-atom complex, 319 functions, FP64).
 - f and g functions run the generic kernel (one sub-group per quartet): benzene/def2-TZVP direct 9.1 s, stored 2.6 s.

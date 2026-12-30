@@ -60,6 +60,7 @@ struct QMGpuXCSetup {
     // the number of grid points per streamed block (testing), else chosen from the memory budget
     double max_device_mb = 0.0;
     int block_points = 0;
+    double ao_cache_share = 0.0;  ///< share of the free device memory for AO values kept between the builds (-qm.gpu_xc_ao_cache)
     // AO screening (Claude Generated, Oct 2026, -qm.xc_ao_threshold; appended so that the layout above is unchanged):
     // the blocks of qmgrid::BlockScreen on the (sorted) grid above, block b = points [screen_begin[b], + screen_count[b])
     // with the kept shells screen_shells[screen_shell_off[b] .. screen_shell_off[b+1]) (ascending). The device merges

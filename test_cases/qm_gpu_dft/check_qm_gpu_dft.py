@@ -54,6 +54,7 @@ ap.add_argument("--tol-rmsd", type=float, default=1e-4)
 ap.add_argument("--allow-fallback", default="")
 ap.add_argument("--dh", action="store_true")
 ap.add_argument("--fallback-name", default="qm_xc")
+ap.add_argument("--expect", action="append", default=[], help="regex the device run must print (Claude Generated, Dec 2026)")
 a = ap.parse_args()
 a.curcuma, a.xyz = os.path.abspath(a.curcuma), os.path.abspath(a.xyz)
 work = tempfile.mkdtemp(prefix="qm_gpu_dft_")
@@ -135,6 +136,10 @@ elif a.mode == "scf":
         sys.exit("the device-resident SCF loop did not run")
     if a.loop == "host" and dev_loop:
         sys.exit("the device-resident SCF loop ran although the host loop was expected")
+    for rx in a.expect:
+        if not re.search(rx, txt):
+            print(txt[-3000:])
+            sys.exit(f"the device run did not print '{rx}'")
     if "V_xc/E_xc on " + BACKEND not in txt:
         print(txt[-3000:])
         sys.exit("V_xc did not run on the device")

@@ -88,14 +88,9 @@ constexpr int kMaxTerms = 8;
 constexpr int kMaxPrim = 32;      // primitives per shell
 constexpr int kMaxComp = 15;      // cartesian components per shell (L <= 4; 10 until Nov 2026)
 constexpr int kChunk = 256;       // points per energy-reduction chunk (fixed, independent of B)
-// Share of the free device memory for AO values kept between V_xc builds; 0 = off (CUDA, ROCm: not measured yet, see TODO.md)
 #ifdef USE_SYCL
-constexpr double kAOCacheShare = 0.3;
-constexpr bool kFP32Products = true;   // V_xc block products in FP32 in the early SCF steps (setFP32)
 constexpr double kWgradPairsPerLaunch = 4.0e6;   // natoms^2 x points per block and launch of weightGradKernel
 #else
-constexpr double kAOCacheShare = 0.0;
-constexpr bool kFP32Products = false;
 constexpr double kWgradPairsPerLaunch = 0.0;     // 0 = all points in one launch
 #endif
 constexpr int kScreenGroupPoints = 2048;  // AO screening: points per streamed group (measured, QM_GPU_ROADMAP section 4)
@@ -903,6 +898,7 @@ public:
         m_stratmann = s.stratmann;
         m_max_device_mb = s.max_device_mb;
         m_mgga = s.mgga;
+        m_cache_share = s.ao_cache_share;
         m_fxc = s.fxc;
         m_spin = s.spin;
         if (m_nbf <= 0 || m_npts <= 0 || m_na <= 0) { why = "empty grid or basis"; return false; }
@@ -1148,7 +1144,7 @@ public:
     bool setFP32(bool on) override
     {
         m_low = false;
-        if (!on || !kFP32Products || m_groups.empty()) return false;
+        if (!on || m_groups.empty()) return false;
         const size_t plane = std::max((size_t)m_B, (size_t)m_sub_max) * m_sub_max;
         if (!m_fA && !(alloc(&m_fA, plane) && alloc(&m_fB, plane) && alloc(&m_fC, plane))) return false;
         m_low = m_fA && m_fB && m_fC;
@@ -1410,7 +1406,7 @@ private:
     };
 
     /// The grid does not move during an SCF, so the AO values of a group are the same in every V_xc build. Keep them for as many
-    /// groups as fit into kAOCacheShare of the free device memory (and into -qm.gpu_xc_max_memory_mb); the others are
+    /// groups as fit into the share ao_cache_share of the free device memory (and into -qm.gpu_xc_max_memory_mb); the others are
     /// evaluated per build as before. Same values, same results. Planned at the first build, when the J/K builder already
     /// has its memory; freed by dropAOCache() before the gradient. Claude Generated (Dec 2026).
     void planAOCache(int nder)
@@ -1419,7 +1415,7 @@ private:
         m_cache_planned = true;
         size_t free_b = 0, total_b = 0;
         cudaMemGetInfo(&free_b, &total_b);
-        double budget = kAOCacheShare * (double)free_b;
+        double budget = m_cache_share * (double)free_b;
         if (m_max_device_mb > 0.0) budget = std::min(budget, m_max_device_mb * 1.0e6 - (double)m_bytes);
         size_t count = 0, ng = 0;
         for (const Group& g : m_groups) {
@@ -1676,6 +1672,18 @@ private:
         const double one = 1.0, zero = 0.0;
         const size_t plane = (size_t)ns * m_B;
         combineTauKernel<<<g1(3 * plane), 256>>>(m_ao, ns, m_B, count, m_ct, m_Y);
+        if (m_low && !accumulate) {  // early SCF steps (setFP32): as blockProduct, the four terms summed in FP32 (Dec 2026)
+            const float onef = 1.0f, zerof = 0.0f;
+            for (int k = 0; k < 4; ++k) {
+                castKernel<double, float><<<g1(plane), 256>>>(m_ao + k * plane, m_fA, (long long)plane);
+                castKernel<double, float><<<g1(plane), 256>>>(m_Y + k * plane, m_fB, (long long)plane);
+                if (cublasSgemm(m_cublas, CUBLAS_OP_T, CUBLAS_OP_N, ns, ns, count, &onef, m_fA, m_B, m_fB, m_B, k == 0 ? &zerof : &onef,
+                                m_fC, ns) != CUBLAS_STATUS_SUCCESS)
+                    return false;
+            }
+            castKernel<float, double><<<g1((size_t)ns * ns), 256>>>(m_fC, Wb, (long long)ns * ns);
+            return cudaGetLastError() == cudaSuccess;
+        }
         for (int k = 0; k < 4; ++k)
             if (cublasDgemm(m_cublas, CUBLAS_OP_T, CUBLAS_OP_N, ns, ns, count, &one, m_ao + k * plane, m_B, m_Y + k * plane, m_B,
                             (k == 0 && !accumulate) ? &zero : &one, Wb, ns) != CUBLAS_STATUS_SUCCESS)
@@ -1800,6 +1808,7 @@ private:
     size_t m_cache_bytes = 0;
     float *m_fA = nullptr, *m_fB = nullptr, *m_fC = nullptr;   // blockProduct
     bool m_low = false;
+    double m_cache_share = 0.0;
     int m_nlow = 0;
     int m_cache_groups = 0;
     bool m_cache_planned = false;

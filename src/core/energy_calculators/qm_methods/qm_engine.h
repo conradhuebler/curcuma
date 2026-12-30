@@ -178,6 +178,12 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(gpu_xc_block_points, Int, 0,
           "With gpu_xc: grid points per streamed block (multiple of 32; 0 = from the memory budget, at most 32768). With AO screening (xc_ao_threshold > 0) the largest number of points per streamed group of screened blocks (0 = 2048). For testing the block streaming; the results do not depend on it beyond rounding of V_xc (with screening also the kept functions of a group change, within the screening error).",
           "Performance", {})
+    PARAM(gpu_xc_fp32, String, "auto",
+          "With gpu_xc (closed shell, AO screening): matrix products of V_xc in FP32 while ||dP||_F >= gpu_fp32_switch; density, functional, sums and the last SCF steps stay FP64. on | off | auto (default) = on with -gpu sycl from 150 basis functions, off on the other backends (not measured there); gpu_eri_precision fp64 also switches auto off. Cold starts only.",
+          "Performance", {})
+    PARAM(gpu_xc_ao_cache, Double, -1.0,
+          "With gpu_xc (AO screening): share of the free device memory (0 - 0.9) that keeps AO values between the SCF steps; 0 = off, -1 (default) = 0.3 with -gpu sycl, 0 on the other backends (not measured there). gpu_xc_max_memory_mb limits it further.",
+          "Performance", {})
     // WP10 (Claude Generated, Oct 2026): density fitting, implementation in qm_ri.cpp
     PARAM(ri, String, "off",
           "Density fitting (resolution of the identity) for the two-electron part: off (exact integrals, the reference) | j (RI-J: Coulomb from the fit, exchange exact) | jk (RI-JK: Coulomb and exchange from the fit, Weigend 2002). A method variant: energies differ from the exact path by the fitting error (about 1e-5 Eh per atom). The analytic gradient is the derivative of the RI energy (fitted integrals and metric differentiated; RI-J keeps the exact exchange gradient).",
@@ -838,6 +844,8 @@ private:
     std::string m_gpu_xc = "auto";
     double m_gpu_xc_max_memory_mb = 0.0;
     int m_gpu_xc_block_points = 0;
+    std::string m_gpu_xc_fp32 = "auto";       // on | off | auto (-qm.gpu_xc_fp32)
+    double m_gpu_xc_ao_cache = -1.0;          // share of the free device memory, < 0 = backend default
     mutable std::unique_ptr<qmint::QMGpuXC> m_gpu_xc_obj;
     mutable bool m_gpu_xc_failed = false;
     /// Device XC object of the current geometry (created on first use); false = CPU XC (failure counted once).

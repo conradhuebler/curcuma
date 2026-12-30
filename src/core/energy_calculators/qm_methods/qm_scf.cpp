@@ -464,7 +464,7 @@ bool QMEngine::runSCF()
     // (DirectFockCadence).
     Matrix J_acc, K_acc, P_ref;
     DirectFockCadence cadence(direct, useEarlyScreening(), useGpuFP32Phase(direct));
-    DirectFockCadence xc_low(true, false, !cadence.fp32 && useGpuFP32XC());   // only its FP32 phase is used
+    DirectFockCadence xc_low(true, false, useGpuFP32XC());   // only its FP32 phase is used
     // Verified stop (Claude Generated, Oct 27 2026; -qm.scf_verified_stop): see ScfVerifiedStop.
     ScfVerifiedStop vstop(m_scf_verified_stop && use_diis && !conv.density_only && !m_scf_tight_now && m_ri_mp_stage == 0);
     // Level shift (Claude Generated, Nov 2026; -qm.scf_level_shift): see ScfLevelShift. `shifted_prev`: the current
@@ -476,7 +476,7 @@ bool QMEngine::runSCF()
         vstop.force_full = false;
         m_direct_thr_now = cadence.early ? m_scf_early_screening : -1.0;
         m_direct_fp32_now = cadence.fp32;
-        m_xc_fp32_now = cadence.fp32 || xc_low.fp32;
+        m_xc_fp32_now = xc_low.fp32;
         if (cadence.fp32) ++cadence.fp32_builds;
         if (full) {
             buildJKForSCF(P, J_acc, K_acc);
@@ -831,14 +831,14 @@ int QMEngine::runSCFDevice(int n_occ, bool direct, bool use_diis, double damping
     m_scf_converged = false;
     m_scf_iterations = 0;
     DirectFockCadence cadence(direct, useEarlyScreening(), useGpuFP32Phase(direct));
-    DirectFockCadence xc_low(true, false, !cadence.fp32 && useGpuFP32XC());   // only its FP32 phase is used
+    DirectFockCadence xc_low(true, false, useGpuFP32XC());   // only its FP32 phase is used
     ScfConvergence conv = makeConvergence(m_scf_convergence == "density", m_scf_threshold, m_scf_energy_threshold,
                                           m_scf_tight_now ? m_scf_gradient_threshold_tight : m_scf_gradient_threshold);
     // screening of the device direct builder (early phase / eri_screening, primitive mode) and the
     // integral precision (Q-G5: FP32 phase / FP64)
     auto setJKScreening = [&](bool early) {
         if (direct && !jk->setFP32(cadence.fp32)) cadence.fp32 = false;  // builder without FP32: FP64 throughout
-        if (m_gpu_xc_obj) m_gpu_xc_obj->setFP32(cadence.fp32 || xc_low.fp32);
+        if (m_gpu_xc_obj) m_gpu_xc_obj->setFP32(xc_low.fp32);
         if (direct && !jk->setScreening(early ? m_scf_early_screening : m_eri_screening, m_eri_prim_density)) {
             cadence.early = false;  // builder without the hook: final threshold throughout
             return false;
@@ -1483,6 +1483,7 @@ bool QMEngine::ensureGpuXC() const
     su.stratmann = stratmann ? 1 : 0;
     su.max_device_mb = m_gpu_xc_max_memory_mb;
     su.block_points = m_gpu_xc_block_points;
+    su.ao_cache_share = m_gpu_xc_ao_cache >= 0.0 ? m_gpu_xc_ao_cache : (m_gpu == "sycl" ? 0.3 : 0.0);
     if (m_xc_screen.active() && !m_open_shell) {  // AO screening (Oct 2026): the host blocks and shell lists of the sorted grid
         su.screen_nblocks = m_xc_screen.nblocks();
         su.screen_begin = m_xc_screen.begin.data();
@@ -1782,8 +1783,20 @@ bool QMEngine::useGpuFP32Phase(bool direct) const
 bool QMEngine::useGpuFP32XC() const
 {
     constexpr int kFP32AutoMinNbf = 150;
-    if (!isKohnSham() || m_open_shell || !gpuRequested() || m_gpu_eri_precision == "fp64" || m_last_warm_start) return false;
-    if (m_nbf < kFP32AutoMinNbf || !ensureGpuXC()) return false;
+    std::string mode = m_gpu_xc_fp32;
+    std::transform(mode.begin(), mode.end(), mode.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+    const bool on = mode == "on" || mode == "true";
+    if (!on && mode != "auto" && mode != "off" && mode != "false") {
+        static bool warned = false;
+        if (!warned && CurcumaLogger::get_verbosity() >= 1) {
+            warned = true;
+            CurcumaLogger::warn(fmt::format("QM: unknown -qm.gpu_xc_fp32 '{}' (use auto|on|off); using auto", m_gpu_xc_fp32));
+        }
+        mode = "auto";
+    }
+    if (!isKohnSham() || m_open_shell || m_last_warm_start) return false;
+    if (!on && (mode != "auto" || m_gpu != "sycl" || m_gpu_eri_precision == "fp64" || m_nbf < kFP32AutoMinNbf)) return false;
+    if (!ensureGpuXC()) return false;   // it decides whether V_xc runs on the device at all
     const bool can = m_gpu_xc_obj->setFP32(true);
     m_gpu_xc_obj->setFP32(false);
     return can;
