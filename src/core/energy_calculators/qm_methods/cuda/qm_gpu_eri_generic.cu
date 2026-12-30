@@ -320,8 +320,15 @@ bool genInit(const qmint::QMGpuEriTables* t, const DevTables& d, GenTables& g, s
     size_t free_b = 0, total_b = 0;
     cudaMemGetInfo(&free_b, &total_b);
     const double budget = std::min(256.0e6, 0.25 * (double)free_b);
-    // slots = quartet groups: 4 blocks per SM of kGenBlock / 32 warp groups each
-    int nslots = std::max(kGenBlock / 32, std::min(4 * sms * (kGenBlock / 32), (int)(budget / ((double)slot * sizeof(double)))));
+    // slots = quartet groups: blocks per SM of kGenBlock / 32 warp groups each. Intel: 4 blocks leave most of the card idle;
+    // Arc Pro B70, caffeine b3lyp/def2-TZVP, SCF loop 146 / 86 / 64 / 62 s with 4 / 8 / 16 / 32 (Claude Generated, Dec 30, 2026).
+#ifdef USE_SYCL
+    constexpr int kBlocksPerSm = 16;
+#else
+    constexpr int kBlocksPerSm = 4;
+#endif
+    int nslots = std::max(kGenBlock / 32,
+                          std::min(kBlocksPerSm * sms * (kGenBlock / 32), (int)(budget / ((double)slot * sizeof(double)))));
     nslots -= nslots % (kGenBlock / 32);
     double* sc = nullptr;
     if (cudaMalloc(&sc, (size_t)nslots * slot * sizeof(double)) != cudaSuccess) {

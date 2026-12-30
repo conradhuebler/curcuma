@@ -93,3 +93,26 @@ difference 2.4e-12 Eh/A. HF on 117 atoms (1080 functions): 47 s.
   `-verbosity 2`; tests `qm_gpu_dft_scf_benzene_*_fp32xc`. On an RTX 5090 the matrix products take 93 % of V_xc for a meta-GGA (another
   session, one 28-atom complex, 319 functions, FP64).
 - J with K (HF, hybrids): f and g functions run the generic kernel (one sub-group per quartet): benzene/def2-TZVP direct 9.1 s, stored 2.6 s.
+
+## V_xc over occupied orbitals (Dec 30, 2026)
+
+The resident SCF loop hands the occupied orbitals to the V_xc kernels (`P = (sqrt(2) C)(sqrt(2) C)^T`). Meta-GGA runs
+`[phi, d_k phi] W` instead of `[..] P`, LDA/GGA `X = (phi W) W^T`. Switch off: `CURCUMA_QM_GPU_XC_ORB=0`.
+
+One Arc Pro B70, one run each, SCF loop, same energy and iteration count:
+
+| System | Functions | off | on |
+|---|---|---|---|
+| C18H32O16 tpss def2-SVP | 636 | 14.4 s | 12.0 s |
+| benzene tpss def2-SVP | 114 | 0.48 s | 0.38 s |
+| caffeine pbe def2-TZVP | 494 | 4.24 s | 3.98 s |
+| C18H32O16 pbe def2-SVP | 636 | 6.2 s | 6.1 s |
+
+Not compiled with nvcc.
+
+## J/K with f shells: slots of the generic kernel (Dec 30, 2026)
+
+Classes with f/g shells run in the generic kernel, whose number of concurrent quartets is `blocks per SM * sms * 4`.
+SYCL uses 16 blocks per SM instead of 4 (CUDA unchanged). Caffeine b3lyp/def2-TZVP, one Arc Pro B70, one run each,
+SCF loop with 4 / 8 / 16 / 32: 146 / 86 / 64 / 62 s, scratch 63 / 90 / 143 / 250 MB, energy -680.25624240 Eh in all.
+Before the change the generic kernel took 92 of 98 s of the J/K kernel time (25 % of the quartets).

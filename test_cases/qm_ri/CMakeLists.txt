@@ -16,6 +16,7 @@
 #   qm_ri_hf3c_ignored      hf-3c ignores -qm.ri with a warning
 #   qm_gpu_ri_benzene_jk    device contractions (cuBLAS) vs the CPU, exit 77 without device
 #   qm_gpu_ri_grad_benzene_* device 3-index RI gradient (cuda/qm_gpu_ri_grad.cu) vs the CPU (1e-10), exit 77 without device
+#   device tests run -gpu cuda, or -gpu rocm with CURCUMA_QM_GPU_BACKEND=rocm (check_qm_ri.py --gpu-backend; QM ROCm WP6)
 #   qm_gpu_ri_compact_*, qm_gpu_ri_emulation_* (Nov 2026, docs/QM_RI_GPU_2026-11.md) -qm.gpu_ri_kernel compact and
 #                           -qm.gpu_ri_emulation on: device J/K vs the CPU (1e-10), E vs PySCF or the CPU run (1e-9 Eh/atom)
 #   qm_gpu_ri_localk_refused -qm.ri_k_local with -gpu cuda: counted CPU fallback, -gpu_strict true stops

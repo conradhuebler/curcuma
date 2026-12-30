@@ -23,11 +23,12 @@ Double hybrids (WP12 stage 3, Claude Generated, Oct 31 2026): the scf mode also 
 Z-vector ("QM GPU FXC check", rel <= --tol-v), the XC response gradient ("QM GPU DH XC grad check", <= --tol-xcg), the
 PT2 2e part ("QM GPU DH PT2 2e check", <= --tol-2e) and, with RI-PT2, the 3-index part ("QM GPU DH RI grad check",
 <= --tol-2e). fallback --fallback-name NAME expects that name instead of qm_xc (--strict: exit code 3 naming it).
-Exit 77 (ctest SKIP) when no CUDA plugin / device is usable.
+Exit 77 (ctest SKIP) when no CUDA plugin / device is usable (--gpu rocm: also when the plugin lacks the entry point).
+--gpu (default cuda, or $CURCUMA_QM_GPU_BACKEND) selects the device backend of every device run.
 """
 import argparse, os, re, subprocess, sys, tempfile
 
-BACKEND = os.environ.get("CURCUMA_TEST_GPU", "cuda")  # GPU backend under test (cuda, sycl)
+BACKEND = os.environ.get("CURCUMA_TEST_GPU", os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"))  # GPU backend under test (cuda, rocm, sycl)
 
 BOHR_IN_ANGSTROM = 0.529177210903  # CODATA 2018, as src/core/units.h
 
@@ -55,7 +56,11 @@ ap.add_argument("--allow-fallback", default="")
 ap.add_argument("--dh", action="store_true")
 ap.add_argument("--fallback-name", default="qm_xc")
 ap.add_argument("--expect", action="append", default=[], help="regex the device run must print (Claude Generated, Dec 2026)")
+ap.add_argument("--gpu", default=BACKEND, choices=["cuda", "rocm", "sycl"])
 a = ap.parse_args()
+if a.gpu not in ("cuda", "rocm", "sycl"):  # a default from $CURCUMA_QM_GPU_BACKEND is not checked by choices
+    ap.error("--gpu / CURCUMA_QM_GPU_BACKEND must be cuda, rocm or sycl, not " + a.gpu)
+BACKEND = a.gpu
 a.curcuma, a.xyz = os.path.abspath(a.curcuma), os.path.abspath(a.xyz)
 work = tempfile.mkdtemp(prefix="qm_gpu_dft_")
 
@@ -85,9 +90,51 @@ def run(gpu, extra, env_extra=None, dump=False, threshold="1e-10"):
     return (float(m[-1].group(1)) if m else None), (int(it.group(1)) if it else None), g, txt, r.returncode
 
 
-def skip_check(txt):
+def plugin_lacks(entries):
+    """Entry points (without the curcuma_<gpu>_ prefix) that libcurcuma_<gpu>.so does not export; [] when the plugin
+    is not found next to --curcuma / in $CURCUMA_PLUGIN_DIR or nm is unavailable (the run decides then).
+    Claude Generated (Nov 2026, QM ROCm WP0)."""
+    lib = f"libcurcuma_{a.gpu}.so"
+    dirs = [os.environ.get("CURCUMA_PLUGIN_DIR", ""), os.path.dirname(os.path.realpath(a.curcuma))]
+    path = next((os.path.join(d, lib) for d in dirs if d and os.path.exists(os.path.join(d, lib))), None)
+    if path is None:
+        return []
+    try:
+        r = subprocess.run(["nm", "-D", "--defined-only", path], capture_output=True, text=True)
+    except OSError:
+        return []
+    if r.returncode != 0:
+        return []
+    have = {l.split()[-1] for l in r.stdout.splitlines() if l.strip()}
+    return [e for e in entries if f"curcuma_{a.gpu}_{e}" not in have]
+
+
+def skip_check(txt, marker=None):
+    # --gpu other than cuda (Claude Generated, Nov 2026, QM ROCm WP0): the device path did not run (marker missing,
+    # mode fallback has none) and the plugin lacks an entry point (reported by the run, or the XC entry not
+    # exported): the stage is not ported yet, skip. cuda is unchanged.
+    if a.gpu != "cuda" and (marker is None or marker not in txt):
+        m = re.search(r"no entry point (curcuma_\w+)", txt)
+        missing = ([m.group(1)] if m else []) + [f"curcuma_{a.gpu}_{e}" for e in plugin_lacks(["create_qm_xc_spin"])]
+        if missing:
+            print(f"plugin libcurcuma_{a.gpu}.so has no entry point {', '.join(missing)}: skipped")
+            sys.exit(77)
+    # Claude Generated (Nov 2026, QM ROCm WP7, WP9 item from WP5): with the device marker present, a part of the run can
+    # still have fallen back because the plugin lacks that part's entry point (as the qm_uhf/qm_fg/qm_ri scripts:
+    # skip). Only entries the plugin really does not export count (nm -D); a fallback whose entry point exists stays a
+    # failure (no_fallback). When the plugin cannot be inspected, the run's "no entry point" text decides.
+    if a.gpu != "cuda":
+        named = sorted(set(re.findall(rf"no entry point curcuma_{a.gpu}_(\w+)", txt)))
+        if named:
+            lacking = plugin_lacks(named)
+            inspected = plugin_lacks(["__curcuma_probe_no_such_entry__"]) != []  # [] = plugin or nm not available
+            missing = lacking if inspected else named
+            if missing:
+                print(f"plugin libcurcuma_{a.gpu}.so has no entry point "
+                      f"{', '.join('curcuma_' + a.gpu + '_' + e for e in missing)}: skipped")
+                sys.exit(77)
     if "not loadable" in txt or "no GPU plugin" in txt:
-        print("no usable CUDA device/plugin: skipped")
+        print(f"no usable {a.gpu.upper()} device/plugin: skipped")
         sys.exit(77)
 
 
@@ -235,7 +282,7 @@ elif a.mode == "opt":
             no_fallback(txt, "device -opt")
             if "2e=device" not in txt:  # CURCUMA_QM_SCF_TRACE line of every gradient
                 print(txt[-3000:])
-                sys.exit("the -gpu cuda -opt did not run the gradient on the device")
+                sys.exit(f"the -gpu {gpu} -opt did not run the gradient on the device")
         opt = os.path.join(d, "start.opt.xyz")
         if not os.path.exists(opt):
             print(txt[-3000:])

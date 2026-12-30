@@ -407,6 +407,13 @@ __global__ void gatherRowsKernel(const double* __restrict__ Wf, int n, const int
     Wg[k] = Wf[(size_t)idx[i] + (size_t)j * n];
 }
 
+/// Orbital products: Wf = s C (n x r, column-major) from the occupied orbitals of the resident SCF loop.
+__global__ void scaleCopyKernel(const double* __restrict__ C, double s, double* __restrict__ Wf, long long count)
+{
+    const long long k = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (k < count) Wf[k] = s * C[k];
+}
+
 /// Rank factor of a symmetric positive semidefinite P (row-major n x n): P = W W^T by pivoted Cholesky on the largest
 /// remaining diagonal element, W (n x r, column-major) with r ~ n_occ. False when r would exceed rmax or the factor does not
 /// reproduce P to 1e-11 (indefinite P): the caller keeps the full products. Same method as qmxc::factorDensityRank on the
@@ -1139,21 +1146,22 @@ public:
     {
         const size_t bytes = (size_t)m_nbf * m_nbf * sizeof(double);
         if (cudaMemcpy(m_P, P, bytes, cudaMemcpyHostToDevice) != cudaSuccess) return false;
+        m_factor_r = 0;
         prepareOrbitalProducts(P);
         struct OrbOff { int& r; ~OrbOff() { r = 0; } } orb_off { m_orb_r };
         if (!vxcDevice(m_P, m_V, out)) return false;
         return cudaMemcpy(V, m_V, bytes, cudaMemcpyDeviceToHost) == cudaSuccess;
     }
 
-    /// Orbital products of the meta-GGA V_xc (Dec 30, 2026, CURCUMA_QM_GPU_XC_ORB=0 switches it off): from the host density
+    /// Orbital products of the V_xc (Dec 30, 2026, CURCUMA_QM_GPU_XC_ORB=0 switches it off): from the host density
     /// P = W W^T (rank r ~ n_occ) the forward products run as [phi, d_k phi] W (n x r) instead of [phi, d_k phi] P (n x n);
     /// rho, grad rho, tau are the same sums over r orbitals (densityXCMetaKernel with ao = X = the orbital planes). The
-    /// result equals the P form to rounding. Only the host entry vxc() uses it; the FP32 phase keeps the P form.
+    /// result equals the P form to rounding. The resident loop hands its factor over instead (setOrbitalFactor). LDA/GGA
+    /// use the factor for X only, X = (phi W) W^T. The meta-GGA FP32 phase keeps the P form.
     void prepareOrbitalProducts(const double* P)
     {
         m_orb_r = 0;
-        static const bool off = [] { const char* e = std::getenv("CURCUMA_QM_GPU_XC_ORB"); return e && e[0] == '0'; }();
-        if (off || !m_mgga || m_low || m_fxc || m_spin) return;
+        if (orbitalsOff() || (m_mgga && m_low) || m_fxc || m_spin) return;
         const int n = m_nbf;
         const int rmax = (3 * n) / 5;
         std::vector<double> W;
@@ -1166,9 +1174,41 @@ public:
         m_orb_rmax = rmax;
     }
 
+    /// The density of the NEXT vxcDevice call is P = (s C)(s C)^T, C = n x r occupied orbitals on the device (column-major).
+    /// The resident SCF loop knows them, so no factorisation is needed. Claude Generated (Dec 30, 2026).
+    void setOrbitalFactor(const double* dC, int r, double s) override
+    {
+        m_factor_r = 0;
+        const int n = m_nbf;
+        const int rmax = (3 * n) / 5;
+        if (orbitalsOff() || m_fxc || m_spin || r < 1 || r >= rmax || r > m_xcol) return;
+        if (!m_Wf && (!alloc(&m_Wf, (size_t)n * rmax) || !alloc(&m_Wg, (size_t)n * rmax))) return;
+        const long long count = (long long)n * r;
+        scaleCopyKernel<<<g1((size_t)count), 256>>>(dC, s, m_Wf, count);
+        if (cudaGetLastError() != cudaSuccess) return;
+        m_factor_r = r;
+        m_orb_rmax = rmax;
+    }
+
+    static bool orbitalsOff()
+    {
+        static const bool off = [] { const char* e = std::getenv("CURCUMA_QM_GPU_XC_ORB"); return e && e[0] == '0'; }();
+        return off;
+    }
+
+    /// Whether a block of ns functions takes the orbital products: meta-GGA 4 r columns against 4 ns (kept below 0.6 ns,
+    /// as the host), LDA/GGA X = (phi W) W^T with 2 r ns against ns^2.
+    bool useOrbitals(int ns, int mode) const
+    {
+        if (m_orb_r <= 0 || mode != 0) return false;
+        return m_mgga ? !m_low && 5 * m_orb_r < 3 * ns : 2 * m_orb_r < ns;
+    }
+
     bool vxcDevice(const double* dP, double* dV, qmint::QMGpuXCScalars& out) override
     {
         const auto t0 = std::chrono::steady_clock::now();
+        if (m_factor_r > 0) m_orb_r = m_factor_r;
+        struct FactorOff { int &r, &f; bool own; ~FactorOff() { if (own) r = 0; f = 0; } } factor_off { m_orb_r, m_factor_r, m_factor_r > 0 };
         const int n = m_nbf;
         const int deriv = m_gga ? 1 : 0;
         const double one = 1.0, zero = 0.0;
@@ -1696,23 +1736,25 @@ private:
     /// The two products of a V_xc block, C = A B (op N: A = nk planes of phi, m_B x k; B = P, k x k) or C = A^T B (op T:
     /// A = phi, B = Y, both m_B x k). In the FP32 phase of the SCF (setFP32) the factors are rounded to FP32, multiplied
     /// and the product widened: the density, the functional and all sums stay FP64. Claude Generated (Dec 2026).
-    bool blockProduct(cublasOperation_t op, int m, int n, int k, const double* A, const double* B, int ldb, int nk, double* C, int ldc)
+    bool blockProduct(cublasOperation_t op, int m, int n, int k, const double* A, const double* B, int ldb, int nk, double* C, int ldc,
+                      cublasOperation_t opB = CUBLAS_OP_N)
     {
         const double one = 1.0, zero = 0.0;
         const size_t plane = (size_t)m_B * n;
         if (!m_low) {
             for (int s = 0; s < nk; ++s)
-                if (cublasDgemm(m_cublas, op, CUBLAS_OP_N, m, n, k, &one, A + s * plane, m_B, B, ldb, &zero, C + s * plane, ldc)
+                if (cublasDgemm(m_cublas, op, opB, m, n, k, &one, A + s * plane, m_B, B, ldb, &zero, C + s * plane, ldc)
                     != CUBLAS_STATUS_SUCCESS)
                     return false;
             return true;
         }
         const float onef = 1.0f, zerof = 0.0f;
-        const size_t nB = (size_t)ldb * n, nC = (size_t)ldc * n;
+        const size_t nB = (size_t)ldb * (opB == CUBLAS_OP_N ? n : k), nC = (size_t)ldc * n;
+        const size_t nA = (size_t)m_B * (op == CUBLAS_OP_N ? k : m);
         castKernel<double, float><<<g1(nB), 256>>>(B, m_fB, (long long)nB);
         for (int s = 0; s < nk; ++s) {
-            castKernel<double, float><<<g1(plane), 256>>>(A + s * plane, m_fA, (long long)plane);
-            if (cublasSgemm(m_cublas, op, CUBLAS_OP_N, m, n, k, &onef, m_fA, m_B, m_fB, ldb, &zerof, m_fC, ldc) != CUBLAS_STATUS_SUCCESS)
+            castKernel<double, float><<<g1(nA), 256>>>(A + s * plane, m_fA, (long long)nA);
+            if (cublasSgemm(m_cublas, op, opB, m, n, k, &onef, m_fA, m_B, m_fB, ldb, &zerof, m_fC, ldc) != CUBLAS_STATUS_SUCCESS)
                 return false;
             castKernel<float, double><<<g1(nC), 256>>>(m_fC, C + s * plane, (long long)nC);
         }
@@ -1737,7 +1779,7 @@ private:
             aoKernel<<<dim3(g1(g.count, 128), g.nsh), 128>>>(m_sh, m_pts, g.begin, g.count, deriv, g.ns, m_B, m_ao,
                                                          m_g_shells + g.sh_off, m_g_cols + g.sh_off, m_g_bstart + g.bstart_off,
                                                          m_g_mask + g.mask_off, g.nblk);
-        const bool orb = m_orb_r > 0 && mode == 0 && m_mgga;
+        const bool orb = useOrbitals(g.ns, mode);
         if (orb)
             m_orb_idx = m_g_idx + g.idx_off;
         else
@@ -1745,7 +1787,13 @@ private:
         if (cudaGetLastError() != cudaSuccess) return false;
         profile(0);
         if (m_mgga) return metaDensity(m_Ps, g.ns, g.begin, g.count, mode);
-        if (!blockProduct(CUBLAS_OP_N, g.count, g.ns, g.ns, m_ao, m_Ps, g.ns, 1, m_X, m_B)) return false;
+        if (orb) {  // X = (phi Wg) Wg^T; m_Y is free until combineKernel
+            gatherRowsKernel<<<g1((size_t)g.ns * m_orb_r), 256>>>(m_Wf, m_nbf, m_orb_idx, g.ns, m_orb_r, m_Wg);
+            if (cudaGetLastError() != cudaSuccess || !blockProduct(CUBLAS_OP_N, g.count, m_orb_r, g.ns, m_ao, m_Wg, g.ns, 1, m_Y, m_B)
+                || !blockProduct(CUBLAS_OP_N, g.count, g.ns, m_orb_r, m_Y, m_Wg, g.ns, 1, m_X, m_B, CUBLAS_OP_T))
+                return false;
+        } else if (!blockProduct(CUBLAS_OP_N, g.count, g.ns, g.ns, m_ao, m_Ps, g.ns, 1, m_X, m_B))
+            return false;
         profile(1);
         densityXCKernel<<<g1(g.count, 128), 128>>>(m_ao, m_X, g.ns, m_B, g.count, g.begin, m_w, m_terms, m_gga, m_rho_min, mode,
                                                    m_c0, m_cx, m_cy, m_cz, m_exw, m_ecw, m_ne, m_used, m_edens);
@@ -1841,7 +1889,7 @@ private:
     {
         const double one = 1.0, zero = 0.0;
         const long long plane = (long long)ns * m_B;
-        if (m_orb_r > 0 && mode == 0 && !m_low) {  // orbital products: Psi = [phi, d_k phi] Wg, r columns per plane
+        if (useOrbitals(ns, mode)) {  // orbital products: Psi = [phi, d_k phi] Wg, r columns per plane
             const int r = m_orb_r;
             const double* Wg = nullptr;
             if (ns == m_nbf && m_groups.empty())
@@ -2001,7 +2049,7 @@ private:
            *m_spoint = nullptr;
     // orbital products (Dec 30, 2026): P = Wf Wf^T, r = m_orb_r columns (0 = off), Wg = gathered rows of one group
     double *m_Wf = nullptr, *m_Wg = nullptr;
-    int m_orb_r = 0, m_orb_rmax = 0, m_xcol = 0;
+    int m_orb_r = 0, m_orb_rmax = 0, m_xcol = 0, m_factor_r = 0;
     const int* m_orb_idx = nullptr;
     int m_mgga = 0;          // meta-GGA (WP11 stage 3): m_X has 4 planes, m_ct the per-point v_tau coefficient
     double* m_ct = nullptr;
