@@ -119,6 +119,13 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(xc_ao_threshold, Double, 1.0e-12,
           "AO screening of the Kohn-Sham exchange-correlation part (lda/pbe/b3lyp; CPU and -gpu cuda): the grid points of every atom are sorted into compact blocks, and on each block only the shells whose basis functions or their first or second derivatives can reach this value (a rigorous bound from exponents and coefficients, AOEvaluator::shellRadii) enter density, V_xc and XC gradient. 0 = no screening, every block uses every function (the code path and results of before Oct 2026). Errors and timings: docs/QM_GPU_ROADMAP.md section 4.",
           "XC", {})
+    // Coarse-grid pre-SCF (Claude Generated, Dec 30, 2026)
+    PARAM(scf_pre_grid, String, "auto",
+          "Kohn-Sham closed shell: converge first on this coarse grid (a level name such as sg1 or a RADIALxANGULAR pair such as 35x110) to a loose density threshold, then continue from that density on the grid of -qm.grid until the usual convergence. The final energy and gradient are those of the -qm.grid grid; only the number of expensive iterations drops (the grid is the main cost of a meta-GGA iteration). off = one SCF on -qm.grid. auto (default) = sg1 for gqc-rxn-3c from 200 basis functions on (measured: 144 s to 81 s for a 51-atom Ru complex, same energy to 8 digits), off for every other method. Not used for open shell, periodic cells or a wavefunction restart.",
+          "XC", {})
+    PARAM(scf_pre_threshold, Double, 3.0e-2,
+          "||dP||_F at which the -qm.scf_pre_grid stage hands over to the final grid.",
+          "XC", {})
     // WP8 (Claude Generated, Oct 2026): grid response of the Kohn-Sham nuclear gradient
     PARAM(grid_response, Bool, true,
           "Kohn-Sham gradient (lda/pbe/b3lyp): true = include the derivative of the moving grid (points travel with their atom, Becke weight derivative; as ORCA/Q-Chem), the exact derivative of the energy curcuma computes, translationally invariant | false = basis-function part only (PySCF grad_response=False default); the error is the grid error of the gradient (measured in docs/DFT_ROADMAP/WP8_analytischer_gradient.md).",
@@ -676,6 +683,8 @@ private:
     // energy of one iteration share one grid pass.
     qmxc::XCFunctional m_xc;                 // a_x = 1, no XC for HF
     double m_xc_rho_threshold = 1.0e-12;     // -qm.xc_density_threshold
+    std::string m_scf_pre_grid = "auto";      // -qm.scf_pre_grid (Dec 2026)
+    double m_scf_pre_threshold = 3.0e-2;      // -qm.scf_pre_threshold
     double m_xc_ao_threshold = 1.0e-12;      // -qm.xc_ao_threshold (AO screening, Oct 2026; 0 = off)
     mutable qmgrid::BlockScreen m_xc_screen; // blocks and kept shells of the current grid (empty: no screening)
     mutable qmgrid::MolecularGrid m_xc_grid;

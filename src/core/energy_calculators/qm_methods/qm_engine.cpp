@@ -391,6 +391,9 @@ QMEngine::QMEngine(QMFunctional functional, const json& config)
     }
     if (config.contains("xc_density_threshold") && config["xc_density_threshold"].is_number())
         m_xc_rho_threshold = std::max(0.0, config["xc_density_threshold"].get<double>());
+    if (config.contains("scf_pre_grid") && config["scf_pre_grid"].is_string()) m_scf_pre_grid = config["scf_pre_grid"].get<std::string>();
+    if (config.contains("scf_pre_threshold") && config["scf_pre_threshold"].is_number())
+        m_scf_pre_threshold = config["scf_pre_threshold"].get<double>();
     if (config.contains("xc_ao_threshold") && config["xc_ao_threshold"].is_number())  // AO screening (Oct 2026)
         m_xc_ao_threshold = std::max(0.0, config["xc_ao_threshold"].get<double>());
     if (config.contains("scf_early_screening") && config["scf_early_screening"].is_number())
@@ -884,6 +887,29 @@ double QMEngine::Calculation(bool gradient)
         m_scf_tight_now = want_tight;
         m_scf_continue = continue_tight;
         m_scf_tight_done = false;
+        // -qm.scf_pre_grid (Claude Generated, Dec 30, 2026): a first SCF on a coarse grid to a loose density threshold, the
+        // final SCF then continues from that density on the real grid (the same mechanism as tightening a converged SCF)
+        const std::string pre_grid = m_scf_pre_grid != "auto" ? m_scf_pre_grid : (m_functional == QMFunctional::GQC && m_nbf >= 200 ? "sg1" : "off");
+        if (!continue_tight && !m_open_shell && isKohnSham() && pre_grid != "off" && !m_pbc && m_wf_restart.empty()
+            && pre_grid != m_grid_options.level) {
+            const std::string level = m_grid_options.level, convergence = m_scf_convergence;
+            const double threshold = m_scf_threshold;
+            m_grid_options.level = pre_grid;
+            m_scf_convergence = "density";
+            m_scf_threshold = m_scf_pre_threshold;
+            m_scf_tight_now = false;
+            invalidateXC();
+            const bool pre_ok = runSCF();
+            m_grid_options.level = level;
+            m_scf_convergence = convergence;
+            m_scf_threshold = threshold;
+            m_scf_tight_now = want_tight;
+            invalidateXC();
+            if (CurcumaLogger::get_verbosity() >= 2)
+                CurcumaLogger::info(fmt::format("QM: coarse-grid pre-SCF on {}: {} after {} iterations; continuing on {}", pre_grid,
+                                                pre_ok ? "converged" : "not converged", m_scf_iterations, level));
+            m_scf_continue = pre_ok;
+        }
         bool ok = m_open_shell ? runUSCF() : runSCF();  // stage 5b: UHF/UKS in qm_uscf.cpp
         m_scf_continue = false;
         m_stability_report = json::object();

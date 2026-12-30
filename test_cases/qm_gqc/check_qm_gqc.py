@@ -8,6 +8,7 @@ Claude Generated (Dec 2026). AI-generated, machine-tested.
   fd               fully assembled gradient of H2O (z of O, y of H) vs central differences at h = 0.002 and 0.001 A,
                    Richardson-extrapolated, 2e-7 Eh/Bohr
   fd_ri            as fd with -qm.ri jk (erf-fitted exchange gradient)
+  energy_pre, gradient_pre  with -qm.scf_pre_grid sg1 (closed shell; UKS ignores it)
   energy_gpu, gradient_gpu, energy_ri_gpu  as energy/gradient/energy_ri with -gpu cuda (XC and RI contractions on the device)
   refuse           cosx and -qm.gpu_scf are errors, not wrong numbers
 Usage: check_qm_gqc.py CURCUMA_EXE REFERENCE_JSON <check> [case]
@@ -52,11 +53,13 @@ def fail(msg):
     sys.exit(1)
 
 
-if check in ("energy", "gradient", "energy_gpu", "gradient_gpu"):
+if check in ("energy", "gradient", "energy_gpu", "gradient_gpu", "energy_pre", "gradient_pre"):
     gpu = check.endswith("_gpu")  # XC (V_xc, XC gradient) on the device, J/K and the rest on the host
-    check = check.replace("_gpu", "")
+    pre = check.endswith("_pre")  # -qm.scf_pre_grid sg1: coarse-grid first SCF, same final numbers
+    check = check.replace("_gpu", "").replace("_pre", "")
     c = ref[case]
-    r, dump = run(c["atoms"], c["charge"], ["-gpu", "cuda"] if gpu else [], tag=case + ("_gpu" if gpu else ""), spin=c.get("spin", 0))
+    extra = (["-gpu", "cuda"] if gpu else []) + (["-qm.scf_pre_grid", "sg1"] if pre else [])
+    r, dump = run(c["atoms"], c["charge"], extra, tag=case + ("_gpu" if gpu else "") + ("_pre" if pre else ""), spin=c.get("spin", 0))
     if not os.path.exists(dump):
         fail("no gradient dump; stdout tail: " + r.stdout[-400:])
     e, g = energy_and_gradient(dump)
