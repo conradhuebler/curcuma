@@ -172,7 +172,7 @@ The fixed-point range flag (`d_gfnff_fix_bad`) is a symbol per device and was re
 contribution on a helper (Coulomb tiles before, the compact D4 list and the list split new) was added as 0 instead of
 giving a NaN step. It is now read after the kernels of every helper. Not exercised with an injected fault.
 
-## (H, B) list of the hydrogen-bond coordination number on the device (Dec 26, 2026, not run yet)
+## (H, B) list of the hydrogen-bond coordination number on the device (Dec 26, 2026; run Dec 27)
 
 Port of the SYCL kernels (`k_hb_alpha_select_cu`, `k_hb_alpha_bonds_cu`), on by default without a cell, one or more devices.
 After a re-detection the triples stay on the device; it replaces their download, `rebuildBondHBData` and `updateHBAlphaPairs`
@@ -180,9 +180,16 @@ After a re-detection the triples stay on the device; it replaces their download,
 contribute until the CN pair list is rebuilt, the others round to zero in the fixed-point sums: the bits should not change.
 `-gfnff.dev_hb_alpha_device 0` = host.
 
-**State: compiled with nvcc 13.5 for one architecture on a machine without an NVIDIA GPU, never run, no time measured.** To check:
-- `ctest -R gfnff_gpu_tuned_ab` (switch `hb_alpha`: bitwise A/B and the route really taken), then `ctest -L gfnff_gpu`;
-- time: `-gfnff.dev_stepphase 1`, lines `HBXBSUB updateHBAlphaOnDevice` against `rebuildBondHBData` + `updateHBAlphaPairs`.
+**Run on 4x RTX A4500 (Dec 27, 2026, driver 610.57.04): default stays on.** `gfnff_gpu_tuned_ab` switch `hb_alpha` bitwise
+equal on all six systems without a cell, device route taken; `ctest -L gfnff_gpu` 47/49 (the two failures are
+`dev_cuda_hb_shared`, see TODO). Water boxes, four cards, all opt-ins with `dev_cuda_hb_xe 1`, not equilibrated:
+
+| atoms | list phases per refresh, host -> device | MD step 41-240, host -> device (median, n = 3) |
+|---|---|---|
+| 20736 | not read | 28.20 -> 26.05 ms |
+| 41472 | about 16.8 (8.2 + 8.6) -> 0.4 ms | 74.15 -> 69.95 ms |
+
+To switch off: `-gfnff.dev_hb_alpha_device 0` (host).
 
 ## Not done, not tested
 

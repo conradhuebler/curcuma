@@ -1162,10 +1162,9 @@ XtbGpuComputationalMethod::XtbGpuComputationalMethod(MethodType method, const js
                 pseudo = x->is_boolean() ? x->get<bool>()
                        : x->is_number()  ? x->get<double>() != 0.0
                        : (x->is_string() && (x->get<std::string>() == "true" || x->get<std::string>() == "1"));
-            bool pseudo64 = false;
-#ifdef USE_SYCL
-            pseudo64 = true;   // default on Intel GPUs from 250 basis functions on, docs/SQM_SYCL.md
+            bool pseudo64 = true;   // from 250 basis functions on: Intel GPUs, CUDA since Dec 28, 2026 (docs/SQM_SYCL.md)
             ctx->setPseudoFp64MinNao(scfval("scf_pseudo_diag_fp64") ? 0 : 250);
+#ifdef USE_SYCL
             if (!scfval("scf_pseudo_diag_max_dq")) ctx->setPseudoEarlyMaxDq(1.5);   // an explicit limit is taken as it is
 #endif
             if (const json* x = scfval("scf_pseudo_diag_fp64"))
@@ -1176,7 +1175,7 @@ XtbGpuComputationalMethod::XtbGpuComputationalMethod(MethodType method, const js
                                           static_cast<int>(scfnum("scf_pseudo_diag_max_steps", 12)), pseudo64);
         }
 
-        // Claude Generated (Dec 27, 2026): `-gpu_pair_kernels auto|on|off`, auto = on on Intel GPUs, off on CUDA (not measured there).
+        // Claude Generated (Dec 27, 2026): `-gpu_pair_kernels auto|on|off`, auto = on (CUDA since Dec 27, 2026).
         {
             const json* x = (config.contains("xtb") && config["xtb"].is_object() && config["xtb"].contains("gpu_pair_kernels"))
                 ? &config["xtb"]["gpu_pair_kernels"]
