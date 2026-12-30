@@ -8,8 +8,10 @@
 // Claude Generated (Nov 2026, QM ROCm WP6, docs/QM_ROCM_WP.md): HIP mirror of cuda/qm_gpu_ri_fit.cu.
 // Chunking, the two streams with pinned staging buffers and the trsm call are the CUDA ones. Changed: hip*
 // runtime names (cudaMallocHost -> hipHostMalloc), cublasDtrsm -> qmhip::trsm on one rocBLAS handle
-// (qmhip::createBlas: default math mode, atomics off), whose stream is switched per chunk as on CUDA; the
-// rocBLAS workspace is the handle's default (allocated on demand by rocBLAS). The host pack/unpack loops keep
+// (qmhip::createBlas: default math mode, atomics off). Since Dec 2026 (Claude Generated) one rocBLAS handle per
+// stream instead of one handle whose stream is switched per chunk as on CUDA: with the shared handle the device solve
+// of PEO8 (naux 2428, 10 chunks) gave a wrong B (SCF did not converge in 100 iterations) while one chunk (benzene) was
+// right; the handle's device workspace, shared by two streams in flight, is the presumed cause (not isolated further). The host pack/unpack loops keep
 // their `#pragma omp parallel for`: the hipcc rule of CMakeLists.txt passes no -fopenmp, so in this TU they run
 // serially (same result, the host part is slower than in the CUDA build only if nvcc compiles it with OpenMP).
 // Namespace qmhip. File names in the original description below refer to the CUDA originals.
@@ -47,7 +49,7 @@ void setWhyFit(char* why, int whylen, const std::string& s)
 }
 
 struct FitResources {
-    rocblas_handle h = nullptr;
+    rocblas_handle h[2] = { nullptr, nullptr };  ///< one handle per stream (Dec 2026, see the file header)
     hipStream_t s[2] = { nullptr, nullptr };
     double* dL = nullptr;
     double* dX[2] = { nullptr, nullptr };
@@ -59,8 +61,9 @@ struct FitResources {
             if (dX[k]) (void)hipFree(dX[k]);
             if (hX[k]) (void)hipHostFree(hX[k]);
         }
-        // the handle may still reference a stream: destroy it before the streams
-        destroyBlas(h);
+        // the handles may still reference a stream: destroy them before the streams
+        destroyBlas(h[0]);
+        destroyBlas(h[1]);
         for (int k = 0; k < 2; ++k)
             if (s[k]) (void)hipStreamDestroy(s[k]);
         if (dL) (void)hipFree(dL);
@@ -109,7 +112,6 @@ extern "C" int curcuma_rocm_qm_ri_lower_solve(double* T, int N, long ncol, const
         setWhyFit(why, whylen, b);
         return 0;
     }
-    if (createBlas(r.h) != rocblas_status_success) { setWhyFit(why, whylen, "rocblas_create_handle failed"); return 0; }
     if (hipMalloc(&r.dL, l_b) != hipSuccess) { setWhyFit(why, whylen, "device allocation failed"); return 0; }
     for (int k = 0; k < 2; ++k) {
         if (!createStream(r.s[k]) || hipMalloc(&r.dX[k], x_b) != hipSuccess
@@ -117,6 +119,7 @@ extern "C" int curcuma_rocm_qm_ri_lower_solve(double* T, int N, long ncol, const
             setWhyFit(why, whylen, "device/pinned allocation failed");
             return 0;
         }
+        if (createBlas(r.h[k], r.s[k]) != rocblas_status_success) { setWhyFit(why, whylen, "rocblas_create_handle failed"); return 0; }
     }
     if (hipMemcpy(r.dL, L, l_b, hipMemcpyHostToDevice) != hipSuccess) { setWhyFit(why, whylen, "metric upload failed"); return 0; }
     const double one = 1.0;
@@ -140,8 +143,7 @@ extern "C" int curcuma_rocm_qm_ri_lower_solve(double* T, int N, long ncol, const
             setWhyFit(why, whylen, "chunk upload failed");
             return 0;
         }
-        if (setStream(r.h, r.s[k]) != rocblas_status_success
-            || trsm(r.h, SIDE_RIGHT, FILL_LOWER, OP_T, DIAG_NON_UNIT, (int)wb, N, &one, r.dL, N, r.dX[k], (int)wb)
+        if (trsm(r.h[k], SIDE_RIGHT, FILL_LOWER, OP_T, DIAG_NON_UNIT, (int)wb, N, &one, r.dL, N, r.dX[k], (int)wb)
                 != rocblas_status_success) {
             setWhyFit(why, whylen, "rocblas_dtrsm failed");
             return 0;
@@ -156,4 +158,13 @@ extern "C" int curcuma_rocm_qm_ri_lower_solve(double* T, int N, long ncol, const
     if (!drain(0) || !drain(1)) { setWhyFit(why, whylen, "device metric solve failed (stream)"); return 0; }
     if (hipGetLastError() != hipSuccess) { setWhyFit(why, whylen, "HIP error after the metric solve"); return 0; }
     return 1;
+}
+
+// The same solve with -qm.gpu_ri_emulation (0 off, 1 on, 2 auto), signature of curcuma_cuda_qm_ri_lower_solve_v2.
+// Claude Generated (Dec 2026): rocBLAS has no FP64 emulation, so every request runs the native DTRSM above.
+extern "C" int curcuma_rocm_qm_ri_lower_solve_v2(double* T, int N, long ncol, const double* L, int device, int host_threads,
+                                                 int emulation, int* touched, char* why, int whylen)
+{
+    (void)emulation;
+    return curcuma_rocm_qm_ri_lower_solve(T, N, ncol, L, device, host_threads, touched, why, whylen);
 }

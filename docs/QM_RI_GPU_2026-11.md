@@ -240,7 +240,7 @@ branch binary (`build_feat`, commit `a6fea559`). "load" = 1-minute average at th
 
 - Any other GPU (only one RTX 5090): the emulation `auto` rule (FP32:FP64 > 4, cc >= 12) is untested on any other
   device; a card with fast FP64 (A100/H100/H200) was not run, there `auto` keeps native FP64.
-- ROCm and Vulkan: no RI port exists there; the ROCm plugin was not built (ABI raised to 31 for both).
+- ROCm (Dec 30, 2026): `curcuma_rocm_create_qm_ri_v2` (packed and column-compact tensor, `rocm/qm_hip_ri.hip`) and `curcuma_rocm_qm_ri_lower_solve_v2` exist; rocBLAS has no FP64 emulation, so `-qm.gpu_ri_emulation on|auto` runs native FP64 there and the device name says so; checked on one RX 9060 XT (benzene, PEO8: energy vs CPU below 1e-10 Eh, n = 3-4 timings in AIChangelog). Vulkan: no RI port.
 - Multi-GPU: the RI objects use one device (`-gpu_device`).
 - def2-TZVP and larger bases (only def2-SVP timed; correctness on benzene/PEO8/urea3-water8 def2-SVP in ctest);
   elements beyond H, C, N, O.
