@@ -70,123 +70,13 @@ bool evaluatePointSpin(const XCFunctional& f, bool gga, double rho_min, double r
 //   e_x,s  = C_x n^(4/3) F_erf(omega/(2 k_F)) g_x(w, u_x),     e_ss,s = rho_s eps_PW92(rho_s, zeta = 1) g_ss(w, u_ss);
 // opposite spin: e_os = rho eps_PW92(rho, zeta) - sum_s rho_s eps_PW92(rho_s, 1), times g_os(w_os, u_os) with
 //   x2_os = (x2_a + x2_b)/2,  w_os = (K (t_a + t_b) - 2 t_a t_b)/(K (t_a + t_b) + 2 t_a t_b).
-// For rho_a = rho_b it equals the closed-shell kernel of qm_xc_kernels.h (ctest qm_gqc_uks_kernel). Host only.
+// For rho_a = rho_b it equals the closed-shell kernel of qm_xc_kernels.h (ctest qm_gqc_uks_kernel). Shared with the device (qm_xc_spin_kernels.h).
 // ---------------------------------------------------------------------------------------------------------------
-namespace {
-
-struct GQCChannel {
-    double ex = 0.0, ss = 0.0;      ///< energy densities (exchange, same-spin correlation)
-    double dex[3] = { 0, 0, 0 };    ///< d/d(n, S, T)
-    double dss[3] = { 0, 0, 0 };
-    double x2 = 0.0, t = 0.0;       ///< reduced variables and their derivatives
-    double dx2[3] = { 0, 0, 0 };
-    double dt[3] = { 0, 0, 0 };
-    bool ok = false;
-};
-
-GQCChannel gqcChannel(double n, double S, double T, double rho_min)
-{
-    using namespace kern;
-    GQCChannel c;
-    if (!(n > rho_min)) return c;
-    const double Tf = T > kMGGATauFloor ? T : kMGGATauFloor;
-    double Sf = S > 0.0 ? S : 0.0;
-    if (Sf > 8.0 * n * Tf) Sf = 8.0 * n * Tf;
-    const Dual3 N = dvar(n, 0), SS = dvar(Sf, 1), TT = dvar(Tf, 2);
-    const double K = 0.6 * ::cbrt(36.0 * kPi * kPi * kPi * kPi);
-    const Dual3 n13 = dcbrt(N);
-    const Dual3 n53 = N * n13 * n13;
-    const Dual3 x2 = SS / (n53 * N);
-    const Dual3 t = 2.0 * TT / n53;
-    const Dual3 w = (K - t) / (K + t);
-    const Dual3 ux = kGQC_gx * x2 / (1.0 + kGQC_gx * x2);
-    const Dual3 uss = kGQC_gss * x2 / (1.0 + kGQC_gss * x2);
-    const Dual3 kf = dcbrt(6.0 * kPi * kPi * N);
-    const Dual3 a = kGQC_omega / (2.0 * kf);
-    const double Cx = -0.75 * ::cbrt(6.0 / kPi);
-    const Dual3 gx = 9.0 / 10.0 + (1944.0 / 961.0) * ux + (-3.0 / 19.0) * w + (1114.0 / 695.0) * w * ux
-        + (210.0 / 649.0) * w * w + (57.0 / 23.0) * ux * ux;
-    const Dual3 ex = Cx * N * n13 * gqcErfAttenuation(a) * gx;
-    const Dual3 rs = dcbrt(3.0 / (4.0 * kPi) / N);
-    const Dual3 eF = pw92GDual(rs, kPWF_A, kPWF_alpha1, kPWF_beta1, kPWF_beta2, kPWF_beta3, kPWF_beta4);
-    const Dual3 gss = 57.0 / 839.0 + (157.0 / 53.0) * uss + (-1057.0 / 209.0) * w + (-4009.0 / 673.0) * w * w
-        + (-1748.0 / 401.0) * uss * uss;
-    const Dual3 ss = N * eF * gss;
-    c.ex = ex.v;
-    c.ss = ss.v;
-    c.x2 = x2.v;
-    c.t = t.v;
-    for (int k = 0; k < 3; ++k) {
-        c.dex[k] = ex.d[k];
-        c.dss[k] = ss.d[k];
-        c.dx2[k] = x2.d[k];
-        c.dt[k] = t.d[k];
-    }
-    c.ok = true;
-    return c;
-}
-
-}  // namespace
-
 bool evaluatePointSpinMeta(const XCFunctional& f, double rho_min, double ra, double rb, double saa, double sbb, double ta,
                            double tb, double& ex, double& ec, double v[7])
 {
-    using namespace kern;
-    ex = ec = 0.0;
-    for (int k = 0; k < 7; ++k) v[k] = 0.0;
-    if (!(ra + rb >= rho_min) || !(ra + rb > 0.0)) return false;
-    double wx = 0.0, wc = 0.0;
-    for (const XCTerm& t : f.terms) {
-        if (t.kernel == XCKernel::GQC_X) wx += t.weight;
-        if (t.kernel == XCKernel::GQC_C) wc += t.weight;
-    }
-    // reference threshold of the repository for a spin channel
-    const double thr = 1.0e-13;
-    const GQCChannel A = gqcChannel(ra, saa, ta, thr), B = gqcChannel(rb, sbb, tb, thr);
-    // v layout: (ra, rb, saa, sab, sbb, ta, tb); channel index map (n, S, T) -> (0|1, 2|4, 5|6)
-    const int idx[2][3] = { { 0, 2, 5 }, { 1, 4, 6 } };
-    const GQCChannel* ch[2] = { &A, &B };
-    for (int s = 0; s < 2; ++s) {
-        if (!ch[s]->ok) continue;
-        ex += wx * ch[s]->ex;
-        ec += wc * ch[s]->ss;
-        for (int k = 0; k < 3; ++k) v[idx[s][k]] += wx * ch[s]->dex[k] + wc * ch[s]->dss[k];
-    }
-    if (wc != 0.0 && A.ok && B.ok) {
-        // opposite spin part
-        using namespace kern::spin;
-        const D5 RA = var(ra, 0), RB = var(rb, 1);
-        const D5 rho = RA + RB;
-        const D5 rs = dpow(3.0 / (4.0 * kPi * rho), 1.0 / 3.0);
-        const D5 z = (RA - RB) / rho;
-        const D5 one = cst(1.0);
-        const D5 eTot = rho * pw92Spin(rs, z);
-        const D5 eA = RA * pw92Spin(dpow(3.0 / (4.0 * kPi * RA), 1.0 / 3.0), one);
-        const D5 eB = RB * pw92Spin(dpow(3.0 / (4.0 * kPi * RB), 1.0 / 3.0), one);
-        const D5 eos = eTot - eA - eB;
-        const double K = 0.6 * ::cbrt(36.0 * kPi * kPi * kPi * kPi);
-        const double x2m = 0.5 * (A.x2 + B.x2);
-        const double den = 1.0 + kGQC_gos * x2m;
-        const double u = kGQC_gos * x2m / den, du_dx2m = kGQC_gos / (den * den);
-        const double tsum = A.t + B.t, tprod = A.t * B.t;
-        double wden = K * tsum + 2.0 * tprod;
-        if (wden < 1.0e-30) wden = 1.0e-30;
-        const double w = (K * tsum - 2.0 * tprod) / wden;
-        const double dw_dta = -4.0 * K * B.t * B.t / (wden * wden), dw_dtb = -4.0 * K * A.t * A.t / (wden * wden);
-        const double G = 1.0 + (-1037.0 / 492.0) * u + (2792.0 / 951.0) * w + (491.0 / 132.0) * w * w + (386.0 / 645.0) * u * u;
-        const double dG_dw = 2792.0 / 951.0 + 2.0 * (491.0 / 132.0) * w;
-        const double dG_du = -1037.0 / 492.0 + 2.0 * (386.0 / 645.0) * u;
-        const double dG_dx2a = dG_du * du_dx2m * 0.5, dG_dx2b = dG_dx2a;
-        const double dG_dta = dG_dw * dw_dta, dG_dtb = dG_dw * dw_dtb;
-        ec += wc * eos.v * G;
-        v[0] += wc * (eos.d[0] * G + eos.v * (dG_dx2a * A.dx2[0] + dG_dta * A.dt[0]));
-        v[1] += wc * (eos.d[1] * G + eos.v * (dG_dx2b * B.dx2[0] + dG_dtb * B.dt[0]));
-        v[2] += wc * eos.v * dG_dx2a * A.dx2[1];
-        v[4] += wc * eos.v * dG_dx2b * B.dx2[1];
-        v[5] += wc * eos.v * dG_dta * A.dt[2];
-        v[6] += wc * eos.v * dG_dtb * B.dt[2];
-    }
-    return true;
+    return kern::evaluatePointSpinMetaTerms(f.terms.data(), static_cast<int>(f.terms.size()), rho_min, ra, rb, saa, sbb, ta, tb,
+                                            ex, ec, v);
 }
 
 void buildVxcSpin(const qmgrid::MolecularGrid& grid, const qmgrid::AOEvaluator& ao, const Matrix& Pa, const Matrix& Pb,

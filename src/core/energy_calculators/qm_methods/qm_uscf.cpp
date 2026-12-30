@@ -301,7 +301,7 @@ bool QMEngine::gpuBuildJKSpin(qmint::QMGpuJK* dev, const Matrix& Pa, const Matri
 // -qm.gpu_xc off) or on a device error (counted qm_xc by gpuXCFailed; the CPU path runs from then on).
 bool QMEngine::gpuXCSpin(const Matrix& Pa, const Matrix& Pb, qmxc::XCResultSpin& out) const
 {
-    if (m_xc_frozen_grid || m_xc.needsTau() || !ensureGpuXC()) return false;  // no spin meta kernels on the device
+    if (m_xc_frozen_grid || !ensureGpuXC()) return false;  // spin meta-GGA V_xc on the device since Dec 30, 2026 (gradient: host)
     const auto t0 = std::chrono::steady_clock::now();
     const int n = m_nbf;
     const Matrix A = Pa, B = Pb;  // row-major, contiguous (symmetric: same as column-major)

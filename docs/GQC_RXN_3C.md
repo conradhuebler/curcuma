@@ -74,6 +74,10 @@ Profile of the host run (24 cores, `-qm.ri jk`): the V_xc build is the cost, 2.5
 
 `qm_gpu_xc.cu` (`prepareOrbitalProducts`, `gatherRowsKernel`, `factorDensityRankHost`): in the host entry `vxc()` of a meta-GGA the density is factored P = W W^T (pivoted Cholesky on the host, r ~ n_occ), and the forward products run as [phi, d_k phi] W (n x r) instead of [phi, d_k phi] P (n x n); `densityXCMetaKernel` is reused with ao = X = the orbital planes. Used when r <= 0.6 n and not in the FP32 phase; `CURCUMA_QM_GPU_XC_ORB=0` switches it off. RTX 5090, ED10, gqc-rxn-3c, `-qm.ri jk`: forward stage 15.7 s to 4.5 s, total 48.9 s to 36.9 s, energy -620.63107941 Eh unchanged, 24 SCF iterations both; tests `qm_gpu_dft_*` tpss/scan/gqc 42/42. The backward product (W = phi^T Y, 25 s) is unchanged.
 
+## CUDA: open-shell meta-GGA V_xc (Dec 30, 2026)
+
+The spin-polarised GQC kernel (`gqcChannel`, `evaluatePointSpinMetaTerms`) moved from `qm_xc_spin.cpp` into `qm_xc_spin_kernels.h` (host and device from one source); `qm_gpu_xc.cu` has `densitySpinMetaKernel` and `vxcSpinMeta` (per block [phi, d_k phi] Pa and Pb, then the four DGEMMs per spin as in the closed shell). UKS V_xc of GQC now runs on the device; the XC gradient of open-shell meta-GGAs stays on the host (`gradientSpin` returns false, `qm_uscf.cpp` keeps its host gate). O2 triplet (`-spin 2`, sg3): -151.91933924 Eh on the device and on the CPU; `ctest -L "qm_gpu_uhf|qm_uks|qm_gqc"` 96/96 (RTX 5090). Not measured: speed on a large radical, no AO screening or orbital products for open shell.
+
 ## What was not tested
 
 - Other grids than sg3 (99,590); molecules beyond these four; elements beyond Cl and I; Z 57-72 (guarded); anions; larger systems and timings.
