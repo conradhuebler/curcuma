@@ -353,16 +353,16 @@ struct LocalDensity::Impl {
         each(nb, [&](int k) { s[k] = a.flat(k).dot(b.flat(k)); });
         return std::accumulate(s.begin(), s.end(), 0.0);
     }
-    /// Inv = (C^T S C)^-1 = 1 - E + E^2 - E^3
+    /// Inv = (C^T S C)^-1 = 1 - E + E^2 - E^3. E is small, so V = Inv - 1 is made in FP32 (Ef, Vf, Wf) and added to 1 in FP64.
     void invert()
     {
-        each(nb, [&](int k) { Inv.zero(k); for (std::size_t i = 0; i < oo.rows[k].size(); ++i) Inv.tile(i, k) = -E.tile(i, k); });
+        each(nb, [&](int k) { copy(E, Ef, k); Vf.flat(k) = -Ef.flat(k); });
         for (int it = 0; it < 2; ++it) {   // V <- -E (1 + V)
-            each(nb, [&](int k) { D_.zero(k); for (std::size_t i = 0; i < oo.rows[k].size(); ++i) D_.tile(i, k) = -E.tile(i, k); });
-            multiply(D_, E, false, Inv, -1.0, false);
-            std::swap(D_, Inv);
+            each(nb, [&](int k) { Wf.flat(k) = -Ef.flat(k); });
+            multiply(Wf, Ef, false, Vf, -1.0, false);
+            std::swap(Wf.col, Vf.col);
         }
-        each(nb, [&](int k) { Inv.tile(oo.find(k, k), k).diagonal().array() += 1.0; });
+        each(nb, [&](int k) { Inv.flat(k) = Vf.flat(k).cast<double>(); Inv.tile(oo.find(k, k), k).diagonal().array() += 1.0; });
     }
     /// C <- C (C^T S C)^-1/2 by the series, only while E = C^T S C - 1 is above `limit`. Orbitals cut at the reach are not exactly orthonormal
     /// at the minimum of the energy: forcing them to be would undo a part of every correction. The metric is kept instead (Inv).
@@ -403,6 +403,7 @@ struct LocalDensity::Impl {
     Tiles B;            // occupied x occupied, all pairs with common rows
     Tiles Cr, Invr;
     TilesF X0;   // reference orbitals and the correction of the step before
+    TilesF Ef, Vf, Wf;   // invert()
     bool fixed = false;
     double taken = 0.0, before = 1.0e30;   // largest correction when the reference was taken, and of the step before
     Tiles D_, E, H, Inv;   // occupied x occupied
@@ -729,7 +730,7 @@ bool LocalDensity::begin(const LocalDensityInput& in, const Pairs& overlap)
     I.SCf.shape(I.wide, I.nao, I.no, &I.FC, 0);   // FC is needed before, these during the conjugate gradients
     I.SXf.shape(I.wide, I.nao, I.no, &I.FC, 1);
     for (TilesF* t : { &I.Ff, &I.Sf }) t->shape(I.ints, I.nao, I.nao);
-    I.Gf.shape(I.oo, I.no, I.no);
+    for (TilesF* t : { &I.Gf, &I.Ef, &I.Vf, &I.Wf }) t->shape(I.oo, I.no, I.no);
     for (Tiles* t : { &I.D_, &I.E, &I.H, &I.Inv, &I.Invr }) t->shape(I.oo, I.no, I.no);
     I.G.shape(I.oo, I.no, I.no, &I.E, 0);         // E is for orthonormalise(), G is done after H and Gf
     I.B.shape(I.meet, I.no, I.no);
@@ -785,7 +786,7 @@ void LocalDensity::release()
     Impl& I = *m;
     I.released = true;
     for (Tiles* t : { &I.Cr, &I.D_, &I.Invr, &I.S, &I.SC }) t->col.clear();
-    for (TilesF* t : { &I.X0, &I.Xf, &I.Rf, &I.Df, &I.Ff, &I.Sf, &I.Uf, &I.Gf, &I.SCf, &I.SXf, &I.Zf, &I.ADf, &I.Bf }) t->col.clear();
+    for (TilesF* t : { &I.X0, &I.Xf, &I.Rf, &I.Df, &I.Ff, &I.Sf, &I.Uf, &I.Gf, &I.SCf, &I.SXf, &I.Zf, &I.ADf, &I.Bf, &I.Ef, &I.Vf, &I.Wf }) t->col.clear();
 #ifdef __GLIBC__
     malloc_trim(0);   // the columns are too small to go back to the system on their own
 #endif

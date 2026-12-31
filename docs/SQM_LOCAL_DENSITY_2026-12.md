@@ -225,6 +225,17 @@ of the pieces and the block lists of a geometry. `LocalCgInput` gets `C`, `Inv`,
   on the host. An incremental form is untested.
 - Not run: SYCL with these kernels, more than one card, other cards than the A4500, longer MD. No ctest for the device path.
 
+## Orthonormalisation and density in FP32: increments only (Dec 31, 2026)
+
+Written as a change on the FP64 state of the step before, both phases tolerate FP32 (CPU probe, 2910 atoms, error against FP64): `E = E0 + X^T (S C) + (S C0)^T X`
+9e-8 Eh and 9e-8 Eh/Angstrom, `P = P0 + 2 [dC W C^T + C0 W dC^T + C0 dW C0^T]` 1e-6 Eh and 1e-6 Eh/Angstrom; same SCF steps, also at threshold 1e-7.
+
+- **On the card it does not pay (A4500, PCIe 3).** Device `S X` and `E` at 7320 atoms: 1.39 s (0.87 s transfers, `S C` alone is 192 MB per step, about 6.5 GB/s)
+  against 1.04 s on 8 CPU threads; dropping the second upload of `S C` would give about the CPU time (computed from the parts, not run). Not merged. The density
+  was not built on the device; an estimate from the same transfer rate puts its gain below 1 s at 7320 atoms. Resident FP64 state would remove most transfers.
+- **Kept: the inverse metric in FP32** (`V = Inv - 1`, `invert()`), on the CPU. Alternating, 3 runs each: 2910 atoms 6.49 to 6.40 s, 7320 atoms 17.20 to
+  17.00 s; energy within 6e-8 Eh, largest gradient component difference 6e-8 Eh/Angstrom.
+
 ## Charged systems
 
 Dec 28, 2026. The solver needs to know how many electron pairs belong to each piece (`planPieces()`):
