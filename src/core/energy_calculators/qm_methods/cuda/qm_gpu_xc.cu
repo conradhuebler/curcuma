@@ -77,6 +77,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -1008,6 +1009,151 @@ __global__ void castKernel(const A* __restrict__ a, B* __restrict__ b, long long
     if (k < count) b[k] = (B)a[k];
 }
 
+
+#if !defined(USE_SYCL) && defined(CUBLAS_VER_MAJOR) && CUBLAS_VER_MAJOR >= 13
+#define QMXC_INT8 1
+// ---------------------------------------------------------------------------------------------------------------------
+// Own integer-tensor-core products (-qm.gpu_xc_int8). Claude Generated (Dec 31, 2026). AI-generated, machine-tested on one RTX 5090.
+// The cuBLAS fixed-point emulation of DGEMM splits both operands on the FP64 units of the card (1/64 of FP32 on a consumer card):
+// in the meta-GGA V_xc that splitting was 48 % of the device time. Here the same scheme (error-free slicing of the operands into
+// 7-bit digits, products of digit pairs on the int8 tensor cores with int32 accumulation, recombination in FP64) with the digits
+// cut from the IEEE bit pattern by integer operations only.
+//   A_ik = 2^eA_i * sum_s a_s,ik 2^(-7(s+1)),  eA_i: exponent of the row maximum (inner index k), digits |a_s| <= 127 (sign-magnitude)
+//   (A B)_ij = 2^(eA_i + eB_j) * sum_g 2^(-7(g+2)) C_g,ij,   C_g = sum_{s+t=g} A_s B_t (int32),  g = 0 .. d-1 (pairs s+t >= d dropped)
+// For group g the pairs s = 0..g, t = g..0 are one GEMM over the concatenated inner index (B digits stored in reverse order).
+// Slicing scheme of Ozaki, Ogita, Oishi, Rump, Numer. Algorithms 59, 95-118 (2012), doi:10.1007/s11075-011-9478-1 (authors, title,
+// journal and pages checked against Crossref; the paper itself was not read, the code follows the scheme as described in the cuBLAS
+// documentation of the emulation and was verified numerically against native DGEMM).
+constexpr int kDigitBits = 7;
+
+__device__ __forceinline__ void digitsOf(double x, int e, int d, int8_t* dig)
+{
+    const uint64_t b = (uint64_t)__double_as_longlong(x);
+    const bool neg = (b >> 63) != 0;
+    const unsigned ex = (unsigned)((b >> 52) & 0x7ff);
+    const uint64_t m = ex == 0 ? 0ULL : ((b & 0xfffffffffffffULL) | (1ULL << 52));
+    const int sh = (int)ex - 1023 - 52 - e + kDigitBits * d;   // M = x 2^(-e) 2^(7d)
+    uint64_t M;
+    if (sh >= 0) M = sh > 10 ? ((1ULL << (kDigitBits * d)) - 1) : (m << sh);
+    else if (-sh >= 64) M = 0;
+    else M = (m + (1ULL << (-sh - 1))) >> (-sh);
+    const uint64_t cap = (1ULL << (kDigitBits * d)) - 1;
+    if (M > cap) M = cap;
+    for (int s = 0; s < d; ++s) {
+        const int v = (int)((M >> (kDigitBits * (d - 1 - s))) & 127);
+        dig[s] = (int8_t)(neg ? -v : v);
+    }
+}
+
+__device__ __forceinline__ int expOfMax(double amax)   // smallest e with amax < 2^e
+{
+    if (amax == 0.0) return 0;
+    int e;
+    frexp(amax, &e);
+    return e;
+}
+
+/// A of one plane (blockIdx.y): m rows (points), inner index k, element (i, kk) at A[i + kk lda]; out [plane][row][s][kpad].
+/// One block = 32 rows; coalesced reads over the rows, 4-byte writes of the digit tiles.
+__global__ void ozSplitRows(const double* A, int lda, long long planeStrideA, int m, int k, int kpad, int d, int8_t* out,
+                            long long planeStrideOut, int* expo, int expStride, int rowsLimit)
+{
+    __shared__ double smax[8][32];
+    __shared__ int8_t tile[8][32][36];
+    __shared__ int e_s[32];
+    const int tx = threadIdx.x & 31, ty = threadIdx.x >> 5;
+    const int row = blockIdx.x * 32 + tx;
+    const double* Ap = A + (size_t)blockIdx.y * planeStrideA;
+    int8_t* op = out + (size_t)blockIdx.y * planeStrideOut;
+    double mx = 0.0;
+    if (row < m) for (int kk = ty; kk < k; kk += 8) mx = fmax(mx, fabs(Ap[row + (size_t)kk * lda]));
+    smax[ty][tx] = mx;
+    __syncthreads();
+    if (ty == 0) {
+        double v = 0;
+        for (int t = 0; t < 8; ++t) v = fmax(v, smax[t][tx]);
+        e_s[tx] = expOfMax(v);
+        if (row < m) expo[(size_t)blockIdx.y * expStride + row] = e_s[tx];
+    }
+    __syncthreads();
+    const int e = e_s[tx];
+    for (int kk0 = 0; kk0 < kpad; kk0 += 32) {
+        for (int c = ty; c < 32; c += 8) {
+            const int kk = kk0 + c;
+            int8_t dig[8];
+            digitsOf((row < m && kk < k) ? Ap[row + (size_t)kk * lda] : 0.0, e, d, dig);
+            for (int s = 0; s < d; ++s) tile[s][tx][c] = dig[s];
+        }
+        __syncthreads();
+        const int r = threadIdx.x >> 3, c4 = (threadIdx.x & 7) * 4;
+        const int rr = blockIdx.x * 32 + r;
+        if (rr < rowsLimit)
+            for (int s = 0; s < d; ++s) {
+                const int w = (int)(uint8_t)tile[s][r][c4] | ((int)(uint8_t)tile[s][r][c4 + 1] << 8)
+                    | ((int)(uint8_t)tile[s][r][c4 + 2] << 16) | ((int)(uint8_t)tile[s][r][c4 + 3] << 24);
+                *(int*)(op + ((size_t)rr * d + s) * kpad + kk0 + c4) = w;
+            }
+        __syncthreads();
+    }
+}
+
+/// Columns j (inner index contiguous: element (kk, j) at B[kk + j ldb + plane planeStride]); nplanes planes appended along the inner
+/// index (plane pl at kk' = pl kpl + kk, kpl >= k, multiple of 32); out [j][s][nplanes kpl], reverse: digit s stored at d-1-s.
+/// One block of 256 threads per column (a warp per column left the card idle: 300 columns = 300 warps).
+__global__ void ozSplitCols(const double* B, int ldb, long long planeStride, int nplanes, int n, int k, int kpl, int d, int8_t* out,
+                            int* expo, int reverse)
+{
+    __shared__ double red[8];
+    const int j = blockIdx.x;
+    if (j >= n) return;
+    const int lane = threadIdx.x & 31, wid = threadIdx.x >> 5;
+    double mx = 0.0;
+    for (int pl = 0; pl < nplanes; ++pl) {
+        const double* col = B + (size_t)pl * planeStride + (size_t)j * ldb;
+        for (int kk = threadIdx.x; kk < k; kk += blockDim.x) mx = fmax(mx, fabs(col[kk]));
+    }
+    for (int o = 16; o; o >>= 1) mx = fmax(mx, __shfl_xor_sync(0xffffffff, mx, o));
+    if (lane == 0) red[wid] = mx;
+    __syncthreads();
+    mx = 0.0;
+    for (int w = 0; w < (int)(blockDim.x >> 5); ++w) mx = fmax(mx, red[w]);
+    const int e = expOfMax(mx);
+    if (threadIdx.x == 0) expo[j] = e;
+    const int K = nplanes * kpl;
+    for (int pl = 0; pl < nplanes; ++pl) {
+        const double* col = B + (size_t)pl * planeStride + (size_t)j * ldb;
+        for (int kk = 4 * threadIdx.x; kk < kpl; kk += 4 * blockDim.x) {   // kpl is a multiple of 32: 4 elements, one word per digit
+            int8_t dig[4][8];
+            for (int q = 0; q < 4; ++q) digitsOf(kk + q < k ? col[kk + q] : 0.0, e, d, dig[q]);
+            for (int s = 0; s < d; ++s) {
+                const int w = (int)(uint8_t)dig[0][s] | ((int)(uint8_t)dig[1][s] << 8) | ((int)(uint8_t)dig[2][s] << 16)
+                    | ((int)(uint8_t)dig[3][s] << 24);
+                *(int*)(out + ((size_t)j * d + (reverse ? d - 1 - s : s)) * K + pl * kpl + kk) = w;
+            }
+        }
+    }
+}
+
+/// C(i, j) (+)= 2^(eA_i + eB_j) sum_g 2^(-7(g+2)) C32[g][plane][i + j ldc32]; plane = blockIdx.y.
+__global__ void ozCombine(const int* C32, size_t groupStride, size_t planeStride32, int d, int m, int n, int ldc32, const int* ea,
+                          int rowsAlloc, const int* eb, double* C, int ldc, long long planeStrideC, int accumulate)
+{
+    const size_t idx = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= (size_t)m * n) return;
+    const int i = (int)(idx % m), j = (int)(idx / m);
+    const int* c = C32 + (size_t)blockIdx.y * planeStride32 + i + (size_t)j * ldc32;
+    double acc = 0.0;
+    // 2^(-7(g+2)) are exact powers of two: built from the exponent field, one multiplication each
+    for (int g = d - 1; g >= 0; --g)
+        acc += (double)c[g * groupStride] * __longlong_as_double((long long)(1023 - kDigitBits * (g + 2)) << 52);
+    acc = ldexp(acc, ea[(size_t)blockIdx.y * rowsAlloc + i] + eb[j]);
+    double* out = C + (size_t)blockIdx.y * planeStrideC + i + (size_t)j * ldc;
+    *out = accumulate ? *out + acc : acc;
+}
+#else
+#define QMXC_INT8 0
+#endif
+
 class QmGpuXCCuda final : public qmint::QMGpuXC {
 public:
     ~QmGpuXCCuda() override
@@ -1061,7 +1207,8 @@ public:
             if (qmgpu_emu::decideEmulation(s.fp64_emulation, device, m_cublas, note) && qmgpu_emu::setEmulation(m_cublas)) {
 #if defined(CUBLAS_VER_MAJOR) && CUBLAS_VER_MAJOR >= 13
                 cublasSetFixedPointEmulationMantissaControl(m_cublas, CUDA_EMULATION_MANTISSA_CONTROL_FIXED);
-                cublasSetFixedPointEmulationMaxMantissaBitCount(m_cublas, 44);
+                cublasSetFixedPointEmulationMaxMantissaBitCount(m_cublas, std::max(24, std::min(60, s.fp64_emulation_bits)));
+                m_emu_bits = std::max(24, std::min(60, s.fp64_emulation_bits));
 #endif
                 m_emulated = true;
             }
@@ -1070,6 +1217,7 @@ public:
         cudaDeviceProp prop{};
         cudaGetDeviceProperties(&prop, device >= 0 ? device : 0);
         m_name = std::string("cuda:") + prop.name;
+        m_cc_major = prop.major;
         m_sms = prop.multiProcessorCount > 0 ? prop.multiProcessorCount : 16;
 
         const size_t np = (size_t)m_npts, nb = (size_t)m_nbf;
@@ -1152,6 +1300,12 @@ public:
                 && up(&m_g_mask, m_h_mask.data(), m_h_mask.size());
         }
         if (!ok) { why = "device allocation of the grid blocks failed"; return false; }
+#if QMXC_INT8
+        // -qm.gpu_xc_int8 on|auto (auto: with the emulation): meta-GGA only, compute capability >= 8 (int8 tensor cores)
+        if (m_mgga && !m_spin && !m_fxc && (s.fp64_int8 == 1 || (s.fp64_int8 == 2 && m_emulated)) && m_cc_major >= 8) {
+            if (allocInt8((s.fp64_emulation_bits + 5) / 6)) m_int8 = true;
+        }
+#endif
         return cudaGetLastError() == cudaSuccess;
     }
 
@@ -1375,7 +1529,8 @@ public:
             out += sc;
         }
         if (m_nlow > 0) out += "; " + std::to_string(m_nlow) + " builds with FP32 products";
-        if (m_emulated) out += "; FP64 products emulated (44 bits)";
+        if (m_emulated) out += "; FP64 products emulated (" + std::to_string(m_emu_bits) + " bits)";
+        if (m_int8) out += "; own int8 products (" + std::to_string(m_digits) + " digits of 7 bits)";
         if (m_cache_groups > 0) {
             char ca[96];
             std::snprintf(ca, sizeof ca, "; AO values of %d groups kept (%.1f MB)", m_cache_groups, m_cache_bytes / 1.0e6);
@@ -1900,6 +2055,65 @@ private:
         return pairDensity(m_P, m_P2, m_nbf, begin, count, mode);
     }
 
+#if QMXC_INT8
+    /// C_p = A_p B for p < planes (A_p: m x k, ld m_B, plane stride planeStrideA; B: k x n, ld ldb; C_p: ld ldc, plane stride
+    /// planeStrideC) by the integer pipeline of ozSplitRows/ozSplitCols/ozCombine. Claude Generated (Dec 31, 2026).
+    bool ozProductNN(const double* A, long long planeStrideA, int planes, int m, int k, const double* B, int ldb, int n, double* C,
+                     int ldc, long long planeStrideC)
+    {
+        const int d = m_digits, kpad = (k + 31) / 32 * 32, m4 = (m + 3) / 4 * 4, n4 = (n + 3) / 4 * 4;
+        const long long cs = (long long)m4 * n4, strideA = (long long)m_B * d * kpad;
+        ozSplitRows<<<dim3((m4 + 31) / 32, planes), 256>>>(A, m_B, planeStrideA, m, k, kpad, d, m_oz_As, strideA, m_oz_ea, m_B, m4);
+        ozSplitCols<<<n, 256>>>(B, ldb, 0, 1, n, k, kpad, d, m_oz_Bs, m_oz_eb, 1);
+        const int one32 = 1, zero32 = 0;
+        for (int g = 0; g < d; ++g)
+            if (cublasGemmStridedBatchedEx(m_cublas, CUBLAS_OP_T, CUBLAS_OP_N, m4, n4, (g + 1) * kpad, &one32, m_oz_As, CUDA_R_8I,
+                                           d * kpad, strideA, m_oz_Bs + (size_t)(d - 1 - g) * kpad, CUDA_R_8I, d * kpad, 0, &zero32,
+                                           m_oz_C32 + (size_t)g * planes * cs, CUDA_R_32I, m4, cs, planes, CUBLAS_COMPUTE_32I,
+                                           CUBLAS_GEMM_DEFAULT) != CUBLAS_STATUS_SUCCESS)
+                return false;
+        ozCombine<<<dim3(g1((size_t)m * n), planes), 256>>>(m_oz_C32, (size_t)planes * cs, (size_t)cs, d, m, n, m4, m_oz_ea, m_B,
+                                                            m_oz_eb, C, ldc, planeStrideC, 0);
+        return cudaGetLastError() == cudaSuccess;
+    }
+
+    /// The four-plane V_xc sum of metaVxcProduct needs int32 headroom: d slices x 4 m_B inner terms of at most 127^2.
+    bool ozApplicableTN() const { return (double)m_digits * 4.0 * m_B * 16129.0 < 2.0e9; }
+
+    /// W (ns x ns) (+)= sum_p A_p^T Y_p over four planes (A_p, Y_p: count x ns, ld m_B, plane stride planeStride); the planes are
+    /// appended along the inner index. Claude Generated (Dec 31, 2026).
+    bool ozProductTN(const double* A, const double* Y, long long planeStride, int count, int ns, double* W, bool accumulate)
+    {
+        const int d = m_digits, kpl = (count + 31) / 32 * 32, K = 4 * kpl, n4 = (ns + 3) / 4 * 4;
+        const long long cs = (long long)n4 * n4;
+        ozSplitCols<<<ns, 256>>>(A, m_B, planeStride, 4, ns, count, kpl, d, m_oz_As, m_oz_ea, 0);
+        ozSplitCols<<<ns, 256>>>(Y, m_B, planeStride, 4, ns, count, kpl, d, m_oz_Bs, m_oz_eb, 1);
+        const int one32 = 1, zero32 = 0;
+        for (int g = 0; g < d; ++g)
+            if (cublasGemmEx(m_cublas, CUBLAS_OP_T, CUBLAS_OP_N, n4, n4, (g + 1) * K, &one32, m_oz_As, CUDA_R_8I, d * K,
+                             m_oz_Bs + (size_t)(d - 1 - g) * K, CUDA_R_8I, d * K, &zero32, m_oz_C32 + (size_t)g * cs, CUDA_R_32I, n4,
+                             CUBLAS_COMPUTE_32I, CUBLAS_GEMM_DEFAULT) != CUBLAS_STATUS_SUCCESS)
+                return false;
+        ozCombine<<<dim3(g1((size_t)ns * ns), 1), 256>>>(m_oz_C32, (size_t)cs, 0, d, ns, ns, n4, m_oz_ea, 0, m_oz_eb, W, ns, 0,
+                                                         accumulate ? 1 : 0);
+        return cudaGetLastError() == cudaSuccess;
+    }
+
+    /// Buffers of the integer products for the largest block (X products and the four-plane sum share them).
+    bool allocInt8(int digits)
+    {
+        m_digits = std::max(4, std::min(8, digits));
+        const size_t ncol = (size_t)std::max(1, m_xcol), kx = (ncol + 31) / 32 * 32, n4 = (ncol + 3) / 4 * 4, B = (size_t)m_B;
+        const size_t d = (size_t)m_digits;
+        const size_t a_bytes = std::max(4 * B * d * kx, n4 * d * 4 * B), b_bytes = std::max(n4 * d * kx, n4 * d * 4 * B);
+        const size_t c_ints = std::max(4 * d * B * n4, d * n4 * n4);
+        m_oz_As = nullptr; m_oz_Bs = nullptr; m_oz_ea = nullptr; m_oz_eb = nullptr; m_oz_C32 = nullptr;
+        const bool ok = alloc(&m_oz_As, a_bytes) && alloc(&m_oz_Bs, b_bytes) && alloc(&m_oz_ea, std::max(4 * B, n4))
+            && alloc(&m_oz_eb, n4) && alloc(&m_oz_C32, c_ints);
+        return ok;
+    }
+#endif
+
     /// Meta-GGA (WP11 stage 3): [X, DP_x, DP_y, DP_z] = [phi, d_x phi, d_y phi, d_z phi] P (one strided-batched
     /// GEMM over the four consecutive AO planes, P (ns x ns) shared), then the per-point functional with tau.
     /// ns = columns of the block (n, or the kept functions of a screened group). Claude Generated (Oct 2026).
@@ -1916,6 +2130,11 @@ private:
                 gatherRowsKernel<<<g1((size_t)ns * r), 256>>>(m_Wf, m_nbf, m_orb_idx, ns, r, m_Wg);
                 Wg = m_Wg;
             }
+#if QMXC_INT8
+            if (m_int8) {
+                if (!ozProductNN(m_ao, plane, 4, count, ns, Wg, ns, r, m_X, m_B, (long long)r * m_B)) return false;
+            } else
+#endif
             if (cublasDgemmStridedBatched(m_cublas, CUBLAS_OP_N, CUBLAS_OP_N, count, r, ns, &one, m_ao, m_B, plane, Wg, ns, 0,
                                           &zero, m_X, m_B, (long long)r * m_B, 4) != CUBLAS_STATUS_SUCCESS)
                 return false;
@@ -1927,6 +2146,10 @@ private:
         }
         if (m_low) {
             if (!blockProduct(CUBLAS_OP_N, count, ns, ns, m_ao, P, ns, 4, m_X, m_B)) return false;
+#if QMXC_INT8
+        } else if (m_int8) {
+            if (!ozProductNN(m_ao, plane, 4, count, ns, P, ns, ns, m_X, m_B, plane)) return false;
+#endif
         } else if (cublasDgemmStridedBatched(m_cublas, CUBLAS_OP_N, CUBLAS_OP_N, count, ns, ns, &one, m_ao, m_B, plane, P, ns, 0,
                                              &zero, m_X, m_B, plane, 4) != CUBLAS_STATUS_SUCCESS)
             return false;
@@ -1959,6 +2182,9 @@ private:
             castKernel<float, double><<<g1((size_t)ns * ns), 256>>>(m_fC, Wb, (long long)ns * ns);
             return cudaGetLastError() == cudaSuccess;
         }
+#if QMXC_INT8
+        if (m_int8 && ozApplicableTN()) return ozProductTN(m_ao, m_Y, (long long)plane, count, ns, Wb, accumulate);
+#endif
         for (int k = 0; k < 4; ++k)
             if (cublasDgemm(m_cublas, CUBLAS_OP_T, CUBLAS_OP_N, ns, ns, count, &one, m_ao + k * plane, m_B, m_Y + k * plane, m_B,
                             (k == 0 && !accumulate) ? &zero : &one, Wb, ns) != CUBLAS_STATUS_SUCCESS)
@@ -2053,7 +2279,13 @@ private:
     }
 
     cublasHandle_t m_cublas = nullptr;
+    int m_emu_bits = 44;       // mantissa bits of the emulation
     bool m_emulated = false;   // FP64 products of V_xc emulated (-qm.gpu_xc_emulation)
+    int m_cc_major = 0;
+    bool m_int8 = false;       // own integer-tensor-core products (-qm.gpu_xc_int8)
+    int m_digits = 8;          // 7-bit digits per operand of those products
+    int8_t *m_oz_As = nullptr, *m_oz_Bs = nullptr;
+    int *m_oz_ea = nullptr, *m_oz_eb = nullptr, *m_oz_C32 = nullptr;
     std::vector<void*> m_owned;
     std::vector<int> m_bf_atom;
     DevShells m_sh{};
