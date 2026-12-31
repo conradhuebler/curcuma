@@ -71,6 +71,7 @@
 #include "../qm_xc_kernels.h"
 #include "../qm_xc_spin_kernels.h"
 
+#include "qm_gpu_emulation.cuh"
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 
@@ -1050,6 +1051,22 @@ public:
         for (int sh = 0; sh < m_nshell; ++sh)
             for (int w = 0; w < s.sh_out_width[sh]; ++w) m_bf_atom[s.sh_out_first[sh] + w] = s.sh_atom[sh];
         if (cublasCreate(&m_cublas) != CUBLAS_STATUS_SUCCESS) { why = "cublasCreate failed"; return false; }
+#if !defined(USE_SYCL)
+        // Claude Generated (Dec 31, 2026): -qm.gpu_xc_emulation. FP64 products of cuBLAS by fixed-point emulation on the integer tensor
+        // cores (CUDA 13; consumer cards run FP64 at 1/64 of FP32). Fixed 44 mantissa bits: E_elec equals the native value to 1e-11 Eh
+        // (ED10, ED14; 32 bits 6e-9 Eh, 24 bits 1.6e-6 Eh); the cuBLAS dynamic choice needs many slices on AO data and is slower
+        // than native FP64.
+        if (s.fp64_emulation != 0) {
+            std::string note;
+            if (qmgpu_emu::decideEmulation(s.fp64_emulation, device, m_cublas, note) && qmgpu_emu::setEmulation(m_cublas)) {
+#if defined(CUBLAS_VER_MAJOR) && CUBLAS_VER_MAJOR >= 13
+                cublasSetFixedPointEmulationMantissaControl(m_cublas, CUDA_EMULATION_MANTISSA_CONTROL_FIXED);
+                cublasSetFixedPointEmulationMaxMantissaBitCount(m_cublas, 44);
+#endif
+                m_emulated = true;
+            }
+        }
+#endif
         cudaDeviceProp prop{};
         cudaGetDeviceProperties(&prop, device >= 0 ? device : 0);
         m_name = std::string("cuda:") + prop.name;
@@ -1358,6 +1375,7 @@ public:
             out += sc;
         }
         if (m_nlow > 0) out += "; " + std::to_string(m_nlow) + " builds with FP32 products";
+        if (m_emulated) out += "; FP64 products emulated (44 bits)";
         if (m_cache_groups > 0) {
             char ca[96];
             std::snprintf(ca, sizeof ca, "; AO values of %d groups kept (%.1f MB)", m_cache_groups, m_cache_bytes / 1.0e6);
@@ -2035,6 +2053,7 @@ private:
     }
 
     cublasHandle_t m_cublas = nullptr;
+    bool m_emulated = false;   // FP64 products of V_xc emulated (-qm.gpu_xc_emulation)
     std::vector<void*> m_owned;
     std::vector<int> m_bf_atom;
     DevShells m_sh{};

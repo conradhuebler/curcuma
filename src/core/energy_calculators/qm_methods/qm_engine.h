@@ -201,6 +201,9 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(gpu_xc_fp32, String, "auto",
           "With gpu_xc (closed shell, AO screening): matrix products of V_xc in FP32 while ||dP||_F >= gpu_fp32_switch; density, functional, sums and the last SCF steps stay FP64. on | off | auto (default) = on with -gpu sycl from 150 basis functions, off on the other backends (not measured there); gpu_eri_precision fp64 also switches auto off. Cold starts only.",
           "Performance", {})
+    PARAM(gpu_xc_emulation, String, "off",
+          "With gpu_xc on CUDA (CUDA 13): the FP64 matrix products of V_xc by cuBLAS fixed-point emulation on the integer tensor cores, 44 mantissa bits (Claude Generated, Dec 31, 2026; AI-generated, machine-tested on one RTX 5090 only; docs/GQC_RXN_3C.md). off (default) = native FP64 | on | auto = on on a device with FP32:FP64 > 4 and compute capability >= 12. gqc-rxn-3c ED14: 43.5 to 20.6 s, energy equal to the native value to 1e-11 Eh; not bitwise reproducible (the native device V_xc is not either); not used on SYCL and ROCm.",
+          "Performance", {})
     PARAM(gpu_xc_ao_cache, Double, -1.0,
           "With gpu_xc (AO screening): share of the free device memory (0 - 0.9) that keeps AO values between the SCF steps; 0 = off, -1 (default) = 0.3 with -gpu sycl, 0 on the other backends (not measured there). gpu_xc_max_memory_mb limits it further.",
           "Performance", {})
@@ -876,6 +879,7 @@ private:
     std::string m_gpu_xc = "auto";
     double m_gpu_xc_max_memory_mb = 0.0;
     int m_gpu_xc_block_points = 0;
+    std::string m_gpu_xc_emulation = "off";   // off | on | auto (-qm.gpu_xc_emulation, Dec 31 2026)
     std::string m_gpu_xc_fp32 = "auto";       // on | off | auto (-qm.gpu_xc_fp32)
     double m_gpu_xc_ao_cache = -1.0;          // share of the free device memory, < 0 = backend default
     mutable std::unique_ptr<qmint::QMGpuXC> m_gpu_xc_obj;
