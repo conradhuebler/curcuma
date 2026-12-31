@@ -66,13 +66,10 @@ constexpr int gradGroup(int LA, int LB, int LC, int LD)
         if (nab % ng == 0 && gradState(LA, LB, LC, LD, ng) <= QM_GSTATE) return ng;
     return 1;
 }
-/// One orientation per unordered pair of classes: the higher L on the bra side. Classes: s, p, d, and part of those with one f shell.
+/// One orientation per unordered pair of classes: the higher L on the bra side. Classes: s, p, d, and at most one f shell.
 constexpr bool gradClass(int LA, int LB, int LC, int LD)
 {
     if (LA > 3 || LB > 3 || LC > 3 || LD > 3 || (LA == 3) + (LB == 3) + (LC == 3) + (LD == 3) > 1) return false;
-    // f: only up to a total of 6 (the other three shells up to 3): 72 % of the one-f time of caffeine/def2-TZVP; all 54
-    // classes make the plugin too large to link (kernel code beyond the 2 GiB reach of the x86 relocations)
-    if ((LA == 3 || LB == 3 || LC == 3 || LD == 3) && LA + LB + LC + LD > 6) return false;
     const int x = LA + LB, y = LC + LD;
     return x > y || (x == y && LA * 4 + LB <= LC * 4 + LD);
 }
