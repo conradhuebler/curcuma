@@ -80,15 +80,15 @@ The spin-polarised GQC kernel (`gqcChannel`, `evaluatePointSpinMetaTerms`) moved
 
 ## CUDA: FP64 products by fixed-point emulation (Dec 31, 2026, opt-in)
 
-`CURCUMA_QM_GPU_FP64_EMU=1` sets the cuBLAS handle of the device V_xc to fixed-point emulation of DGEMM (CUDA 13, integer tensor
-cores; consumer cards run FP64 at 1/64 of FP32). `CURCUMA_QM_GPU_FP64_EMU_BITS` sets the mantissa bits (default 44; the cuBLAS
+`-qm.gpu_xc_emulation on|auto` (default `off`; plugin ABI 73) sets the cuBLAS handle of the device V_xc to fixed-point emulation of DGEMM (CUDA 13, integer tensor
+cores; consumer cards run FP64 at 1/64 of FP32); `auto` = FP32:FP64 above 4 and compute capability >= 12, as `-qm.gpu_ri_emulation auto`. Fixed 44 mantissa bits (the cuBLAS
 dynamic choice needs many slices on AO data and was slower than native FP64: ED10 68 s). RTX 5090, `-qm.ri jk -qm.grid sg3
 -threads 24`, one run each: ED10 12.9 s (native device 27.3 s, CPU 22.1 s), ED14 20.6 s (native 43.5 s, CPU 42.0 s). The
 final E_elec equals the native device value to 1e-11 Eh at 40 and 44 bits (ED10, ED14); 32 bits differs by 6e-9 Eh, 24 bits by
 1.6e-6 Eh. Only the V_xc handle is switched; the RI-JK products, the tau rank update and the host parts are unchanged
 (a quarter of the remaining device kernel time of ED14 is the lower-triangle update kernel). `ctest -L "qm_gqc_gpu|qm_gpu_dft|qm_gpu_uhf"`
-with the switch: 125 of 126 at 44 bits (the one red test, `qm_gpu_dft_scf_benzene_pbe_jengine`, passes alone, twice; cause
-unknown); at 40 bits two double-hybrid gradient tests missed their 1e-11 limit (F_xc build 1.07e-11). Not on by default (operator
+with the switch (set as an environment variable of the first version): 125 of 126 at 44 bits (the one red test, `qm_gpu_dft_scf_benzene_pbe_jengine`, fails in 3 of about 12 runs with 23 instead of 17 SCF iterations at an equal energy,
+natively 0 of 9; both are not bitwise reproducible between runs, 1e-11 Eh in dE, so an SCF path near a threshold can flip); at 40 bits two double-hybrid gradient tests missed their 1e-11 limit (F_xc build 1.07e-11). Gradient ED10 (`-gradient`, `-qm.ri jk`, `-qm.gpu_ri_emulation auto`): 2.2e-11 Eh/Bohr from the CPU, native card 2.6e-11 (one run); the 18 `qm_gqc_gpu` tests incl. CH3 and O2 pass with it. Not on by default (operator
 decision), not compiled with SYCL, not run on other cards or CUDA versions.
 
 With `-qm.gpu_ri_emulation on|auto` (existing switch of the RI-JK products, [QM_RI_GPU_2026-11.md](QM_RI_GPU_2026-11.md)) on top: ED14 19.5 s (`on`)
