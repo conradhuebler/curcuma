@@ -35,6 +35,7 @@ if(Python3_Interpreter_FOUND)
             set_tests_properties(qm_gqc_gpu_gradient_${_mol} PROPERTIES TIMEOUT 900 LABELS "qm_gqc;qm_gqc_gpu;gpu")
             if(NOT USE_CUDA)
                 set_tests_properties(qm_gqc_gpu_energy_${_mol} qm_gqc_gpu_energy_ri_${_mol} qm_gqc_gpu_gradient_${_mol}
+                    qm_gqc_gpu_energy_ri_overlap_${_mol} qm_gqc_gpu_energy_ri_int8_${_mol}
                     PROPERTIES ENVIRONMENT "CURCUMA_TEST_GPU=sycl" RESOURCE_LOCK gpu)
             endif()
         endif()
