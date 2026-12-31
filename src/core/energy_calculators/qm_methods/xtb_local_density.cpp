@@ -41,6 +41,16 @@ using Mat = Eigen::MatrixXd;
 using View = Eigen::Map<Eigen::MatrixXd>;
 using CView = Eigen::Map<const Eigen::MatrixXd>;
 
+/// Numbers below the smallest normal float count as zero in this thread while this object lives. The blocks far from an orbital hold such
+/// numbers, and the processor takes about a hundred cycles for each of them: the FP32 kernel ran at a fifth of its rate. Claude Generated.
+struct FlushSubnormals {
+#ifdef CURCUMA_SIMD_X86
+    const unsigned csr = _mm_getcsr();
+    FlushSubnormals() { _mm_setcsr(csr | 0x8040); }   // FTZ and DAZ
+    ~FlushSubnormals() { _mm_setcsr(csr); }
+#endif
+};
+
 /// Which blocks of rows each block column has.
 struct Pattern {
     int nb = 0;
@@ -154,6 +164,7 @@ struct LocalDensity::Impl {
 #pragma omp parallel num_threads(std::max(1, in.threads))
         {
             MklThreadScope one(1);
+            const FlushSubnormals flush;
 #pragma omp for schedule(dynamic, 1)
             for (int k = 0; k < count; ++k) { try { f(k); } catch (...) { bad = true; } }
         }

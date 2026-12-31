@@ -154,11 +154,35 @@ Threads, before the changes of the time per step (gfn2, energy only, one thread 
 | 2910 atoms, local | 46.4 s | 23.8 s | 12.6 s | 7.2 s (6.5x) |
 | 2910 atoms, eigensolves | - | 29.9 s | 16.8 s | 10.4 s (2.9x of 4x; local 3.3x) |
 
+## Subnormal numbers in the CPU kernels (Dec 31, 2026)
+
+The blocks far from an orbital hold numbers below the smallest normal float (1.2e-38). The CPU takes a microcode assist for each operation on them
+(2910 atoms: 862 million `fp_assist.any`, after the change 487), and the FP32 tile kernel ran at about a fifth of the peak rate. The OpenMP threads of
+`LocalDensity` now set FTZ and DAZ (`FlushSubnormals` in `xtb_local_density.cpp`) and restore the state afterwards. x86 only.
+
+`local` on the CPU, gfn2 unless named, single point with gradient, 8 threads (i9-10980XE), wall seconds of the whole run, the two binaries alternating, 3 runs each:
+
+| atoms | before | with the flush | energy | largest gradient difference |
+|---:|---:|---:|---|---:|
+| 1410 (polymer) | 2.22 | 2.19 | equal to 1e-8 Eh | 2e-14 Eh/Angstrom |
+| 1410, gfn1 | 2.37 | 2.37 | equal | 7e-14 |
+| 2910 (polymer in water) | 12.05 | 6.52 | equal | 4e-10 |
+| 7320 (polymer) | 44.0 | 17.3 | equal | 4e-10 |
+
+With `-gpu cuda` (one A4500, same setup) the whole run hardly changes: 2910 atoms 6.33 to 6.27 s, 7320 atoms 16.4 to 16.2 s. At these sizes `local`
+on the CPU (6.5 and 17.3 s) is now close to `local` with the card; the GPU table below gives its CPU column without the flush. What is left of the
+CPU run at 7320 atoms (one run): conjugate gradients 5.1 s, residuals (FP64) 4.4 s, orthonormalisation 2.2 s, density 1.7 s, pieces and overlap 0.8 s.
+
+The CPU times in the sections above and below, up to the GPU table, were taken without the flush and were not re-measured, except where named.
+
 ## Correction steps on an NVIDIA GPU (Dec 30, 2026)
 
 `-gpu cuda -large_system_mode local` runs the conjugate-gradient steps (FP32) on one card; integrals, Fock matrix, residuals (FP64), orthonormalisation,
 density and gradient stay on the CPU. No device eigensolver and no resident SCF loop are set up. Code: `cuda/xtb_gpu_local.cu` behind `xtb_local_device.h`,
-plugin ABI 72; it must stay the loop of `LocalDensity::Impl::rotate`. Before this the combination warned "it has no GPU path" and ran the exact solve on the GPU.
+plugin ABI 72; it must stay the loop of `LocalDensity::Impl::rotate`.
+`-gpu sycl` (Dec 31, 2026) uses the same file through `sycl/xtb_local_sycl.cpp` (batched products by oneMKL). One Arc Pro
+B70, 8 threads, median of 3 with the flush (merged tree of Dec 31), whole run, CPU steps / card: 1410 atoms 1.15 / 1.56 s, 2910 atoms
+3.28 / 3.36 s, 7320 atoms 8.70 / 8.28 s (the same as measured before the flush, one run each); energies within 3e-8 Eh, gradient within 2e-9 Eh/Angstrom. Before this the combination warned "it has no GPU path" and ran the exact solve on the GPU.
 
 gfn2, single point with gradient, 8 threads (i9-10980XE), one RTX A4500, wall seconds of the whole run, median of 3 (spread at most 0.4 s):
 

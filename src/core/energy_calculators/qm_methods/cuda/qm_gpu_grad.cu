@@ -622,8 +622,8 @@ public:
                 g.nk = nY;
                 g.nq = nX * nY;
 #ifdef USE_SYCL
-                if (m_md && qmgpu::gradMdHas(g.LC, g.LD, g.LA, g.LB) && X != Y) continue;   // done as (Y, X)
-                if (m_md && qmgpu::gradMdHas(g.LA, g.LB, g.LC, g.LD)) {
+                if (m_md && mdClass(g.LC, g.LD, g.LA, g.LB) && X != Y) continue;   // done as (Y, X)
+                if (m_md && mdClass(g.LA, g.LB, g.LC, g.LD)) {
                     const MdRows& w = m_rows[X * m_npc + Y];
                     const qmgpu::QSrc src { 0, m_dev_off + w.r0, m_dev_bra + w.r0, m_dev_ket + w.r0, m_dev_kets + m_pc_off[Y], w.nrow };
                     if (w.nrow > 0
@@ -797,7 +797,7 @@ private:
         std::vector<int> bra, ket;
         for (int X = 0; X < m_npc; ++X)
             for (int Y = 0; Y < m_npc; ++Y) {
-                if (!qmgpu::gradMdHas(X / m_cb, X % m_cb, Y / m_cb, Y % m_cb)) continue;
+                if (!mdClass(X / m_cb, X % m_cb, Y / m_cb, Y % m_cb)) continue;
                 MdRows& w = m_rows[X * m_npc + Y];
                 w.r0 = (long long)bra.size();
                 const double *qX = m_q.data() + m_pc_off[X], *qY = m_q.data() + m_pc_off[Y];
@@ -827,6 +827,10 @@ private:
     }
 
     bool m_md = false;
+    bool mdClass(int LA, int LB, int LC, int LD) const
+    {
+        return qmgpu::gradMdHas(LA, LB, LC, LD) && (m_mdt.f_ok || (LA < 3 && LB < 3 && LC < 3 && LD < 3));
+    }
     std::string m_md_why;
     qmgpu::GradMdTables m_mdt;
     std::vector<int> m_sorted, m_bucket;
