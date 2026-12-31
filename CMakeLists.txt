@@ -1766,6 +1766,14 @@ if(USE_SYCL)
     set(_sy_split -fno-sycl-rdc -fsycl-device-code-split=per_kernel -fsycl-max-parallel-link-jobs=2)
     set(_sy_flags -fsycl -fsycl-id-queries-range=size_t -fsycl-targets=${SYCL_GPU_TARGETS} ${_sy_split} -fPIC -O2 -std=c++17 -fp-model=precise -DUSE_CUDA -DUSE_SYCL -DMKL_ILP64 -DFMT_HEADER_ONLY=1
         "-D$<JOIN:$<TARGET_PROPERTY:curcuma_core,COMPILE_DEFINITIONS>,$<SEMICOLON>-D>")
+    # zstd-compressed device images: the fixed QM kernels made the plugin 1.8 GB, close to the 2 GiB reach of the x86
+    # relocations. Images are unpacked when a kernel is first used. Older compilers without the option build uncompressed.
+    execute_process(COMMAND ${ICPX_EXECUTABLE} --help OUTPUT_VARIABLE _icpx_help ERROR_QUIET)
+    set(_sy_compress "")
+    if(_icpx_help MATCHES "offload-compress")
+        set(_sy_compress --offload-compress)
+    endif()
+    list(APPEND _sy_flags ${_sy_compress})
     if(NOT CURCUMA_EIGEN_ALIGN EQUAL 0)
         list(APPEND _sy_flags -DEIGEN_MAX_ALIGN_BYTES=${CURCUMA_EIGEN_ALIGN})
     endif()
@@ -1820,7 +1828,7 @@ if(USE_SYCL)
     endforeach()
     set(_sy_lib ${CMAKE_BINARY_DIR}/libcurcuma_sycl.so)
     add_custom_command(OUTPUT ${_sy_lib}
-        COMMAND ${ICPX_EXECUTABLE} -fsycl -fsycl-id-queries-range=size_t -fsycl-targets=${SYCL_GPU_TARGETS} -shared -fPIC -fno-sycl-rdc -fsycl-device-code-split=per_kernel -fsycl-max-parallel-link-jobs=8 ${_sy_objs} -o ${_sy_lib}
+        COMMAND ${ICPX_EXECUTABLE} -fsycl -fsycl-id-queries-range=size_t -fsycl-targets=${SYCL_GPU_TARGETS} ${_sy_compress} -shared -fPIC -fno-sycl-rdc -fsycl-device-code-split=per_kernel -fsycl-max-parallel-link-jobs=8 ${_sy_objs} -o ${_sy_lib}
                 -L${_mkl_lib} -lmkl_sycl_blas -lmkl_sycl_lapack -lmkl_sycl_dft -lmkl_intel_ilp64 -lmkl_sequential -lmkl_core
                 -Wl,-rpath,${_mkl_lib} -Wl,-rpath,${_icpx_root}/../lib
         DEPENDS ${_sy_objs}

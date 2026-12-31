@@ -32,7 +32,7 @@ constexpr int kNoPair = 0x7fffffff;
 
 constexpr bool hnzc(int L1, int a, int L2, int b, const Tuv& x)
 {
-    return x.t <= cpow(L1, a, 0) + cpow(L2, b, 0) && x.u <= cpow(L1, a, 1) + cpow(L2, b, 1) && x.v <= cpow(L1, a, 2) + cpow(L2, b, 2);
+    return x.t <= mdCpow(L1, a, 0) + mdCpow(L2, b, 0) && x.u <= mdCpow(L1, a, 1) + mdCpow(L2, b, 1) && x.v <= mdCpow(L1, a, 2) + mdCpow(L2, b, 2);
 }
 
 /// Bit h of m[ab]: L_ab(h) can be nonzero (cartesian components).
@@ -60,15 +60,21 @@ constexpr int gradState(int LA, int LB, int LC, int LD, int ng)
 constexpr int gradGroup(int LA, int LB, int LC, int LD)
 {
     const int nab = ncomp(LA) * ncomp(LB);
-    for (int ng = nab; ng > 1; --ng)
+    // one-f classes: at most 10 components per lane, else the compiler's scratch space passes the 256 KiB per thread
+    const bool f = LA == 3 || LB == 3 || LC == 3 || LD == 3;
+    for (int ng = f && nab > 10 ? 10 : nab; ng > 1; --ng)
         if (nab % ng == 0 && gradState(LA, LB, LC, LD, ng) <= QM_GSTATE) return ng;
     return 1;
 }
-/// One orientation per unordered pair of classes: the higher L on the bra side.
+/// One orientation per unordered pair of classes: the higher L on the bra side. Classes: s, p, d, and part of those with one f shell.
 constexpr bool gradClass(int LA, int LB, int LC, int LD)
 {
+    if (LA > 3 || LB > 3 || LC > 3 || LD > 3 || (LA == 3) + (LB == 3) + (LC == 3) + (LD == 3) > 1) return false;
+    // f: only up to a total of 6 (the other three shells up to 3): 72 % of the one-f time of caffeine/def2-TZVP; all 54
+    // classes make the plugin too large to link (kernel code beyond the 2 GiB reach of the x86 relocations)
+    if ((LA == 3 || LB == 3 || LC == 3 || LD == 3) && LA + LB + LC + LD > 6) return false;
     const int x = LA + LB, y = LC + LD;
-    return x > y || (x == y && LA * 3 + LB <= LC * 3 + LD);
+    return x > y || (x == y && LA * 4 + LB <= LC * 4 + LD);
 }
 
 template <int LA, int LB, int LC, int LD>
@@ -296,7 +302,7 @@ __global__ void gradMdKernel(DevTables d, GradArgs g, GradMdTables m, QSrc src, 
 template <int LA, int LB, int LC, int LD>
 bool gradMdLaunchT(const DevTables& d, const GradArgs& g, const GradMdTables& m, const QSrc& src, long long nq, cudaStream_t st)
 {
-    if constexpr (gradClass(LA, LB, LC, LD) && (((LA * 3 + LB) * 3 + LC) * 3 + LD) % QM_MD_PARTS == QM_MD_PART) {
+    if constexpr (gradClass(LA, LB, LC, LD) && (((LA * 4 + LB) * 4 + LC) * 4 + LD) % QM_MD_PARTS == QM_MD_PART) {
         constexpr int ns = ncomp(LA) * ncomp(LB) / gradGroup(LA, LB, LC, LD);
         const long long nb = (nq + kGradBlock - 1) / kGradBlock;
         gradMdKernel<LA, LB, LC, LD><<<dim3((unsigned)nb, ns, 1), kGradBlock, 0, st>>>(d, g, m, src, nq);
@@ -310,22 +316,23 @@ bool gradMdLaunchT(const DevTables& d, const GradArgs& g, const GradMdTables& m,
 __global__ void gradMdBuildKernel(DevTables d, const double* __restrict__ pp_ea, const int* __restrict__ ppA, const int* __restrict__ ppB,
                                   const long long* __restrict__ F_off, int npp, double* __restrict__ F, double* __restrict__ fa)
 {
-    constexpr int maxab = 36;
+    constexpr int maxab = 60;
     const long long id = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (id >= (long long)npp * maxab) return;
     const int k = (int)(id / maxab), ab = (int)(id % maxab);
     const int A = ppA[k], B = ppB[k], ncA = d.sh_ncomp[A], ncB = d.sh_ncomp[B];
-    if (ncA > 6 || ncB > 6) return;
+    if (ncA > 10 || ncB > 10 || (ncA == 10 && ncB == 10)) return;   // g and f-f pairs: kernel of qm_gpu_grad.cu
+    if (F_off[k] < 0) return;                                        // f pair left out (no room for the tables)
     const double p = d.pp_p[k], al = pp_ea[k];
     if (ab == 0) fa[k] = al / p;
     if (ab >= ncA * ncB) return;
-    const int LA = ncA == 1 ? 0 : ncA == 3 ? 1 : 2, LB = ncB == 1 ? 0 : ncB == 3 ? 1 : 2, Lab = LA + LB, nh = nSim(Lab);
+    const int LA = ncA == 1 ? 0 : ncA == 3 ? 1 : ncA == 6 ? 2 : 3, LB = ncB == 1 ? 0 : ncB == 3 ? 1 : ncB == 6 ? 2 : 3, Lab = LA + LB, nh = nSim(Lab);
     const int a = ab / ncB, b = ab % ncB;
     const int *la = d.lmn + d.sh_lmn_off[A] + 3 * a, *lb = d.lmn + d.sh_lmn_off[B] + 3 * b;
     // raised tables E[t][i][j], i <= LA+1, j <= LB+1, t <= LA+LB+2
     const int sT = (LA + 2) * (LB + 2), sI = LB + 2, sz = (Lab + 3) * sT;
     const double w = d.coef[d.sh_coef_off[A] + a * d.sh_nprim[A] + d.pp_ia[k]] * d.coef[d.sh_coef_off[B] + b * d.sh_nprim[B] + d.pp_ib[k]] / p;
-    double e[3][5], r[3][5];
+    double e[3][6], r[3][6];
     for (int x = 0; x < 3; ++x) {
         const double* E = d.E + d.pp_E_off[k] + x * sz;
         const int i = la[x], j = lb[x];
@@ -369,14 +376,16 @@ bool QM_MD_CAT(gradMdLaunch, QM_MD_PART)(int LA, int LB, int LC, int LD, const D
                                          const QSrc& src, long long nq, cudaStream_t st)
 {
 #define QG_CASE(a, b, c, e) \
-    case ((a * 3 + b) * 3 + c) * 3 + e: return gradMdLaunchT<a, b, c, e>(d, g, m, src, nq, st);
-#define QG_C3(a, b, c) QG_CASE(a, b, c, 0) QG_CASE(a, b, c, 1) QG_CASE(a, b, c, 2)
-#define QG_C2(a, b) QG_C3(a, b, 0) QG_C3(a, b, 1) QG_C3(a, b, 2)
-#define QG_C1(a) QG_C2(a, 0) QG_C2(a, 1) QG_C2(a, 2)
-    switch (((LA * 3 + LB) * 3 + LC) * 3 + LD) {
+    case ((a * 4 + b) * 4 + c) * 4 + e: return gradMdLaunchT<a, b, c, e>(d, g, m, src, nq, st);
+#define QG_C3(a, b, c) QG_CASE(a, b, c, 0) QG_CASE(a, b, c, 1) QG_CASE(a, b, c, 2) QG_CASE(a, b, c, 3)
+#define QG_C2(a, b) QG_C3(a, b, 0) QG_C3(a, b, 1) QG_C3(a, b, 2) QG_C3(a, b, 3)
+#define QG_C1(a) QG_C2(a, 0) QG_C2(a, 1) QG_C2(a, 2) QG_C2(a, 3)
+    if (LA > 3 || LB > 3 || LC > 3 || LD > 3) return false;
+    switch (((LA * 4 + LB) * 4 + LC) * 4 + LD) {
         QG_C1(0)
         QG_C1(1)
         QG_C1(2)
+        QG_C1(3)
     default: return false;
     }
 #undef QG_C1
@@ -394,7 +403,7 @@ static_assert(QM_MD_PARTS == 7, "one declaration per part");
 
 bool gradMdHas(int LA, int LB, int LC, int LD)
 {
-    return LA < 3 && LB < 3 && LC < 3 && LD < 3 && gradClass(LA, LB, LC, LD);
+    return gradClass(LA, LB, LC, LD);
 }
 
 bool gradMdLaunch(int LA, int LB, int LC, int LD, const DevTables& d, const GradArgs& g, const GradMdTables& m, const QSrc& src,
@@ -403,7 +412,7 @@ bool gradMdLaunch(int LA, int LB, int LC, int LD, const DevTables& d, const Grad
     static const GradPartFn part[QM_MD_PARTS] = { gradMdLaunch_p0, gradMdLaunch_p1, gradMdLaunch_p2, gradMdLaunch_p3, gradMdLaunch_p4,
         gradMdLaunch_p5, gradMdLaunch_p6 };
     if (nq <= 0) return true;
-    return part[(((LA * 3 + LB) * 3 + LC) * 3 + LD) % QM_MD_PARTS](LA, LB, LC, LD, d, g, m, src, nq, st);
+    return part[(((LA * 4 + LB) * 4 + LC) * 4 + LD) % QM_MD_PARTS](LA, LB, LC, LD, d, g, m, src, nq, st);
 }
 
 bool gradMdInit(const qmint::QMGpuEriTables* t, const DevTables& d, const double* pp_ea, int natoms, GradMdTables& m,
@@ -412,22 +421,33 @@ bool gradMdInit(const qmint::QMGpuEriTables* t, const DevTables& d, const double
     if (t->boys_dT != 0.05) { why = "Boys grid"; return false; }   // boysIntel
     for (int s = 0; s < t->nshell; ++s) {   // component order that cpow assumes
         const int nc = t->sh_ncomp[s], L = nc == 1 ? 0 : nc == 3 ? 1 : nc == 6 ? 2 : 3;
-        for (int c = 0; L < 3 && c < nc; ++c)
+        for (int c = 0; nc <= 10 && c < nc; ++c)
             for (int x = 0; x < 3; ++x)
-                if (t->lmn[t->sh_lmn_off[s] + 3 * c + x] != cpow(L, c, x)) { why = "cartesian component order"; return false; }
+                if (t->lmn[t->sh_lmn_off[s] + 3 * c + x] != mdCpow(L, c, x)) { why = "cartesian component order"; return false; }
     }
     std::vector<int> ppA(t->nprimpair), ppB(t->nprimpair);
     std::vector<long long> off(t->nprimpair);
+    // entries of one primitive pair; -1: no table (g, f-f)
+    const auto entries = [&](int A, int B) -> long long {
+        const int ca = t->sh_ncomp[A], cb = t->sh_ncomp[B];
+        if (ca > 10 || cb > 10 || (ca == 10 && cb == 10)) return -1;
+        const auto L = [](int nc) { return nc == 1 ? 0 : nc == 3 ? 1 : nc == 6 ? 2 : 3; };
+        return 4LL * ca * cb * nSim(L(ca) + L(cb));
+    };
+    long long all = 0;
+    for (int i = 0; i < t->npair; ++i) all += std::max<long long>(0, entries(t->pr_A[i], t->pr_B[i])) * t->pr_nprim[i];
+    const char* fenv = std::getenv("CURCUMA_QM_GPU_GRAD_MD_F");   // diagnostic: 0 = kernel of qm_gpu_grad.cu for f
+    m.f_ok = !(fenv && fenv[0] == '0') && all * (long long)sizeof(double) <= (2LL << 30);
     long long nF = 0;
     for (int i = 0; i < t->npair; ++i) {
-        const int A = t->pr_A[i], B = t->pr_B[i], ca = t->sh_ncomp[A], cb = t->sh_ncomp[B];
-        const bool ok = ca <= 6 && cb <= 6;
-        const int Lab = (ca == 1 ? 0 : ca == 3 ? 1 : 2) + (cb == 1 ? 0 : cb == 3 ? 1 : 2);
+        const int A = t->pr_A[i], B = t->pr_B[i];
+        const bool f = t->sh_ncomp[A] == 10 || t->sh_ncomp[B] == 10;
+        const long long sz = (f && !m.f_ok) ? -1 : entries(A, B);
         for (int k = t->pr_prim_off[i]; k < t->pr_prim_off[i] + t->pr_nprim[i]; ++k) {
             ppA[k] = A;
             ppB[k] = B;
-            off[k] = nF;
-            if (ok) nF += 4LL * ca * cb * nSim(Lab);
+            off[k] = sz < 0 ? -1 : nF;
+            if (sz > 0) nF += sz;
         }
     }
     double *F = nullptr, *fa = nullptr;
@@ -448,7 +468,7 @@ bool gradMdInit(const qmint::QMGpuEriTables* t, const DevTables& d, const double
         why = "device allocation";
         return false;
     }
-    const long long ne = 36LL * t->nprimpair;
+    const long long ne = 60LL * t->nprimpair;
     gradMdBuildKernel<<<(unsigned)((ne + 255) / 256), 256>>>(d, pp_ea, dA, dB, dO, t->nprimpair, F, fa);
     const bool ok = cudaDeviceSynchronize() == cudaSuccess && cudaGetLastError() == cudaSuccess;
     for (void* p : tmp) cudaFree(p);

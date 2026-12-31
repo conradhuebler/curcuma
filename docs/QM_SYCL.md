@@ -124,3 +124,15 @@ SYCL compiles the McMurchie-Davidson templates for the 54 classes with exactly o
 Same case, one run each: these classes 44.0 -> 13.9 s of kernel time (all 54 faster), SCF loop 64.7 -> 37.4 s,
 energy -680.25624240 Eh with and without (`CURCUMA_QM_GPU_DIRECT_MD_F=0`). Split thresholds (`kMdState1/2`) for these classes: 700/400 gives 81 s, 200/120 15.5 s,
 so the d values 340/200 stay. CUDA and ROCm keep the generic kernel.
+
+## Two-electron gradient with f shells (Dec 31, 2026)
+
+`sycl/qm_gpu_grad_md_sycl.cu` also covers the classes with one f shell whose other three shells sum to l <= 3; larger
+ones and classes with two or more f shells stay in the kernel of `qm_gpu_grad.cu`. With uncompressed device images all
+54 one-f classes did not link (past the 2 GiB reach of the x86 relocations) and the subset gave 1.8 GB. The plugin is
+now built with `--offload-compress` (if icpx has it): 476 MB, start of a small run 0.13-0.31 s, same gradient time;
+all 54 classes were not retried with compression. f-pair tables are only built if all tables stay below 2 GiB;
+`CURCUMA_QM_GPU_GRAD_MD_F=0` switches the f kernels off.
+
+Caffeine pbe/def2-TZVP, one Arc Pro B70, one run each: two-electron gradient 62.5 -> 40.4 s (covered classes 30.7 ->
+3.5 s), largest difference of a component 1.8e-10 Eh/Angstrom (1.4e-9 in the pair of runs of the compressed build).

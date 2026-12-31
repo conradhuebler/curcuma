@@ -44,6 +44,7 @@ struct GradMdTables {
     const double* fa = nullptr;
     double* rep = nullptr;        ///< nrep copies of the gradient, summed at the end (fewer lanes per address)
     int nrep = 0;
+    bool f_ok = false;            ///< tables of the pairs with one f shell present
 };
 
 bool gradMdInit(const qmint::QMGpuEriTables* t, const DevTables& d, const double* pp_ea, int natoms, GradMdTables& m,

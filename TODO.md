@@ -217,7 +217,9 @@ Stand.
 - **Ohne GPU-Bezug übertragbar** (2026-12-30, CUDA-Spur, ungepusht): Grobgitter-Vor-SCF auch für pbe/tpss messen, Pivot-Cholesky-Dichtefaktor für jede RI-K-Dichte, AO-Schwelle 1e-10 je Funktional prüfen.
 - **Ohne BLAS 6 rote Tests** (2026-12-30, ROCm-Spur): `xtb_{fp64_refine,fp64_refine_cation,spin_split}_avx2_{gfn1,gfn2}` verlangen Schritte des eigenen Lösers, den es ohne BLAS nicht gibt (Vermutung). Test dort nicht registrieren.
 - **Default-Kandidat für große Systeme** (2026-12-30): `CURCUMA_GPU_DENSITY_TILES=1` auf CUDA (MD-Schritt 2910 Atome gfn2 -11 %, gfn1 -20 %; 1410 Atome 2 % langsamer; Schwelle offen) - [SQM_SYCL.md](docs/SQM_SYCL.md#own-tiled-density-kernel-on-cuda)
-- **Warmstart auf der Karte ohne FP32-Phase** (2026-12-30, qm_scf.cpp useEarlyScreening/useGpuFP32Phase): 48 Atome b3lyp/def2-TZVP 60 s (11 Schritte, FP64) gegen 41 s (13 Schritte, wie Kaltstart). Für -opt/-md messen.
+- **Wackliger Test qm_gpu_dft_scf_benzene_pbe_jengine** (2026-12-31, SYCL): einmal 22 statt 17 SCF-Schritte bei gleicher Energie (erlaubt +4), drei Wiederholungen grün. Ursache ungeklärt.
+- **f-Gradient auf SYCL** (2026-12-31): Koffein pbe/def2-TZVP 62 -> 40 s mit festen Kerneln für kleine Klassen. Rest: große Klassen mit einer f-Schale (15 s), zwei f (14 s). Mit --offload-compress 476 statt 1824 MB: alle 54 Klassen erneut versuchen.
+- **Warmstart auf der Karte ohne FP32-Phase** (2026-12-30): in -opt mit FP32-Phase SCF 2-12 % schneller, gleiche Energien, 0-1 Schritte mehr (B70, 3 Fälle). Default-Entscheidung, CUDA nicht gemessen.
 - **Fragment-Start für HF/DFT** (2026-12-30, Prototyp über wf_restart, nicht gebaut): 13 statt 14 Schritte bei 48 Atomen, 45 statt 43 (Warmstart-Pfad) bei 197 Atomen. Kein lohnender Hebel.
 - **Lokaler Löser für HF/DFT** (2026-12-30): pbe/def2-SVP, 197 Atome, 1768 Funktionen: Eigenlösung + Dichte 5,9 von 308 s. Erst bei deutlich größeren Systemen oder billigem J neu messen.
 - **J/K mit Austausch und f-Funktionen auf SYCL** (2026-12-30): Koffein b3lyp/def2-TZVP 146 -> 37 s SCF-Schleife (Slots, feste Kernel für eine f-Schale). Offen: Klassen mit zwei f-Schalen (18 s), CUDA/ROCm messen.
