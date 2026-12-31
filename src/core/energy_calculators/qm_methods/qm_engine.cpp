@@ -229,6 +229,21 @@ QMEngine::QMEngine(QMFunctional functional, const json& config)
             throw std::invalid_argument(fmt::format("gpu_xc_emulation '{}' is unknown; use off, on or auto", e));
         m_gpu_xc_emulation = e;
     }
+    if (config.contains("gpu_xc_emulation_bits") && config["gpu_xc_emulation_bits"].is_number()) {
+        m_gpu_xc_emulation_bits = config["gpu_xc_emulation_bits"].get<int>();
+        if (m_gpu_xc_emulation_bits < 24 || m_gpu_xc_emulation_bits > 60)
+            throw std::invalid_argument("gpu_xc_emulation_bits must be between 24 and 60");
+    }
+    if (config.contains("gpu_xc_overlap")) {  // Claude Generated (Dec 31, 2026)
+        std::string e = config["gpu_xc_overlap"].is_boolean() ? (config["gpu_xc_overlap"].get<bool>() ? "on" : "off")
+                                                               : config["gpu_xc_overlap"].get<std::string>();
+        std::transform(e.begin(), e.end(), e.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+        if (e == "true") e = "on";
+        if (e == "false") e = "off";
+        if (e != "on" && e != "off" && e != "auto")
+            throw std::invalid_argument(fmt::format("gpu_xc_overlap '{}' is unknown; use off, on or auto", e));
+        m_gpu_xc_overlap = e;
+    }
     if (config.contains("gpu_xc_ao_cache") && config["gpu_xc_ao_cache"].is_number())
         m_gpu_xc_ao_cache = std::min(0.9, config["gpu_xc_ao_cache"].get<double>());
     if (config.contains("gpu_scf_min_nbf") && config["gpu_scf_min_nbf"].is_number())

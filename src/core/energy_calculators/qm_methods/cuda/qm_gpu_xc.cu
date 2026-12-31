@@ -1061,7 +1061,8 @@ public:
             if (qmgpu_emu::decideEmulation(s.fp64_emulation, device, m_cublas, note) && qmgpu_emu::setEmulation(m_cublas)) {
 #if defined(CUBLAS_VER_MAJOR) && CUBLAS_VER_MAJOR >= 13
                 cublasSetFixedPointEmulationMantissaControl(m_cublas, CUDA_EMULATION_MANTISSA_CONTROL_FIXED);
-                cublasSetFixedPointEmulationMaxMantissaBitCount(m_cublas, 44);
+                cublasSetFixedPointEmulationMaxMantissaBitCount(m_cublas, std::max(24, std::min(60, s.fp64_emulation_bits)));
+                m_emu_bits = std::max(24, std::min(60, s.fp64_emulation_bits));
 #endif
                 m_emulated = true;
             }
@@ -1375,7 +1376,7 @@ public:
             out += sc;
         }
         if (m_nlow > 0) out += "; " + std::to_string(m_nlow) + " builds with FP32 products";
-        if (m_emulated) out += "; FP64 products emulated (44 bits)";
+        if (m_emulated) out += "; FP64 products emulated (" + std::to_string(m_emu_bits) + " bits)";
         if (m_cache_groups > 0) {
             char ca[96];
             std::snprintf(ca, sizeof ca, "; AO values of %d groups kept (%.1f MB)", m_cache_groups, m_cache_bytes / 1.0e6);
@@ -2053,6 +2054,7 @@ private:
     }
 
     cublasHandle_t m_cublas = nullptr;
+    int m_emu_bits = 44;       // mantissa bits of the emulation
     bool m_emulated = false;   // FP64 products of V_xc emulated (-qm.gpu_xc_emulation)
     std::vector<void*> m_owned;
     std::vector<int> m_bf_atom;

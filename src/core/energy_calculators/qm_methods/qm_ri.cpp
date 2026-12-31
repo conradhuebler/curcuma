@@ -7990,7 +7990,7 @@ void QMEngine::buildJK(const Matrix& P, Matrix& J, Matrix& K) const
 // (QMGpuRI::exchange). False = host build (counted fallback "qm_ri" on a device error).
 bool QMEngine::gpuRIBuildErf(const Matrix& P, Matrix& Ke, const Eigen::MatrixXd* Vocc) const
 {
-    if (m_gpu_ri_failed || m_gpu_ri == "off" || m_gpu_ri == "false" || !gpuDeviceRequested() || !m_ri_erf) return false;
+    if (m_ri_host_only || m_gpu_ri_failed || m_gpu_ri == "off" || m_gpu_ri == "false" || !gpuDeviceRequested() || !m_ri_erf) return false;
     if (!m_ri_erf->storedFP64() || m_ri_erf->fp32() || m_ri_erf->batched() || m_ri_erf->sparse()) return false;
     auto fail = [&](const std::string& what) {
         m_gpu_ri_failed = true;
@@ -8024,7 +8024,7 @@ bool QMEngine::gpuRIBuildErf(const Matrix& P, Matrix& Ke, const Eigen::MatrixXd*
 
 bool QMEngine::gpuRIBuild(const Matrix& P, Matrix& J, Matrix* K, const Eigen::MatrixXd* Vocc) const
 {
-    if (m_gpu_ri_failed || m_gpu_ri == "off" || m_gpu_ri == "false" || !gpuDeviceRequested()) return false;
+    if (m_ri_host_only || m_gpu_ri_failed || m_gpu_ri == "off" || m_gpu_ri == "false" || !gpuDeviceRequested()) return false;
     if (m_ri->batched()) return false;
     if (m_ri->sparse()) {  // Claude Generated (Nov 2026): no device path for the sparse tensor, counted once
         m_gpu_ri_failed = true;
