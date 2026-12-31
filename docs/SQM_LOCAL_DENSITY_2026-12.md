@@ -180,9 +180,20 @@ The CPU times in the sections above and below, up to the GPU table, were taken w
 `-gpu cuda -large_system_mode local` runs the conjugate-gradient steps (FP32) on one card; integrals, Fock matrix, residuals (FP64), orthonormalisation,
 density and gradient stay on the CPU. No device eigensolver and no resident SCF loop are set up. Code: `cuda/xtb_gpu_local.cu` behind `xtb_local_device.h`,
 plugin ABI 72; it must stay the loop of `LocalDensity::Impl::rotate`.
-`-gpu sycl` (Dec 31, 2026) uses the same file through `sycl/xtb_local_sycl.cpp` (batched products by oneMKL). One Arc Pro
+`-gpu sycl` (Dec 31, 2026) uses the same file through `sycl/xtb_local_sycl.cpp`. First version, batched products by oneMKL: one Arc Pro
 B70, 8 threads, median of 3 with the flush (merged tree of Dec 31), whole run, CPU steps / card: 1410 atoms 1.15 / 1.56 s, 2910 atoms
 3.28 / 3.36 s, 7320 atoms 8.70 / 8.28 s (the same as measured before the flush, one run each); energies within 3e-8 Eh, gradient within 2e-9 Eh/Angstrom. Before this the combination warned "it has no GPU path" and ran the exact solve on the GPU.
+
+**Own block-product kernel (Dec 31, 2026).** The products are now an ESIMD kernel (`sycl/xtb_local_kernel_sycl.cpp`, the host side
+`sycl/xtb_local_product_sycl.h`; CUDA keeps cuBLAS): one launch per product, a hardware thread sums all terms of a piece of one result
+tile in registers; transposed products get their fixed A tiles (pieces U, S C) transposed once per solve. Micro benchmark, 110 x 72 tiles
+with 64 terms: 9.4-10.7 TF/s against 5.4-6.3 TF/s with `oneapi::mkl` `gemm_batch`, 13 x 7 tiles 1.6 against 0.44 TF/s; 128 and 150 rows
+are slower than oneMKL (6.2/7.2 against 7.5/8.3). In a real run (one B70, gfn2, 8 threads, 2 runs) the correction steps took
+196 / 530 / 1212 ms against 377 / 609 / 1210 ms with oneMKL at 1410 / 2910 / 7320 atoms; whole run 1.23-1.38 / 3.31 / 8.31 s against
+1.56 / 3.36 / 8.28 s (CPU steps 1.14 / 3.32 / 8.76 s). No gain at 7320 atoms. Device against CPU steps
+(`CURCUMA_LOCAL_DEVICE_CHECK`, gfn1 and gfn2 1410 atoms, gfn2 2910): largest difference of the correction 1.1e-7.
+A global size that is not a multiple of 16 makes the SYCL runtime wrap a kernel in its range-rounding variant, which fails to build
+for an ESIMD kernel ("Internal linker error"); the kernel rounds its size itself.
 
 gfn2, single point with gradient, 8 threads (i9-10980XE), one RTX A4500, wall seconds of the whole run, median of 3 (spread at most 0.4 s):
 

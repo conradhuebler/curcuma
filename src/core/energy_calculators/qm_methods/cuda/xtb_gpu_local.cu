@@ -69,6 +69,9 @@ struct Mat {
     float* at(int i) const { return data.f() + tile() * i; }
 };
 
+#ifdef USE_SYCL
+#include "../../sycl/xtb_local_product_sycl.h"   // own kernel, same interface
+#else
 /// Y += f op(A) B, as batches of equal size.
 struct Product {
     struct Batch { int first, count; };
@@ -110,6 +113,7 @@ struct Product {
         return true;
     }
 };
+#endif
 
 /// Sum of a[i] b[i] in FP64, one partial sum per block of threads.
 __global__ void k_local_dot(const float* a, const float* b, std::size_t n, int parts, double* out)
