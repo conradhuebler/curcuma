@@ -23,6 +23,8 @@
 
 namespace curcuma::xtb {
 
+class LocalCgDevice;
+
 struct LocalDensityInput {
     std::vector<int> z, first_ao, n_ao;      ///< per atom
     std::vector<double> xyz;                 ///< Bohr, 3 per atom
@@ -40,6 +42,8 @@ public:
 
     LocalDensity();
     ~LocalDensity();
+    /// Conjugate-gradient steps on this device (xtb_local_device.h); nullptr: CPU. Claude Generated.
+    void setDevice(std::shared_ptr<LocalCgDevice> device);
     /// Blocks, reach and overlap of a geometry; the next step() starts from the orbitals of its pieces.
     bool begin(const LocalDensityInput& in, const Pairs& overlap);
     /// One SCF step: P for this F. accuracy: wanted relative accuracy of the correction.

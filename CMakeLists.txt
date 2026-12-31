@@ -1213,6 +1213,8 @@ if(USE_CUDA)
         # Claude Generated (2026-06): native xTB GPU kernels (compiled by nvcc).
         # The host-side wrapper (xtb_gpu_method.cpp) is added below as a normal source.
         src/core/energy_calculators/qm_methods/cuda/xtb_gpu_context.cu
+        # Claude Generated (Dec 2026): localised orbitals, conjugate-gradient steps on the device
+        src/core/energy_calculators/qm_methods/cuda/xtb_gpu_local.cu
         # Claude Generated (Oct 2026): native QM J/K on the device (Q-G1)
         src/core/energy_calculators/qm_methods/cuda/qm_gpu_jk.cu
         # Claude Generated (Oct 2026): native QM ERI tensor built on the device (Q-G2)

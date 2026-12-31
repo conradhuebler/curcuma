@@ -1408,6 +1408,8 @@ public:
     // the dense solveEigen() path.
     /// Reach (Bohr) of the localised occupied orbitals, 0 = eigensolves (-large_system_mode local, xtb_local_density.h)
     void setLocalDensityReach(double bohr) { m_local_wanted = bohr; }
+    /// GPU for the conjugate-gradient steps of large_system_mode local (xtb_local_device.h). Claude Generated.
+    void setLocalCgDevice(std::shared_ptr<class LocalCgDevice> device) { m_local_device = std::move(device); }
     void setElectronicTemperature(double K) { if (K >= 0.0) m_electronic_temp = K; }
     /// Spin polarisation (alpha/beta Fock matrices, tblite spin-polarization); acts only with -spin N > 0.
     void setSpinPolarization(bool on, double scale) { m_spin_pol = on; m_spin_pol_scale = scale; }
@@ -1841,6 +1843,7 @@ private:
     /// Density of an SCF step from localised occupied orbitals (xtb_local_density.h). Claude Generated (Dec 2026).
     bool localDensityStep();
     std::shared_ptr<class LocalDensity> m_local;
+    std::shared_ptr<class LocalCgDevice> m_local_device;
     double m_local_wanted = 0.0;      // Bohr, 0 = off
     double m_local_reach = 0.0;       // the same, 0 after a refusal for this geometry
     bool   m_local_new = true;        // the overlap has changed

@@ -47,6 +47,10 @@
 #include "qm_methods/qm_gpu_ri_grad_backend.h"  // qmint::QMGpuRIGradInput/Output (RI gradient)
 #include "qm_methods/qm_gpu_pbc_backend.h"  // qmpbc::QMGpuPbcRecip (periodic gradient, Dec 2026)
 
+namespace curcuma::xtb {
+class LocalCgDevice;
+}
+
 namespace gpu_plugin {
 
 /**
@@ -121,6 +125,9 @@ std::unique_ptr<qmint::QMGpuGrad2e> createQmGrad2e(const std::string& backend, c
  * cartesian). Same tables as createQmGrad2e. nullptr with a reason in `why` when the plugin/entry point is
  * missing, the basis is unsupported or the n^4 2PDM does not fit. Claude Generated (Oct 2026).
  */
+/// Claude Generated (Dec 2026): conjugate-gradient steps of large_system_mode local on the device (xtb_local_device.h).
+std::shared_ptr<curcuma::xtb::LocalCgDevice> createXtbLocalCg(const std::string& backend, std::string& why);
+
 std::unique_ptr<qmint::QMGpuMP2Grad2e> createQmMp2Grad2e(const std::string& backend, const qmint::QMGpuEriTables& tables,
                                                          const qmint::QMGpuGradExtra& extra, int device, std::string& why);
 

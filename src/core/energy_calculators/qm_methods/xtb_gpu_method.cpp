@@ -25,6 +25,8 @@
 #ifdef USE_CUDA
 
 #include "xtb_gpu_method.h"
+#include "xtb_local_device.h"
+#include "../gpu_plugin.h"
 
 #include "src/core/gpu_device_pool.h"
 #include "src/core/gpu_fallback.h"
@@ -1254,6 +1256,21 @@ XtbGpuComputationalMethod::XtbGpuComputationalMethod(MethodType method, const js
             }
             if (!devs.empty())
                 ctx->setDensityDevices(devs, static_cast<int>(num("gpu_density_min_nao", 4000)));
+        }
+
+        // large_system_mode local (Claude Generated, Dec 2026): the SCF stays on the host's blocks of atom pairs; only the
+        // conjugate-gradient steps of the localised orbitals run on the device. No device eigensolver, no resident loop.
+        {
+            const json& own = config.contains("xtb") && config["xtb"].is_object() && config["xtb"].contains("large_system_mode") ? config["xtb"] : config;
+            if (own.value("large_system_mode", std::string("none")) == "local") {
+                std::string why;
+                if (auto device = gpu_plugin::createXtbLocalCg("cuda", why)) {
+                    xtb->setLocalCgDevice(std::move(device));
+                    CurcumaLogger::info(fmt::format("{}: large_system_mode local, correction steps on the GPU, everything else on the CPU", getMethodName()));
+                } else
+                    CurcumaLogger::warn(fmt::format("{}: large_system_mode local stays on the CPU: {}", getMethodName(), why));
+                return;
+            }
         }
 
         // Stage 1: install the GPU eigensolver. solveEigen() delegates the per-iteration
