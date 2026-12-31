@@ -16,6 +16,7 @@
 // Claude Generated (Jul 2026): see gpu_plugin.h for the rationale (fast CPU startup).
 
 #include "gpu_plugin.h"
+#include "qm_methods/xtb_local_device.h"
 #include "gpu_plugin_abi.h"
 
 #include "src/core/curcuma_logger.h"
@@ -413,6 +414,23 @@ std::unique_ptr<qmint::QMGpuMP2Grad2e> createQmMp2Grad2e(const std::string& back
     void* p = fn(&tables, &extra, device, buf, (int)sizeof buf);
     if (!p) why = buf;
     return std::unique_ptr<qmint::QMGpuMP2Grad2e>(static_cast<qmint::QMGpuMP2Grad2e*>(p));
+}
+
+// Claude Generated (Dec 2026): conjugate-gradient steps of large_system_mode local.
+std::shared_ptr<curcuma::xtb::LocalCgDevice> createXtbLocalCg(const std::string& backend, std::string& why)
+{
+    void* handle = pluginHandle(backend, /*quiet=*/true);
+    if (!handle) {
+        why = "plugin libcurcuma_" + backend + ".so not loadable";
+        return nullptr;
+    }
+    using create_fn = curcuma::xtb::LocalCgDevice* (*)();
+    create_fn fn = resolveSymbol<create_fn>(handle, "curcuma_" + backend + "_create_xtb_local_cg");
+    if (!fn) {
+        why = "plugin has no entry point curcuma_" + backend + "_create_xtb_local_cg";
+        return nullptr;
+    }
+    return std::shared_ptr<curcuma::xtb::LocalCgDevice>(fn());
 }
 
 // Claude Generated (Oct 2026, Q-G8): one-electron gradient on the device.
