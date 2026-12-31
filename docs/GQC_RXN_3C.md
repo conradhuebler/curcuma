@@ -98,6 +98,13 @@ the operand splitting of the emulation (27 %), then the integer products (16 %);
 are 1.7 s. The FP32 phase of V_xc (`-qm.gpu_xc_fp32 on`) covers 4 of the 22 coarse-stage builds and none of the 12 main builds
 (it is skipped on a warm start): 43.5 to 42.2 s native, one run. `-qm.gpu_xc_ao_cache 0.3`: 42.9 s native, one run.
 
+Further small levers on top of `-qm.gpu_xc_emulation on -qm.gpu_ri_emulation auto` (ED14, RTX 5090, `-threads 24`, energy unchanged in every run):
+`-qm.gpu_xc_ao_cache 0.6` 19.2 to 18.5 s (3 runs each, spread 0.1 s); `-qm.gpu_xc_block_points` 4096 / 8192: 18.1 / 17.8 s against 18.5 s at the
+default 2048 (one run each; 1024: 21.8 s; 16384 and 32768 not faster in the verbosity 3 runs); `-qm.gpu_xc_fp32 on` no change.
+Timeline of the device kernels (nsys, one run): the card is 85-95 % busy from second 4 to the end; before that about 4 s of host work
+(grid, two RI setups, one-electron integrals) with an idle card, so about a fifth of the 19 s is host setup. `-qm.gpu_ri_fit on` did not
+shorten it (first iteration 3.5 against 3.8 s).
+
 ## What was not tested
 
 - Other grids than sg3 (99,590); molecules beyond these four; elements beyond Cl and I; Z 57-72 (guarded); anions; larger systems and timings.
