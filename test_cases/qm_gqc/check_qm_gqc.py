@@ -9,6 +9,7 @@ Claude Generated (Dec 2026). AI-generated, machine-tested.
                    Richardson-extrapolated, 2e-7 Eh/Bohr
   fd_ri            as fd with -qm.ri jk (erf-fitted exchange gradient)
   energy_pre, gradient_pre  with -qm.scf_pre_grid sg1 (closed shell; UKS ignores it)
+  energy_ri_gpu_int8     as energy_ri_gpu with -qm.gpu_xc_emulation on, -qm.gpu_xc_int8 on, overlap auto, -qm.gpu_ri_emulation on
   energy_ri_gpu_overlap  as energy_ri_gpu with -qm.gpu_xc_overlap on (CPU RI-JK in a second host thread while V_xc runs on the device)
   energy_gpu, gradient_gpu, energy_ri_gpu  as energy/gradient/energy_ri with -gpu cuda (XC and RI contractions on the device)
   refuse           cosx and -qm.gpu_scf are errors, not wrong numbers
@@ -72,13 +73,15 @@ if check in ("energy", "gradient", "energy_gpu", "gradient_gpu", "energy_pre", "
     print("%s gradient max diff vs PySCF %.2e Eh/Bohr" % (case, d))
     sys.exit(0 if d < 5e-8 else 1)
 
-if check in ("energy_ri", "energy_ri_gpu", "energy_ri_gpu_overlap"):
+if check in ("energy_ri", "energy_ri_gpu", "energy_ri_gpu_overlap", "energy_ri_gpu_int8"):
     gpu = check.startswith("energy_ri_gpu")  # device RI contractions (main fit and erf fit) and device XC
+    int8 = check.endswith("_int8")  # own int8 meta-GGA products with the fast combination (Dec 31 2026)
     overlap = check.endswith("_overlap")  # -qm.gpu_xc_overlap on: CPU RI-JK while the device builds V_xc (Dec 31 2026)
     c = ref[case]
     r, _ = run(c["atoms"], c["charge"], ["-qm.ri", "jk", "-verbosity", "1"] + (["-gpu", "cuda", "-gpu_strict", "true"] if gpu else [])
-               + (["-qm.gpu_xc_overlap", "on"] if overlap else []),
-               tag=case + "_ri" + ("_gpu" if gpu else "") + ("_ov" if overlap else ""), gradient=False, spin=c.get("spin", 0))
+               + (["-qm.gpu_xc_overlap", "on"] if overlap else [])
+               + (["-qm.gpu_xc_emulation", "on", "-qm.gpu_xc_int8", "on", "-qm.gpu_xc_overlap", "auto", "-qm.gpu_ri_emulation", "on"] if int8 else []),
+               tag=case + "_ri" + ("_gpu" if gpu else "") + ("_ov" if overlap else "") + ("_i8" if int8 else ""), gradient=False, spin=c.get("spin", 0))
     m = re.search(r"gqc-rxn-3c Final Energy: (\S+) Eh", r.stdout)
     if not m:
         fail("no energy; stdout tail: " + r.stdout[-400:])

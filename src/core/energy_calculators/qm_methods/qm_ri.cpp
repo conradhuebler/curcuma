@@ -7990,7 +7990,7 @@ void QMEngine::buildJK(const Matrix& P, Matrix& J, Matrix& K) const
 // (QMGpuRI::exchange). False = host build (counted fallback "qm_ri" on a device error).
 bool QMEngine::gpuRIBuildErf(const Matrix& P, Matrix& Ke, const Eigen::MatrixXd* Vocc) const
 {
-    if (m_ri_host_only || m_gpu_ri_failed || m_gpu_ri == "off" || m_gpu_ri == "false" || !gpuDeviceRequested() || !m_ri_erf) return false;
+    if ((m_ri_host_only && !m_overlap_erf_dev) ||  m_gpu_ri_failed || m_gpu_ri == "off" || m_gpu_ri == "false" || !gpuDeviceRequested() || !m_ri_erf) return false;
     if (!m_ri_erf->storedFP64() || m_ri_erf->fp32() || m_ri_erf->batched() || m_ri_erf->sparse()) return false;
     auto fail = [&](const std::string& what) {
         m_gpu_ri_failed = true;
@@ -8002,8 +8002,19 @@ bool QMEngine::gpuRIBuildErf(const Matrix& P, Matrix& Ke, const Eigen::MatrixXd*
         if (m_gpu == "none" || !gpu_plugin::available(m_gpu)) return fail("no GPU plugin for -gpu " + m_gpu);
         std::string why;
         const auto t0 = std::chrono::steady_clock::now();
-        m_gpu_ri_erf_dev = gpu_plugin::createQmRI(m_gpu, m_ri_erf->tensor().data(), (int)m_ri_erf->tensor().rows(), m_ri_erf->n(),
-                                                  m_gpu_device, why);
+        const int emu = m_gpu_ri_emulation == "on" ? 1 : m_gpu_ri_emulation == "auto" ? 2 : 0;
+        if (emu == 0) {
+            m_gpu_ri_erf_dev = gpu_plugin::createQmRI(m_gpu, m_ri_erf->tensor().data(), (int)m_ri_erf->tensor().rows(), m_ri_erf->n(),
+                                                      m_gpu_device, why);
+        } else {  // same emulation switch as the main tensor (Claude Generated, Dec 31, 2026)
+            qmint::QMGpuRISetup s;
+            s.T = m_ri_erf->tensor().data();
+            s.nfit = (int)m_ri_erf->tensor().rows();
+            s.n = m_ri_erf->n();
+            s.ncols = (long long)m_ri_erf->npair();
+            s.emulation = emu;
+            m_gpu_ri_erf_dev = gpu_plugin::createQmRIv2(m_gpu, s, m_gpu_device, why);
+        }
         if (!m_gpu_ri_erf_dev) return fail("device erf RI setup not possible: " + why);
         if (CurcumaLogger::get_verbosity() >= 2)
             CurcumaLogger::info(fmt::format("QM: erf-fitted exchange contractions on {} ({:.1f} MB tensor uploaded in {:.1f} ms)",

@@ -207,6 +207,9 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(gpu_xc_emulation_bits, Int, 44,
           "Mantissa bits of the gpu_xc_emulation products (24 - 60; Claude Generated, Dec 31, 2026). ED10 E_elec: 40 and 44 bits equal the native value to 1e-11 Eh, 32 bits 6e-9, 24 bits 1.6e-6; fewer bits = fewer integer products.",
           "Performance", {})
+    PARAM(gpu_xc_int8, String, "off",
+          "With gpu_xc on CUDA 13, meta-GGA, closed shell: the meta-GGA V_xc products on the int8 tensor cores with an own error-free operand splitting into 7-bit digits (cut by integer operations; cuBLAS' emulation splits on the FP64 units, 48 % of the device time of ED14); digits = ceil(gpu_xc_emulation_bits / 6) (Claude Generated, Dec 31, 2026; AI-generated, machine-tested on one RTX 5090 only; docs/GQC_RXN_3C.md). off (default) | on | auto = on with gpu_xc_emulation. Not used on SYCL and ROCm, not for GGA, open shell or the FP32 phase.",
+          "Performance", {})
     PARAM(gpu_xc_overlap, String, "off",
           "Host SCF loop with gpu_xc and -qm.ri jk: the RI J/K of a Fock build runs on the CPU threads while the device builds V_xc (two host threads), instead of one after the other (Claude Generated, Dec 31, 2026; AI-generated, machine-tested on one RTX 5090 only; docs/GQC_RXN_3C.md). off (default) | on | auto = per grid (coarse and fine stage) two builds each both ways, then the faster one. Same energies up to rounding; one device (index 0) only, otherwise ignored. gqc-rxn-3c ED14: 18.6 to 15.3 s.",
           "Performance", {})
@@ -886,10 +889,12 @@ private:
     double m_gpu_xc_max_memory_mb = 0.0;
     int m_gpu_xc_block_points = 0;
     int m_gpu_xc_emulation_bits = 44;
+    std::string m_gpu_xc_int8 = "off";        // off | on | auto
     std::string m_gpu_xc_overlap = "off";     // off | on | auto
     struct OverlapTimes { int n_seq = 0, n_ov = 0; double t_seq = 0, t_ov = 0; };
     mutable std::map<size_t, OverlapTimes> m_overlap_times;   // per grid size: measured Fock-build times (auto)            // -qm.gpu_xc_overlap: CPU RI-JK while the device builds V_xc (Dec 31 2026)
-    mutable bool m_ri_host_only = false;      // set only around that overlap: gpuRIBuild/gpuRIBuildErf return false
+    mutable bool m_ri_host_only = false;
+    mutable bool m_overlap_erf_dev = false;   ///< overlap auto: K_erf may run on the device while the host builds J/K (Claude Generated, Dec 31, 2026)      // set only around that overlap: gpuRIBuild/gpuRIBuildErf return false
     std::string m_gpu_xc_emulation = "off";   // off | on | auto (-qm.gpu_xc_emulation, Dec 31 2026)
     std::string m_gpu_xc_fp32 = "auto";       // on | off | auto (-qm.gpu_xc_fp32)
     double m_gpu_xc_ao_cache = -1.0;          // share of the free device memory, < 0 = backend default

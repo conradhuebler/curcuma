@@ -512,7 +512,16 @@ bool QMEngine::runSCF()
             }
             struct Join { std::future<void>& f; bool& host; bool on; ~Join() { if (on) { if (f.valid()) f.wait(); host = false; } } } join { xc_async, m_ri_host_only, overlap };
             buildJKForSCF(P, J_acc, K_acc);
-            if (overlap) xc_async.get();
+            if (overlap) {
+                // auto: K_erf of the range-separated hybrid on the device only while the card has slack (the host J/K is the
+                // longer part, coarse pre-SCF grid); once V_xc keeps the card longer than the host (fine grid) K_erf stays on the host.
+                const auto t_w0 = std::chrono::steady_clock::now();
+                xc_async.get();
+                const double wait_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_w0).count();
+                const double total_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_ov0).count();
+                if (m_gpu_xc_overlap == "auto")
+                    m_overlap_erf_dev = m_overlap_erf_dev ? wait_ms < 0.3 * total_ms : wait_ms < 1.0;
+            }
             if (ot && measure) {   // the Fock build of this grid includes V_xc (lazily inside composeFock when not overlapped)
                 const Matrix Fm = composeFock(P, J_acc, K_acc);
                 const double dt = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_ov0).count();
@@ -1546,6 +1555,7 @@ bool QMEngine::ensureGpuXC() const
     su.max_device_mb = m_gpu_xc_max_memory_mb;
     su.block_points = m_gpu_xc_block_points;
     su.fp64_emulation_bits = m_gpu_xc_emulation_bits;
+    su.fp64_int8 = m_gpu_xc_int8 == "on" ? 1 : m_gpu_xc_int8 == "auto" ? 2 : 0;
     su.fp64_emulation = m_gpu_xc_emulation == "on" ? 1 : m_gpu_xc_emulation == "auto" ? 2 : 0;
     su.ao_cache_share = m_gpu_xc_ao_cache >= 0.0 ? m_gpu_xc_ao_cache : (m_gpu == "sycl" ? 0.3 : 0.0);
     if (m_xc_screen.active() && !m_open_shell) {  // AO screening (Oct 2026): the host blocks and shell lists of the sorted grid
