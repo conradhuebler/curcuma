@@ -158,7 +158,10 @@ Threads, before the changes of the time per step (gfn2, energy only, one thread 
 
 `-gpu cuda -large_system_mode local` runs the conjugate-gradient steps (FP32) on one card; integrals, Fock matrix, residuals (FP64), orthonormalisation,
 density and gradient stay on the CPU. No device eigensolver and no resident SCF loop are set up. Code: `cuda/xtb_gpu_local.cu` behind `xtb_local_device.h`,
-plugin ABI 72; it must stay the loop of `LocalDensity::Impl::rotate`. Before this the combination warned "it has no GPU path" and ran the exact solve on the GPU.
+plugin ABI 72; it must stay the loop of `LocalDensity::Impl::rotate`.
+`-gpu sycl` (Dec 31, 2026) uses the same file through `sycl/xtb_local_sycl.cpp` (batched products by oneMKL). One Arc Pro
+B70, 8 threads, one run each, CPU steps / card: 1410 atoms 1.2 / 1.6 s, 2910 atoms 3.3 / 3.3 s, 7320 atoms 8.7 / 8.3 s;
+energies within 3e-8 Eh, gradient within 2e-9 Eh/Angstrom. Before this the combination warned "it has no GPU path" and ran the exact solve on the GPU.
 
 gfn2, single point with gradient, 8 threads (i9-10980XE), one RTX A4500, wall seconds of the whole run, median of 3 (spread at most 0.4 s):
 

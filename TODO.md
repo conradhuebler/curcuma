@@ -219,6 +219,7 @@ Stand.
 - **Default-Kandidat für große Systeme** (2026-12-30): `CURCUMA_GPU_DENSITY_TILES=1` auf CUDA (MD-Schritt 2910 Atome gfn2 -11 %, gfn1 -20 %; 1410 Atome 2 % langsamer; Schwelle offen) - [SQM_SYCL.md](docs/SQM_SYCL.md#own-tiled-density-kernel-on-cuda)
 - **Wackliger Test qm_gpu_dft_scf_benzene_pbe_jengine** (2026-12-31, SYCL): einmal 22 statt 17 SCF-Schritte bei gleicher Energie (erlaubt +4), drei Wiederholungen grün. Ursache ungeklärt.
 - **f-Gradient auf SYCL** (2026-12-31): 62 -> 33 s (Koffein pbe/def2-TZVP). Offen: Klassen mit zwei f (18 s); mit aktiven f-Kerneln laufen sie langsamer als ohne (12 s), Ursache unbekannt.
+- **local auf SYCL** (2026-12-31): Schritte laufen auf der Karte, kaum schneller als die CPU (7320 Atome 8,3 gegen 8,7 s). cublasSgemmBatched wartet je Batch; eigener Kernel oder ohne Warten prüfen.
 - **Warmstart auf der Karte ohne FP32-Phase** (2026-12-30): in -opt mit FP32-Phase SCF 2-12 % schneller, gleiche Energien, 0-1 Schritte mehr (B70, 3 Fälle). Default-Entscheidung, CUDA nicht gemessen.
 - **Fragment-Start für HF/DFT** (2026-12-30, Prototyp über wf_restart, nicht gebaut): 13 statt 14 Schritte bei 48 Atomen, 45 statt 43 (Warmstart-Pfad) bei 197 Atomen. Kein lohnender Hebel.
 - **Lokaler Löser für HF/DFT** (2026-12-30): pbe/def2-SVP, 197 Atome, 1768 Funktionen: Eigenlösung + Dichte 5,9 von 308 s. Erst bei deutlich größeren Systemen oder billigem J neu messen.
