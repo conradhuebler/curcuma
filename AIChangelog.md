@@ -4,6 +4,7 @@ This file tracks significant improvements, refactorings, and new features genera
 
 Format: One line per change, newest first.
 - **`-large_system_mode local` with `-gpu cuda` (Dec 30, 2026, 🤖, ⚙️ one RTX A4500)**: correction steps on the card, plugin ABI 72; gfn2 SP+gradient 7320 atoms 44 to 16.5 s (exact GPU solve fails there on one card), 2910 atoms 6.4 s vs 7.5 s exact - [SQM_LOCAL_DENSITY](docs/SQM_LOCAL_DENSITY_2026-12.md#correction-steps-on-an-nvidia-gpu-dec-30-2026)
+- **Native QM SCF output as the xTB table (Dec 30, 2026, 🤖, ⚙️)**: header once, then iter, E_elec, dE, dP, |g|, t/ms for host, device and UHF loop (`qm_scf_print.h`); details in brackets (device timings from -verbosity 3); test scripts read the new rows
 - **gfn1/gfn2 on CUDA: own 4 x 4 tile kernel for the pattern density, opt-in `CURCUMA_GPU_DENSITY_TILES=1` (Dec 30, 2026, 🤖, ⚙️ one RTX A4500)**: MD step at 2910 atoms gfn2 3401 -> 3021 ms, gfn1 6202 -> 4974 ms (n = 3), 2 % slower at 1410 atoms, P bitwise equal - [SQM_SYCL.md](docs/SQM_SYCL.md#own-tiled-density-kernel-on-cuda)
 - **SYCL J/K: fixed kernels for the classes with one f shell (Dec 30, 2026, 🤖, ⚙️ one Arc Pro B70)**: 54 classes, caffeine b3lyp/def2-TZVP SCF loop 64.7 to 37.4 s, energy unchanged, `CURCUMA_QM_GPU_DIRECT_MD_F=0` = off; `check_qm_fg.py` NameError fixed (found on ROCm): docs/QM_SYCL.md
 - **Open-shell gqc-rxn-3c V_xc on CUDA (Dec 30, 2026, 🤖, ⚙️ RTX 5090, CH3 and O2)**: `densitySpinMetaKernel`, spin kernel shared in `qm_xc_spin_kernels.h`; gradient stays on the host - [GQC_RXN_3C.md](docs/GQC_RXN_3C.md)

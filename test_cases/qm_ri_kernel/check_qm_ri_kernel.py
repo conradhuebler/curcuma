@@ -81,6 +81,14 @@ BOHR = 0.529177210903  # -dump_gradient writes Eh/Angstrom
 HF = ["-method", "hf", "-qm.ri", "jk", "-qm.scf_threshold", "1e-10", "-verbosity", "2", "-no_bmt"]
 
 
+# one row of the SCF table (qm_scf_print.h) without its time column. Claude Generated (Dec 2026)
+SCF_ROW = re.compile(r"\s\d+\s+-?\d+\.\d{10}(?:\s+\d\.\d\de[+-]\d+){3}")
+
+
+def scf_rows(txt):
+    return [m.group() for m in map(SCF_ROW.search, txt.splitlines()) if m]
+
+
 def run(args, threads=4, env=None, geom=None, cwd=None, method=None):
     base = HF if method is None else ["-method", method] + HF[2:]
     cmd = [a.curcuma, "-sp", geom or xyz] + base + ["-qm.threads", str(threads)] + args
@@ -122,7 +130,7 @@ def total_energy(txt, method):
 
 
 def scf_lines(txt):
-    return [l for l in txt.splitlines() if "SCF iter" in l or "E_elec:" in l]
+    return scf_rows(txt) + [l for l in txt.splitlines() if "E_elec:" in l]
 
 
 def read_dump(path):
@@ -462,7 +470,7 @@ if a.check == "guess":
     marker = "idempotent projection" in t0 and "idempotent projection" not in t1
     ok = abs(d) <= a.tol and marker
     print(f"{a.mol}: E (idempotent guess off) - E (default) {d:+.2e} (tol {a.tol:.0e}); projection logged {'in the default run only' if marker else 'WRONG'}; "
-          f"iterations {len([l for l in scf_lines(t0) if 'SCF iter' in l])} vs {len([l for l in scf_lines(t1) if 'SCF iter' in l])}  {'ok' if ok else 'FAIL'}")
+          f"iterations {len(scf_rows(t0))} vs {len(scf_rows(t1))}  {'ok' if ok else 'FAIL'}")
     sys.exit(0 if ok else 1)
 
 if a.check == "energy":

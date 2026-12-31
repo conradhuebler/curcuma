@@ -39,6 +39,7 @@
  * This program is free software under GPL-3.0
  */
 
+#include "qm_scf_print.h"
 #include "qm_citations.h"
 #include "qm_engine.h"
 #include "qm_ri.h"  // RIJK::coulomb (WP5 J-only build)
@@ -502,6 +503,7 @@ bool QMEngine::runSCF()
         return composeFock(P, J_acc, K_acc);
     };
 
+    qmscf::IterationTable table(m_scf_mode, m_last_warm_start ? "warm start" : m_scf_guess);
     for (int iter = 0; iter < m_scf_max_iter; ++iter) {
         m_scf_iterations = iter + 1;
 
@@ -614,12 +616,9 @@ bool QMEngine::runSCF()
                 eps.size() > 1 ? eps(1) : 0.0, density_new.norm()));
         }
 
-        if (CurcumaLogger::get_verbosity() >= 1)  // one line per iteration from level 1 on (was level 3)
-            CurcumaLogger::result(fmt::format("SCF iter {:3d}: E_elec = {:.10f} Eh, dE = {:.2e}, |g| = {:.2e}, dP = {:.3e}{}",
-                                              iter + 1, conv.e_prev, conv.have_prev && iter > 0 ? conv.dE : 0.0,
-                                              conv.grad, delta_P,
-                                              shifted_now ? fmt::format(", level shift {:.2f}", lshift.b)
-                                                  : refined ? fmt::format(", rotated by {:.1e}", refine.angle) : std::string()));
+        table.row(iter + 1, conv.e_prev, delta_P, conv.grad, t_f0,
+                  shifted_now ? fmt::format("level shift {:.2f}", lshift.b)
+                      : refined ? fmt::format("rotated by {:.1e}", refine.angle) : std::string());
 
         // Never converged on an FP32 RI build (mixed precision): the FP32 noise floor is not the FP64 fixed point
         if (conv.converged(delta_P) && !cadence.early && !cadence.fp32 && !xc_low.fp32 && !riLowPrecision() && !riLocalKApprox()) {
@@ -883,6 +882,7 @@ int QMEngine::runSCFDevice(int n_occ, bool direct, bool use_diis, double damping
 
     ScfVerifiedStop vstop(m_scf_verified_stop && use_diis && !conv.density_only && !m_scf_tight_now);  // as the host loop (Oct 27 2026)
 
+    qmscf::IterationTable table(m_scf_mode, m_last_warm_start ? "warm start" : m_scf_guess);
     for (int iter = 0; iter < m_scf_max_iter; ++iter) {
         m_scf_iterations = iter + 1;
 
@@ -967,19 +967,13 @@ int QMEngine::runSCFDevice(int n_occ, bool direct, bool use_diis, double damping
 
         // printed energy: E(P_n) of this build (auto), as the host loop; density mode keeps Tr(P_new (H + F)) / 2
         const double e_print = conv.density_only ? e_elec : conv.e_prev;
-        const std::string conv_txt = conv.density_only ? std::string()
-                                                       : fmt::format(", dE = {:.2e}, |g| = {:.2e}", iter > 0 ? conv.dE : 0.0, conv.grad);
-        if (CurcumaLogger::get_verbosity() == 1 || CurcumaLogger::get_verbosity() == 2)
-            CurcumaLogger::result(fmt::format("SCF iter {:3d}: E_elec = {:.10f} Eh{}, dP = {:.3e} (device, Fock {:.0f} ms {}{})",
-                                              iter + 1, e_print, conv_txt, delta_P, fock_ms, full ? "full" : "incremental",
-                                              fp32_build ? ", FP32" : ""));
-        if (CurcumaLogger::get_verbosity() >= 3)
-            CurcumaLogger::param(fmt::format("SCF iter {}", iter + 1),
-                                 fmt::format("E_elec = {:.10f} Eh{}, dP = {:.3e} (device; Fock {:.2f} ms ({}{}), DIIS {:.2f} ms, "
-                                             "eigensolve + density {:.2f} ms)",
-                                             e_print, conv_txt, delta_P, fock_ms, full ? "full" : "incremental",
-                                             direct ? fmt::format(", {} quartets", jk->lastQuartets()) : std::string(),
-                                             diis_ms, eig_ms));
+        std::string note;
+        if (CurcumaLogger::get_verbosity() >= 3) {
+            note = fmt::format("Fock {:.1f} ms {}{}, DIIS {:.1f} ms, eigensolve + density {:.1f} ms", fock_ms,
+                               full ? "full" : "incremental", fp32_build ? " FP32" : "", diis_ms, eig_ms);
+            if (direct) note += fmt::format(", {} quartets", jk->lastQuartets());
+        }
+        table.row(iter + 1, e_print, delta_P, conv.grad, t_f0, note);
 
         if (conv.converged(delta_P) && !cadence.early && !cadence.fp32 && !xc_low.fp32) {
             m_scf_last_dE = conv.dE;

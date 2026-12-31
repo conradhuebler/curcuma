@@ -22,7 +22,7 @@ TEST_DIR="$SCRIPT_DIR"
 
 strip()     { sed 's/\x1b\[[0-9;]*m//g' "$1"; }
 energy_of() { strip "$1" | grep -oP 'Single Point Energy = \K[-0-9.e]+' | head -1; }
-iters_of()  { grep -c 'SCF iter' "$1"; }
+iters_of()  { grep -cE '[0-9] +-?[0-9]+\.[0-9]{10}( +[0-9]\.[0-9]{2}e[+-][0-9]+){3}' "$1"; }  # rows of the SCF table
 exit_of()   { grep -oP 'EXIT \K[0-9]+$' "$1" | tail -1; }
 run() { local LOG=$1; local M=$2; shift 2; $CURCUMA -sp water.xyz -method "$M" -threads 1 -verbosity 1 -no_bmt "$@" > "$LOG" 2>&1; echo "EXIT $?" >> "$LOG"; }
 check() {  # check <condition result 0/1> <message>

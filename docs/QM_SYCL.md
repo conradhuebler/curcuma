@@ -122,5 +122,5 @@ Before the change the generic kernel took 92 of 98 s of the J/K kernel time (25 
 SYCL compiles the McMurchie-Davidson templates for the 54 classes with exactly one f shell and no g shell
 (`cuda/qm_gpu_direct_md_f.cu`, FP64, also in the FP32 phase); g shells and two or more f shells stay generic.
 Same case, one run each: these classes 44.0 -> 13.9 s of kernel time (all 54 faster), SCF loop 64.7 -> 37.4 s,
-energy -680.25624240 Eh with and without (`CURCUMA_QM_GPU_DIRECT_MD_F=0`). The split thresholds (`kMdState1/2`)
-were not tuned for f. CUDA and ROCm keep the generic kernel.
+energy -680.25624240 Eh with and without (`CURCUMA_QM_GPU_DIRECT_MD_F=0`). Split thresholds (`kMdState1/2`) for these classes: 700/400 gives 81 s, 200/120 15.5 s,
+so the d values 340/200 stay. CUDA and ROCm keep the generic kernel.

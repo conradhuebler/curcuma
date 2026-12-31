@@ -65,6 +65,14 @@ GB = a.gpu_backend
 BACKEND = GB
 
 
+# one row of the SCF table (qm_scf_print.h) without its time column. Claude Generated (Dec 2026)
+SCF_ROW = re.compile(r"\s\d+\s+-?\d+\.\d{10}(?:\s+\d\.\d\de[+-]\d+){3}")
+
+
+def scf_rows(txt):
+    return [m.group() for m in map(SCF_ROW.search, txt.splitlines()) if m]
+
+
 def no_device(txt):
     """True when the device run had no usable plugin/device of the backend (or, for a backend other than cuda, the
     plugin lacks an entry point the run needed): the check is skipped (exit 77)."""
@@ -330,7 +338,7 @@ if a.check == "gpu_cpu":
         sys.exit(f"expected text missing in the device output: {missing}")
     dJ, dK = float(m.group(3)), float(m.group(4))
     e0, e = energy(t0), energy(txt)
-    i0, i1 = t0.count("SCF iter"), txt.count("SCF iter")
+    i0, i1 = len(scf_rows(t0)), len(scf_rows(txt))
     ok = dJ <= 1e-10 and dK <= 1e-10 and abs(e - e0) <= a.tol * nat and i0 == i1
     print(f"{os.path.basename(xyz_c)} ri={a.ri} [{a.extra}] device vs CPU: max|dJ|={dJ:.2e} max|dK|={dK:.2e}; E={e:.10f} "
           f"CPU={e0:.10f} diff={e - e0:+.2e} (tol {a.tol:.0e}/atom x {nat}), iterations {i1}/{i0}  {'ok' if ok else 'FAIL'}")
