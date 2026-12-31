@@ -45,6 +45,7 @@
 #include "qm_ri.h"  // RIJK::coulomb (WP5 J-only build)
 #include "qm_scf_internal.h"  // gemmThreaded, QMScfAccelerator, ScfConvergence (shared with qm_uscf.cpp, Nov 2026)
 
+#include <future>
 #include <cstdlib>
 #include "src/core/energy_calculators/gpu_plugin.h"
 #include "src/core/gpu_fallback.h"
@@ -490,7 +491,48 @@ bool QMEngine::runSCF()
         m_xc_fp32_now = xc_low.fp32;
         if (cadence.fp32) ++cadence.fp32_builds;
         if (full) {
+            // -qm.gpu_xc_overlap (Claude Generated, Dec 31 2026): V_xc of P on the device in a second host thread while this
+            // thread builds the RI J/K on the CPU (the card is busy with V_xc, J/K there only waits behind it). Only once the
+            // grid and the device object exist (no setup inside the thread), one device, RI-JK in its plain mode.
+            std::future<void> xc_async;
+            bool overlap = m_gpu_xc_overlap != "off" && isKohnSham() && m_ri_mode == "jk" && riActive() && m_ri_mp_stage == 0
+                && m_gpu_device <= 0 && m_xc_grid_ready && m_gpu_xc_obj && !m_xc_frozen_grid;
+            OverlapTimes* ot = nullptr;   // auto: builds 1-2 of a grid one after the other, 3-4 overlapped (the first of each pair only warms up), then the faster
+            bool measure = false;
+            if (overlap && m_gpu_xc_overlap == "auto") {
+                ot = &m_overlap_times[m_xc_grid.size()];
+                if (ot->n_seq < 2) { overlap = false; measure = true; }
+                else if (ot->n_ov < 2) measure = true;
+                else overlap = ot->t_ov < ot->t_seq;
+            }
+            const auto t_ov0 = std::chrono::steady_clock::now();
+            if (overlap) {
+                m_ri_host_only = true;
+                xc_async = std::async(std::launch::async, [&]() { (void)xcFor(P); });
+            }
+            struct Join { std::future<void>& f; bool& host; bool on; ~Join() { if (on) { if (f.valid()) f.wait(); host = false; } } } join { xc_async, m_ri_host_only, overlap };
             buildJKForSCF(P, J_acc, K_acc);
+            if (overlap) {
+                // auto: K_erf of the range-separated hybrid on the device only while the card has slack (the host J/K is the
+                // longer part, coarse pre-SCF grid); once V_xc keeps the card longer than the host (fine grid) K_erf stays on the host.
+                const auto t_w0 = std::chrono::steady_clock::now();
+                xc_async.get();
+                const double wait_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_w0).count();
+                const double total_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_ov0).count();
+                if (m_gpu_xc_overlap == "auto")
+                    m_overlap_erf_dev = m_overlap_erf_dev ? wait_ms < 0.3 * total_ms : wait_ms < 1.0;
+            }
+            if (ot && measure) {   // the Fock build of this grid includes V_xc (lazily inside composeFock when not overlapped)
+                const Matrix Fm = composeFock(P, J_acc, K_acc);
+                const double dt = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_ov0).count();
+                int& n = overlap ? ot->n_ov : ot->n_seq;
+                double& t = overlap ? ot->t_ov : ot->t_seq;
+                if (n % 2 == 1) t = dt;   // second of the pair
+                ++n;
+                cadence.built(full);
+                P_ref = P;
+                return Fm;
+            }
         } else {
             Matrix dJ, dK;
             buildJKForSCF(P - P_ref, dJ, dK);
@@ -1512,6 +1554,8 @@ bool QMEngine::ensureGpuXC() const
     su.stratmann = stratmann ? 1 : 0;
     su.max_device_mb = m_gpu_xc_max_memory_mb;
     su.block_points = m_gpu_xc_block_points;
+    su.fp64_emulation_bits = m_gpu_xc_emulation_bits;
+    su.fp64_int8 = m_gpu_xc_int8 == "on" ? 1 : m_gpu_xc_int8 == "auto" ? 2 : 0;
     su.fp64_emulation = m_gpu_xc_emulation == "on" ? 1 : m_gpu_xc_emulation == "auto" ? 2 : 0;
     su.ao_cache_share = m_gpu_xc_ao_cache >= 0.0 ? m_gpu_xc_ao_cache : (m_gpu == "sycl" ? 0.3 : 0.0);
     if (m_xc_screen.active() && !m_open_shell) {  // AO screening (Oct 2026): the host blocks and shell lists of the sorted grid
@@ -1526,6 +1570,7 @@ bool QMEngine::ensureGpuXC() const
         gpuXCFailed("device XC setup: " + why);
         return false;
     }
+    if (m_gpu_xc_obj->stats().find("own int8 products") != std::string::npos) CitationRegistry::cite("ozaki2012");  // operand slicing of the int8 products
     if (CurcumaLogger::get_verbosity() >= 2)
         CurcumaLogger::info(fmt::format("QM: V_xc/E_xc on {} ({} grid points uploaded, blocks of {} points; setup {:.1f} ms)",
                                         m_gpu_xc_obj->name(), su.npts, m_gpu_xc_obj->blockPoints(),

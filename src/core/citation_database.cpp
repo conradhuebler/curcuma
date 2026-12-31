@@ -2031,6 +2031,22 @@ const std::unordered_map<std::string, CitationData>& database()
             "}"
         }},
 
+        { "ozaki2012", {
+            "Error-free slicing of matrix products (Ozaki et al.): the own int8 products of -qm.gpu_xc_int8 (scheme as known, paper not read)",
+            "Ozaki, K.; Ogita, T.; Oishi, S.; Rump, S. M. Numer. Algorithms 2012, 59, 95-118 (DOI: 10.1007/s11075-011-9478-1)",
+            "ozaki2012error",
+            "@article{ozaki2012error,\n"
+            "  author = {Ozaki, Katsuhisa and Ogita, Takeshi and Oishi, Shin'ichi and Rump, Siegfried M.},\n"
+            "  title = {Error-free transformations of matrix multiplication by using fast routines of matrix multiplication and its applications},\n"
+            "  journal = {Numerical Algorithms},\n"
+            "  year = {2012},\n"
+            "  volume = {59},\n"
+            "  number = {1},\n"
+            "  pages = {95--118},\n"
+            "  doi = {10.1007/s11075-011-9478-1}\n"
+            "}"
+        }},
+
         { "libxc2018", {
             "Libxc (Lehtola et al. 2018): functional constants of PW92 (modified)",
             "Lehtola, S.; Steigemann, C.; Oliveira, M. J. T.; Marques, M. A. L. SoftwareX 2018, 7, 1-5 (DOI: 10.1016/j.softx.2017.11.002)",
