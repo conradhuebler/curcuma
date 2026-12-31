@@ -105,6 +105,14 @@ Timeline of the device kernels (nsys, one run): the card is 85-95 % busy from se
 (grid, two RI setups, one-electron integrals) with an idle card, so about a fifth of the 19 s is host setup. `-qm.gpu_ri_fit on` did not
 shorten it (first iteration 3.5 against 3.8 s).
 
+Host setup of the erf fit (Dec 31, 2026, CPU and device): the erf-attenuated metric is singular, its Cholesky factorisation fails and the
+code takes the eigen branch; `factor/B` was 2.55 s of the 2.8 s setup on ED14 with Eigen's own single-thread solver. The eigen branch
+now calls the threaded LAPACK `dsyevd` of the executable (`host_lapack.h`; Eigen's solver stays as the fallback), and the 3-index
+tables kernel of the main fit handles `omega` (`block3c`, as the reference kernel's attenuation) in place of the slower reference kernel.
+ED14: card 19.2 to 17.3 s, CPU 42.0 to 39.2 s (`-threads 24`, one run each); energies unchanged (ED14 E_elec -4347.7338148861 Eh, ED10 final
+-620.63107941 Eh; the six cached MOR41 structures of the regression equal to 8 decimals); `ctest -L "qm_gqc|qm_ri"` 190 of 190. Not
+measured: the effect on the gradient of larger systems, the other functionals with an erf fit, a build without LAPACK (Eigen fallback untested).
+
 ## What was not tested
 
 - Other grids than sg3 (99,590); molecules beyond these four; elements beyond Cl and I; Z 57-72 (guarded); anions; larger systems and timings.
