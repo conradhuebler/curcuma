@@ -141,11 +141,15 @@ struct LocalDensity::Impl {
     TilesF Ff, Sf, Uf, Gf, SCf, Xf, SXf, Rf, Zf, Df, ADf, Bf;
     std::vector<std::vector<double>> level;  // per block: energies of Uf, the no[q] occupied ones first
     std::vector<Eigen::VectorXd> g;          // diagonal of G
+    static constexpr int kSingleSteps = 25;  // SCF steps of a geometry after which the residual is made in FP64 in any case
+    int steps = 0;
     bool have = false, released = false;
     bool charged = false;                    // formal charges, see planPieces()
     double homo = 0.0, lumo = 0.0, angle = 0.0;
     std::string err;
     std::shared_ptr<LocalCgDevice> device;
+    std::uint64_t s_id = 0, u_id = 0;   // new with every S, and every set of piece orbitals: what the device keeps
+    static std::uint64_t newId() { static std::atomic<std::uint64_t> n { 0 }; return ++n; }
     const bool device_check = std::getenv("CURCUMA_LOCAL_DEVICE_CHECK") != nullptr;
     const bool trace = std::getenv("CURCUMA_LOCAL_TRACE") != nullptr;
     std::chrono::steady_clock::time_point t0;
@@ -430,13 +434,11 @@ struct LocalDensity::Impl {
         multiply(ADf, SXf, false, Gf, -1.0, false);
         multiply(ADf, SCf, false, Bf, kShift, false, false, &near);
     }
-    /// The coupled first-order correction for the present F, then C <- C + X
-    bool rotate(double accuracy, int most)
+    /// R = -dE/dC = S C Inv G Inv - F C Inv (G = C^T F C) on the rows of each orbital, so that R = 0 is the minimum within the reach
+    void residual()
     {
-        if (fixed) { std::swap(C, Cr); std::swap(Inv, Invr); }
         product(F, C, FC);
         gram(C, FC, G, true);
-        // R = -dE/dC = S C Inv G Inv - F C Inv on the rows of each orbital, so that R = 0 is the minimum within the reach
         sandwich();
         each(nb, [&](int k) {
             g[k] = G.tile(oo.find(k, k), k).diagonal();
@@ -445,12 +447,18 @@ struct LocalDensity::Impl {
         multiply(R, SC, false, H, 1.0, false);
         each(nb, [&](int k) { copy(R, Rf, k); copy(G, Gf, k); copy(SC, SCf, k); Xf.zero(k); });
         lap("F C, G, residual");
-        const bool on_device = device && !device_check && solveOnDevice(accuracy, most);
+    }
+    /// The coupled first-order correction for the present F, then C <- C + X
+    bool rotate(double accuracy, int most)
+    {
+        if (fixed) { std::swap(C, Cr); std::swap(Inv, Invr); }
+        // FP32 residual on the device: changes the correction by about 6e-7, enough for the default threshold, not for 1e-7 (docs).
+        const bool single = device && in.single_residual && ++steps <= kSingleSteps;
+        if (!single || device_check) residual();
+        const bool on_device = device && !device_check && solveOnDevice(accuracy, most, single);
         if (!err.empty()) return false;
-        std::vector<std::vector<float>> rhs;   // device_check: the right-hand side, the CPU loop uses it up
-        if (device && device_check)
-            for (int k = 0; k < nb; ++k) rhs.emplace_back(Rf.col[k].begin(), Rf.col[k].end());
         if (!on_device) {
+        if (single && !device_check) residual();
         if (fixed) {   // start with the correction of the step before
             each(nb, [&](int k) { Df.col[k] = X0.col[k]; });
             apply();
@@ -478,8 +486,8 @@ struct LocalDensity::Impl {
         if (device && device_check) {
             std::vector<std::vector<float>> mine(nb);
             for (int k = 0; k < nb; ++k) mine[k].assign(Xf.col[k].begin(), Xf.col[k].end());
-            each(nb, [&](int k) { std::copy(rhs[k].begin(), rhs[k].end(), Rf.col[k].begin()); });
-            if (solveOnDevice(accuracy, most)) {
+            if (!single) residual();   // the loop above used the right-hand side up
+            if (solveOnDevice(accuracy, most, single)) {
                 float d = 0.0f, big = 0.0f;
                 for (int k = 0; k < nb; ++k)
                     for (std::size_t i = 0; i < mine[k].size(); ++i) { d = std::max(d, std::fabs(mine[k][i] - Xf.col[k].data()[i])); big = std::max(big, std::fabs(mine[k][i])); }
@@ -514,8 +522,8 @@ struct LocalDensity::Impl {
         }
         return true;
     }
-    /// The conjugate-gradient loop of rotate() on the device; true: Xf is filled. false with err empty: the CPU does it. Claude Generated.
-    bool solveOnDevice(double accuracy, int most)
+    /// residual() and the conjugate-gradient loop of rotate() on the device; true: Xf is filled. false with err empty: the CPU does it. Claude Generated.
+    bool solveOnDevice(double accuracy, int most, bool single)
     {
         struct Flat {
             std::vector<int> first, row;
@@ -526,6 +534,7 @@ struct LocalDensity::Impl {
             }
             LocalCgPattern get() const { return { first.data(), row.data() }; }
         };
+        if (single) each(nb, [&](int k) { copy(C, Rf, k); copy(Inv, Gf, k); copy(SC, SCf, k); });   // Rf, Gf: C and Inv in FP32 here
         const Flat fnear(near), fwide(wide), fints(ints), fmeet(meet), foo(oo), fguess(guess);
         const auto ptr = [&](const TilesF& t) { std::vector<const float*> p(nb); for (int k = 0; k < nb; ++k) p[k] = t.col[k].data(); return p; };
         const auto F_ = ptr(Ff), S_ = ptr(Sf), G_ = ptr(Gf), SC_ = ptr(SCf), R_ = ptr(Rf), U_ = ptr(Uf), X0_ = ptr(X0);
@@ -535,9 +544,10 @@ struct LocalDensity::Impl {
         LocalCgInput i;
         i.nb = nb; i.nao = nao.data(); i.no = no.data();
         i.near = fnear.get(); i.wide = fwide.get(); i.ints = fints.get(); i.meet = fmeet.get(); i.oo = foo.get(); i.guess = fguess.get();
-        i.F = F_.data(); i.S = S_.data(); i.G = G_.data(); i.SC = SC_.data(); i.R = R_.data(); i.U = U_.data();
+        i.F = F_.data(); i.S = S_.data(); if (single) { i.C = R_.data(); i.Inv = G_.data(); } else { i.G = G_.data(); i.R = R_.data(); i.g = g_.data(); }
+        i.SC = SC_.data(); i.U = U_.data();
         i.X0 = fixed ? X0_.data() : nullptr;
-        i.level = level_.data(); i.g = g_.data();
+        i.level = level_.data(); i.S_id = s_id; i.U_id = u_id;
         i.shift = kShift; i.accuracy = accuracy; i.floor = 1.0e-22 * n; i.max_steps = most;
         LocalCgOutput o;
         o.X = X_.data();
@@ -600,6 +610,7 @@ struct LocalDensity::Impl {
                 }
             }
         });
+        u_id = newId();
         if (!good) { err = "diagonalisation of a piece failed"; return false; }
         homo = *std::max_element(top.begin(), top.end());
         lumo = *std::min_element(low.begin(), low.end());
@@ -728,7 +739,9 @@ bool LocalDensity::begin(const LocalDensityInput& in, const Pairs& overlap)
     I.Uf.shape(I.guess, I.nao, I.nao);
     I.level.assign(I.nb, {});
     I.g.assign(I.nb, {});
+    I.steps = 0;
     I.gather(overlap, I.S);
+    I.s_id = Impl::newId();
     I.each(I.nb, [&](int k) { I.copy(I.S, I.Sf, k); });
     if (I.trace) {
         const auto fill = [&](const Pattern& p) { double s = 0; for (const auto& r : p.rows) s += r.size(); return s / (double(I.nb) * I.nb); };
@@ -849,6 +862,7 @@ bool XTB::localDensityStep()
         in.nocc = static_cast<int>(m_wfn.nocc / 2.0);
         in.reach = m_local_reach;
         in.threads = effectiveIntraThreads(m_atomcount);
+        in.single_residual = !m_scf_criterion_xtb && m_scf_threshold >= 1.0e-5;
         in.z.resize(m_atomcount); in.xyz.resize(3 * m_atomcount); in.valence.assign(m_atomcount, 0.0);
         for (int a = 0; a < m_atomcount; ++a) { in.z[a] = m_basis.z[a]; for (int x = 0; x < 3; ++x) in.xyz[3 * a + x] = B.geometry(a, x); }
         if (m_wfn.q_at.size() == m_atomcount) in.q.assign(m_wfn.q_at.data(), m_wfn.q_at.data() + m_atomcount);

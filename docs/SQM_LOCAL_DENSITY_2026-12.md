@@ -177,7 +177,7 @@ The CPU times in the sections above and below, up to the GPU table, were taken w
 
 ## Correction steps on an NVIDIA GPU (Dec 30, 2026)
 
-`-gpu cuda -large_system_mode local` runs the conjugate-gradient steps (FP32) on one card; integrals, Fock matrix, residuals (FP64), orthonormalisation,
+`-gpu cuda -large_system_mode local` runs the conjugate-gradient steps (FP32) on one card (since the section "Residual on the card" also the residual); integrals, Fock matrix, residuals (FP64), orthonormalisation,
 density and gradient stay on the CPU. No device eigensolver and no resident SCF loop are set up. Code: `cuda/xtb_gpu_local.cu` behind `xtb_local_device.h`,
 plugin ABI 72; it must stay the loop of `LocalDensity::Impl::rotate`.
 `-gpu sycl` (Dec 31, 2026) uses the same file through `sycl/xtb_local_sycl.cpp` (batched products by oneMKL). One Arc Pro
@@ -198,6 +198,21 @@ gfn2, single point with gradient, 8 threads (i9-10980XE), one RTX A4500, wall se
 - The blocks are padded with zeros to the largest one and multiplied by `cublasSgemmBatched`.
 - Not done: more than one card, ROCm, SYCL, Vulkan (they warn and use the CPU); residuals, orthonormalisation and density (FP64) on the CPU. No ctest for
   the device path. Not run: molecular dynamics, charged systems, cards other than the A4500.
+
+## Residual on the card (Dec 31, 2026)
+
+The device now makes the right-hand side of the steps too (`C^T F C`, `(C^T S C)^-1` twice, `S C H - F C (C^T S C)^-1`) in FP32, and keeps `S`, the orbitals
+of the pieces and the block lists of a geometry. `LocalCgInput` gets `C`, `Inv`, `S_id`, `U_id`; without `C` it takes `G`, `R`, `g` as before. Plugin ABI 74.
+
+- FP32 changes the correction by about 6e-7 (`CURCUMA_LOCAL_DEVICE_CHECK=1`). The default SCF threshold (2e-5) and 1e-6 converge, **1e-7 does not** (2910 atoms,
+  1350 steps). The device makes the residual only with `scf_threshold` >= 1e-5, not with `-scf_criterion xtb`, and for at most 25 SCF steps of a geometry;
+  otherwise the host makes it in FP64 and the card does the steps only.
+- One A4500, 8 threads, gfn2 single point with gradient, wall seconds, 3 runs: 1410 atoms 2.7 to 2.2, 2910 atoms 6.3 to 4.8, 7320 atoms 15.9 to 12.3.
+- Energies within 5e-8 Eh of the CPU, largest gradient component difference 4e-7 Eh/Angstrom (gfn2 1410, 2910, 7320; gfn1 1410); with thresholds 1e-7 to 1e-9
+  and a +2 charge at 1e-8: 1.5e-8. MD, 20 steps at 1410 atoms: same Epot to 6 decimals, coordinates within 1e-6 Angstrom.
+- Probe on the CPU (FP32 block products and sums): orthonormalisation and density in plain FP32 are wrong by 5e-5 to 7e-5 Eh at 2910 atoms, so both stay
+  on the host. An incremental form is untested.
+- Not run: SYCL with these kernels, more than one card, other cards than the A4500, longer MD. No ctest for the device path.
 
 ## Charged systems
 
