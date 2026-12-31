@@ -181,8 +181,8 @@ The CPU times in the sections above and below, up to the GPU table, were taken w
 density and gradient stay on the CPU. No device eigensolver and no resident SCF loop are set up. Code: `cuda/xtb_gpu_local.cu` behind `xtb_local_device.h`,
 plugin ABI 72; it must stay the loop of `LocalDensity::Impl::rotate`.
 `-gpu sycl` (Dec 31, 2026) uses the same file through `sycl/xtb_local_sycl.cpp` (batched products by oneMKL). One Arc Pro
-B70, 8 threads, one run each, CPU steps / card: 1410 atoms 1.2 / 1.6 s, 2910 atoms 3.3 / 3.3 s, 7320 atoms 8.7 / 8.3 s;
-energies within 3e-8 Eh, gradient within 2e-9 Eh/Angstrom. Before this the combination warned "it has no GPU path" and ran the exact solve on the GPU.
+B70, 8 threads, median of 3 with the flush (merged tree of Dec 31), whole run, CPU steps / card: 1410 atoms 1.15 / 1.56 s, 2910 atoms
+3.28 / 3.36 s, 7320 atoms 8.70 / 8.28 s (the same as measured before the flush, one run each); energies within 3e-8 Eh, gradient within 2e-9 Eh/Angstrom. Before this the combination warned "it has no GPU path" and ran the exact solve on the GPU.
 
 gfn2, single point with gradient, 8 threads (i9-10980XE), one RTX A4500, wall seconds of the whole run, median of 3 (spread at most 0.4 s):
 
