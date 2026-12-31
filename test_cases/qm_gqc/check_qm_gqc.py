@@ -9,7 +9,8 @@ Claude Generated (Dec 2026). AI-generated, machine-tested.
                    Richardson-extrapolated, 2e-7 Eh/Bohr
   fd_ri            as fd with -qm.ri jk (erf-fitted exchange gradient)
   energy_pre, gradient_pre  with -qm.scf_pre_grid sg1 (closed shell; UKS ignores it)
-  energy_gpu, gradient_gpu, energy_ri_gpu  as energy/gradient/energy_ri with -gpu cuda (XC and RI contractions on the device)
+  energy_gpu, gradient_gpu, energy_ri_gpu  as energy/gradient/energy_ri on the device (XC and RI contractions);
+                                           backend from CURCUMA_TEST_GPU (default cuda, sycl adds -gpu_strict for all)
   refuse           cosx and -qm.gpu_scf are errors, not wrong numbers
 Usage: check_qm_gqc.py CURCUMA_EXE REFERENCE_JSON <check> [case]
 """
@@ -18,6 +19,7 @@ import json, os, re, subprocess, sys, tempfile
 BOHR = 0.52917721067
 exe, ref_file, check = sys.argv[1], sys.argv[2], sys.argv[3]
 case = sys.argv[4] if len(sys.argv) > 4 else None
+backend = os.environ.get("CURCUMA_TEST_GPU", "cuda")
 ref = json.load(open(ref_file))["cases"]
 work = tempfile.mkdtemp(prefix="qm_gqc_")
 
@@ -58,7 +60,7 @@ if check in ("energy", "gradient", "energy_gpu", "gradient_gpu", "energy_pre", "
     pre = check.endswith("_pre")  # -qm.scf_pre_grid sg1: coarse-grid first SCF, same final numbers
     check = check.replace("_gpu", "").replace("_pre", "")
     c = ref[case]
-    extra = (["-gpu", "cuda"] if gpu else []) + (["-qm.scf_pre_grid", "sg1"] if pre else [])
+    extra = ((["-gpu", backend] + (["-gpu_strict", "true"] if backend != "cuda" else []) if gpu else [])) + (["-qm.scf_pre_grid", "sg1"] if pre else [])
     r, dump = run(c["atoms"], c["charge"], extra, tag=case + ("_gpu" if gpu else "") + ("_pre" if pre else ""), spin=c.get("spin", 0))
     if not os.path.exists(dump):
         fail("no gradient dump; stdout tail: " + r.stdout[-400:])
@@ -74,7 +76,7 @@ if check in ("energy", "gradient", "energy_gpu", "gradient_gpu", "energy_pre", "
 if check in ("energy_ri", "energy_ri_gpu"):
     gpu = check.endswith("_gpu")  # device RI contractions (main fit and erf fit) and device XC
     c = ref[case]
-    r, _ = run(c["atoms"], c["charge"], ["-qm.ri", "jk", "-verbosity", "1"] + (["-gpu", "cuda", "-gpu_strict", "true"] if gpu else []),
+    r, _ = run(c["atoms"], c["charge"], ["-qm.ri", "jk", "-verbosity", "1"] + (["-gpu", backend, "-gpu_strict", "true"] if gpu else []),
                tag=case + "_ri" + ("_gpu" if gpu else ""), gradient=False, spin=c.get("spin", 0))
     m = re.search(r"gqc-rxn-3c Final Energy: (\S+) Eh", r.stdout)
     if not m:
