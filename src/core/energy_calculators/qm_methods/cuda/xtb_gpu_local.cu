@@ -448,6 +448,10 @@ bool LocalCgCuda::solve(const LocalCgInput& in, LocalCgOutput& out, char* why, i
         }
     }
     lap("block lists");
+#ifdef USE_SYCL
+    // the lists stay for a geometry, the tiles behind them (S C, C, U) do not: transpose them again
+    for (Product* p : { &p_scd, &p_cfc, &p_ur }) p->turned = false;
+#endif
     if (in.C && !residual(nb, na, no)) return refuse("block product failed");
     m_S_id = in.S_id; m_U_id = in.U_id;
     lap("residual");

@@ -9,7 +9,8 @@
  *
  * Claude Generated (Dec 2026). Takes the place of `struct Product` of cuda/xtb_gpu_local.cu in the SYCL plugin and is
  * included from there, after Buf. The terms of every result tile as one list; the kernel: xtb_local_kernel_sycl.cpp. A transposed
- * product gets its A tiles transposed at the first run after upload(): they (pieces U, S C) stay fixed during a solve.
+ * product gets its A tiles transposed at its first run: they (pieces U, S C, C) stay fixed during a solve, but not from one
+ * solve to the next, while the lists (and no upload()) may. So solve() resets `turned` for the transposed products.
  */
 
 struct Product {
@@ -18,7 +19,7 @@ struct Product {
     std::vector<int> start;      ///< terms of tile t: start[t] .. start[t + 1] - 1
     Buf da, db, dc, ds;
     mutable Buf dt, dq;            ///< transposed A tiles and their pointer list
-    mutable bool turned = false;   ///< dq holds this upload
+    mutable bool turned = false;   ///< dq holds the A tiles of this solve
     void clear() { a.clear(); b.clear(); c.clear(); start.assign(1, 0); }
     void build(const std::vector<float*>& out, const std::vector<std::vector<std::pair<const float*, const float*>>>& terms)
     {
