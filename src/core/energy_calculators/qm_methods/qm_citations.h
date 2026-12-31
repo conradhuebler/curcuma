@@ -256,6 +256,7 @@ inline void gqcRxn3c()
     CitationRegistry::cite("gill1996erf");
     CitationRegistry::cite("pw92");
     CitationRegistry::cite("libxc2018");
+    CitationRegistry::cite("def2_basis");  // ma-def2-SVP-pol is derived from the def2 sets
     CitationRegistry::cite("ma_def2");
     CitationRegistry::cite("pyykko");
 }

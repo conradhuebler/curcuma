@@ -154,6 +154,7 @@ read, so that the attribution of a formula to a paper is not confirmed by this d
 - F. Weigend, R. Ahlrichs, Phys. Chem. Chem. Phys. 7, 3297 (2005), DOI 10.1039/B508541A (def2)
 - P. Pyykko, M. Atsumi, Chem. Eur. J. 15, 186 (2009), DOI 10.1002/chem.200800987 (radii)
 - E. Caldeweyher et al., J. Chem. Phys. 150, 154122 (2019), DOI 10.1063/1.5090222 (D4)
+- K. Ozaki, T. Ogita, S. Oishi, S. M. Rump, Numer. Algorithms 59, 95-118 (2012), DOI 10.1007/s11075-011-9478-1 (error-free slicing of matrix products, `-qm.gpu_xc_int8`; paper not read). All entries above are in `src/core/citation_database.cpp` and printed at the end of a run (`qmcite::gqcRxn3c()`, the Ozaki entry only with `-qm.gpu_xc_int8`, def2 Weigend/Ahlrichs since Dec 31, 2026 because ma-def2 is derived from it); not yet in the author's literature repository (`litref.py`).
 - The link of the 1-SRB form to the HF-3c SRB (Sure, Grimme 2013) is **not checked**; the formula is taken from the repository.
 - Code origin: functional constants, SRB radii table and D4 parameters were copied from the repository (MIT); the ma-def2 data
   derive from the Basis Set Exchange def2 sets (docs/THIRD_PARTY_NOTICES.md).

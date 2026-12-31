@@ -1570,6 +1570,7 @@ bool QMEngine::ensureGpuXC() const
         gpuXCFailed("device XC setup: " + why);
         return false;
     }
+    if (m_gpu_xc_obj->stats().find("own int8 products") != std::string::npos) CitationRegistry::cite("ozaki2012");  // operand slicing of the int8 products
     if (CurcumaLogger::get_verbosity() >= 2)
         CurcumaLogger::info(fmt::format("QM: V_xc/E_xc on {} ({} grid points uploaded, blocks of {} points; setup {:.1f} ms)",
                                         m_gpu_xc_obj->name(), su.npts, m_gpu_xc_obj->blockPoints(),
