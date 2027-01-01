@@ -223,7 +223,23 @@ of the pieces and the block lists of a geometry. `LocalCgInput` gets `C`, `Inv`,
   and a +2 charge at 1e-8: 1.5e-8. MD, 20 steps at 1410 atoms: same Epot to 6 decimals, coordinates within 1e-6 Angstrom.
 - Probe on the CPU (FP32 block products and sums): orthonormalisation and density in plain FP32 are wrong by 5e-5 to 7e-5 Eh at 2910 atoms, so both stay
   on the host. An incremental form is untested.
-- Not run: SYCL with these kernels, more than one card, other cards than the A4500, longer MD. No ctest for the device path.
+- Not run in this section: more than one card, other cards than the A4500, longer MD.
+
+**On an Intel GPU (Jan 1, 2027).** The same kernels through `scripts/cuda2sycl.py`, the products with the ESIMD kernel above. With the block lists
+resident, `upload()` runs once per geometry, but `S C` and `C` change in every SCF step: the transposed copies of the ESIMD path were those of an
+earlier step (device check 1.2e-3; energies and all ctests passed). `solve()` now resets them (`turned`), the check is 2e-6 again.
+
+One Arc Pro B70, 8 threads, gfn2 single point with gradient, wall seconds of the whole run, one run each:
+
+| atoms | local, CPU | local, `-gpu sycl` | `-gpu sycl` before the residual |
+|---:|---:|---:|---:|
+| 1410 | 1.17 | 1.23 | 1.23-1.38 |
+| 2910 | 3.34 | 2.67 | 3.31 |
+| 7320 | 8.68 | 6.74 | 8.31 |
+
+Energies agree to the 8 printed digits, largest gradient component difference below 7e-7 Eh/Angstrom. A tiny molecule takes 0.36 s with `-gpu sycl`
+against 0.02 s without (3 atoms, start of the card). Ctest `xtb_local_device_{sycl,cuda}` runs the device check on the 1410 atoms (limit 5e-5); the CUDA
+one was not run yet.
 
 ## Orthonormalisation and density in FP32: increments only (Dec 31, 2026)
 
