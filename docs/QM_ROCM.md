@@ -69,6 +69,17 @@ of 2 runs; energies equal at 10 decimals:
 For H2O and formaldehyde the CPU is faster (the device runs cost about 0.1 s more); from benzene on ROCm is faster, except the HF gradient of benzene (about equal). Thresholds and the per-kernel
 breakdown: [QM_ROCM_STATUS.md, WP9](QM_ROCM_STATUS.md#wp9-closing-checks-timing-docs).
 
+## Fixed kernels for classes with one f shell (Dec 31, 2026, 🤖, ⚙️ one RX 9060 XT)
+
+Two opt-in switches, default off: `CURCUMA_QM_GPU_DIRECT_MD_F=1` (J/K, 54 classes in `qm_hip_direct_md_f0..f8.hip`) and `CURCUMA_QM_GPU_GRAD_MD_F=1` (2e gradient). Port of the SYCL kernels for quartets with exactly one f shell; they also run in the UHF/UKS path. Diagnostics: `_BLOCKS` (capped grid with grid-stride loop) and `_CLASS=abcd,...`.
+
+- Caffeine pbe/def2-TZVP, median of 3: wall 354.1 s (both off), 276.1 (J/K on), 325.7 (gradient on), 246.8 (both on, -30.3 %). J/K 206.5 to 128.1 s, 2e gradient 132.5 to 102.7 s.
+- Accuracy: energies of 12 runs within 1.2e-11 Eh; gradient between settings at most 3.0e-10 Eh/A (two runs with both off differ by 3.5e-10). Difference to the CPU 3.2e-8 Eh/A with both off as well (origin not examined).
+- Open shell (H2CO+ hf/pbe/b3lyp, 15-atom radical pbe/b3lyp, n = 1): energies equal to 10 digits, 2e gradient against the CPU on the same density at most 5.1e-13 Eh/Bohr.
+- Trap: with a capped grid the gradient classes (32|01) and (32|10) gave a wrong result when `mdfBody` was inlined; `noinline` removes it (compiler cause not proven, no minimal example). Only 6 of 48 J/K classes were checked with a forced-inline grid-stride loop.
+- Tests: `ctest -R qm_gpu_rocm_f` (switch on, capped, off, CPU; gradient limit 1e-11 Eh/A).
+- Not tested: other spin states (triplets), FP32 phase with open shell, g shells, other cards, a second structure class (peptide). The build takes 22 minutes (nine translation units against spills).
+
 ## Limits
 
 - **FP64 rate**: gfx1200 runs FP64 at about 1/28 of FP32 (measured 0.40 TFLOP/s FP64, 11.3 TFLOP/s FP32). H2O and
