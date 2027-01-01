@@ -63,13 +63,17 @@
 // Accumulation per block in shared memory (FP64 shared atomics) up to 400 atoms, then FP64 atomicAdd
 // into the global gradient; the last bits depend on the schedule. Screening: density-weighted
 // shell-quartet screen with the threshold passed by the caller (0 = every quartet, i.e. exactly the
-// CPU quartet set); no primitive screening (the CPU gradient has none). Limits: s, p, d shells
-// (L <= 2; the derivatives reach f-type orders through the raised tables). Diagnostic:
+// CPU quartet set); no primitive screening (the CPU gradient has none). Shells s to g (L <= 4, stage 6b:
+// f/g classes with L > 9 use the larger sF layout, f/g classes with much work per quartet the block kernel
+// grad2eBlockKernel); the derivatives reach one order higher through the raised tables. Opt-in
+// CURCUMA_QM_GPU_GRAD_MD_F=1 (Dec 31, 2026): fixed lane-per-quartet kernels for part of the classes with
+// exactly one f shell (section "Fixed kernels" below). Diagnostic:
 // CURCUMA_QM_GPU_GRAD_PROFILE=1 serialises the class launches and appends per-class times to stats().
 
 #include "qm_hip_eri_kernels.hiph"  // DevTables, boysDev, uploadCommonTables, upload, setWhy (WP1)
 #include "qm_hip_eri_generic.hiph"  // stage 6b: maxShellL, pairClassBase (WP2)
 #include "qm_hip_common.hiph"         // deviceName, computeUnits, memInfo
+#include "qm_hip_direct_md_impl.hiph"   // sfor, nSim, Tuv, tuvOf (fixed one-f kernels, Dec 2026)
 #include "../qm_gpu_grad_backend.h"
 
 #include <hip/hip_runtime.h>
@@ -136,11 +140,12 @@ __device__ void buildHermiteMaps(int L, short* map, int* M)
 }
 
 /// Shell quartet of rectangle element q, or false (non-canonical half, one-atom quartet, screened).
-__device__ inline bool gradQuartet(const DevTables& d, const GradArgs& g, long long q, int& i, int& j)
+/// canonical = false (fixed one-f kernels, Dec 2026): every element of the rectangle of two different classes.
+__device__ inline bool gradQuartet(const DevTables& d, const GradArgs& g, long long q, int& i, int& j, bool canonical = true)
 {
     i = g.rb[q / g.nk];
     j = g.rk[q % g.nk];
-    if (i > j) return false;
+    if (canonical && i > j) return false;
     const int A = d.pr_A[i], B = d.pr_B[i], C = d.pr_A[j], D = d.pr_B[j];
     const int aA = g.sh_atom[A];
     if (aA == g.sh_atom[B] && aA == g.sh_atom[C] && aA == g.sh_atom[D]) return false;
@@ -494,6 +499,354 @@ __global__ void __launch_bounds__(kGradBS) grad2eBlockKernel(DevTables d, GradAr
     flushSharedGrad(g, sgrad);
 }
 
+// ---------------------------------------------------------------------------------------------
+// Fixed kernels for the classes with exactly one f shell (Claude Generated, Dec 31, 2026).
+// HIP port of sycl/qm_gpu_grad_md_sycl.cu (gradBody and its Hermite tables, same equations, see the
+// header there): one lane owns one shell quartet, every size is a compile-time constant. Only the
+// classes with one f shell whose other three shells sum to l <= kMdFMaxRest run here; every other class
+// keeps the kernels above. Opt-in: CURCUMA_QM_GPU_GRAD_MD_F=1 (default off). Changes against the SYCL
+// file: lanes over the full rectangle of the two classes (no host-built rows), boysDev instead of
+// boysIntel, per-lane component masks computed at run time, block-shared gradient as the kernels above.
+// ---------------------------------------------------------------------------------------------
+#ifndef QM_HIP_MDF_MAXREST
+#define QM_HIP_MDF_MAXREST 5
+#endif
+constexpr int kMdFMaxRest = QM_HIP_MDF_MAXREST;
+#ifndef QM_HIP_GSTATE
+#define QM_HIP_GSTATE 400
+#endif
+constexpr int kMdGradBlock = 64;
+
+/// Cartesian power on axis ax of component c of a shell L <= 3 (parser order; f: x power descending, then y).
+__host__ __device__ constexpr int mdfCpow(int L, int c, int ax)
+{
+    if (L < 3) return cpow(L, c, ax);
+    for (int x = L; x >= 0; --x)
+        for (int y = L - x; y >= 0; --y)
+            if (c-- == 0) return ax == 0 ? x : ax == 1 ? y : L - x - y;
+    return 0;
+}
+__host__ __device__ constexpr bool mdfHnz(int L1, int a, int L2, int b, const Tuv& x)
+{
+    return x.t <= mdfCpow(L1, a, 0) + mdfCpow(L2, b, 0) && x.u <= mdfCpow(L1, a, 1) + mdfCpow(L2, b, 1)
+        && x.v <= mdfCpow(L1, a, 2) + mdfCpow(L2, b, 2);
+}
+__host__ __device__ constexpr int mdfState(int LA, int LB, int LC, int LD, int ng)
+{
+    const int L = LA + LB + LC + LD;
+    return ng * (ncomp(LC) * ncomp(LD) + 2 * nSim(LC + LD)) + nSim(L + 1) + nSim(L);
+}
+/// Bra components ab per lane: the largest divisor of their number (at most 10) whose state fits.
+__host__ __device__ constexpr int mdfGroup(int LA, int LB, int LC, int LD)
+{
+    const int nab = ncomp(LA) * ncomp(LB);
+    for (int ng = nab > 10 ? 10 : nab; ng > 1; --ng)
+        if (nab % ng == 0 && mdfState(LA, LB, LC, LD, ng) <= QM_HIP_GSTATE) return ng;
+    return 1;
+}
+/// Exactly one f shell, the other three up to d with a sum <= kMdFMaxRest; one orientation per unordered
+/// pair of classes (the higher L on the bra side, as the SYCL file).
+__host__ __device__ constexpr bool mdfClass(int LA, int LB, int LC, int LD)
+{
+    if (LA > 3 || LB > 3 || LC > 3 || LD > 3 || (LA == 3) + (LB == 3) + (LC == 3) + (LD == 3) != 1) return false;
+    if (LA + LB + LC + LD - 3 > kMdFMaxRest) return false;
+    const int x = LA + LB, y = LC + LD;
+    return x > y || (x == y && LA * 4 + LB <= LC * 4 + LD);
+}
+
+/// F[F_off[k] + (4 ab + x) nh + h]: Hermite expansion of component pair ab of primitive pair k (x = 0) and its
+/// derivatives with respect to (A - B)_x at a fixed product centre (x = 1..3); fa = a / p. As GradMdTables.
+struct GradMdF {
+    const double* F = nullptr;
+    const long long* F_off = nullptr;
+    const double* fa = nullptr;
+};
+
+// noinline: see m_mdf_blocks (force-inlined, the kernel was wrong in a grid-stride loop)
+template <int LA, int LB, int LC, int LD>
+__device__ __attribute__((noinline)) void mdfBody(const DevTables& d, const GradArgs& g, const GradMdF& m, int i, int j, int part,
+                                        double* gA, double* gB, double* gC)
+{
+    constexpr int nB = ncomp(LB), nD = ncomp(LD), NAB = ncomp(LA) * nB, NCD = ncomp(LC) * nD;
+    constexpr int Lab = LA + LB, Lcd = LC + LD, L = Lab + Lcd, L1 = L + 1;
+    constexpr int NH1 = nSim(Lab), NH2 = nSim(Lcd), NH = nSim(L), NR = nSim(L1);
+    constexpr int NG = mdfGroup(LA, LB, LC, LD);
+    constexpr bool WHOLE = NG == NAB;
+    static_assert(NH1 <= 64, "component mask is one 64-bit word");
+    const int ab0 = part * NG;
+
+    const int A = d.pr_A[i], B = d.pr_B[i], C = d.pr_A[j], D = d.pr_B[j];
+    const int oA = d.sh_out_first[A], oB = d.sh_out_first[B], oC = d.sh_out_first[C], oD = d.sh_out_first[D];
+    const size_t n = (size_t)d.n_out;
+    const double* __restrict__ P = g.P;
+    double Dq[NG * NCD];
+    unsigned long long msk[NG];   // bit h1: L_ab(h1) can be nonzero (only read if !WHOLE)
+    sfor<NG>([&](auto GI) {
+        constexpr int k = decltype(GI)::value;
+        const size_t mu = oA + (ab0 + k) / nB, nu = oB + (ab0 + k) % nB;
+        const double pab = P[mu * n + nu];
+        sfor<NCD>([&](auto CI) {
+            constexpr int cd = decltype(CI)::value;
+            const size_t l = oC + cd / nD, s = oD + cd % nD;
+            double v = pab * P[l * n + s];
+            if (g.kx != 0.0) {
+                if (g.Pa) {
+                    const double *Pa = g.Pa, *Pb = g.Pb;
+                    v -= 0.5 * g.kx * (Pa[mu * n + l] * Pa[nu * n + s] + Pa[mu * n + s] * Pa[nu * n + l]
+                                       + Pb[mu * n + l] * Pb[nu * n + s] + Pb[mu * n + s] * Pb[nu * n + l]);
+                } else
+                    v -= 0.25 * g.kx * (P[mu * n + l] * P[nu * n + s] + P[mu * n + s] * P[nu * n + l]);
+            }
+            Dq[k * NCD + cd] = v;
+        });
+        if constexpr (!WHOLE) {
+            unsigned long long mm = 0ull;
+            for (int h = 0; h < NH1; ++h)
+                if (mdfHnz(LA, (ab0 + k) / nB, LB, (ab0 + k) % nB, tuvOf(Lab, h))) mm |= 1ull << h;
+            msk[k] = mm;
+        }
+    });
+
+    const int pb0 = d.pr_prim_off[i], nbp = d.pr_nprim[i], pk0 = d.pr_prim_off[j], nkp = d.pr_nprim[j];
+    for (int ik = 0; ik < nkp; ++ik) {
+        const int pk = pk0 + ik;
+        const double q = d.pp_p[pk], Qx = d.pp_P[3 * pk], Qy = d.pp_P[3 * pk + 1], Qz = d.pp_P[3 * pk + 2];
+        const double* __restrict__ Fk = m.F + m.F_off[pk];
+        double W[NG * NH2], O[NG * NH2];
+        sfor<NG * NH2>([&](auto K) { W[decltype(K)::value] = 0.0; O[decltype(K)::value] = 0.0; });
+        sfor<NCD>([&](auto CI) {
+            constexpr int cd = decltype(CI)::value;
+            sfor<NH2>([&](auto HI) {
+                constexpr int h = decltype(HI)::value;
+                constexpr Tuv y = tuvOf(Lcd, h);
+                if constexpr (mdfHnz(LC, cd / nD, LD, cd % nD, y)) {
+                    const double e = ((y.t + y.u + y.v) & 1) ? -Fk[4 * cd * NH2 + h] : Fk[4 * cd * NH2 + h];
+                    sfor<NG>([&](auto GI) { constexpr int k = decltype(GI)::value; W[k * NH2 + h] += e * Dq[k * NCD + cd]; });
+                }
+            });
+        });
+        double gQx = 0.0, gQy = 0.0, gQz = 0.0;
+        for (int ib = 0; ib < nbp; ++ib) {
+            const int pb = pb0 + ib;
+            const double p = d.pp_p[pb];
+            const double Wx = d.pp_P[3 * pb] - Qx, Wy = d.pp_P[3 * pb + 1] - Qy, Wz = d.pp_P[3 * pb + 2] - Qz;
+            const double u = rsqrt(p + q);
+            const double rho = p * q * u * u;
+            double Fb[L1 + 1];
+            boysDev(L1, rho * (Wx * Wx + Wy * Wy + Wz * Wz), Fb, d);
+            {
+                double b = d.pref * u;   // (-2 rho)^n F_n times the prefactor (1/p, 1/q are in the tables)
+                sfor<L1 + 1>([&](auto N) { Fb[decltype(N)::value] *= b; b *= -2.0 * rho; });
+            }
+            double R[NR];   // in place, level n overwrites 1 <= t+u+v <= L1-n from the highest index down
+            R[0] = Fb[L1];
+            sfor<L1>([&](auto NI) {
+                constexpr int nn = L1 - 1 - decltype(NI)::value;
+                sfor<NR - 1>([&](auto K) {
+                    constexpr int h = NR - 1 - decltype(K)::value;
+                    constexpr Tuv x = tuvOf(L1, h);
+                    if constexpr (x.t + x.u + x.v <= L1 - nn) {
+                        if constexpr (x.v > 0) {
+                            double r = Wz * R[sidx(L1, x.t, x.u, x.v - 1)];
+                            if constexpr (x.v >= 2) r += double(x.v - 1) * R[sidx(L1, x.t, x.u, x.v - 2)];
+                            R[h] = r;
+                        } else if constexpr (x.u > 0) {
+                            double r = Wy * R[sidx(L1, x.t, x.u - 1, x.v)];
+                            if constexpr (x.u >= 2) r += double(x.u - 1) * R[sidx(L1, x.t, x.u - 2, x.v)];
+                            R[h] = r;
+                        } else {
+                            double r = Wx * R[sidx(L1, x.t - 1, x.u, x.v)];
+                            if constexpr (x.t >= 2) r += double(x.t - 1) * R[sidx(L1, x.t - 2, x.u, x.v)];
+                            R[h] = r;
+                        }
+                    }
+                });
+                R[0] = Fb[nn];
+            });
+            const double* __restrict__ Fp = m.F + m.F_off[pb];
+            double H[NH];
+            sfor<NH>([&](auto K) { H[decltype(K)::value] = 0.0; });
+            double rx = 0.0, ry = 0.0, rz = 0.0;
+            sfor<NG>([&](auto GI) {
+                constexpr int k = decltype(GI)::value;
+                const double* __restrict__ F = Fp + 4 * (ab0 + k) * NH1;
+                sfor<NH1>([&](auto HI) {
+                    constexpr int h1 = decltype(HI)::value;
+                    constexpr Tuv x = tuvOf(Lab, h1);
+                    const auto term = [&] {
+                        const double e = F[h1];
+                        double kk = 0.0;
+                        sfor<NH2>([&](auto HK) {
+                            constexpr int h2 = decltype(HK)::value;
+                            constexpr Tuv y = tuvOf(Lcd, h2);
+                            const double w = W[k * NH2 + h2], r = R[sidx(L1, x.t + y.t, x.u + y.u, x.v + y.v)];
+                            kk += w * r;
+                            H[sidx(L, x.t + y.t, x.u + y.u, x.v + y.v)] += e * w;
+                            O[k * NH2 + h2] += e * r;
+                        });
+                        rx += F[NH1 + h1] * kk;
+                        ry += F[2 * NH1 + h1] * kk;
+                        rz += F[3 * NH1 + h1] * kk;
+                    };
+                    if constexpr (WHOLE) {
+                        if constexpr (mdfHnz(LA, k / nB, LB, k % nB, x)) term();
+                    } else if (msk[k] >> h1 & 1)
+                        term();
+                });
+            });
+            double px = 0.0, py = 0.0, pz = 0.0;
+            sfor<NH>([&](auto K) {
+                constexpr int h = decltype(K)::value;
+                constexpr Tuv x = tuvOf(L, h);
+                px += H[h] * R[sidx(L1, x.t + 1, x.u, x.v)];
+                py += H[h] * R[sidx(L1, x.t, x.u + 1, x.v)];
+                pz += H[h] * R[sidx(L1, x.t, x.u, x.v + 1)];
+            });
+            const double fa = m.fa[pb], fb = 1.0 - fa;
+            gA[0] += fa * px + rx; gA[1] += fa * py + ry; gA[2] += fa * pz + rz;
+            gB[0] += fb * px - rx; gB[1] += fb * py - ry; gB[2] += fb * pz - rz;
+            gQx -= px; gQy -= py; gQz -= pz;
+        }
+        double sx = 0.0, sy = 0.0, sz = 0.0;
+        sfor<NCD>([&](auto CI) {
+            constexpr int cd = decltype(CI)::value;
+            sfor<NH2>([&](auto HI) {
+                constexpr int h = decltype(HI)::value;
+                constexpr Tuv y = tuvOf(Lcd, h);
+                if constexpr (mdfHnz(LC, cd / nD, LD, cd % nD, y)) {
+                    double s = 0.0;
+                    sfor<NG>([&](auto GI) { constexpr int k = decltype(GI)::value; s += O[k * NH2 + h] * Dq[k * NCD + cd]; });
+                    if constexpr ((y.t + y.u + y.v) & 1) s = -s;
+                    sx += s * Fk[(4 * cd + 1) * NH2 + h];
+                    sy += s * Fk[(4 * cd + 2) * NH2 + h];
+                    sz += s * Fk[(4 * cd + 3) * NH2 + h];
+                }
+            });
+        });
+        const double fc = m.fa[pk];
+        gC[0] += fc * gQx + sx; gC[1] += fc * gQy + sy; gC[2] += fc * gQz + sz;
+    }
+}
+
+/// One lane per element of the rectangle pairs(X) x pairs(Y), X != Y (every quartet once); blockIdx.y = bra
+/// component slice. Shared gradient as grad2eWarpKernel (dynamic shared memory: 3 natoms doubles if shared_grad).
+template <int LA, int LB, int LC, int LD>
+__global__ void __launch_bounds__(kMdGradBlock) gradMdFKernel(DevTables d, GradArgs g, GradMdF m)
+{
+    extern __shared__ double gsm[];
+    __shared__ unsigned int scount;
+    double* sgrad = gsm;
+    if (threadIdx.x == 0) scount = 0;
+    if (g.shared_grad)
+        for (int k = threadIdx.x; k < 3 * g.natoms; k += blockDim.x) sgrad[k] = 0.0;
+    __syncthreads();
+    double* dst = g.shared_grad ? sgrad : g.grad;
+    const long long stride = (long long)gridDim.x * blockDim.x;
+    for (long long q = (long long)blockIdx.x * blockDim.x + threadIdx.x; q < g.nq; q += stride) {
+        int i, j;
+        if (!gradQuartet(d, g, q, i, j, false)) continue;
+        if (blockIdx.y == 0) atomicAdd(&scount, 1u);
+        double gA[3] = { 0.0, 0.0, 0.0 }, gB[3] = { 0.0, 0.0, 0.0 }, gC[3] = { 0.0, 0.0, 0.0 };
+        mdfBody<LA, LB, LC, LD>(d, g, m, i, j, (int)blockIdx.y, gA, gB, gC);
+        const int A = d.pr_A[i], B = d.pr_B[i], C = d.pr_A[j], D = d.pr_B[j];
+        const double f = 0.5 * (A != B ? 2.0 : 1.0) * (C != D ? 2.0 : 1.0) * (i != j ? 2.0 : 1.0);
+        const int at[4] = { g.sh_atom[A], g.sh_atom[B], g.sh_atom[C], g.sh_atom[D] };
+        for (int x = 0; x < 3; ++x) {
+            const double a = f * gA[x], b = f * gB[x], c = f * gC[x];
+            atomicAdd(&dst[3 * at[0] + x], a);
+            atomicAdd(&dst[3 * at[1] + x], b);
+            atomicAdd(&dst[3 * at[2] + x], c);
+            atomicAdd(&dst[3 * at[3] + x], -(a + b + c));
+        }
+    }
+    __syncthreads();
+    if (threadIdx.x == 0 && scount > 0) atomicAdd(g.counter, (unsigned long long)scount);
+    if (!g.shared_grad) return;
+    for (int k = threadIdx.x; k < 3 * g.natoms; k += blockDim.x)
+        if (sgrad[k] != 0.0) atomicAdd(&g.grad[k], sgrad[k]);
+}
+
+template <int LA, int LB, int LC, int LD>
+bool gradMdFLaunchT(const DevTables& d, const GradArgs& g, const GradMdF& m, long long maxBlocks, size_t shmem, hipStream_t st)
+{
+    if constexpr (mdfClass(LA, LB, LC, LD)) {
+        constexpr int ns = ncomp(LA) * ncomp(LB) / mdfGroup(LA, LB, LC, LD);
+        const long long nb = std::min<long long>((g.nq + kMdGradBlock - 1) / kMdGradBlock, maxBlocks);
+        gradMdFKernel<LA, LB, LC, LD><<<dim3((unsigned)nb, ns, 1), kMdGradBlock, shmem, st>>>(d, g, m);
+        return true;
+    } else
+        return false;
+}
+
+bool gradMdFLaunch(int LA, int LB, int LC, int LD, const DevTables& d, const GradArgs& g, const GradMdF& m, long long maxBlocks,
+                   size_t shmem, hipStream_t st)
+{
+#define QGF_CASE(a, b, c, e) \
+    case ((a * 4 + b) * 4 + c) * 4 + e: return gradMdFLaunchT<a, b, c, e>(d, g, m, maxBlocks, shmem, st);
+#define QGF_C3(a, b, c) QGF_CASE(a, b, c, 0) QGF_CASE(a, b, c, 1) QGF_CASE(a, b, c, 2) QGF_CASE(a, b, c, 3)
+#define QGF_C2(a, b) QGF_C3(a, b, 0) QGF_C3(a, b, 1) QGF_C3(a, b, 2) QGF_C3(a, b, 3)
+#define QGF_C1(a) QGF_C2(a, 0) QGF_C2(a, 1) QGF_C2(a, 2) QGF_C2(a, 3)
+    if (LA > 3 || LB > 3 || LC > 3 || LD > 3) return false;
+    switch (((LA * 4 + LB) * 4 + LC) * 4 + LD) {
+        QGF_C1(0)
+        QGF_C1(1)
+        QGF_C1(2)
+        QGF_C1(3)
+    default: return false;
+    }
+#undef QGF_C1
+#undef QGF_C2
+#undef QGF_C3
+#undef QGF_CASE
+}
+
+/// One entry block (4 nh values) per thread: primitive pair k, component pair ab (port of gradMdBuildKernel).
+__global__ void gradMdFBuildKernel(DevTables d, const double* __restrict__ pp_ea, const int* __restrict__ ppA,
+                                   const int* __restrict__ ppB, const long long* __restrict__ F_off, int npp,
+                                   double* __restrict__ F, double* __restrict__ fa)
+{
+    constexpr int maxab = 60;
+    const long long id = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (id >= (long long)npp * maxab) return;
+    const int k = (int)(id / maxab), ab = (int)(id % maxab);
+    if (F_off[k] < 0) return;   // g and f-f pairs: no table
+    const int A = ppA[k], B = ppB[k], ncA = d.sh_ncomp[A], ncB = d.sh_ncomp[B];
+    const double p = d.pp_p[k], al = pp_ea[k];
+    if (ab == 0) fa[k] = al / p;
+    if (ab >= ncA * ncB) return;
+    const int LA = ncA == 1 ? 0 : ncA == 3 ? 1 : ncA == 6 ? 2 : 3, LB = ncB == 1 ? 0 : ncB == 3 ? 1 : ncB == 6 ? 2 : 3;
+    const int Lab = LA + LB, nh = nSim(Lab);
+    const int a = ab / ncB, b = ab % ncB;
+    const int *la = d.lmn + d.sh_lmn_off[A] + 3 * a, *lb = d.lmn + d.sh_lmn_off[B] + 3 * b;
+    // raised tables E[t][i][j], i <= LA+1, j <= LB+1, t <= LA+LB+2
+    const int sT = (LA + 2) * (LB + 2), sI = LB + 2, sz = (Lab + 3) * sT;
+    const double w = d.coef[d.sh_coef_off[A] + a * d.sh_nprim[A] + d.pp_ia[k]] * d.coef[d.sh_coef_off[B] + b * d.sh_nprim[B] + d.pp_ib[k]] / p;
+    double e[3][6], r[3][6];
+    for (int x = 0; x < 3; ++x) {
+        const double* E = d.E + d.pp_E_off[k] + x * sz;
+        const int i = la[x], j = lb[x];
+        for (int t = 0; t <= Lab; ++t) {
+            const double* Et = E + t * sT;
+            const bool in = t <= i + j;
+            e[x][t] = in ? Et[i * sI + j] : 0.0;
+            // dE_t/d(A-B) at fixed P: 2 alpha E^{i+1,j} - i E^{i-1,j} minus the shift of P, (alpha/p) E^{ij}_{t-1}
+            double v = in ? 2.0 * al * Et[(i + 1) * sI + j] - (i > 0 ? i * Et[(i - 1) * sI + j] : 0.0) : 0.0;
+            if (in && t > 0) v -= al / p * E[(t - 1) * sT + i * sI + j];
+            r[x][t] = v;
+        }
+    }
+    double* out = F + F_off[k] + (long long)4 * ab * nh;
+    int h = 0;
+    for (int t = 0; t <= Lab; ++t)
+        for (int u = 0; u <= Lab - t; ++u)
+            for (int v = 0; v <= Lab - t - u; ++v, ++h) {
+                out[h] = w * e[0][t] * e[1][u] * e[2][v];
+                out[nh + h] = w * r[0][t] * e[1][u] * e[2][v];
+                out[2 * nh + h] = w * e[0][t] * r[1][u] * e[2][v];
+                out[3 * nh + h] = w * e[0][t] * e[1][u] * r[2][v];
+            }
+}
+
 /// Pmax(A,B) = max |P| over the cartesian shell block (A, B).
 __global__ void gradPmaxKernel(const double* __restrict__ P, const int* __restrict__ first, const int* __restrict__ width,
                                int ns, int n, double* __restrict__ Pmax)
@@ -567,7 +920,71 @@ public:
         (void)hipEventCreate(&m_e1);
         m_name = qmhip::deviceName(device);
         m_sms = qmhip::computeUnits(device, 16);
+        // fixed one-f kernels (Claude Generated, Dec 31, 2026): opt-in, default off; a failed set-up keeps the kernels above
+        const char* fenv = std::getenv("CURCUMA_QM_GPU_GRAD_MD_F");
+        if (fenv && fenv[0] == '1' && m_cb == 5 && !mdfInit(t, x, m_mdf_why)) (void)hipGetLastError();
         return hipGetLastError() == hipSuccess;
+    }
+
+    /// Hermite tables of every primitive pair whose shells are at most f and not both f (port of gradMdInit, SYCL).
+    bool mdfInit(const qmint::QMGpuEriTables* t, const qmint::QMGpuGradExtra* x, std::string& why)
+    {
+        for (int s = 0; s < t->nshell; ++s) {   // component order that mdfCpow assumes
+            const int nc = t->sh_ncomp[s], L = nc == 1 ? 0 : nc == 3 ? 1 : nc == 6 ? 2 : 3;
+            for (int c = 0; nc <= 10 && c < nc; ++c)
+                for (int a = 0; a < 3; ++a)
+                    if (t->lmn[t->sh_lmn_off[s] + 3 * c + a] != mdfCpow(L, c, a)) { why = "cartesian component order"; return false; }
+        }
+        const auto entries = [&](int A, int B) -> long long {
+            const int ca = t->sh_ncomp[A], cb = t->sh_ncomp[B];
+            if (ca > 10 || cb > 10 || (ca == 10 && cb == 10)) return -1;
+            const auto L = [](int nc) { return nc == 1 ? 0 : nc == 3 ? 1 : nc == 6 ? 2 : 3; };
+            return 4LL * ca * cb * nSim(L(ca) + L(cb));
+        };
+        std::vector<int> ppA(t->nprimpair), ppB(t->nprimpair);
+        std::vector<long long> off(t->nprimpair);
+        long long nF = 0;
+        for (int i = 0; i < t->npair; ++i) {
+            const int A = t->pr_A[i], B = t->pr_B[i];
+            const long long sz = entries(A, B);
+            for (int k = t->pr_prim_off[i]; k < t->pr_prim_off[i] + t->pr_nprim[i]; ++k) {
+                ppA[k] = A;
+                ppB[k] = B;
+                off[k] = sz < 0 ? -1 : nF;
+                if (sz > 0) nF += sz;
+            }
+        }
+        if (nF * (long long)sizeof(double) > (2LL << 30)) { why = "tables above 2 GiB"; return false; }
+        std::vector<void*> tmp;
+        int *dA = nullptr, *dB = nullptr;
+        long long* dO = nullptr;
+        double *F = nullptr, *fa = nullptr;
+        const bool ok = upload(&dA, ppA.data(), ppA.size(), tmp) && upload(&dB, ppB.data(), ppB.size(), tmp)
+            && upload(&dO, off.data(), off.size(), m_owned) && alloc(&F, (size_t)std::max<long long>(1, nF))
+            && alloc(&fa, ppA.size());
+        if (!ok) {
+            for (void* p : tmp) (void)hipFree(p);
+            why = "device allocation";
+            return false;
+        }
+        const long long ne = 60LL * t->nprimpair;
+        gradMdFBuildKernel<<<(unsigned)((ne + 255) / 256), 256>>>(m_d, m_pp_ea, dA, dB, dO, t->nprimpair, F, fa);
+        const bool built = hipDeviceSynchronize() == hipSuccess && hipGetLastError() == hipSuccess;
+        for (void* p : tmp) (void)hipFree(p);
+        if (!built) { why = "table kernel"; return false; }
+        (void)x;
+        m_mdt.F = F;
+        m_mdt.F_off = dO;
+        m_mdt.fa = fa;
+        m_mdf = true;
+        if (const char* b = std::getenv("CURCUMA_QM_GPU_GRAD_MD_F_BLOCKS")) m_mdf_blocks = std::atoll(b);
+        if (const char* c = std::getenv("CURCUMA_QM_GPU_GRAD_MD_F_CLASS"))   // comma-separated list of abcd codes
+            for (const char* q = c; *q;) {
+                m_mdf_only.push_back(std::atoi(q));
+                while (*q && *q != ',') ++q;
+                if (*q == ',') ++q;
+            }
+        return true;
     }
 
     bool compute(const double* P, double threshold, double kx, double* grad) override
@@ -633,6 +1050,27 @@ public:
                 g.rk = m_pc_pairs + m_pc_off[Y];
                 g.nk = nY;
                 g.nq = nX * nY;
+                // fixed one-f kernels (opt-in, Dec 31, 2026): one launch per unordered pair of classes, X != Y
+                if (m_mdf && mdfOn(g.LC, g.LD, g.LA, g.LB)) continue;   // done as (Y, X)
+                if (m_mdf && mdfOn(g.LA, g.LB, g.LC, g.LD)) {
+                    g.shared_grad = m_natoms <= kSharedGradMaxAtoms;
+                    g.prim1 = g.prim2 = false;
+                    const size_t shm = g.shared_grad ? 3 * (size_t)m_natoms * sizeof(double) : 0;
+                    hipStream_t st = m_streams[launch++ % kStreams];
+                    if (!gradMdFLaunch(g.LA, g.LB, g.LC, g.LD, m_d, g, m_mdt, m_mdf_blocks > 0 ? m_mdf_blocks : (1LL << 31) - 1, shm, st))
+                        return false;
+                    if (hipGetLastError() != hipSuccess) return false;
+                    if (prof) {
+                        if (hipDeviceSynchronize() != hipSuccess) return false;
+                        const auto tn = std::chrono::steady_clock::now();
+                        char buf[128];
+                        std::snprintf(buf, sizeof buf, "; (%d%d|%d%d) MD nq=%lld %.2f ms", g.LA, g.LB, g.LC, g.LD, g.nq,
+                                      std::chrono::duration<double, std::milli>(tn - m_tprof).count());
+                        m_prof += buf;
+                        m_tprof = tn;
+                    }
+                    continue;
+                }
                 const int nAB = ncompOf(g.LA) * ncompOf(g.LB), nCD = ncompOf(g.LC) * ncompOf(g.LD);
                 g.NS = nsimplex(g.L);
                 g.ndq = nAB * nCD;
@@ -710,7 +1148,10 @@ public:
         char buf[256];
         std::snprintf(buf, sizeof buf, "%lld quartets, kernels %.1f ms, incl. transfers %.1f ms, device memory %.1f MB",
                       m_last_quartets, m_kernel_ms, m_total_ms, m_bytes / 1.0e6);
-        return std::string(buf) + m_prof;
+        std::string md;
+        if (m_mdf) md = ", fixed one-f kernels on";
+        else if (!m_mdf_why.empty()) md = ", fixed one-f kernels off (" + m_mdf_why + ")";
+        return std::string(buf) + md + m_prof;
     }
     void setBytes(size_t b) { m_bytes = b; }
 
@@ -742,6 +1183,23 @@ private:
     static constexpr long long kBlockModeWork = 8192;  // per-quartet work above which an f/g class runs block-wise
     double* m_gws = nullptr;
     size_t m_gws_bytes = 0;
+    bool m_mdf = false;          // fixed one-f kernels set up (CURCUMA_QM_GPU_GRAD_MD_F=1)
+    // diagnostics: CURCUMA_QM_GPU_GRAD_MD_F_BLOCKS (grid size), CURCUMA_QM_GPU_GRAD_MD_F_CLASS=abcd,... (only those classes).
+    // Default: one lane per rectangle element, no grid-stride loop. With mdfBody force-inlined and a capped grid (lanes
+    // doing several elements, e.g. _BLOCKS=64) the classes (32|01) and (32|10) came out wrong from the second loop
+    // iteration of a lane on (formaldehyde tetramer, def2-TZVP: 1.2e-5 Eh/A; every other class 1e-12); with mdfBody
+    // noinline (same source otherwise) all classes agree to 1e-12 at any grid size, so a code-generation fault of the
+    // inlined, heavily spilling kernel is the likely cause (not proven). Claude Generated (Dec 31, 2026).
+    long long m_mdf_blocks = 0;
+    std::vector<int> m_mdf_only;
+    bool mdfOn(int LA, int LB, int LC, int LD) const
+    {
+        const int code = ((LA * 10 + LB) * 10 + LC) * 10 + LD;
+        return mdfClass(LA, LB, LC, LD)
+            && (m_mdf_only.empty() || std::find(m_mdf_only.begin(), m_mdf_only.end(), code) != m_mdf_only.end());
+    }
+    GradMdF m_mdt;
+    std::string m_mdf_why;
     int m_cb = 3, m_npc = 9;
     static std::string fmt_class(const GradArgs& g, double ms)
     {

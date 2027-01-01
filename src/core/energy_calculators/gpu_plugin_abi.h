@@ -158,7 +158,7 @@
 // 71 = Dec 30 2026: QMGpuXC::setOrbitalFactor.
 // 72 = Dec 31 2026: xTB local density, correction steps on the device (origin/devel/methods).
 // 73 = Dec 31 2026: QMGpuXCSetup::fp64_emulation.
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 73
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 74
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

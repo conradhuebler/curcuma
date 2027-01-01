@@ -177,12 +177,23 @@ The CPU times in the sections above and below, up to the GPU table, were taken w
 
 ## Correction steps on an NVIDIA GPU (Dec 30, 2026)
 
-`-gpu cuda -large_system_mode local` runs the conjugate-gradient steps (FP32) on one card; integrals, Fock matrix, residuals (FP64), orthonormalisation,
+`-gpu cuda -large_system_mode local` runs the conjugate-gradient steps (FP32) on one card (since the section "Residual on the card" also the residual); integrals, Fock matrix, residuals (FP64), orthonormalisation,
 density and gradient stay on the CPU. No device eigensolver and no resident SCF loop are set up. Code: `cuda/xtb_gpu_local.cu` behind `xtb_local_device.h`,
 plugin ABI 72; it must stay the loop of `LocalDensity::Impl::rotate`.
-`-gpu sycl` (Dec 31, 2026) uses the same file through `sycl/xtb_local_sycl.cpp` (batched products by oneMKL). One Arc Pro
+`-gpu sycl` (Dec 31, 2026) uses the same file through `sycl/xtb_local_sycl.cpp`. First version, batched products by oneMKL: one Arc Pro
 B70, 8 threads, median of 3 with the flush (merged tree of Dec 31), whole run, CPU steps / card: 1410 atoms 1.15 / 1.56 s, 2910 atoms
 3.28 / 3.36 s, 7320 atoms 8.70 / 8.28 s (the same as measured before the flush, one run each); energies within 3e-8 Eh, gradient within 2e-9 Eh/Angstrom. Before this the combination warned "it has no GPU path" and ran the exact solve on the GPU.
+
+**Own block-product kernel (Dec 31, 2026).** The products are now an ESIMD kernel (`sycl/xtb_local_kernel_sycl.cpp`, the host side
+`sycl/xtb_local_product_sycl.h`; CUDA keeps cuBLAS): one launch per product, a hardware thread sums all terms of a piece of one result
+tile in registers; transposed products get their fixed A tiles (pieces U, S C) transposed once per solve. Micro benchmark, 110 x 72 tiles
+with 64 terms: 9.4-10.7 TF/s against 5.4-6.3 TF/s with `oneapi::mkl` `gemm_batch`, 13 x 7 tiles 1.6 against 0.44 TF/s; 128 and 150 rows
+are slower than oneMKL (6.2/7.2 against 7.5/8.3). In a real run (one B70, gfn2, 8 threads, 2 runs) the correction steps took
+196 / 530 / 1212 ms against 377 / 609 / 1210 ms with oneMKL at 1410 / 2910 / 7320 atoms; whole run 1.23-1.38 / 3.31 / 8.31 s against
+1.56 / 3.36 / 8.28 s (CPU steps 1.14 / 3.32 / 8.76 s). No gain at 7320 atoms. Device against CPU steps
+(`CURCUMA_LOCAL_DEVICE_CHECK`, gfn1 and gfn2 1410 atoms, gfn2 2910): largest difference of the correction 1.1e-7.
+A global size that is not a multiple of 16 makes the SYCL runtime wrap a kernel in its range-rounding variant, which fails to build
+for an ESIMD kernel ("Internal linker error"); the kernel rounds its size itself.
 
 gfn2, single point with gradient, 8 threads (i9-10980XE), one RTX A4500, wall seconds of the whole run, median of 3 (spread at most 0.4 s):
 
@@ -198,6 +209,32 @@ gfn2, single point with gradient, 8 threads (i9-10980XE), one RTX A4500, wall se
 - The blocks are padded with zeros to the largest one and multiplied by `cublasSgemmBatched`.
 - Not done: more than one card, ROCm, SYCL, Vulkan (they warn and use the CPU); residuals, orthonormalisation and density (FP64) on the CPU. No ctest for
   the device path. Not run: molecular dynamics, charged systems, cards other than the A4500.
+
+## Residual on the card (Dec 31, 2026)
+
+The device now makes the right-hand side of the steps too (`C^T F C`, `(C^T S C)^-1` twice, `S C H - F C (C^T S C)^-1`) in FP32, and keeps `S`, the orbitals
+of the pieces and the block lists of a geometry. `LocalCgInput` gets `C`, `Inv`, `S_id`, `U_id`; without `C` it takes `G`, `R`, `g` as before. Plugin ABI 74.
+
+- FP32 changes the correction by about 6e-7 (`CURCUMA_LOCAL_DEVICE_CHECK=1`). The default SCF threshold (2e-5) and 1e-6 converge, **1e-7 does not** (2910 atoms,
+  1350 steps). The device makes the residual only with `scf_threshold` >= 1e-5, not with `-scf_criterion xtb`, and for at most 25 SCF steps of a geometry;
+  otherwise the host makes it in FP64 and the card does the steps only.
+- One A4500, 8 threads, gfn2 single point with gradient, wall seconds, 3 runs: 1410 atoms 2.7 to 2.2, 2910 atoms 6.3 to 4.8, 7320 atoms 15.9 to 12.3.
+- Energies within 5e-8 Eh of the CPU, largest gradient component difference 4e-7 Eh/Angstrom (gfn2 1410, 2910, 7320; gfn1 1410); with thresholds 1e-7 to 1e-9
+  and a +2 charge at 1e-8: 1.5e-8. MD, 20 steps at 1410 atoms: same Epot to 6 decimals, coordinates within 1e-6 Angstrom.
+- Probe on the CPU (FP32 block products and sums): orthonormalisation and density in plain FP32 are wrong by 5e-5 to 7e-5 Eh at 2910 atoms, so both stay
+  on the host. An incremental form is untested.
+- Not run: SYCL with these kernels, more than one card, other cards than the A4500, longer MD. No ctest for the device path.
+
+## Orthonormalisation and density in FP32: increments only (Dec 31, 2026)
+
+Written as a change on the FP64 state of the step before, both phases tolerate FP32 (CPU probe, 2910 atoms, error against FP64): `E = E0 + X^T (S C) + (S C0)^T X`
+9e-8 Eh and 9e-8 Eh/Angstrom, `P = P0 + 2 [dC W C^T + C0 W dC^T + C0 dW C0^T]` 1e-6 Eh and 1e-6 Eh/Angstrom; same SCF steps, also at threshold 1e-7.
+
+- **On the card it does not pay (A4500, PCIe 3).** Device `S X` and `E` at 7320 atoms: 1.39 s (0.87 s transfers, `S C` alone is 192 MB per step, about 6.5 GB/s)
+  against 1.04 s on 8 CPU threads; dropping the second upload of `S C` would give about the CPU time (computed from the parts, not run). Not merged. The density
+  was not built on the device; an estimate from the same transfer rate puts its gain below 1 s at 7320 atoms. Resident FP64 state would remove most transfers.
+- **Kept: the inverse metric in FP32** (`V = Inv - 1`, `invert()`), on the CPU. Alternating, 3 runs each: 2910 atoms 6.49 to 6.40 s, 7320 atoms 17.20 to
+  17.00 s; energy within 6e-8 Eh, largest gradient component difference 6e-8 Eh/Angstrom.
 
 ## Charged systems
 

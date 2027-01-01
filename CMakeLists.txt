@@ -1622,6 +1622,10 @@ if(USE_ROCM)
         ${_qm_hip_dir}/qm_hip_direct.hip
         ${_qm_hip_dir}/qm_hip_direct_md.hip
         ${_qm_hip_dir}/qm_hip_direct_fp32.hip
+        # one-f classes of the direct J/K in nine parts (Claude Generated, Dec 31 2026; CURCUMA_QM_GPU_DIRECT_MD_F=1)
+        ${_qm_hip_dir}/qm_hip_direct_md_f0.hip ${_qm_hip_dir}/qm_hip_direct_md_f1.hip ${_qm_hip_dir}/qm_hip_direct_md_f2.hip
+        ${_qm_hip_dir}/qm_hip_direct_md_f3.hip ${_qm_hip_dir}/qm_hip_direct_md_f4.hip ${_qm_hip_dir}/qm_hip_direct_md_f5.hip
+        ${_qm_hip_dir}/qm_hip_direct_md_f6.hip ${_qm_hip_dir}/qm_hip_direct_md_f7.hip ${_qm_hip_dir}/qm_hip_direct_md_f8.hip
         ${_qm_hip_dir}/qm_hip_scf.hip
         ${_qm_hip_dir}/qm_hip_grad.hip
         ${_qm_hip_dir}/qm_hip_grad1e.hip
@@ -1798,7 +1802,7 @@ if(USE_SYCL)
     # make does not rebuild a custom command when its options change: the objects depend on this file
     file(GENERATE OUTPUT ${_gen}/flags.txt CONTENT "${_sy_flags}")
     set(_sy_objs "")
-    foreach(_s syclrt syclrt_mkl syclrt_warmup gfnff_sycl gfnff_sycl_method xtb_split xtb_sycl xtb_sycl_method xtb_local_sycl gpu_plugin_entry_sycl)
+    foreach(_s syclrt syclrt_mkl syclrt_warmup gfnff_sycl gfnff_sycl_method xtb_split xtb_sycl xtb_sycl_method xtb_local_sycl xtb_local_kernel_sycl gpu_plugin_entry_sycl)
         set(_o ${CMAKE_CURRENT_BINARY_DIR}/${_s}.sycl.o)
         add_custom_command(OUTPUT ${_o}
             COMMAND ${ICPX_EXECUTABLE} ${_sy_flags} ${_sy_incs} -MD -MF ${_o}.d -c ${_sy}/${_s}.cpp -o ${_o}
