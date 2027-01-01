@@ -1164,6 +1164,15 @@ f/g. Compile time (nvcc -ptx per TU, eight TUs in parallel, before / after): `qm
 TUs below 2.1 s, new `qm_gpu_eri_generic.cu` 0.6 s: the generic kernel is runtime-L (no unrolled templates), the plugin
 build time is unchanged within noise.
 
+#### 4.5a Fixed J/K kernels for classes with one f shell, CUDA opt-in (Jan 1, 2027, 🤖, ⚙️ one RTX 5090)
+
+The McMurchie-Davidson templates of `cuda/qm_gpu_direct_md_impl.cuh` instantiated for the 54 classes with exactly one f shell and no g shell (`cuda/qm_gpu_direct_md_f.cu`, FP64, also in the FP32 phase) were built only for SYCL ([QM_SYCL.md](QM_SYCL.md#fixed-kernels-for-the-classes-with-one-f-shell-dec-30-2026); the ROCm port: [QM_ROCM.md](QM_ROCM.md)). CUDA builds them now on request: CMake option `CURCUMA_CUDA_MD_F` (default OFF, seven extra translation units, plugin 68 to 120 MB, several minutes more nvcc time) and run switch `CURCUMA_QM_GPU_DIRECT_MD_F=1` (default off; without it the f-pair Hermite tables are not built and nothing changes).
+
+- Caffeine pbe/def2-TZVP (494 functions), `-qm.scf_direct on -qm.gpu_direct on`, 4 host threads, one run alone each: switch off 230.7 s, on 164.8 s (two runs: 164.8 and 164.9), -28.6 %. Energy identical to 10 decimals in all runs (iteration 100 E_elec -1611.8576721655 Eh, total PBE -647.20107790 Eh). n = 1 for the off case, the SCF needs 100 iterations in both.
+- Tests `ctest -R qm_gpu_cuda_f` (formaldehyde pbe/hf, tetramer pbe, def2-TZVP): switch on, off and CPU agree to 1e-10 Eh (measured tetramer: same 10 decimals), first J/K build vs the CPU DirectJK dJ 2.2e-13, dK 2.5e-14; skipped on other backends and with a plugin built without the option.
+- Bug found on the way: `mdBuildFKernel` wrote Hermite tables for f pairs that have none (table size 0) when `f_ok` is false, overwriting the next pair's table (SCF diverged on H2O/def2-TZVP). Fixed with a flag; on SYCL only reachable with an unusual f layout.
+- Not done: the two-electron gradient (the SYCL kernels are written in SYCL, `sycl/qm_gpu_grad_md_sycl.cu`; the CUDA gradient kernel `qm_gpu_grad.cu` has no f specialisation), UHF/UKS not tested, other cards, g shells, the compile time of the extra TUs not measured separately, no second molecule class.
+
 ### 4.6 ECP matrix and ECP gradient on the device (Nov 2026)
 
 > 🤖 AI-generated, ⚙️ machine-tested (RTX 5090 only, release build sm_75 PTX through the JIT). Human production

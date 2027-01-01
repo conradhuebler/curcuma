@@ -772,6 +772,7 @@ public:
         }
         out += m_md_ok ? ", large classes: md kernels (Hermite tables " + std::to_string(m_md_bytes / 1000000) + " MB)"
                        : ", large classes: hermite block kernel (md: " + m_md_why + ")";
+        if (m_md_ok && m_md_f && m_md.f_ok) out += ", one-f classes: md kernels";   // Claude Generated (Jan 2027): the test greps this
         if (m_j_builds > 0) {
             std::snprintf(buf, sizeof buf, ", %d of them J only: %.3e primitive contributions, %.1f %% in FP64", m_j_builds, (double)m_j_total,
                           m_j_total > 0 ? 100.0 * (double)m_j_total64 / (double)m_j_total : 0.0);
