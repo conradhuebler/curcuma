@@ -13,6 +13,7 @@
 #include "qm_gpu_direct_md_impl.cuh"
 
 #include <cmath>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -21,7 +22,7 @@ namespace {
 
 /// F tables: one thread per (primitive pair, a'b'). Claude Generated (Oct 20 2026).
 __global__ void mdBuildFKernel(DevTables d, const int* __restrict__ ppA, const int* __restrict__ ppB,
-                               const long long* __restrict__ F_off, double* __restrict__ F, int npp, int maxab)
+                               const long long* __restrict__ F_off, double* __restrict__ F, int npp, int maxab, bool fOn)
 {
     const long long g = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (g >= (long long)npp * maxab) return;
@@ -30,6 +31,7 @@ __global__ void mdBuildFKernel(DevTables d, const int* __restrict__ ppA, const i
     const int ncA = d.sh_ncomp[A], ncB = d.sh_ncomp[B];
     // stage 6b: g and f-f pairs (on CUDA every f pair) have no md table (generic kernel, qm_gpu_eri_generic.cu)
     if (ncA > ncomp(kMdMaxL) || ncB > ncomp(kMdMaxL) || (ncA == 10 && ncB == 10)) return;
+    if (!fOn && (ncA == 10 || ncB == 10)) return;   // no table was allocated for the f pairs (CUDA without CURCUMA_QM_GPU_DIRECT_MD_F)
     const int LA = ncA == 1 ? 0 : ncA == 3 ? 1 : ncA == 6 ? 2 : 3, LB = ncB == 1 ? 0 : ncB == 3 ? 1 : ncB == 6 ? 2 : 3;
     const int oa = nOut(LA), ob = nOut(LB);
     if (ab >= oa * ob) return;
@@ -86,7 +88,12 @@ bool mdInit(const qmint::QMGpuEriTables* t, const DevTables& d, MdTables& m, std
     if (t->boys_dT != 0.05) { why = "Boys grid"; return false; }   // boysIntel
 #endif
     // component order (compile-time pattern) and 5d d shells with the transform pattern of inSupp
+#ifdef USE_SYCL
     bool f_ok = kMdMaxL > 2;  // an f shell with another layout only switches the f classes off
+#else   // CUDA (Jan 2027, Claude Generated): opt-in, the tables of the f pairs cost memory
+    const char* f_env = std::getenv("CURCUMA_QM_GPU_DIRECT_MD_F");
+    bool f_ok = kMdMaxL > 2 && f_env && f_env[0] == '1';
+#endif
     for (int sh = 0; sh < t->nshell; ++sh) {
         const int Ls = t->sh_L[sh];
         if (Ls > kMdMaxL) continue;  // stage 6b: these shells are never in an md class
@@ -158,7 +165,7 @@ bool mdInit(const qmint::QMGpuEriTables* t, const DevTables& d, MdTables& m, std
     if (npp > 0) {
         const int maxab = nOut(kMdMaxL) * nOut(2);
         const long long nthr = (long long)npp * maxab;
-        mdBuildFKernel<<<(unsigned)((nthr + 127) / 128), 128>>>(d, dA, dB, doff, Fd, npp, maxab);
+        mdBuildFKernel<<<(unsigned)((nthr + 127) / 128), 128>>>(d, dA, dB, doff, Fd, npp, maxab, f_ok);
         if (cudaDeviceSynchronize() != cudaSuccess || cudaGetLastError() != cudaSuccess) {
             why = "Hermite table kernel failed";
             return false;
