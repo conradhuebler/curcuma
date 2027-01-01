@@ -117,6 +117,12 @@ final energies 4e-8 Eh apart (106 / 105 steps). ctest `qm_gpu_xc_incremental_syc
 
 Not tested: other systems, LDA, charged or metallic systems, `-md`, CUDA (not compiled with nvcc).
 
+## V_xc beside the CPU J/K (`-qm.gpu_xc_overlap on`) on Intel (Jan 2, 2027)
+
+The switch of the CUDA work works unchanged. One Arc Pro B70, 8 threads, two runs each way: urea3-water8 (48 atoms,
+500 functions), gqc-rxn-3c `-qm.ri jk`, SCF loop 14.5 / 14.4 s off and 13.3 / 13.4 s on, same energy in the printed digits.
+Default stays off. 117 atoms with this setting need more than 14 GB of host memory.
+
 ## V_xc over occupied orbitals (Dec 30, 2026)
 
 The resident SCF loop hands the occupied orbitals to the V_xc kernels (`P = (sqrt(2) C)(sqrt(2) C)^T`). Meta-GGA runs

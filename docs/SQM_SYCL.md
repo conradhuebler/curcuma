@@ -857,3 +857,8 @@ transposed `gemv` repeated bitwise.
 - Large-system modes, long MD, `-gpu_eigen_strategy`, NPT.
 - Builds without a host LAPACK, periodic cells above 192 atoms.
 - Native ab-initio QM has its own page: [QM_SYCL.md](QM_SYCL.md). The CUDA source got three explicit `nullptr` arguments and other include paths, not compiled with nvcc.
+
+## Pattern density tiles on Intel (Jan 2, 2027)
+
+`CURCUMA_GPU_DENSITY_TILES=1` (own 4 x 4 tile kernel, a gain on an RTX A4500) gives none on one Arc Pro B70: polymer.xyz
+SP with gradient, gfn2 1.43 / 1.44 s, gfn1 1.70 / 1.70 s off / on (two runs each, first cold run dropped). Same energies.
