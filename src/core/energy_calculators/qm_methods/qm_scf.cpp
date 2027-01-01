@@ -1557,6 +1557,7 @@ bool QMEngine::ensureGpuXC() const
     su.fp64_emulation_bits = m_gpu_xc_emulation_bits;
     su.fp64_int8 = m_gpu_xc_int8 == "on" ? 1 : m_gpu_xc_int8 == "auto" ? 2 : 0;
     su.fp64_emulation = m_gpu_xc_emulation == "on" ? 1 : m_gpu_xc_emulation == "auto" ? 2 : 0;
+    su.incremental = m_gpu_xc_incremental;
     su.ao_cache_share = m_gpu_xc_ao_cache >= 0.0 ? m_gpu_xc_ao_cache : (m_gpu == "sycl" ? 0.3 : 0.0);
     if (m_xc_screen.active() && !m_open_shell) {  // AO screening (Oct 2026): the host blocks and shell lists of the sorted grid
         su.screen_nblocks = m_xc_screen.nblocks();

@@ -1539,6 +1539,12 @@ if(Python3_Interpreter_FOUND)
                              $<TARGET_FILE:curcuma> ${CMAKE_CURRENT_SOURCE_DIR}/molecules/larger/polymer.xyz)
             set_tests_properties(xtb_local_device_${_b} PROPERTIES TIMEOUT 600 RESOURCE_LOCK "gpu" SKIP_RETURN_CODE 77
                 LABELS "xtb_gpu;gpu;large_system" ENVIRONMENT "CURCUMA_CHECK_BACKEND=${_b}")
+            # Claude Generated (Jan 2027): incremental V_xc on the device against full builds
+            add_test(NAME qm_gpu_xc_incremental_${_b}
+                     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_qm_gpu_xc_incremental.py
+                             $<TARGET_FILE:curcuma> ${CMAKE_CURRENT_SOURCE_DIR}/structures/clusters/acetic-acid-dimer.xyz)
+            set_tests_properties(qm_gpu_xc_incremental_${_b} PROPERTIES TIMEOUT 600 RESOURCE_LOCK "gpu" SKIP_RETURN_CODE 77
+                LABELS "gpu" ENVIRONMENT "CURCUMA_CHECK_BACKEND=${_b}")
         endif()
     endforeach()
 endif()

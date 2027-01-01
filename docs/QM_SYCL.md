@@ -94,6 +94,29 @@ difference 2.4e-12 Eh/A. HF on 117 atoms (1080 functions): 47 s.
   session, one 28-atom complex, 319 functions, FP64).
 - J with K (HF, hybrids): f and g functions run the generic kernel (one sub-group per quartet): benzene/def2-TZVP direct 9.1 s, stored 2.6 s.
 
+## Incremental V_xc (Jan 1, 2027)
+
+`-qm.gpu_xc_incremental 1e-3` (default 0 = off). After the FP32 phase one FP64 build is kept on the card (rho, grad rho,
+the coefficients per point, P, W); the next builds compute `phi dP` and `phi^T dY` in FP32 and add them, while `max|dP|`
+stays below the value. Density sums, functional and energy sums stay FP64. Closed shell, LDA/GGA (and their hybrids)
+with AO screening; 64 bytes per grid point and three matrices of extra card memory.
+
+One Arc Pro B70, one run each, aaa-bglc (117 atoms, 1080 functions), def2-SVP; SCF loop off / on, difference of the
+total energy:
+
+| Run | SCF loop | energy difference |
+|---|---|---|
+| pbe energy | 31.6 / 23.4 s | below 1e-8 Eh (printed digits) |
+| pbe energy, `-qm.gpu_xc_ao_cache 0.9` | 26.7 / 18.5 s | below 1e-8 Eh (printed digits) |
+| pbe `-qm.scf_threshold 1e-7` | 51.9 / 32.0 s | below 1e-8 Eh (printed digits) |
+| pbe energy and gradient | 46.9 / 30.5 s | 3e-11 Eh, gradient 9e-11 Eh/A |
+| b3lyp energy and gradient | 72.6 / 62.6 s | 1.2e-10 Eh, gradient 2e-10 Eh/A |
+
+`-opt` (acetic acid dimer, pbe): 82 steps identical to the printed digits, then the paths drift apart in the flat region,
+final energies 4e-8 Eh apart (106 / 105 steps). ctest `qm_gpu_xc_incremental_sycl` compares energy and gradient.
+
+Not tested: other systems, LDA, charged or metallic systems, `-md`, CUDA (not compiled with nvcc).
+
 ## V_xc over occupied orbitals (Dec 30, 2026)
 
 The resident SCF loop hands the occupied orbitals to the V_xc kernels (`P = (sqrt(2) C)(sqrt(2) C)^T`). Meta-GGA runs
