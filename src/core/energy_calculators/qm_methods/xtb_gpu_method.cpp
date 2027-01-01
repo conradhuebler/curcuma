@@ -1264,7 +1264,13 @@ XtbGpuComputationalMethod::XtbGpuComputationalMethod(MethodType method, const js
             const json& own = config.contains("xtb") && config["xtb"].is_object() && config["xtb"].contains("large_system_mode") ? config["xtb"] : config;
             if (own.value("large_system_mode", std::string("none")) == "local") {
                 std::string why;
-                if (auto device = gpu_plugin::createXtbLocalCg("cuda", why)) {
+                if (auto device = gpu_plugin::createXtbLocalCg(
+#ifdef USE_SYCL
+                        "sycl",
+#else
+                        "cuda",
+#endif
+                        why)) {
                     xtb->setLocalCgDevice(std::move(device));
                     CurcumaLogger::info(fmt::format("{}: large_system_mode local, correction steps on the GPU, everything else on the CPU", getMethodName()));
                 } else

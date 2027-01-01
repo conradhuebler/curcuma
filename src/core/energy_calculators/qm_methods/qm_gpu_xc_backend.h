@@ -61,6 +61,9 @@ struct QMGpuXCSetup {
     double max_device_mb = 0.0;
     int block_points = 0;
     double ao_cache_share = 0.0;  ///< share of the free device memory for AO values kept between the builds (-qm.gpu_xc_ao_cache)
+    int fp64_emulation = 0;       ///< 0 off, 1 on, 2 auto: FP64 products of V_xc by fixed-point emulation (-qm.gpu_xc_emulation), CUDA 13
+    int fp64_emulation_bits = 44; ///< mantissa bits of that emulation (-qm.gpu_xc_emulation_bits, 24-60), Dec 31 2026
+    int fp64_int8 = 0;            ///< 0 off, 1 on, 2 auto (with the emulation): own int8 products of the meta-GGA V_xc (-qm.gpu_xc_int8), Dec 31 2026
     // AO screening (Claude Generated, Oct 2026, -qm.xc_ao_threshold; appended so that the layout above is unchanged):
     // the blocks of qmgrid::BlockScreen on the (sorted) grid above, block b = points [screen_begin[b], + screen_count[b])
     // with the kept shells screen_shells[screen_shell_off[b] .. screen_shell_off[b+1]) (ascending). The device merges

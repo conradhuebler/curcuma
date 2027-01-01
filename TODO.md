@@ -187,7 +187,7 @@ Stand.
 
 - **`pbc_xtb_gpu_parity`, `gfnff_gpu_tuned_ab_{small,large}` rot auf A4500** (29.12.2026, auch ohne die CUDA-Änderungen): gfn2, 216 Wasser: Paarkerne an |dE| über 1e-8 Eh, aus: Virial über 1e-7 Eh. Ursache offen.
 - **`xtb_fp64_refine_*` (10), `cli_deltaml_03-05` rot im `release/`-Bau** (29.12.2026, i9-10980XE, auch 12f8b627 ohne Änderungen): mit USE_MARCH_NATIVE, USE_AVX2/512, USE_GFNFF_FAST_EXP an; `deltaml` ohne sie grün, ebenso refine.
-- **`local` auf CUDA: weitere Teile aufs Gerät** (2026-12-30): Residuen, Orthonormalisierung und Dichte (FP64) rechnen auf der CPU; offen: Test für den Gerätepfad, MD, geladene Systeme, mehrere Karten - [SQM_LOCAL_DENSITY](docs/SQM_LOCAL_DENSITY_2026-12.md#correction-steps-on-an-nvidia-gpu-dec-30-2026)
+- **`local` auf CUDA: weitere Teile aufs Gerät** (2026-12-30): Orthonormalisierung und Dichte rechnen auf der CPU (FP32 nur inkrementell genau genug; lohnt auf der Karte erst mit dort gehaltenem FP64-Stand); offen: Test für den Gerätepfad, MD, geladene Systeme, mehrere Karten - [SQM_LOCAL_DENSITY](docs/SQM_LOCAL_DENSITY_2026-12.md#correction-steps-on-an-nvidia-gpu-dec-30-2026)
 - **`-large_system_mode local`: nächste Schritte** (2026-12-28): offene Schalen; Übergangsmetall-Ionen und Protonentransfer testen; von der Coulomb-Matrix liegt noch das obere Dreieck vor (1.6 GB bei 15000 Atomen);
   auf einem Prozessor ohne AVX-512 messen; Paarblock-Kern `xtb_gradient_shellpair.h` für macOS/Windows. [SQM_LOCAL_DENSITY_2026-12.md](docs/SQM_LOCAL_DENSITY_2026-12.md)
 - **GFN-FF CUDA, `gfnff_gpu_tuned_ab_{small,large}` rot auf RTX A4500** (26.12.2026): `dev_cuda_hb_shared 0` weicht in `diag.jsonl` (Gradientennorm, ~1e-16) ab, Gradient und `md.csv` bitgleich; auch ohne den `REST`-Zweig. Reiner `devel/methods`-Bau hier nicht geprüft.
@@ -218,7 +218,8 @@ Stand.
 - **Ohne BLAS 6 rote Tests** (2026-12-30, ROCm-Spur): `xtb_{fp64_refine,fp64_refine_cation,spin_split}_avx2_{gfn1,gfn2}` verlangen Schritte des eigenen Lösers, den es ohne BLAS nicht gibt (Vermutung). Test dort nicht registrieren.
 - **Default-Kandidat für große Systeme** (2026-12-30): `CURCUMA_GPU_DENSITY_TILES=1` auf CUDA (MD-Schritt 2910 Atome gfn2 -11 %, gfn1 -20 %; 1410 Atome 2 % langsamer; Schwelle offen) - [SQM_SYCL.md](docs/SQM_SYCL.md#own-tiled-density-kernel-on-cuda)
 - **Wackliger Test qm_gpu_dft_scf_benzene_pbe_jengine** (2026-12-31, SYCL): einmal 22 statt 17 SCF-Schritte bei gleicher Energie (erlaubt +4), drei Wiederholungen grün. Ursache ungeklärt.
-- **f-Gradient auf SYCL** (2026-12-31): Koffein pbe/def2-TZVP 62 -> 40 s mit festen Kerneln für kleine Klassen. Rest: große Klassen mit einer f-Schale (15 s), zwei f (14 s). Mit --offload-compress 476 statt 1824 MB: alle 54 Klassen erneut versuchen.
+- **f-Gradient auf SYCL** (2026-12-31): 62 -> 33 s (Koffein pbe/def2-TZVP). Offen: Klassen mit zwei f (18 s); mit aktiven f-Kerneln laufen sie langsamer als ohne (12 s), Ursache unbekannt.
+- **local auf SYCL** (2026-12-31): Schritte laufen auf der Karte, kaum schneller als die CPU (7320 Atome 8,3 gegen 8,7 s). cublasSgemmBatched wartet je Batch; eigener Kernel oder ohne Warten prüfen.
 - **Warmstart auf der Karte ohne FP32-Phase** (2026-12-30): in -opt mit FP32-Phase SCF 2-12 % schneller, gleiche Energien, 0-1 Schritte mehr (B70, 3 Fälle). Default-Entscheidung, CUDA nicht gemessen.
 - **Fragment-Start für HF/DFT** (2026-12-30, Prototyp über wf_restart, nicht gebaut): 13 statt 14 Schritte bei 48 Atomen, 45 statt 43 (Warmstart-Pfad) bei 197 Atomen. Kein lohnender Hebel.
 - **Lokaler Löser für HF/DFT** (2026-12-30): pbe/def2-SVP, 197 Atome, 1768 Funktionen: Eigenlösung + Dichte 5,9 von 308 s. Erst bei deutlich größeren Systemen oder billigem J neu messen.

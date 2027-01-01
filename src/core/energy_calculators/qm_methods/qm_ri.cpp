@@ -14,6 +14,7 @@
  * This program is free software under GPL-3.0
  */
 
+#include "host_lapack.h"
 #include "qm_ri.h"
 #include "qm_engine.h"
 #include "qm_citations.h"
@@ -771,11 +772,18 @@ void block3c(const Bra3c& bt, const Pair& bra, const Pair& ket, const Aux3c& ax,
         std::fill(G.begin(), G.end(), 0.0);
         size_t ik = 0;
         for (const PrimPair& pk : ket.prims) {
-            const double p = pb.p, q = pk.p, rho = p * q / (p + q);
+            const double p = pb.p, q = pk.p;
+            double rho = p * q / (p + q);
+            double att = 1.0;  // erf(omega r)/r as in pairBlock (Dec 31, 2026, Claude Generated): rho -> rho w^2/(w^2 + rho), prefactor times sqrt(w^2/(w^2 + rho))
+            if (bra.omega > 0.0) {
+                const double o2 = bra.omega * bra.omega, f = o2 / (o2 + rho);
+                rho *= f;
+                att = std::sqrt(f);
+            }
             const double Wx = pb.Px - pk.Px, Wy = pb.Py - pk.Py, Wz = pb.Pz - pk.Pz;
             qmint::boysFunction(Ltot, rho * (Wx * Wx + Wy * Wy + Wz * Wz), F);
             coulombR0(Ltot, Wx, Wy, Wz, rho, F, R, lvl);
-            const double pref = 2.0 * std::pow(PI, 2.5) / (p * q * std::sqrt(p + q));
+            const double pref = 2.0 * std::pow(PI, 2.5) / (p * q * std::sqrt(p + q)) * att;
             const Aux3c::Prim& ap = ax.prims[ik++];
             for (int m = 0; m < nm; ++m) {
                 double* g = &G[(size_t)m * ntuv];
@@ -2111,12 +2119,26 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
                                   occk ? fmt::format(", occ-RI-K threshold {:.1e}", opt.occ_threshold) : std::string());
     }
     if (metric == "eigen") {
-        Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(Jn);
-        if (es.info() != Eigen::Success) {
-            why = "eigendecomposition of the RI metric failed";
-            return false;
+        // Claude Generated (Dec 31, 2026): the singular erf metric of a range-separated hybrid (and any metric whose Cholesky factorisation
+        // fails) takes this branch; Eigen's own solver needed 2.5 s for naux 1830, LAPACK dsyevd of the executable (threaded) does not.
+        Eigen::MatrixXd Uall;
+        Eigen::VectorXd w;
+        {
+            Eigen::MatrixXd A = Jn;  // dsyevd overwrites A with the eigenvectors (column major, ascending eigenvalues)
+            Eigen::VectorXd wl(N);
+            if (curcuma::hostlapack::syevd(N, A.data(), wl.data(), threads)) {
+                Uall = std::move(A);
+                w = std::move(wl);
+            } else {
+                Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(Jn);
+                if (es.info() != Eigen::Success) {
+                    why = "eigendecomposition of the RI metric failed";
+                    return false;
+                }
+                w = es.eigenvalues();
+                Uall = es.eigenvectors();
+            }
         }
-        const Eigen::VectorXd& w = es.eigenvalues();
         wmin = w(0);
         wmax = w(N - 1);
         std::vector<int> keep;
@@ -2126,7 +2148,7 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
         Eigen::MatrixXd U((Eigen::Index)N, (Eigen::Index)keep.size());
         Eigen::VectorXd wk((Eigen::Index)keep.size());
         for (size_t k = 0; k < keep.size(); ++k) {
-            U.col(k) = es.eigenvectors().col(keep[k]);
+            U.col(k) = Uall.col(keep[k]);
             wk(k) = w(keep[k]);
         }
         m_nfit = (int)keep.size();
@@ -7825,7 +7847,7 @@ bool QMEngine::ensureRI() const
 
 // Long-range exchange fit of a range-separated hybrid (Claude Generated, Dec 2026, GQC-Rxn-3c): the same auxiliary set,
 // 3-index integrals (P|mn)_w and metric (P|Q)_w both of erf(w r)/r, as PySCF's DF with omega (df.py range_coulomb sets
-// omega on mol and auxmol). Plain stored setup, reference 3-index kernel; K only is used.
+// omega on mol and auxmol). Plain stored setup, 3-index kernel as the main fit (-qm.ri_3c_kernel); K only is used.
 bool QMEngine::ensureRIErf() const
 {
     if (m_ri_erf) return true;
@@ -7843,7 +7865,7 @@ bool QMEngine::ensureRIErf() const
         opt.spherical_aux = !m_cartesian_d;
         opt.threads = m_threads;
         opt.storage = "stored";
-        opt.kernel3c = "reference";
+        opt.kernel3c = m_ri_3c_kernel;  // the tables kernel handles omega since Dec 31, 2026 (block3c)
         opt.colcompact = "false";
         opt.omega = m_xc.omega;
         auto ri = std::make_shared<qmri::RIJK>();
@@ -7968,7 +7990,7 @@ void QMEngine::buildJK(const Matrix& P, Matrix& J, Matrix& K) const
 // (QMGpuRI::exchange). False = host build (counted fallback "qm_ri" on a device error).
 bool QMEngine::gpuRIBuildErf(const Matrix& P, Matrix& Ke, const Eigen::MatrixXd* Vocc) const
 {
-    if (m_gpu_ri_failed || m_gpu_ri == "off" || m_gpu_ri == "false" || !gpuDeviceRequested() || !m_ri_erf) return false;
+    if ((m_ri_host_only && !m_overlap_erf_dev) ||  m_gpu_ri_failed || m_gpu_ri == "off" || m_gpu_ri == "false" || !gpuDeviceRequested() || !m_ri_erf) return false;
     if (!m_ri_erf->storedFP64() || m_ri_erf->fp32() || m_ri_erf->batched() || m_ri_erf->sparse()) return false;
     auto fail = [&](const std::string& what) {
         m_gpu_ri_failed = true;
@@ -7980,8 +8002,19 @@ bool QMEngine::gpuRIBuildErf(const Matrix& P, Matrix& Ke, const Eigen::MatrixXd*
         if (m_gpu == "none" || !gpu_plugin::available(m_gpu)) return fail("no GPU plugin for -gpu " + m_gpu);
         std::string why;
         const auto t0 = std::chrono::steady_clock::now();
-        m_gpu_ri_erf_dev = gpu_plugin::createQmRI(m_gpu, m_ri_erf->tensor().data(), (int)m_ri_erf->tensor().rows(), m_ri_erf->n(),
-                                                  m_gpu_device, why);
+        const int emu = m_gpu_ri_emulation == "on" ? 1 : m_gpu_ri_emulation == "auto" ? 2 : 0;
+        if (emu == 0) {
+            m_gpu_ri_erf_dev = gpu_plugin::createQmRI(m_gpu, m_ri_erf->tensor().data(), (int)m_ri_erf->tensor().rows(), m_ri_erf->n(),
+                                                      m_gpu_device, why);
+        } else {  // same emulation switch as the main tensor (Claude Generated, Dec 31, 2026)
+            qmint::QMGpuRISetup s;
+            s.T = m_ri_erf->tensor().data();
+            s.nfit = (int)m_ri_erf->tensor().rows();
+            s.n = m_ri_erf->n();
+            s.ncols = (long long)m_ri_erf->npair();
+            s.emulation = emu;
+            m_gpu_ri_erf_dev = gpu_plugin::createQmRIv2(m_gpu, s, m_gpu_device, why);
+        }
         if (!m_gpu_ri_erf_dev) return fail("device erf RI setup not possible: " + why);
         if (CurcumaLogger::get_verbosity() >= 2)
             CurcumaLogger::info(fmt::format("QM: erf-fitted exchange contractions on {} ({:.1f} MB tensor uploaded in {:.1f} ms)",
@@ -8002,7 +8035,7 @@ bool QMEngine::gpuRIBuildErf(const Matrix& P, Matrix& Ke, const Eigen::MatrixXd*
 
 bool QMEngine::gpuRIBuild(const Matrix& P, Matrix& J, Matrix* K, const Eigen::MatrixXd* Vocc) const
 {
-    if (m_gpu_ri_failed || m_gpu_ri == "off" || m_gpu_ri == "false" || !gpuDeviceRequested()) return false;
+    if (m_ri_host_only || m_gpu_ri_failed || m_gpu_ri == "off" || m_gpu_ri == "false" || !gpuDeviceRequested()) return false;
     if (m_ri->batched()) return false;
     if (m_ri->sparse()) {  // Claude Generated (Nov 2026): no device path for the sparse tensor, counted once
         m_gpu_ri_failed = true;

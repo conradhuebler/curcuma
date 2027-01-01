@@ -33,6 +33,7 @@ struct LocalDensityInput {
     int nocc = 0;                            ///< occupied orbitals
     double reach = 10.0;                     ///< Bohr
     int threads = 1;
+    bool single_residual = false;            ///< the device may make the residual in FP32 (loose SCF threshold)
 };
 
 class LocalDensity {

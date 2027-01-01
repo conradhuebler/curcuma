@@ -107,7 +107,7 @@ const std::vector<MethodParamGroup> kGroups = {
     { "qm_gpu", "GPU (-gpu cuda)", "qm", { "gpu_eri", "gpu_direct", "gpu_j_engine", "gpu_max_memory_mb", "gpu_scf", "gpu_scf_min_nbf", "gpu_grad",
                                             "gpu_grad1e", "gpu_ecp", "gpu_eri_precision", "gpu_fp32_switch" }, {},
       "Only with -gpu cuda; every device failure falls back to the CPU and is counted." },
-    { "qm_gpu_xc", "GPU (-gpu cuda)", "qm", { "gpu_xc", "gpu_xc_max_memory_mb", "gpu_xc_block_points", "gpu_xc_fp32", "gpu_xc_ao_cache" }, {},
+    { "qm_gpu_xc", "GPU (-gpu cuda)", "qm", { "gpu_xc", "gpu_xc_max_memory_mb", "gpu_xc_block_points", "gpu_xc_fp32", "gpu_xc_ao_cache", "gpu_xc_emulation", "gpu_xc_emulation_bits", "gpu_xc_int8", "gpu_xc_overlap" }, {},
       "Kohn-Sham exchange-correlation on the device." },
     { "qm_ri", "Density fitting (RI-J / RI-JK)", "qm", { "ri", "ri_aux", "ri_metric", "ri_metric_cutoff", "ri_max_memory_mb", "gpu_ri",
                                                           "gpu_ri_fit", "gpu_ri_grad", "ri_storage", "ri_kernel", "ri_schedule", "ri_fit_solve", "ri_3c_kernel", "ri_colcompact", "ri_rank_tile", "ri_row_blocks", "ri_batch_mb", "gpu_ri_stream",
