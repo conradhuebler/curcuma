@@ -89,6 +89,8 @@ struct QMGpuXCSetup {
     // planes, four coefficient vectors) in the memory budget. Needs screen_nblocks = 0 (the CPU UKS path has no AO
     // screening either). 0 leaves every block size of before unchanged, and the two calls return false.
     int spin = 0;
+    /// max |dP| of an incremental V_xc build (-qm.gpu_xc_incremental), 0 = off; at the end: ABI 75, Jan 2027
+    double incremental = 0.0;
 };
 
 /// E_xc parts of one V_xc build (sums over the grid, as qmxc::XCResult).

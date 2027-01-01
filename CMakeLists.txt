@@ -1257,6 +1257,18 @@ if(USE_CUDA)
         # Claude Generated (Dec 2026, QM_PERIODIC GPU): reciprocal-space part of the periodic native QM gradient
         src/core/energy_calculators/qm_methods/cuda/qm_gpu_pbc.cu
     )
+    # Claude Generated (Jan 2027): fixed J/K kernels for the 54 classes with exactly one f shell (as on SYCL), seven translation
+    # units of qm_gpu_direct_md_f.cu; compile time is the price, so opt-in; runtime switch CURCUMA_QM_GPU_DIRECT_MD_F=1 (default off).
+    option(CURCUMA_CUDA_MD_F "Build the fixed CUDA J/K kernels for quartet classes with one f shell (slow to compile)" OFF)
+    if(CURCUMA_CUDA_MD_F)
+        foreach(_p RANGE 6)
+            set(_w ${CMAKE_CURRENT_BINARY_DIR}/qm_gpu_direct_md_f_p${_p}.cu)
+            file(WRITE ${_w}.tmp "#define QM_MD_PARTS 7\n#define QM_MD_PART ${_p}\n#include \"${CMAKE_CURRENT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/cuda/qm_gpu_direct_md_f.cu\"\n")
+            execute_process(COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_w}.tmp ${_w})
+            list(APPEND CUDA_SOURCES ${_w})
+        endforeach()
+        set_property(SOURCE ${CUDA_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS QM_MD_F=1)
+    endif()
     set_property(SOURCE ${CUDA_SOURCES} PROPERTY LANGUAGE CUDA)
     set_property(SOURCE ${CUDA_SOURCES} PROPERTY CUDA_SEPARABLE_COMPILATION ON)
 

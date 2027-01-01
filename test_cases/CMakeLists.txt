@@ -1530,6 +1530,23 @@ if(Python3_Interpreter_FOUND)
                      $<TARGET_FILE:curcuma> ${CMAKE_CURRENT_SOURCE_DIR}/molecules/larger/complex.xyz
                      ${CMAKE_CURRENT_SOURCE_DIR}/molecules/larger/triose.xyz)
     set_tests_properties(xtb_local_density PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77 LABELS "large_system;native_xtb")
+    # Claude Generated (Jan 2027): the GPU steps of local against the CPU steps; ROCm has no such steps yet
+    foreach(_b sycl cuda)
+        string(TOUPPER ${_b} _B)
+        if(USE_${_B})
+            add_test(NAME xtb_local_device_${_b}
+                     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_xtb_local_device.py
+                             $<TARGET_FILE:curcuma> ${CMAKE_CURRENT_SOURCE_DIR}/molecules/larger/polymer.xyz)
+            set_tests_properties(xtb_local_device_${_b} PROPERTIES TIMEOUT 600 RESOURCE_LOCK "gpu" SKIP_RETURN_CODE 77
+                LABELS "xtb_gpu;gpu;large_system" ENVIRONMENT "CURCUMA_CHECK_BACKEND=${_b}")
+            # Claude Generated (Jan 2027): incremental V_xc on the device against full builds
+            add_test(NAME qm_gpu_xc_incremental_${_b}
+                     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_qm_gpu_xc_incremental.py
+                             $<TARGET_FILE:curcuma> ${CMAKE_CURRENT_SOURCE_DIR}/structures/clusters/acetic-acid-dimer.xyz)
+            set_tests_properties(qm_gpu_xc_incremental_${_b} PROPERTIES TIMEOUT 600 RESOURCE_LOCK "gpu" SKIP_RETURN_CODE 77
+                LABELS "gpu" ENVIRONMENT "CURCUMA_CHECK_BACKEND=${_b}")
+        endif()
+    endforeach()
 endif()
 
 # Claude Generated: CLI argument validation test suite (October 2025)
@@ -1645,6 +1662,7 @@ add_subdirectory(qm_dh)  # Claude Generated (Oct 2026, WP12 stage 1): double hyb
 add_subdirectory(qm_dh_grad)  # Claude Generated (Oct 2026, WP12 stage 2): double-hybrid analytic gradient vs FD, PySCF, ORCA, -opt
 add_subdirectory(qm_gpu_dft)  # Claude Generated (Oct 2026): Kohn-Sham DFT on the GPU vs the CPU (skipped without CUDA)
 add_subdirectory(qm_gpu_rocm_f)  # Claude Generated (Dec 31 2026): ROCm one-f kernels (J/K, gradient), switch on vs off vs CPU
+add_subdirectory(qm_gpu_cuda_f)  # Claude Generated (Jan 2027): CUDA one-f J/K kernels (opt-in CURCUMA_CUDA_MD_F), switch on vs off vs CPU
 add_subdirectory(qm_basis_embed)  # Claude Generated (Nov 2026): embedded def2/MINIX basis sets vs the files, search-path priority
 add_subdirectory(qm_fg)  # Claude Generated (Nov 2026): f/g shells (def2-TZVP*/QZVP*) vs PySCF and ORCA, FD gate
 add_subdirectory(qm_ecp)  # Claude Generated (Nov 2026): Na-Rn, def2-ECP vs PySCF and ORCA, FD gate (labels qm_z, qm_ecp)

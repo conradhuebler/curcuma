@@ -60,7 +60,7 @@ using qmgpu::MdTables;
 
 /// Highest shell momentum with Hermite tables and md kernels: f only in the SYCL build (qm_gpu_direct_md_f.cu, classes
 /// with exactly one f shell). Claude Generated (Dec 2026).
-#ifdef USE_SYCL
+#if defined(USE_SYCL) || defined(QM_MD_F)   // QM_MD_F: CUDA build option CURCUMA_CUDA_MD_F (Jan 2027), runtime switch CURCUMA_QM_GPU_DIRECT_MD_F=1
 constexpr int kMdMaxL = 3;
 #else
 constexpr int kMdMaxL = 2;

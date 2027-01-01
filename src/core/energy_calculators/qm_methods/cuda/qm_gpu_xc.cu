@@ -184,7 +184,8 @@ __global__ void densityXCKernel(const double* __restrict__ ao, const double* __r
                                 int begin, const double* __restrict__ wgt, DevTerms terms, int gga, double rho_min,
                                 int mode, double* __restrict__ c0, double* __restrict__ cx, double* __restrict__ cy,
                                 double* __restrict__ cz, double* __restrict__ exw, double* __restrict__ ecw,
-                                double* __restrict__ ne, double* __restrict__ used, double* __restrict__ edens)
+                                double* __restrict__ ne, double* __restrict__ used, double* __restrict__ edens,
+                                double* __restrict__ ref, int npts, int incr)
 {
     const int q = blockIdx.x * blockDim.x + threadIdx.x;
     if (q >= count) return;
@@ -203,10 +204,24 @@ __global__ void densityXCKernel(const double* __restrict__ ao, const double* __r
     gx *= 2.0;
     gy *= 2.0;
     gz *= 2.0;
+    // ref (8 arrays of npts: rho, d rho, c0, cj): incr adds the reference density to that of dP and returns c - c_ref
+    const int p = begin + q;
+    const size_t N = (size_t)npts;
+    if (ref) {
+        if (incr) {
+            rho += ref[p];
+            gx += ref[N + p];
+            gy += ref[2 * N + p];
+            gz += ref[3 * N + p];
+        }
+        ref[p] = rho;
+        ref[N + p] = gx;
+        ref[2 * N + p] = gy;
+        ref[3 * N + p] = gz;
+    }
     const double sigma = gx * gx + gy * gy + gz * gz;
     double ex = 0.0, ec = 0.0, vr = 0.0, vs = 0.0;
     const bool ok = qmxc::kern::evaluatePoint(terms.t, terms.n, gga != 0, rho_min, rho, sigma, ex, ec, vr, vs);
-    const int p = begin + q;
     const double w = wgt[p];
     const double wv = w * vr;
     ne[p] = w * rho;
@@ -219,6 +234,20 @@ __global__ void densityXCKernel(const double* __restrict__ ao, const double* __r
         cx[q] = w2s * gx;
         cy[q] = w2s * gy;
         cz[q] = w2s * gz;
+        if (ref) {
+            double* rc = ref + 4 * N;
+            const double o0 = rc[p], o1 = rc[N + p], o2 = rc[2 * N + p], o3 = rc[3 * N + p];
+            rc[p] = c0[q];
+            rc[N + p] = cx[q];
+            rc[2 * N + p] = cy[q];
+            rc[3 * N + p] = cz[q];
+            if (incr) {
+                c0[q] -= o0;
+                cx[q] -= o1;
+                cy[q] -= o2;
+                cz[q] -= o3;
+            }
+        }
     } else {
         c0[q] = wv;
         cx[q] = ok && gga ? w2s * gx : 0.0;
@@ -661,6 +690,14 @@ __global__ void weightGradKernel(const double* __restrict__ pts, const double* _
 }
 
 /// V = W + W^T (n x n), exactly symmetric.
+/// out = a + s b, element-wise. Claude Generated (Jan 2027).
+__global__ void addScaledKernel(const double* __restrict__ a, const double* __restrict__ b, double s, double* out,
+                                long long count)
+{
+    const long long k = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (k < count) out[k] = a[k] + s * b[k];
+}
+
 __global__ void symmetrizeKernel(const double* __restrict__ W, double* __restrict__ V, int n)
 {
     const size_t k = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
@@ -1175,6 +1212,7 @@ public:
         m_max_device_mb = s.max_device_mb;
         m_mgga = s.mgga;
         m_cache_share = s.ao_cache_share;
+        m_incr_thr = s.incremental;
         m_fxc = s.fxc;
         m_spin = s.spin;
         if (m_nbf <= 0 || m_npts <= 0 || m_na <= 0) { why = "empty grid or basis"; return false; }
@@ -1361,6 +1399,17 @@ public:
         m_orb_rmax = rmax;
     }
 
+    /// Buffers of the incremental V_xc; false (full builds) if the card has no room. Claude Generated (Jan 2027).
+    bool allocRef()
+    {
+        if (m_ref) return true;
+        const size_t n2 = (size_t)m_nbf * m_nbf;
+        double* ref = nullptr;
+        if (!alloc(&m_Wref, n2) || !alloc(&m_Pref, n2) || !alloc(&m_D, n2) || !alloc(&ref, 8 * (size_t)m_npts)) return false;
+        m_ref = ref;
+        return true;
+    }
+
     static bool orbitalsOff()
     {
         static const bool off = [] { const char* e = std::getenv("CURCUMA_QM_GPU_XC_ORB"); return e && e[0] == '0'; }();
@@ -1383,6 +1432,28 @@ public:
         const int n = m_nbf;
         const int deriv = m_gga ? 1 : 0;
         const double one = 1.0, zero = 0.0;
+        // Claude Generated (Jan 2027): incremental V_xc, -qm.gpu_xc_incremental <max |dP|> (0: off). An FP64 build
+        // keeps rho, grad rho, the coefficients, P and W; later builds form W_ref + phi^T dY with the products of dP = P -
+        // P_ref and dY in FP32 (density sums, functional and energy stay FP64).
+        const double* P_in = dP;
+        const bool ref_build = m_incr_thr > 0.0 && !m_low && !m_mgga && !m_fxc && !m_spin && !m_groups.empty() && allocRef();
+        bool incr = false;
+        if (ref_build && m_ref_valid) {
+            addScaledKernel<<<g1((size_t)n * n), 256>>>(dP, m_Pref, -1.0, m_D, (long long)n * n);
+            m_hD.resize((size_t)n * n);
+            if (cudaMemcpy(m_hD.data(), m_D, m_hD.size() * sizeof(double), cudaMemcpyDeviceToHost) != cudaSuccess) return false;
+            double dmax = 0.0;
+            for (double v : m_hD) dmax = std::max(dmax, std::abs(v));
+            incr = dmax < m_incr_thr && setFP32(true);
+            if (incr) {
+                dP = m_D;
+                m_orb_r = 0;  // dP has no low-rank factor
+            }
+        }
+        struct RefOff { double*& ref; int& incr; bool& low; bool was; ~RefOff() { ref = nullptr; incr = 0; low = was; } }
+            ref_off { m_ref_now, m_incr, m_low, m_low && !incr };
+        m_ref_now = ref_build ? m_ref : nullptr;
+        m_incr = incr ? 1 : 0;
         if (!m_groups.empty()) {  // AO screening
             if (!clearPointArrays() || cudaMemsetAsync(m_W, 0, (size_t)n * n * sizeof(double), 0) != cudaSuccess) return false;
             planAOCache(deriv > 0 ? 4 : 1);
@@ -1413,7 +1484,18 @@ public:
                 return false;
             profile(3);
         }
-        symmetrizeKernel<<<g1((size_t)n * n), 256>>>(m_W, dV, n);  // V = W + W^T (CPU: V += X + X^T per block)
+        const double* W = m_W;
+        if (ref_build) {
+            if (incr) {
+                addScaledKernel<<<g1((size_t)n * n), 256>>>(m_Wref, m_W, 1.0, m_Wref, (long long)n * n);
+                W = m_Wref;
+                ++m_nincr;
+            } else
+                scaleCopyKernel<<<g1((size_t)n * n), 256>>>(m_W, 1.0, m_Wref, (long long)n * n);
+            scaleCopyKernel<<<g1((size_t)n * n), 256>>>(P_in, 1.0, m_Pref, (long long)n * n);
+            m_ref_valid = true;
+        }
+        symmetrizeKernel<<<g1((size_t)n * n), 256>>>(W, dV, n);  // V = W + W^T (CPU: V += X + X^T per block)
         if (!energySums(out)) return false;
         profile(4);
         ++m_nvxc;
@@ -1529,6 +1611,7 @@ public:
             out += sc;
         }
         if (m_nlow > 0) out += "; " + std::to_string(m_nlow) + " builds with FP32 products";
+        if (m_nincr > 0) out += "; " + std::to_string(m_nincr) + " incremental builds";
         if (m_emulated) out += "; FP64 products emulated (" + std::to_string(m_emu_bits) + " bits)";
         if (m_int8) out += "; own int8 products (" + std::to_string(m_digits) + " digits of 7 bits)";
         if (m_cache_groups > 0) {
@@ -1969,7 +2052,7 @@ private:
             return false;
         profile(1);
         densityXCKernel<<<g1(g.count, 128), 128>>>(m_ao, m_X, g.ns, m_B, g.count, g.begin, m_w, m_terms, m_gga, m_rho_min, mode,
-                                                   m_c0, m_cx, m_cy, m_cz, m_exw, m_ecw, m_ne, m_used, m_edens);
+                                                   m_c0, m_cx, m_cy, m_cz, m_exw, m_ecw, m_ne, m_used, m_edens, mode == 0 ? m_ref_now : nullptr, m_npts, m_incr);
         profile(2);
         return cudaGetLastError() == cudaSuccess;
     }
@@ -1990,7 +2073,7 @@ private:
             return false;
         profile(1);
         densityXCKernel<<<g1(count, 128), 128>>>(m_ao, m_X, n, m_B, count, begin, m_w, m_terms, m_gga, m_rho_min, mode, m_c0,
-                                                 m_cx, m_cy, m_cz, m_exw, m_ecw, m_ne, m_used, m_edens);
+                                                 m_cx, m_cy, m_cz, m_exw, m_ecw, m_ne, m_used, m_edens, nullptr, 0, 0);
         profile(2);
         return cudaGetLastError() == cudaSuccess;
     }
@@ -2323,6 +2406,16 @@ private:
     bool m_low = false;
     double m_cache_share = 0.0;
     int m_nlow = 0;
+    // incremental V_xc (Jan 2027): reference per point (8 npts), its W and P, dP; m_ref_now / m_incr are set per build
+    double m_incr_thr = 0.0;
+    double* m_ref = nullptr;
+    double* m_ref_now = nullptr;
+    double* m_Wref = nullptr;
+    double* m_Pref = nullptr;
+    double* m_D = nullptr;
+    std::vector<double> m_hD;
+    bool m_ref_valid = false;
+    int m_incr = 0, m_nincr = 0;
     int m_cache_groups = 0;
     bool m_cache_planned = false;
     double m_max_device_mb = 0.0;
