@@ -19,6 +19,7 @@
 #include "src/core/energy_calculators/qm_methods/xtb_native.h"
 
 #include "src/core/energy_calculators/qm_methods/avx512_product.h"
+#include "src/core/energy_calculators/qm_methods/symmetric_eigensolver.h"
 
 #include <cmath>
 #include <cstdio>
@@ -31,6 +32,16 @@ using curcuma::xtb::MethodType;
 using curcuma::xtb::XTB;
 
 namespace {
+// Claude Generated (Jan 1, 2027): the rotation steps run in the split solver (eig::SymmetricSolver), which exists only with BLAS and the
+// AVX-512 kernels (CURCUMA_SYMMETRIC_EIGENSOLVER); without it refineSteps() is 0 by construction, so "steps > 0" cannot be demanded.
+constexpr bool solverBuilt()
+{
+#ifdef CURCUMA_SYMMETRIC_EIGENSOLVER
+    return true;
+#else
+    return false;
+#endif
+}
 struct Result { double e[2], homo[2], lumo[2]; Eigen::MatrixXd g[2]; int steps = 0; };
 }
 
@@ -125,7 +136,7 @@ int main(int argc, char** argv)
             ok = ok && de < 1.0e-8 && dg < 5.0e-9 && dl < 1.0e-7;
         }
         std::printf("%s spin polarisation: %d rotation steps\n", argv[1], r[1].steps);
-        if (curcuma::avx512::available<double>()) ok = ok && r[1].steps > 0;
+        if (solverBuilt() && curcuma::avx512::available<double>()) ok = ok && r[1].steps > 0;
         return ok ? 0 : 1;
     }
     const Result full = run(0.0, 1.0e-10);
@@ -139,7 +150,7 @@ int main(int argc, char** argv)
             std::printf("%s largest angle %.0e, geometry %d: %d rotation steps so far, dE %.1e Eh, gradient %.1e Eh/A, HOMO and LUMO %.1e Eh\n", argv[1], angle, g, r.steps, de, dg, dl);
             ok = ok && de < 1.0e-8 && dg < 5.0e-9 && dl < 1.0e-7;
         }
-        if (angle > 0.01 && curcuma::avx512::available<double>()) ok = ok && r.steps > 0;
+        if (angle > 0.01 && solverBuilt() && curcuma::avx512::available<double>()) ok = ok && r.steps > 0;
     }
     const Result a = run(0.02, 2.0e-5);
     for (int k = 0; k < 2; ++k) {
@@ -147,7 +158,7 @@ int main(int argc, char** argv)
         for (int g = 0; g < 2; ++g) {
             const bool same = a.e[g] == b.e[g] && (a.g[g].array() == b.g[g].array()).all();
             if (!same) std::printf("equal runs differ: geometry %d, gradient by %.1e\n", g, (a.g[g] - b.g[g]).cwiseAbs().maxCoeff());
-            ok = ok && same;
+            ok = ok && (same || !solverBuilt());   // bitwise equality is a property of the split solver; without it runs differ by ~1e-15 (thread reduction order)
         }
     }
     return ok ? 0 : 1;

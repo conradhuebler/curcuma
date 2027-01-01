@@ -1,5 +1,5 @@
 /*
- * < CUDA-source integral-direct J/K: thread-per-quartet kernels for the classes with one f shell (SYCL only) >
+ * < CUDA-source integral-direct J/K: thread-per-quartet kernels for the classes with one f shell (SYCL; CUDA opt-in CURCUMA_CUDA_MD_F) >
  * Copyright (C) 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
  *
  * This program is free software under GPL-3.0
@@ -7,7 +7,8 @@
 
 // Claude Generated (Dec 2026). The templates of qm_gpu_direct_md_impl.cuh instantiated for the 54 classes (LA LB | LC LD)
 // with exactly one f shell and no g shell; the generic kernel (qm_gpu_eri_generic.cu) keeps the rest. Built by the SYCL
-// plugin only (7 parts, balanced by class size); the CUDA build would pay the compile time without a measurement.
+// plugin (7 parts, balanced by class size) and, opt-in, by the CUDA build (CMake CURCUMA_CUDA_MD_F, Jan 2027: caffeine pbe/def2-TZVP
+// on an RTX 5090 230.7 -> 164.8 s; run switch CURCUMA_QM_GPU_DIRECT_MD_F=1).
 
 #include "qm_gpu_direct_md_impl.cuh"
 

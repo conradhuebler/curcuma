@@ -46,7 +46,7 @@ bool mdInit(const qmint::QMGpuEriTables* t, const DevTables& d, MdTables& m, std
 bool mdLaunch(int LA, int LB, int LC, int LD, const DevTables& d, const MdTables& m, const QSrc& src, long long nq,
               cudaStream_t st);
 
-#ifdef USE_SYCL
+#if defined(USE_SYCL) || defined(QM_MD_F)
 /// FP64 instances of mdLaunch for the classes with exactly one f shell (qm_gpu_direct_md_f.cu); false if the class has
 /// none. Needs m.f_ok. Claude Generated (Dec 2026).
 bool mdLaunchF(int LA, int LB, int LC, int LD, const DevTables& d, const MdTables& m, const QSrc& src, long long nq,

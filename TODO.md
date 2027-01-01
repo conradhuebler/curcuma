@@ -215,7 +215,6 @@ Stand.
 - **V_xc auf SYCL ist der größte Posten** (2026-12-30): 117 Atome, 1080 Funktionen, Arc B70: pbe 33 von 34 s, b3lyp 29 von 69 s der SCF-Schleife; Eigenlöser nur 0,7 s. Datei `qm_gpu_xc.cu` mit der CUDA-Spur abstimmen.
 - **V_xc auf der Karte, Rest** (2026-12-30): Orbitalfaktor ist drin (Meta-GGA deutlich, GGA wenig). Offen: Rückprodukt W = phi^T Y (größter Posten), Punktkern Dichte+XC (1,5 von 5,5 s bei pbe, 636 Funktionen), CUDA-Messung.
 - **Ohne GPU-Bezug übertragbar** (2026-12-30, CUDA-Spur, ungepusht): Grobgitter-Vor-SCF auch für pbe/tpss messen, Pivot-Cholesky-Dichtefaktor für jede RI-K-Dichte, AO-Schwelle 1e-10 je Funktional prüfen.
-- **Ohne BLAS 6 rote Tests** (2026-12-30, ROCm-Spur): `xtb_{fp64_refine,fp64_refine_cation,spin_split}_avx2_{gfn1,gfn2}` verlangen Schritte des eigenen Lösers, den es ohne BLAS nicht gibt (Vermutung). Test dort nicht registrieren.
 - **Default-Kandidat für große Systeme** (2026-12-30): `CURCUMA_GPU_DENSITY_TILES=1` auf CUDA (MD-Schritt 2910 Atome gfn2 -11 %, gfn1 -20 %; 1410 Atome 2 % langsamer; Schwelle offen) - [SQM_SYCL.md](docs/SQM_SYCL.md#own-tiled-density-kernel-on-cuda)
 - **Wackliger Test qm_gpu_dft_scf_benzene_pbe_jengine** (2026-12-31, SYCL): einmal 22 statt 17 SCF-Schritte bei gleicher Energie (erlaubt +4), drei Wiederholungen grün. Ursache ungeklärt.
 - **f-Gradient auf SYCL** (2026-12-31): 62 -> 33 s (Koffein pbe/def2-TZVP). Offen: Klassen mit zwei f (18 s); mit aktiven f-Kerneln laufen sie langsamer als ohne (12 s), Ursache unbekannt.
