@@ -4,6 +4,7 @@ This file tracks significant improvements, refactorings, and new features genera
 
 Format: One line per change, newest first.
 - **GFN-FF CUDA: packed EEQ matrix on (Jan 1, 2027, 🤖, ⚙️ one RTX A4500)**: 21960 atoms 4419 to 2629 MiB, MD 25.9 to 22.6 s, same results to 2e-12 - [GFNFF_SYCL](docs/GFNFF_SYCL.md)
+- **ROCm: fixed J/K and 2e-gradient kernels for classes with one f shell (Dec 31, 2026, 🤖, ⚙️ one RX 9060 XT)**: opt-in `CURCUMA_QM_GPU_DIRECT_MD_F`, `CURCUMA_QM_GPU_GRAD_MD_F`; caffeine pbe/def2-TZVP wall 354 to 247 s with both, energies equal to 1.2e-11 Eh, also UHF/UKS: docs/QM_ROCM.md
 - **`local`: inverse metric in FP32; incremental ortho on the card measured and not merged (Dec 31, 2026, 🤖, ⚙️ one machine)**: 7320 atoms 17.20 to 17.00 s, energy within 6e-8 Eh - [SQM_LOCAL_DENSITY](docs/SQM_LOCAL_DENSITY_2026-12.md#orthonormalisation-and-density-in-fp32-increments-only-dec-31-2026)
 - **`local` on CUDA: residual on the card (Dec 31, 2026, 🤖, ⚙️ one RTX A4500)**: FP32, only with `scf_threshold` >= 1e-5, plugin ABI 74; gfn2 2910 atoms 6.3 to 4.8 s, 7320 atoms 15.9 to 12.3 s - [SQM_LOCAL_DENSITY](docs/SQM_LOCAL_DENSITY_2026-12.md#residual-on-the-card-dec-31-2026)
 - Dec 31, 2026: `-qm.gpu_xc_int8` (own int8 operand splitting for the meta-GGA device V_xc, ED14 15.0 to 13.0 s, same energy), K_erf on the device with `-qm.gpu_ri_emulation` while the card has slack, new ctest `qm_gqc_gpu_energy_ri_int8_*`: [docs/GQC_RXN_3C.md](docs/GQC_RXN_3C.md)
