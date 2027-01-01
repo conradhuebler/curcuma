@@ -35,6 +35,11 @@ A change of any other CUDA kernel changes SYCL as well. Constructs the rewriter 
 - Every GPU has its own context. The two B70 have no peer access, and a shared context failed or hung; copies between GPUs
   go through pinned host memory.
 - The EEQ matrix of the projected PCG is stored as packed lower triangle (4 N^2 bytes in FP64, 2 N^2 in FP32).
+  On CUDA since Jan 1, 2027 (FP64, one device; not with the column split). One RTX A4500, NVE MD, 50 steps, 8 threads,
+  n = 3, dense -> packed: 2910 atoms 1.81 -> 1.77 s, 463 -> 433 MiB; 7320 atoms 4.6 -> 4.3 s, 885 -> 693 MiB;
+  21960 atoms 25.9 -> 22.6 s, 4419 -> 2629 MiB (peak of `nvidia-smi`). Energy, charges and gradient norm of every step
+  equal to <= 2e-12. The shared `.cu` files compile with nvcc (`5966e835`); CUDA GFN-FF tests on that state and on the
+  packed matrix: only `gfnff_gpu_tuned_ab_small`/`_large` fail, which failed before. Not measured: other cards.
 - `-gfnff.cuda_eeq_fp32 auto|true|false`: `auto` = FP32 on SYCL, FP64 on CUDA. The residual is checked with an FP64 product.
 - `-gfnff.dev_li_threads` (blocks in FP64; the FP32 blocks choose the group size by local memory, see "Local inverse"): threads per atom block of the local-inverse build, GPU-specific (256 on SYCL, 128 on CUDA, ROCm has
   its own constant). Changes the time only. Arc Pro B70, 7320 atoms: 64: 11.3 ms, 128: 7.4, 192: 6.2, 256: 5.9, 384: 5.6,
