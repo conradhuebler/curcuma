@@ -330,6 +330,11 @@ public:
     QmGpuDirectJkHip() = default;
     ~QmGpuDirectJkHip() override
     {
+        // Diagnostic (Claude Generated, Jan 2027): the host UHF/UKS loop (qm_uscf.cpp) prints no device J/K summary, so
+        // with CURCUMA_QM_GPU_DIRECT_PROFILE=1 a builder whose stats() nobody asked for reports them (kernel per class,
+        // md-f for the one-f classes) on stderr when it is released.
+        if (m_profile && m_builds > 0 && !m_stats_reported)
+            std::fprintf(stderr, "QM: device direct J/K (at release): %s\n", stats().c_str());
         for (void* p : m_owned) (void)hipFree(p);
         if (m_rows_dev_off) { (void)hipFree(m_rows_dev_off); (void)hipFree(m_rows_dev_bra); (void)hipFree(m_rows_dev_ket0); }
         for (auto& s : m_streams)
@@ -371,9 +376,23 @@ public:
         // =large keeps eriThreadKernel for the classes with <= 27 cartesian components.
         const char* menv = std::getenv("CURCUMA_QM_GPU_DIRECT_MD");
         m_md_all = !(menv && std::strcmp(menv, "large") == 0);
+        // Dec 31 2026 (Claude Generated): fixed md kernels for the 54 classes with exactly one f shell
+        // (qm_hip_direct_md_f0..8.hip), opt-in CURCUMA_QM_GPU_DIRECT_MD_F=1, default off (generic kernel). Diagnostics:
+        // CURCUMA_QM_GPU_DIRECT_MD_F_BLOCKS=n caps the grid (lanes loop over several quartets),
+        // CURCUMA_QM_GPU_DIRECT_MD_F_CLASS=abcd,... restricts the fixed kernels to these classes (e.g. 3201).
+        const char* fenv = std::getenv("CURCUMA_QM_GPU_DIRECT_MD_F");
+        m_md_f = fenv && fenv[0] == '1' && qmhip::maxShellL(t) >= 3;
+        if (const char* b = std::getenv("CURCUMA_QM_GPU_DIRECT_MD_F_BLOCKS")) m_md_f_blocks = std::atoll(b);
+        if (const char* c = std::getenv("CURCUMA_QM_GPU_DIRECT_MD_F_CLASS")) {
+            for (const char* p = c; *p;) {
+                m_md_f_only.push_back(std::atoi(p));
+                while (*p && *p != ',') ++p;
+                if (*p == ',') ++p;
+            }
+        }
         if (!(menv && menv[0] == '0') && !m_block_only) {
             size_t mb = 0;
-            m_md_ok = qmhip::mdInit(t, m_d, m_md, m_owned, m_md_why, mb, &m_md_dropped);
+            m_md_ok = qmhip::mdInit(t, m_d, m_md, m_owned, m_md_why, mb, &m_md_dropped, m_md_f);
             m_md_bytes = mb;
         } else {
             m_md_why = "disabled";
@@ -617,8 +636,9 @@ public:
             const QSrc src{ 0, m_rows_dev_off + L.row0, m_rows_dev_bra + L.row0, m_rows_dev_ket0 + L.row0,
                             m_sorted_dev + m_pc_off[L.Y], L.nrow };
             const bool fg = LA > 2 || LB > 2 || LC > 2 || LD > 2;
+            const bool mdf = fg && mdfOn(LA, LB, LC, LD);  // Dec 2026: fixed one-f kernel (no scratch, any stream)
             // stage 6b: f/g classes share the generic kernel's scratch, so they all go to stream 0
-            hipStream_t st = m_profile ? (hipStream_t)0 : fg ? m_streams[0] : m_streams[launch++ % kStreams];
+            hipStream_t st = m_profile ? (hipStream_t)0 : (fg && !mdf) ? m_streams[0] : m_streams[launch++ % kStreams];
             unsigned long long c0 = 0;
             hipEvent_t pe0 = nullptr, pe1 = nullptr;
             if (m_profile) {
@@ -631,7 +651,9 @@ public:
             const bool small = ncomp(LA) * ncomp(LB) * ncomp(LC) * ncomp(LD) <= kThreadKernelMaxNC;
             bool md = false;
             if (fg) {  // stage 6b: FP64 generic kernel (also in an FP32 phase: no FP32 f/g instances)
-                if (!qmhip::genLaunch(LA, LB, LC, LD, m_d, m_gen, src, L.nq, true, nullptr, st)) return false;
+                const bool done = mdf && qmhip::mdLaunchF(LA, LB, LC, LD, m_d, m_md, src, L.nq, m_md_f_blocks, st);
+                if (!done && !qmhip::genLaunch(LA, LB, LC, LD, m_d, m_gen, src, L.nq, true, nullptr, st)) return false;
+                if (done && hipGetLastError() != hipSuccess) return false;
                 if (m_profile) {
                     (void)hipEventRecord(pe1, st);
                     (void)hipEventSynchronize(pe1);
@@ -643,7 +665,7 @@ public:
                     e.ms += ms;
                     e.launched += L.nq;
                     e.computed += (long long)(c1 - c0);
-                    e.kind = 5;
+                    e.kind = done ? 6 : 5;
                     (void)hipEventDestroy(pe0);
                     (void)hipEventDestroy(pe1);
                 }
@@ -693,6 +715,7 @@ public:
     long long lastQuartets() const override { return m_last_quartets; }
     std::string stats() const override
     {
+        m_stats_reported = true;
         char buf[512];
         std::snprintf(buf, sizeof buf,
                       "%d direct J/K builds, kernels %.1f ms, incl. transfers %.1f ms, quartet rows (host) %.1f ms, "
@@ -708,13 +731,15 @@ public:
         out += m_md_ok ? ", large classes: md kernels (Hermite tables " + std::to_string(m_md_bytes / 1000000) + " MB)"
                        : ", large classes: hermite block kernel (md: " + m_md_why + ")";
         if (m_gen.scratch) out += ", f/g classes: generic kernel (" + std::to_string(m_gen.bytes / 1000000) + " MB)";
+        if (m_md_f) out += m_md_ok && m_md.f_ok ? ", one-f classes: md kernels (CURCUMA_QM_GPU_DIRECT_MD_F)"
+                                                : ", one-f classes: generic (f shell layout not supported by the md kernels)";
         if (m_md_dropped > 0.0) {
             std::snprintf(buf, sizeof buf, ", md: d transform entries <= %.1e outside the 5d pattern dropped", m_md_dropped);
             out += buf;
         }
         if (m_profile) {  // CURCUMA_QM_GPU_DIRECT_PROFILE=1: per pair class (serialised launches)
             static const char* lab = "spdfg";
-            static const char* kinds[6] = { "hermite", "thread", "block", "md", "md-fp32", "generic" };
+            static const char* kinds[7] = { "hermite", "thread", "block", "md", "md-fp32", "generic", "md-f" };
             for (int k = 0; k < 2 * kNpcMax * kNpcMax; ++k) {
                 const ProfileEntry& e = m_prof[k];
                 if (e.launched == 0) continue;
@@ -805,6 +830,16 @@ private:
     bool m_block_only = false;
     qmhip::MdTables m_md{};
     bool m_md_ok = false, m_md_all = false;
+    bool m_md_f = false;                // CURCUMA_QM_GPU_DIRECT_MD_F=1 (Dec 2026)
+    long long m_md_f_blocks = 0;        // CURCUMA_QM_GPU_DIRECT_MD_F_BLOCKS (0 = one lane per quartet)
+    std::vector<int> m_md_f_only;       // CURCUMA_QM_GPU_DIRECT_MD_F_CLASS (empty = all 54)
+    bool mdfOn(int LA, int LB, int LC, int LD) const
+    {
+        if (!m_md_f || !m_md_ok || !m_md.f_ok || LA > 3 || LB > 3 || LC > 3 || LD > 3) return false;
+        if ((LA == 3) + (LB == 3) + (LC == 3) + (LD == 3) != 1) return false;
+        const int code = ((LA * 10 + LB) * 10 + LC) * 10 + LD;
+        return m_md_f_only.empty() || std::find(m_md_f_only.begin(), m_md_f_only.end(), code) != m_md_f_only.end();
+    }
     std::string m_md_why;
     size_t m_md_bytes = 0;
     struct ProfileEntry { double ms = 0.0; long long launched = 0, computed = 0; int kind = 0; };
@@ -827,6 +862,7 @@ private:
     double *m_P = nullptr, *m_J = nullptr, *m_K = nullptr, *m_Pmax = nullptr;
     double *m_Pb = nullptr, *m_Kb = nullptr;  // stage 6a: beta density, beta exchange
     int m_spin_builds = 0;
+    mutable bool m_stats_reported = false;  // stats() called (host summary printed); else printed at release
     unsigned long long* m_counter = nullptr;
     hipStream_t m_streams[kStreams] = {};
     hipEvent_t m_e0 = nullptr, m_e1 = nullptr;

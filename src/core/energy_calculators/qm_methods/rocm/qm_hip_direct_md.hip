@@ -33,8 +33,11 @@ __global__ void mdBuildFKernel(DevTables d, const int* __restrict__ ppA, const i
     const int k = (int)(g / maxab), ab = (int)(g % maxab);
     const int A = ppA[k], B = ppB[k];
     const int ncA = d.sh_ncomp[A], ncB = d.sh_ncomp[B];
-    if (ncA > 6 || ncB > 6) return;  // stage 6b: f/g pairs have no md table (generic kernel, qm_gpu_eri_generic.cu)
-    const int LA = ncA == 1 ? 0 : ncA == 3 ? 1 : 2, LB = ncB == 1 ? 0 : ncB == 3 ? 1 : 2;
+    // stage 6b: g and f-f pairs have no md table (generic kernel); f pairs only with with_f (Dec 2026, F_off size 0
+    // otherwise, so this kernel writes nothing for them)
+    if (ncA > 10 || ncB > 10 || (ncA == 10 && ncB == 10)) return;
+    const int LA = ncA == 1 ? 0 : ncA == 3 ? 1 : ncA == 6 ? 2 : 3, LB = ncB == 1 ? 0 : ncB == 3 ? 1 : ncB == 6 ? 2 : 3;
+    if (F_off[k + 1] == F_off[k]) return;  // no table for this pair (f pair without with_f)
     const int oa = nOut(LA), ob = nOut(LB);
     if (ab >= oa * ob) return;
     const int am = ab / ob, bm = ab % ob;
@@ -72,15 +75,29 @@ __global__ void mdBuildFKernel(DevTables d, const int* __restrict__ ppA, const i
 namespace qmhip {
 
 bool mdInit(const qmint::QMGpuEriTables* t, const DevTables& d, MdTables& m, std::vector<void*>& owned,
-            std::string& why, size_t& bytes, double* dropped)
+            std::string& why, size_t& bytes, double* dropped, bool with_f)
 {
     m = MdTables{};
     bytes = 0;
     if (dropped) *dropped = 0.0;
     // component order (compile-time pattern) and 5d d shells with the transform pattern of inSupp
+    bool f_ok = with_f;  // Dec 2026: an f shell with another layout only switches the one-f classes off
     for (int sh = 0; sh < t->nshell; ++sh) {
         const int Ls = t->sh_L[sh];
-        if (Ls > 2) continue;  // stage 6b: f/g shells are never in an md class
+        if (Ls == 3 && with_f) {  // one-f classes (qm_hip_direct_md_f<k>.hip): parser order, 7 spherical components
+            f_ok = f_ok && t->sh_T_off[sh] >= 0 && t->sh_out_width[sh] == 7 && t->sh_ncomp[sh] == 10;
+            for (int c = 0; c < t->sh_ncomp[sh] && f_ok; ++c)
+                for (int ax = 0; ax < 3; ++ax) f_ok = f_ok && t->lmn[t->sh_lmn_off[sh] + 3 * c + ax] == mdCpow(3, c, ax);
+            for (int a = 0; a < t->sh_ncomp[sh] && f_ok; ++a)
+                for (int mm = 0; mm < 7; ++mm) {
+                    const double v = std::fabs(t->T[t->sh_T_off[sh] + a * 7 + mm]);
+                    if (v == 0.0 || inSupp(3, mm, a)) continue;
+                    if (v > 1.0e-14) f_ok = false;
+                    else if (dropped && v > *dropped) *dropped = v;
+                }
+            continue;
+        }
+        if (Ls > 2) continue;  // stage 6b: these shells are never in an md class
         for (int c = 0; c < t->sh_ncomp[sh]; ++c)
             for (int ax = 0; ax < 3; ++ax)
                 if (t->lmn[t->sh_lmn_off[sh] + 3 * c + ax] != cpow(Ls, c, ax)) { why = "component order"; return false; }
@@ -109,7 +126,9 @@ bool mdInit(const qmint::QMGpuEriTables* t, const DevTables& d, MdTables& m, std
     for (int i = 0; i < t->npair; ++i) {
         const int A = t->pr_A[i], B = t->pr_B[i];
         const int LA = t->sh_L[A], LB = t->sh_L[B];
-        const long long sz = (LA > 2 || LB > 2) ? 0 : (long long)nOut(LA) * nOut(LB) * nSim(LA + LB);
+        const bool fpair = (LA == 3) != (LB == 3) && LA <= 3 && LB <= 3;  // exactly one f shell
+        const bool none = fpair ? !f_ok : (LA > 2 || LB > 2);
+        const long long sz = none ? 0 : (long long)nOut(LA) * nOut(LB) * nSim(LA + LB);
         for (int k = t->pr_prim_off[i]; k < t->pr_prim_off[i] + t->pr_nprim[i]; ++k) {
             ppA[k] = A;
             ppB[k] = B;
@@ -128,12 +147,12 @@ bool mdInit(const qmint::QMGpuEriTables* t, const DevTables& d, MdTables& m, std
     int *dA = nullptr, *dB = nullptr;
     long long* doff = nullptr;
     if (!upload(&dA, ppA.data(), (size_t)npp, owned) || !upload(&dB, ppB.data(), (size_t)npp, owned)
-        || !upload(&doff, off.data(), (size_t)npp, owned)) {
+        || !upload(&doff, off.data(), (size_t)npp + 1, owned)) {
         why = "upload of the Hermite table offsets failed";
         return false;
     }
     if (npp > 0) {
-        const int maxab = 25;
+        const int maxab = f_ok ? nOut(3) * nOut(2) : 25;
         const long long nthr = (long long)npp * maxab;
         mdBuildFKernel<<<(unsigned)((nthr + 127) / 128), 128>>>(d, dA, dB, doff, Fd, npp, maxab);
         if (hipDeviceSynchronize() != hipSuccess || hipGetLastError() != hipSuccess) {
@@ -141,6 +160,7 @@ bool mdInit(const qmint::QMGpuEriTables* t, const DevTables& d, MdTables& m, std
             return false;
         }
     }
+    m.f_ok = f_ok;
     m.F = Fd;
     m.F_off = doff;
     m.nF = tot;
@@ -169,6 +189,30 @@ bool mdLaunch(int LA, int LB, int LC, int LD, const DevTables& d, const MdTables
     default: return false;
     }
 #undef QG3MD_CASE
+}
+
+} // namespace qmhip
+
+// Claude Generated (Dec 31 2026): dispatch of the one-f classes to the nine part files qm_hip_direct_md_f<k>.hip.
+namespace qmhip {
+
+#define QG3F_PART(k) \
+    bool mdLaunchF_p##k(int, const DevTables&, const MdTables&, const QSrc&, long long, long long, hipStream_t);
+QG3F_PART(0) QG3F_PART(1) QG3F_PART(2) QG3F_PART(3) QG3F_PART(4) QG3F_PART(5) QG3F_PART(6) QG3F_PART(7) QG3F_PART(8)
+#undef QG3F_PART
+
+bool mdLaunchF(int LA, int LB, int LC, int LD, const DevTables& d, const MdTables& m, const QSrc& src, long long nq,
+               long long grid_cap, hipStream_t st)
+{
+    if (LA > 3 || LB > 3 || LC > 3 || LD > 3 || !m.f_ok) return false;
+    if (nq <= 0) return true;
+    const int key = ((LA * 4 + LB) * 4 + LC) * 4 + LD;
+    using Fn = bool (*)(int, const DevTables&, const MdTables&, const QSrc&, long long, long long, hipStream_t);
+    static const Fn parts[9] = { mdLaunchF_p0, mdLaunchF_p1, mdLaunchF_p2, mdLaunchF_p3, mdLaunchF_p4,
+                                 mdLaunchF_p5, mdLaunchF_p6, mdLaunchF_p7, mdLaunchF_p8 };
+    for (Fn f : parts)
+        if (f(key, d, m, src, nq, grid_cap, st)) return true;
+    return false;
 }
 
 } // namespace qmhip
