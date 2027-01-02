@@ -207,7 +207,7 @@ gfn2, single point with gradient, 8 threads (i9-10980XE), one RTX A4500, wall se
 - GPU against CPU steps: energy within 5e-8 Eh, largest gradient component difference 1.6e-8 Eh/Angstrom (gfn2 1410, 2910, 7320; gfn1 1410: 4.8e-8).
   `CURCUMA_LOCAL_DEVICE_CHECK=1` runs both on the same input and prints the largest difference of the correction (1410 atoms: 1.5e-8 at most).
 - The blocks are padded with zeros to the largest one and multiplied by `cublasSgemmBatched`.
-- Not done: more than one card, ROCm, SYCL, Vulkan (they warn and use the CPU); residuals, orthonormalisation and density (FP64) on the CPU. No ctest for
+- Not done: more than one card, Vulkan (warns and uses the CPU; SYCL and ROCm: sections below); residuals, orthonormalisation and density (FP64) on the CPU. No ctest for
   the device path. Not run: molecular dynamics, charged systems, cards other than the A4500.
 
 ## Residual on the card (Dec 31, 2026)
@@ -251,6 +251,32 @@ Written as a change on the FP64 state of the step before, both phases tolerate F
   was not built on the device; an estimate from the same transfer rate puts its gain below 1 s at 7320 atoms. Resident FP64 state would remove most transfers.
 - **Kept: the inverse metric in FP32** (`V = Inv - 1`, `invert()`), on the CPU. Alternating, 3 runs each: 2910 atoms 6.49 to 6.40 s, 7320 atoms 17.20 to
   17.00 s; energy within 6e-8 Eh, largest gradient component difference 6e-8 Eh/Angstrom.
+
+## Correction steps on an AMD GPU (Jan 1, 2027)
+
+`-gpu rocm -large_system_mode local` runs the same steps as CUDA (residual in FP32 with `scf_threshold` >= 1e-5, then the conjugate-gradient
+steps) on one card. Code: `rocm/xtb_hip_local.hip` (HIP port of `cuda/xtb_gpu_local.cu`, entry `curcuma_rocm_create_xtb_local_cg`), hook in
+`XtbHipComputationalMethod`; no ABI change. 🤖, ⚙️ one RX 9060 XT (gfx1200), 8 of 10 threads, gfn2 single point with gradient, 0 K filling.
+
+- Block products: own kernel (one launch per product, one work group per 64-row piece of a result tile over all its terms, the whole
+  width of up to 96 columns in registers). rocBLAS `sgemm_batched` in layers (`CURCUMA_LOCAL_HIP_GEMM=rocblas`) is slower: correction
+  steps (trace, n = 1 each) 2910 atoms 1.84-1.90 s (n = 2) against 2.38-2.39 s (n = 2), 7320 atoms 4.28 against 5.52 s, 1410 atoms 0.69 against 0.70 s.
+- Wall seconds of the whole run, median of 3 (spread at most 0.19 s; one of the three ROCm runs at 309 atoms took 0.37 s):
+
+| atoms | local, CPU | local, `-gpu rocm` |
+|---:|---:|---:|
+| 309 (peptide) | 0.58 | 0.78 |
+| 1410 (polymer) | 3.25 | 2.01 |
+| 2910 (polymer in water) | 9.18 | 5.58 |
+| 7320 (polymer in water) | 21.82 | 12.45 |
+
+- Card against CPU steps, one run each: energy within 0.07 uEh, largest gradient component difference 6.7e-7 Eh/Angstrom, same number of
+  conjugate-gradient steps (gfn2 309, 1410, 2910, 7320 atoms; gfn1 309, 325, 1410, 2910). Exception polystyrene (325 atoms, gfn2): the SCF
+  ends one iteration later (12 against 11), energy within 0.01 uEh, gradient 8.5e-6, CG steps 24 against 21; that is the SCF threshold.
+- `CURCUMA_LOCAL_DEVICE_CHECK=1`: largest difference of the correction 0.9e-6 to 2.0e-6 (gfn2 325, 1410, 2910; gfn1 1410), about 2-3 times the CUDA value.
+- A refusal (tested with `CURCUMA_LOCAL_DEVICE_MAX_MB=50` at 1410 atoms) prints "GPU steps failed ... CPU from here on" and the CPU takes
+  all steps; same energy as the CPU run. It is not counted as a GPU fallback (the same holds for CUDA).
+- Not run: MD, charged systems, other cards, thresholds below 1e-5, more than one card. No ctest for the device path.
 
 ## Charged systems
 

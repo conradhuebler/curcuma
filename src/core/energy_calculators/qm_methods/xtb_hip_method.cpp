@@ -19,6 +19,8 @@
 #ifdef USE_ROCM
 
 #include "xtb_hip_method.h"
+#include "xtb_local_device.h"
+#include "../gpu_plugin.h"
 
 #include <algorithm>
 #include <sstream>
@@ -1063,6 +1065,24 @@ XtbHipComputationalMethod::XtbHipComputationalMethod(MethodType method, const js
     if (!gpuActive()) return;   // the adapter already warned; the CPU path stands
 
     refuseMultiGpuSplit(config);   // Claude Generated (Nov 2026, ROCM_PARITY_A6)
+
+    // large_system_mode local (Claude Generated, Jan 2027; as XtbGpuComputationalMethod): the SCF stays on the host's
+    // blocks of atom pairs; only the conjugate-gradient steps of the localised orbitals run on the device
+    // (rocm/xtb_hip_local.hip). No device eigensolver, no resident loop.
+    {
+        const json& own = config.contains("xtb") && config["xtb"].is_object() && config["xtb"].contains("large_system_mode") ? config["xtb"] : config;
+        if (own.value("large_system_mode", std::string("none")) == "local") {
+            std::string why;
+            curcuma::xtb::XTB* xtb = cpuSolver();
+            if (!xtb) return;
+            if (auto device = gpu_plugin::createXtbLocalCg("rocm", why)) {
+                xtb->setLocalCgDevice(std::move(device));
+                CurcumaLogger::info(fmt::format("{}: large_system_mode local, correction steps on the GPU, everything else on the CPU", getMethodName()));
+            } else
+                CurcumaLogger::warn(fmt::format("{}: large_system_mode local stays on the CPU: {}", getMethodName(), why));
+            return;
+        }
+    }
 
 #ifdef HAVE_ROCSOLVER
     curcuma::xtb::XTB* xtb = cpuSolver();
