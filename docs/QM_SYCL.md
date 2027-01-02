@@ -169,3 +169,19 @@ kernel of `qm_gpu_grad.cu`. The plugin needs `--offload-compress` for this (566 
 Caffeine pbe/def2-TZVP, one Arc Pro B70, one run each: two-electron gradient 62.5 -> 32.9 s (one-f classes 42.7 -> 7.6 s),
 largest difference of a component 1.1e-9 Eh/Angstrom. Unexplained: the two-f classes, which run in the old kernel in both
 cases, take 17.8 s with the f kernels switched on and 12.3 s without.
+
+## Chunked density kernel (Jan 2, 2027, AI-generated, opt-in)
+
+`densityXCKernel` starts one work item per point (2048 per block), each summing over all functions. With
+`CURCUMA_QM_GPU_XC_CHUNKS=<n>` (32) `densityPartKernel` sums chunks of n functions, one work item per (point, chunk),
+and the kernel adds the chunk sums. One Arc Pro B70, pbe/def2-SVP with gradient, n = 2, same energy to 8 decimals:
+
+| Molecule | Functions | "density+XC" off / 32 / 64 (ms) | SCF loop off / 32 (ms) |
+|---|---|---|---|
+| caffeine | 246 | 420 / 155 / 183 | 1550 / 1298 |
+| C18H32O16 | 636 | 2186 / 593 / 637 | 9902 / 8330 |
+
+Closed-shell LDA/GGA/hybrid; meta-GGA and UKS keep their kernels. ctest `qm_gpu_xc_chunks_sycl` (energy < 1e-10 Eh,
+gradient < 1e-9 Eh/A), `qm_gpu_dft_*`, `grad` and incremental tests pass with the switch on (51). Not checked: CUDA
+(source changed, not compiled with nvcc), two cards, molecules above 636 functions. Default off.
+

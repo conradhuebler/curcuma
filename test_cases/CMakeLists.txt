@@ -1545,6 +1545,12 @@ if(Python3_Interpreter_FOUND)
                              $<TARGET_FILE:curcuma> ${CMAKE_CURRENT_SOURCE_DIR}/structures/clusters/acetic-acid-dimer.xyz)
             set_tests_properties(qm_gpu_xc_incremental_${_b} PROPERTIES TIMEOUT 600 RESOURCE_LOCK "gpu" SKIP_RETURN_CODE 77
                 LABELS "gpu" ENVIRONMENT "CURCUMA_CHECK_BACKEND=${_b}")
+            # Claude Generated (Jan 2027): chunked density kernel against the default one
+            add_test(NAME qm_gpu_xc_chunks_${_b}
+                     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_qm_gpu_xc_chunks.py
+                             $<TARGET_FILE:curcuma> ${CMAKE_CURRENT_SOURCE_DIR}/structures/clusters/acetic-acid-dimer.xyz)
+            set_tests_properties(qm_gpu_xc_chunks_${_b} PROPERTIES TIMEOUT 600 RESOURCE_LOCK "gpu" SKIP_RETURN_CODE 77
+                LABELS "gpu" ENVIRONMENT "CURCUMA_CHECK_BACKEND=${_b}")
         endif()
     endforeach()
 endif()

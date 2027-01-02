@@ -176,6 +176,35 @@ __global__ void aoKernel(DevShells s, const double* __restrict__ pts, int begin,
         }
 }
 
+/// The sums of densityXCKernel over functions [c chunk, (c+1) chunk), one work item per (point, chunk), so that a block of
+/// points keeps the whole card busy: part[(4c + k) B + q] = sum_m plane_k(q,m) X(q,m), k = 0..3 (phi, dx, dy, dz).
+/// Opt-in CURCUMA_QM_GPU_XC_CHUNKS=<functions per chunk>. Claude Generated (Jan 2027).
+__global__ void densityPartKernel(const double* __restrict__ ao, const double* __restrict__ X, int nbf, int B, int count,
+                                  int chunk, int gga, double* __restrict__ part)
+{
+    const int q = blockIdx.x * blockDim.x + threadIdx.x;
+    if (q >= count) return;
+    const int c = blockIdx.y;
+    const int m1 = (c + 1) * chunk < nbf ? (c + 1) * chunk : nbf;
+    const size_t plane = (size_t)nbf * B;
+    double r = 0.0, x = 0.0, y = 0.0, z = 0.0;
+    for (int m = c * chunk; m < m1; ++m) {
+        const size_t i = (size_t)m * B + q;
+        const double xv = X[i];
+        r += ao[i] * xv;
+        if (gga) {
+            x += ao[plane + i] * xv;
+            y += ao[2 * plane + i] * xv;
+            z += ao[3 * plane + i] * xv;
+        }
+    }
+    double* out = part + 4 * (size_t)c * B + q;
+    out[0] = r;
+    out[B] = x;
+    out[2 * (size_t)B] = y;
+    out[3 * (size_t)B] = z;
+}
+
 /// Per point: rho, grad rho (from X = phi P), the functional, and the coefficient vectors of V_xc (mode 0) or of
 /// the gradient (mode 1). Writes the whole-grid arrays exw, ecw, ne, used (energy sums) and, mode 1, edens.
 ///   mode 0: c0 = w v_rho / 2, cj = 2 w v_sigma d_j rho          (Y = c0 phi + sum_j cj d_j phi, buildVxc)
@@ -185,13 +214,20 @@ __global__ void densityXCKernel(const double* __restrict__ ao, const double* __r
                                 int mode, double* __restrict__ c0, double* __restrict__ cx, double* __restrict__ cy,
                                 double* __restrict__ cz, double* __restrict__ exw, double* __restrict__ ecw,
                                 double* __restrict__ ne, double* __restrict__ used, double* __restrict__ edens,
-                                double* __restrict__ ref, int npts, int incr)
+                                double* __restrict__ ref, int npts, int incr, const double* __restrict__ part, int nchunk)
 {
     const int q = blockIdx.x * blockDim.x + threadIdx.x;
     if (q >= count) return;
     const size_t plane = (size_t)nbf * B;
     double rho = 0.0, gx = 0.0, gy = 0.0, gz = 0.0;
-    for (int m = 0; m < nbf; ++m) {
+    for (int c = 0; c < nchunk; ++c) {  // chunk sums of densityPartKernel (nchunk = 0: sum here)
+        const double* in = part + 4 * (size_t)c * B + q;
+        rho += in[0];
+        gx += in[B];
+        gy += in[2 * (size_t)B];
+        gz += in[3 * (size_t)B];
+    }
+    for (int m = 0; m < (nchunk ? 0 : nbf); ++m) {
         const size_t i = (size_t)m * B + q;
         const double xv = X[i];
         rho += ao[i] * xv;
@@ -2051,10 +2087,24 @@ private:
         } else if (!blockProduct(CUBLAS_OP_N, g.count, g.ns, g.ns, m_ao, m_Ps, g.ns, 1, m_X, m_B))
             return false;
         profile(1);
+        const int nchunk = densityChunks(g.ns, g.count);
         densityXCKernel<<<g1(g.count, 128), 128>>>(m_ao, m_X, g.ns, m_B, g.count, g.begin, m_w, m_terms, m_gga, m_rho_min, mode,
-                                                   m_c0, m_cx, m_cy, m_cz, m_exw, m_ecw, m_ne, m_used, m_edens, mode == 0 ? m_ref_now : nullptr, m_npts, m_incr);
+                                                   m_c0, m_cx, m_cy, m_cz, m_exw, m_ecw, m_ne, m_used, m_edens, mode == 0 ? m_ref_now : nullptr, m_npts, m_incr,
+                                                   m_dpart, nchunk);
         profile(2);
         return cudaGetLastError() == cudaSuccess;
+    }
+
+    /// Launches densityPartKernel for m_X / m_ao of ns functions; returns the number of chunks, 0 = densityXCKernel sums
+    /// itself (switch off, or no room for the buffer). Claude Generated (Jan 2027).
+    int densityChunks(int ns, int count)
+    {
+        static const int chunk = [] { const char* e = std::getenv("CURCUMA_QM_GPU_XC_CHUNKS"); return e ? std::atoi(e) : 0; }();
+        if (chunk <= 0 || ns <= chunk) return 0;
+        if (!m_dpart && !alloc(&m_dpart, 4 * (size_t)m_B * ((m_nbf + chunk - 1) / chunk))) return 0;
+        const int nchunk = (ns + chunk - 1) / chunk;
+        densityPartKernel<<<dim3(g1(count, 128), nchunk), 128>>>(m_ao, m_X, ns, m_B, count, chunk, m_gga, m_dpart);
+        return nchunk;
     }
 
     /// AO values of the block, X = phi P, per-point functional and coefficient vectors (mode 0: V_xc, 1: gradient).
@@ -2072,8 +2122,9 @@ private:
             != CUBLAS_STATUS_SUCCESS)
             return false;
         profile(1);
+        const int nchunk = densityChunks(n, count);
         densityXCKernel<<<g1(count, 128), 128>>>(m_ao, m_X, n, m_B, count, begin, m_w, m_terms, m_gga, m_rho_min, mode, m_c0,
-                                                 m_cx, m_cy, m_cz, m_exw, m_ecw, m_ne, m_used, m_edens, nullptr, 0, 0);
+                                                 m_cx, m_cy, m_cz, m_exw, m_ecw, m_ne, m_used, m_edens, nullptr, 0, 0, m_dpart, nchunk);
         profile(2);
         return cudaGetLastError() == cudaSuccess;
     }
@@ -2385,6 +2436,7 @@ private:
     double *m_Wf = nullptr, *m_Wg = nullptr;
     int m_orb_r = 0, m_orb_rmax = 0, m_xcol = 0, m_factor_r = 0;
     const int* m_orb_idx = nullptr;
+    double* m_dpart = nullptr;  // chunk sums of densityPartKernel
     int m_mgga = 0;          // meta-GGA (WP11 stage 3): m_X has 4 planes, m_ct the per-point v_tau coefficient
     double* m_ct = nullptr;
     double* m_ctb = nullptr;  // open-shell meta-GGA: v_tau coefficient of the beta spin (m_ct holds alpha)
