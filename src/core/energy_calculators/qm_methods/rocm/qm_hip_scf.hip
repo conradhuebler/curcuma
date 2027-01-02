@@ -337,6 +337,7 @@ public:
 
     bool setDensity(const double* P) override
     {
+        m_factor_ok = false;
         return hipMemcpy(m_P, P, (size_t)m_n * m_n * sizeof(double), hipMemcpyHostToDevice) == hipSuccess;
     }
 
@@ -357,6 +358,9 @@ public:
         if (m_xc) {
             // Kohn-Sham: V_xc always from the full current density (not incremental), as the host loop
             qmint::QMGpuXCScalars sc;
+            // Claude Generated (Jan 2027, port of cuda/qm_gpu_scf.cu): m_P = 2 C_occ C_occ^T; the XC object takes the factor
+            // only with CURCUMA_QM_GPU_XC_ORB=1 (rocm/qm_hip_xc.hip, default off)
+            if (m_factor_ok) m_xc->setOrbitalFactor(m_C, m_nocc, std::sqrt(2.0));
             if (!m_xc->vxcDevice(m_P, m_V, sc)) return false;
             m_exc = sc.ex + sc.ec;
             ++m_nxc;
@@ -514,6 +518,7 @@ public:
     {
         const size_t nn = (size_t)m_n * m_n;
         dampKernel<<<grid1(nn), 256>>>(m_P, m_Pn, damping, nn);
+        m_factor_ok = damping == 0.0 && m_nocc > 0;   // a damped density is not the product of the current orbitals
         return hipGetLastError() == hipSuccess;
     }
 
@@ -605,6 +610,7 @@ private:
     }
 
     int m_n = 0, m_nocc = 0, m_nslots = 0, m_iters = 0, m_last_info = 0;
+    bool m_factor_ok = false;   // m_P = 2 C_occ C_occ^T with the orbitals in m_C (V_xc orbital products)
     size_t m_work_bytes = 0;
     rocblas_handle m_blas = nullptr;  // rocBLAS and rocSOLVER (CUDA: cublasHandle_t + cusolverDnHandle_t)
     hipEvent_t m_ev[6] = {};

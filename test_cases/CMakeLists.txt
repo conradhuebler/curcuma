@@ -1668,6 +1668,7 @@ add_subdirectory(qm_dh)  # Claude Generated (Oct 2026, WP12 stage 1): double hyb
 add_subdirectory(qm_dh_grad)  # Claude Generated (Oct 2026, WP12 stage 2): double-hybrid analytic gradient vs FD, PySCF, ORCA, -opt
 add_subdirectory(qm_gpu_dft)  # Claude Generated (Oct 2026): Kohn-Sham DFT on the GPU vs the CPU (skipped without CUDA)
 add_subdirectory(qm_gpu_rocm_f)  # Claude Generated (Dec 31 2026): ROCm one-f kernels (J/K, gradient), switch on vs off vs CPU
+add_subdirectory(qm_gpu_rocm_xc)  # Claude Generated (Jan 2027): ROCm opt-in V_xc levers, switch on vs off vs CPU
 add_subdirectory(qm_gpu_cuda_f)  # Claude Generated (Jan 2027): CUDA one-f J/K kernels (opt-in CURCUMA_CUDA_MD_F), switch on vs off vs CPU
 add_subdirectory(qm_basis_embed)  # Claude Generated (Nov 2026): embedded def2/MINIX basis sets vs the files, search-path priority
 add_subdirectory(qm_fg)  # Claude Generated (Nov 2026): f/g shells (def2-TZVP*/QZVP*) vs PySCF and ORCA, FD gate
