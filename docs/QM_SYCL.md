@@ -84,7 +84,10 @@ difference 2.4e-12 Eh/A. HF on 117 atoms (1080 functions): 47 s.
 
 ## Not tested, not implemented
 
-- Periodic cells (`qm_gpu_pbc.cu` is not ported): CPU.
+- Periodic cells: `qm_gpu_pbc.cu` runs on SYCL since Jan 2, 2027 (translated like the other files; exchange-correlation
+  on the CPU as with CUDA). One Arc Pro B70: `qm_periodic_gpu_*` 9/9, card against CPU <= 6e-13 (Eh, Eh/A) on four cells,
+  FD gates pass. No speed gain measured: water_c6_super2 (24 atoms) HF with gradient 10.5 s on the card, 9.7 s on 8 CPU
+  threads. Larger cells not measured.
 - At an SCF threshold of 1e-10 the integral-direct SCF of benzene needs more iterations than the CPU run with the stored tensor (pbe 17
   against 15, b3lyp 19 against 14), same energy.
 - Other Intel GPUs, Windows, two GPUs for one QM calculation, long MD and long optimisations.

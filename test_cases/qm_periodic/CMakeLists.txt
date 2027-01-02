@@ -113,6 +113,10 @@ if(Python3_Interpreter_FOUND)
     set(_GPU ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/gpu_cpu_qm_periodic.py --curcuma $<TARGET_FILE:curcuma>
         --ref ${CMAKE_CURRENT_SOURCE_DIR}/reference.json)
     set(_KSF --ks ${CMAKE_CURRENT_SOURCE_DIR}/reference_ks.json)
+    set(_pbc_gpu cuda)   # Claude Generated (Jan 2027): the same gates on Intel GPUs in a SYCL-only build
+    if(USE_SYCL AND NOT USE_CUDA)
+        set(_pbc_gpu sycl)
+    endif()
     add_test(NAME qm_periodic_gpu_super2_hf COMMAND ${_GPU} --case water_c6_super2 "--extra=-threads 4 -qm.pbc_k_screen 1e-10")
     add_test(NAME qm_periodic_gpu_dimer_packed COMMAND ${_GPU} --case water_dimer_ortho "--extra=-threads 4 -qm.pbc_storage packed"
         --expect-fallback qm_pbc_jk)
@@ -125,11 +129,12 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME qm_periodic_gpu_strict COMMAND ${_GPU} --case water_dimer_ortho "--extra=-threads 4 -qm.pbc_k_screen 1e-10 -qm.gpu_max_memory_mb 1" --strict)
     add_test(NAME qm_periodic_gpu_fd_water_dimer_ortho COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/fd_qm_periodic.py
         --curcuma $<TARGET_FILE:curcuma> --ref ${CMAKE_CURRENT_SOURCE_DIR}/reference.json --case water_dimer_ortho
-        "--extra=-threads 4 -gpu cuda -qm.pbc_k_screen 1e-10")
+        "--extra=-threads 4 -gpu ${_pbc_gpu} -qm.pbc_k_screen 1e-10")
     add_test(NAME qm_periodic_gpu_fd_amidogen_c8_uhf COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/fd_qm_periodic.py
         --curcuma $<TARGET_FILE:curcuma> --ref ${CMAKE_CURRENT_SOURCE_DIR}/reference.json ${_KSF} --case amidogen_c8_uhf
-        "--extra=-threads 4 -gpu cuda -qm.pbc_k_screen 1e-10")
+        "--extra=-threads 4 -gpu ${_pbc_gpu} -qm.pbc_k_screen 1e-10")
     set_tests_properties(qm_periodic_gpu_super2_hf qm_periodic_gpu_dimer_packed qm_periodic_gpu_dimer_dense qm_periodic_gpu_ks_water_c8_b3lyp
         qm_periodic_gpu_ks_amidogen_c8_uhf qm_periodic_gpu_memcap qm_periodic_gpu_strict qm_periodic_gpu_fd_water_dimer_ortho
-        qm_periodic_gpu_fd_amidogen_c8_uhf PROPERTIES TIMEOUT 3000 LABELS "qm_periodic;qm_periodic_gpu;qm_gpu;gpu" SKIP_RETURN_CODE 77)
+        qm_periodic_gpu_fd_amidogen_c8_uhf PROPERTIES TIMEOUT 3000 LABELS "qm_periodic;qm_periodic_gpu;qm_gpu;gpu" SKIP_RETURN_CODE 77
+        RESOURCE_LOCK gpu ENVIRONMENT "CURCUMA_TEST_GPU=${_pbc_gpu}")
 endif()

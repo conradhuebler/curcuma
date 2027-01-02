@@ -181,6 +181,8 @@ inline void sync_warp() { sycl::group_barrier(tw::get_sub_group()); }
 
 /// Lanes beyond the end of the warp are unspecified here (CUDA: own value); the callers use lane 0 of a reduction only.
 template <class T> inline T shfl_down(unsigned, T v, int off) { return sycl::shift_group_left(tw::get_sub_group(), v, off); }
+/// __shfl_sync: the value of sub-group lane `lane` (Claude Generated, Jan 2027; qm_gpu_pbc.cu).
+template <class T> inline T shfl(unsigned, T v, int lane) { return sycl::group_broadcast(tw::get_sub_group(), v, static_cast<std::size_t>(lane)); }
 inline unsigned ballot(unsigned, bool p)
 {
     unsigned m = 0;

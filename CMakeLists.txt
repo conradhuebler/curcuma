@@ -1748,10 +1748,10 @@ if(USE_SYCL)
     set(_gen ${CMAKE_CURRENT_BINARY_DIR}/sycl_gen)
     file(MAKE_DIRECTORY ${_gen})
     set(_gen_files "")
-    # native QM (hf, DFT, RI, MP2, gradients, ECP; docs/QM_SYCL.md); the periodic part (qm_gpu_pbc.cu) is not ported
+    # native QM (hf, DFT, RI, MP2, gradients, ECP, periodic part; docs/QM_SYCL.md)
     set(_qm_src qm_gpu_jk.cu qm_gpu_eri.cu qm_gpu_eri_generic.cu qm_gpu_direct.cu qm_gpu_direct_md.cu qm_gpu_direct_md_f.cu qm_gpu_direct_fp32.cu qm_gpu_direct_j.cu
         qm_gpu_scf.cu qm_gpu_grad.cu qm_gpu_grad1e.cu qm_gpu_xc.cu qm_gpu_ri.cu qm_gpu_ri_fit.cu qm_gpu_ri_lowmem.cu
-        qm_gpu_ri_grad.cu qm_gpu_mp2.cu qm_gpu_mp2_grad.cu qm_gpu_rimp2.cu qm_gpu_ecp.cu
+        qm_gpu_ri_grad.cu qm_gpu_mp2.cu qm_gpu_mp2_grad.cu qm_gpu_rimp2.cu qm_gpu_ecp.cu qm_gpu_pbc.cu
         qm_gpu_grad_md_sycl.cu)   # two-electron gradient written for Intel GPUs (used by qm_gpu_grad.cu)
     file(GLOB _qm_hdr RELATIVE ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/cuda CONFIGURE_DEPENDS
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/cuda/qm_gpu_*.cuh)
