@@ -417,6 +417,7 @@ struct LocalDensity::Impl {
     bool p_ok = false;            // P is the density of the orbitals of the last step (its memory is that of FC)
     bool p_made = false;          // the device has made P of this step
     bool dev_p = false;           // the device has the density of the last step of the state state_id
+    bool p_off = false;           // C of this step is not reference + X (orthonormalised on the host with a fixed reference)
     double emax = 0.0;
     TilesF X0;   // reference orbitals and the correction of the step before
     TilesF Ef, Vf, Wf;   // invert()
@@ -535,7 +536,7 @@ struct LocalDensity::Impl {
             sc_stale = true;
             if (trace) std::fprintf(stderr, "LOCAL               |C^T S C - 1| %.2e (device)\n", emax);
         } else {
-            if (updated) { state_id = 0; if (!fixed) sc_stale = false; }   // too large for the series: all on the host from C (writes SC if not fixed)
+            if (updated) { state_id = 0; if (fixed) p_off = true; else sc_stale = false; }   // too large for the series: all on the host from C (writes SC if not fixed)
             if (!orthonormalise(kMetric, !updated)) { err = "the occupied orbitals cannot be made orthonormal within the reach"; return false; }
         }
         lap("orthonormal");
@@ -743,7 +744,7 @@ bool LocalDensity::begin(const LocalDensityInput& in, const Pairs& overlap)
     I.t0 = std::chrono::steady_clock::now();
     I.in = in;
     I.nat = static_cast<int>(in.z.size());
-    I.have = I.fixed = I.released = I.charged = I.ref_new = I.sc_stale = I.p_ok = I.p_made = false;
+    I.have = I.fixed = I.released = I.charged = I.ref_new = I.sc_stale = I.p_off = I.p_ok = I.p_made = false;
     I.state_id = 0;
     I.before = 1.0e30;
     std::vector<int> ao2at;
@@ -844,7 +845,8 @@ bool LocalDensity::step(const Pairs& fock, double accuracy, const Pairs& density
         if (!I.err.empty()) { I.err += ", charges in the wrong place"; I.have = false; return false; }
     }
     if (!I.p_made) I.density(I.Inv);
-    I.p_ok = true;
+    I.p_ok = !I.p_off;   // P of such a step is not the one the device assumes
+    I.p_off = false;
     I.scatter(I.P, density);
     I.lap("density");
     return true;

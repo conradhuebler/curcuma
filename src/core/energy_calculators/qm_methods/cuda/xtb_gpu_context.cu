@@ -3413,7 +3413,7 @@ bool XtbGpuContext::Impl::patternDensityTiles(int n, int ncol, double* Psp)
             dTileLoc.upload(loc.data(), to.back(), stream);
         } catch (...) { return false; }
         if (cudaStreamSynchronize(stream) != cudaSuccess) return false;   // the host vectors end here
-        if (std::strcmp(std::getenv("CURCUMA_GPU_DENSITY_TILES"), "check") == 0)
+        if (const char* e = std::getenv("CURCUMA_GPU_DENSITY_TILES"); e && std::strcmp(e, "check") == 0)
             std::fprintf(stderr, "[density tiles] n %d, ncol %d: %d tiles, %.0f %% of their entries stored\n", n, ncol, ntiles,
                          100.0 * to.back() / (static_cast<double>(ntiles) * DT_R * DT_R));
         tiles_ready = true;
@@ -11285,9 +11285,14 @@ bool XtbGpuContext::residentDensityResident(int n, int ncol, double* band_out)
             {
 #ifndef USE_SYCL
             static const char* tiles_env = std::getenv("CURCUMA_GPU_DENSITY_TILES");
-            const bool tiles = tiles_env && *tiles_env && *tiles_env != '0';
-            const bool check = tiles && std::strcmp(tiles_env, "check") == 0;
-            if (tiles && !I.patternDensityTiles(n, ncol, I.dSpP.ptr)) return false;
+            // unset = on from 4000 basis functions (Jan 2027, A4500: 2 % slower at 3000, whole run 12-17 % shorter at 6100); 0 = off
+            const bool forced = tiles_env && *tiles_env && *tiles_env != '0';
+            bool tiles = forced || (!(tiles_env && *tiles_env) && n >= 4000);
+            const bool check = forced && std::strcmp(tiles_env, "check") == 0;
+            if (tiles && !I.patternDensityTiles(n, ncol, I.dSpP.ptr)) {
+                if (forced) return false;
+                tiles = false;   // no room for the tile lists: the plain kernel
+            }
             std::vector<double> by_tiles;
             if (check) {
                 by_tiles.resize(I.sp_nnz);

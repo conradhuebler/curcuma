@@ -1166,9 +1166,8 @@ XtbGpuComputationalMethod::XtbGpuComputationalMethod(MethodType method, const js
                        : (x->is_string() && (x->get<std::string>() == "true" || x->get<std::string>() == "1"));
             bool pseudo64 = true;   // from 250 basis functions on: Intel GPUs, CUDA since Dec 28, 2026 (docs/SQM_SYCL.md)
             ctx->setPseudoFp64MinNao(scfval("scf_pseudo_diag_fp64") ? 0 : 250);
-#ifdef USE_SYCL
-            if (!scfval("scf_pseudo_diag_max_dq")) ctx->setPseudoEarlyMaxDq(1.5);   // an explicit limit is taken as it is
-#endif
+            // Early FP32 step with the stricter gates; CUDA too since Jan 2027 (RTX A4500). An explicit limit is taken as it is.
+            if (!scfval("scf_pseudo_diag_max_dq")) ctx->setPseudoEarlyMaxDq(1.5);
             if (const json* x = scfval("scf_pseudo_diag_fp64"))
                 pseudo64 = x->is_boolean() ? x->get<bool>()
                          : x->is_number()  ? x->get<double>() != 0.0

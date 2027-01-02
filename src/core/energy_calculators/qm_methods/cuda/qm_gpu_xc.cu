@@ -1213,6 +1213,10 @@ public:
         m_mgga = s.mgga;
         m_cache_share = s.ao_cache_share;
         m_incr_thr = s.incremental;
+#ifndef USE_SYCL
+        cudaDeviceGetAttribute(&m_fp32_ratio, cudaDevAttrSingleToDoublePrecisionPerfRatio, device >= 0 ? device : 0);
+#endif
+        if (m_incr_thr < 0.0) m_incr_thr = m_fp32_ratio >= 16 && m_nbf >= 150 ? 1.0e-3 : 0.0;   // auto (Jan 2027): as the FP32 phase
         m_fxc = s.fxc;
         m_spin = s.spin;
         if (m_nbf <= 0 || m_npts <= 0 || m_na <= 0) { why = "empty grid or basis"; return false; }
@@ -1242,7 +1246,10 @@ public:
         // than native FP64.
         if (s.fp64_emulation != 0) {
             std::string note;
-            if (qmgpu_emu::decideEmulation(s.fp64_emulation, device, m_cublas, note) && qmgpu_emu::setEmulation(m_cublas)) {
+            // auto of the XC products also takes Ampere (compute capability 8.x, measured on an RTX A4500, Jan 2027)
+            int request = s.fp64_emulation;
+            if (request == 2 && m_fp32_ratio > 4) request = 1;
+            if (qmgpu_emu::decideEmulation(request, device, m_cublas, note) && qmgpu_emu::setEmulation(m_cublas)) {
 #if defined(CUBLAS_VER_MAJOR) && CUBLAS_VER_MAJOR >= 13
                 cublasSetFixedPointEmulationMantissaControl(m_cublas, CUDA_EMULATION_MANTISSA_CONTROL_FIXED);
                 cublasSetFixedPointEmulationMaxMantissaBitCount(m_cublas, std::max(24, std::min(60, s.fp64_emulation_bits)));
@@ -1579,6 +1586,8 @@ public:
         ++m_ngrad;
         return cudaGetLastError() == cudaSuccess;
     }
+
+    int fp32Ratio() const override { return m_fp32_ratio; }
 
     bool setFP32(bool on) override
     {
@@ -2407,6 +2416,7 @@ private:
     double m_cache_share = 0.0;
     int m_nlow = 0;
     // incremental V_xc (Jan 2027): reference per point (8 npts), its W and P, dP; m_ref_now / m_incr are set per build
+    int m_fp32_ratio = 0;   // FP32:FP64 rate of the card
     double m_incr_thr = 0.0;
     double* m_ref = nullptr;
     double* m_ref_now = nullptr;

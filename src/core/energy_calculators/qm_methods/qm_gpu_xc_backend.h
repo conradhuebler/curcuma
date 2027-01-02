@@ -89,7 +89,7 @@ struct QMGpuXCSetup {
     // planes, four coefficient vectors) in the memory budget. Needs screen_nblocks = 0 (the CPU UKS path has no AO
     // screening either). 0 leaves every block size of before unchanged, and the two calls return false.
     int spin = 0;
-    /// max |dP| of an incremental V_xc build (-qm.gpu_xc_incremental), 0 = off; at the end: ABI 75, Jan 2027
+    /// max |dP| of an incremental V_xc build (-qm.gpu_xc_incremental), 0 = off, < 0 = auto (1e-3 on a CUDA card with FP32:FP64 >= 16, from 150 functions); at the end: ABI 75, Jan 2027
     double incremental = 0.0;
 };
 
@@ -164,6 +164,8 @@ public:
     /// True while the J/K builds of the SCF are FP32 (-qm.gpu_eri_precision): a backend may form the matrix products of
     /// vxc() / vxcDevice() in FP32 then; true = the following builds do. Default: FP64 always. Claude Generated (Dec 2026).
     virtual bool setFP32(bool on) { (void)on; return false; }
+    /// FP32:FP64 rate of the card, for the auto switches; 0 = not known, they stay off. Claude Generated (Jan 2027).
+    virtual int fp32Ratio() const { return 0; }
 };
 
 }  // namespace qmint

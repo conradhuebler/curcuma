@@ -1556,8 +1556,9 @@ bool QMEngine::ensureGpuXC() const
     su.block_points = m_gpu_xc_block_points;
     su.fp64_emulation_bits = m_gpu_xc_emulation_bits;
     su.fp64_int8 = m_gpu_xc_int8 == "on" ? 1 : m_gpu_xc_int8 == "auto" ? 2 : 0;
-    su.fp64_emulation = m_gpu_xc_emulation == "on" ? 1 : m_gpu_xc_emulation == "auto" ? 2 : 0;
-    su.incremental = m_gpu_xc_incremental;
+    // auto (CUDA): the products of V_xc are emulated from 400 basis functions. A4500: 246 functions 8 % slower, 636 27 % faster.
+    su.fp64_emulation = m_gpu_xc_emulation == "on" ? 1 : m_gpu_xc_emulation == "auto" && m_gpu == "cuda" && m_nbf >= 400 ? 2 : 0;
+    su.incremental = m_gpu_xc_incremental >= 0.0 || m_gpu == "cuda" ? m_gpu_xc_incremental : 0.0;
     su.ao_cache_share = m_gpu_xc_ao_cache >= 0.0 ? m_gpu_xc_ao_cache : (m_gpu == "sycl" ? 0.3 : 0.0);
     if (m_xc_screen.active() && !m_open_shell) {  // AO screening (Oct 2026): the host blocks and shell lists of the sorted grid
         su.screen_nblocks = m_xc_screen.nblocks();
@@ -1872,8 +1873,9 @@ bool QMEngine::useGpuFP32XC() const
         mode = "auto";
     }
     if (!isKohnSham() || m_open_shell || m_last_warm_start) return false;
-    if (!on && (mode != "auto" || m_gpu != "sycl" || m_gpu_eri_precision == "fp64" || m_nbf < kFP32AutoMinNbf)) return false;
+    if (!on && (mode != "auto" || (m_gpu != "sycl" && m_gpu != "cuda") || m_gpu_eri_precision == "fp64" || m_nbf < kFP32AutoMinNbf)) return false;
     if (!ensureGpuXC()) return false;   // it decides whether V_xc runs on the device at all
+    if (!on && m_gpu == "cuda" && m_gpu_xc_obj->fp32Ratio() < 16) return false;   // FP64-strong card: not measured
     const bool can = m_gpu_xc_obj->setFP32(true);
     m_gpu_xc_obj->setFP32(false);
     return can;

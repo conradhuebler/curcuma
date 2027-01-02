@@ -259,7 +259,8 @@ steps). **The density on the card is opt-in** (`CURCUMA_LOCAL_DEVICE_DENSITY=1`)
 - MD, 10 steps at 1410 atoms: same energies as the host path to 1e-5 K in T. Both fallbacks were forced once with the card (2910 atoms). A too large metric
   with a fixed reference was not forced.
 - Default: metric on the card, density on the host. `CURCUMA_LOCAL_DEVICE_DENSITY=1`: density on the card too (opt-in). `CURCUMA_LOCAL_HOST_ORTHO=1`: both on the host.
-- Not run: other cards, more than one card, longer MD or optimisations, SYCL and ROCm (not compiled with these changes).
+- Not run: other cards, more than one card, longer MD or optimisations, SYCL: compiles without changes, local device ctests 19/19 and GFN-SYCL 39/39 on two Arc Pro B70 (reported by the Intel session,
+  Jan 2); ROCm not compiled with these changes.
 - Tried and dropped: size classes for the block products instead of padding to the largest block. cuBLAS needs almost the same time for a product of
   96x48x96 as of 110x72x110 (0.24 against 0.29 us, batches of 2000), and more batches cost more than the saved flops: 7320 atoms, all steps 2.1 s padded,
   2.3 to 3.8 s with classes.

@@ -199,10 +199,10 @@ BEGIN_PARAMETER_DEFINITION(qm)
           "With gpu_xc: grid points per streamed block (multiple of 32; 0 = from the memory budget, at most 32768). With AO screening (xc_ao_threshold > 0) the largest number of points per streamed group of screened blocks (0 = 2048). For testing the block streaming; the results do not depend on it beyond rounding of V_xc (with screening also the kept functions of a group change, within the screening error).",
           "Performance", {})
     PARAM(gpu_xc_fp32, String, "auto",
-          "With gpu_xc (closed shell, AO screening): matrix products of V_xc in FP32 while ||dP||_F >= gpu_fp32_switch; density, functional, sums and the last SCF steps stay FP64. on | off | auto (default) = on with -gpu sycl from 150 basis functions, off on the other backends (not measured there); gpu_eri_precision fp64 also switches auto off. Cold starts only.",
+          "With gpu_xc (closed shell, AO screening): matrix products of V_xc in FP32 while ||dP||_F >= gpu_fp32_switch; density, functional, sums and the last SCF steps stay FP64. on | off | auto (default) = on from 150 basis functions with -gpu sycl, and with -gpu cuda on a card with FP32:FP64 >= 16 (RTX A4500: wall -29 to -46 %, Jan 2027), off on ROCm; gpu_eri_precision fp64 also switches auto off. Cold starts only.",
           "Performance", {})
-    PARAM(gpu_xc_emulation, String, "off",
-          "With gpu_xc on CUDA (CUDA 13): the FP64 matrix products of V_xc by cuBLAS fixed-point emulation on the integer tensor cores, 44 mantissa bits (Claude Generated, Dec 31, 2026; AI-generated, machine-tested on one RTX 5090 only; docs/GQC_RXN_3C.md). off (default) = native FP64 | on | auto = on on a device with FP32:FP64 > 4 and compute capability >= 12. gqc-rxn-3c ED14: 43.5 to 20.6 s, energy equal to the native value to 1e-11 Eh; not bitwise reproducible (the native device V_xc is not either); not used on SYCL and ROCm.",
+    PARAM(gpu_xc_emulation, String, "auto",
+          "With gpu_xc on CUDA (CUDA 13): the FP64 matrix products of V_xc by cuBLAS fixed-point emulation on the integer tensor cores, 44 mantissa bits (Claude Generated, Dec 31, 2026; AI-generated, machine-tested on one RTX 5090 and one A4500; docs/GQC_RXN_3C.md). off = native FP64 | on | auto (default) = on from 400 basis functions on a card with FP32:FP64 > 4 (A4500, 636 functions: pbe 38 s against 52 s; 246 functions slower). gqc-rxn-3c ED14: 43.5 to 20.6 s, energy equal to the native value to 1e-11 Eh; not bitwise reproducible (the native device V_xc is not either); not used on SYCL and ROCm.",
           "Performance", {})
     PARAM(gpu_xc_emulation_bits, Int, 44,
           "Mantissa bits of the gpu_xc_emulation products (24 - 60; Claude Generated, Dec 31, 2026). ED10 E_elec: 40 and 44 bits equal the native value to 1e-11 Eh, 32 bits 6e-9, 24 bits 1.6e-6; fewer bits = fewer integer products.",
@@ -213,8 +213,8 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(gpu_xc_overlap, String, "off",
           "Host SCF loop with gpu_xc and -qm.ri jk: the RI J/K of a Fock build runs on the CPU threads while the device builds V_xc (two host threads), instead of one after the other (Claude Generated, Dec 31, 2026; AI-generated, machine-tested on one RTX 5090 only; docs/GQC_RXN_3C.md). off (default) | on | auto = per grid (coarse and fine stage) two builds each both ways, then the faster one. Same energies up to rounding; one device (index 0) only, otherwise ignored. gqc-rxn-3c ED14: 18.6 to 15.3 s.",
           "Performance", {})
-    PARAM(gpu_xc_incremental, Double, 0.0,
-          "With gpu_xc (closed shell, LDA/GGA and their hybrids, AO screening): after the FP32 phase one FP64 V_xc build is kept as reference and the following builds form it from the change of the density matrix, with FP32 matrix products (density, functional and sums stay FP64), while max|dP| to the previous build is below this value; 1e-3 is the tested one. 0 (default) = off (Claude Generated, Jan 2027; AI-generated, machine-tested on one Arc Pro B70 only; docs/QM_SYCL.md). Energy within 2e-10 Eh of the FP64 builds there. Not for meta-GGA, open shell or double hybrids; the CUDA build of this path is not tested.",
+    PARAM(gpu_xc_incremental, Double, -1.0,
+          "With gpu_xc (closed shell, LDA/GGA and their hybrids, AO screening): after the FP32 phase one FP64 V_xc build is kept as reference and the following builds form it from the change of the density matrix, with FP32 matrix products (density, functional and sums stay FP64), while max|dP| to the previous build is below this value; 1e-3 is the tested one. 0 = off; -1 (default) = auto: 1e-3 with -gpu cuda on a card with FP32:FP64 >= 16 from 150 basis functions, else off (Claude Generated, Jan 2027; AI-generated, machine-tested on one Arc Pro B70 and one RTX A4500; docs/QM_SYCL.md, docs/SQM_QM_CUDA_LEVERS_2027-01.md). Not for meta-GGA, open shell or double hybrids.",
           "Performance", {})
     PARAM(gpu_xc_ao_cache, Double, -1.0,
           "With gpu_xc (AO screening): share of the free device memory (0 - 0.9) that keeps AO values between the SCF steps; 0 = off, -1 (default) = 0.3 with -gpu sycl, 0 on the other backends (not measured there). gpu_xc_max_memory_mb limits it further.",
@@ -898,9 +898,9 @@ private:
     mutable std::map<size_t, OverlapTimes> m_overlap_times;   // per grid size: measured Fock-build times (auto)            // -qm.gpu_xc_overlap: CPU RI-JK while the device builds V_xc (Dec 31 2026)
     mutable bool m_ri_host_only = false;
     mutable bool m_overlap_erf_dev = false;   ///< overlap auto: K_erf may run on the device while the host builds J/K (Claude Generated, Dec 31, 2026)      // set only around that overlap: gpuRIBuild/gpuRIBuildErf return false
-    std::string m_gpu_xc_emulation = "off";   // off | on | auto (-qm.gpu_xc_emulation, Dec 31 2026)
+    std::string m_gpu_xc_emulation = "auto";   // off | on | auto (-qm.gpu_xc_emulation, Dec 31 2026)
     std::string m_gpu_xc_fp32 = "auto";       // on | off | auto (-qm.gpu_xc_fp32)
-    double m_gpu_xc_incremental = 0.0;        // max |dP| of an incremental V_xc build, 0 = off (-qm.gpu_xc_incremental)
+    double m_gpu_xc_incremental = -1.0;       // max |dP| of an incremental V_xc build, 0 = off, -1 = auto (-qm.gpu_xc_incremental)
     double m_gpu_xc_ao_cache = -1.0;          // share of the free device memory, < 0 = backend default
     mutable std::unique_ptr<qmint::QMGpuXC> m_gpu_xc_obj;
     mutable bool m_gpu_xc_failed = false;
