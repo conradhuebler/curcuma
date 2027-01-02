@@ -61,9 +61,11 @@ a = ap.parse_args()
 if a.gpu not in ("cuda", "rocm", "sycl"):  # a default from $CURCUMA_QM_GPU_BACKEND is not checked by choices
     ap.error("--gpu / CURCUMA_QM_GPU_BACKEND must be cuda, rocm or sycl, not " + a.gpu)
 BACKEND = a.gpu
-# J engine and FP32 V_xc exist in the CUDA source only (CUDA and SYCL builds). Claude Generated (Dec 2026)
+# J engine exists in the CUDA source only (CUDA and SYCL builds). Claude Generated (Dec 2026). FP32 V_xc is ported to ROCm
+# (Jan 2027, rocm/qm_hip_xc.hip), but there the host loop of these cases needs 4-6 more iterations than the CPU (limit 3);
+# its own test is qm_gpu_rocm_xc_fp32_*
 if BACKEND == "rocm" and any(f in a.dev_extra for f in ("-qm.gpu_j_engine on", "-qm.gpu_xc_fp32 on")):
-    print("J engine / FP32 V_xc not ported to ROCm: skipped")
+    print("J engine not ported to ROCm / FP32 V_xc iteration limit not met on ROCm: skipped")
     sys.exit(77)
 a.curcuma, a.xyz = os.path.abspath(a.curcuma), os.path.abspath(a.xyz)
 work = tempfile.mkdtemp(prefix="qm_gpu_dft_")

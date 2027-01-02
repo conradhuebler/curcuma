@@ -80,6 +80,44 @@ Two opt-in switches, default off: `CURCUMA_QM_GPU_DIRECT_MD_F=1` (J/K, 54 classe
 - Tests: `ctest -R qm_gpu_rocm_f` (switch on, capped, off, CPU; gradient limit 1e-11 Eh/A).
 - Not tested: other spin states (triplets), FP32 phase with open shell, g shells, other cards, a second structure class (peptide). The build takes 22 minutes (nine translation units against spills).
 
+## V_xc levers from CUDA (Jan 2, 2027, 🤖, ⚙️ one RX 9060 XT)
+
+Four opt-in switches of `cuda/qm_gpu_xc.cu`, ported to `rocm/qm_hip_xc.hip` (the resident loop in `rocm/qm_hip_scf.hip`
+hands its orbitals over); all off by default on ROCm, no ABI change:
+
+- `CURCUMA_QM_GPU_XC_ORB=1`: V_xc over the occupied orbitals (on CUDA on unless `=0`; the setup has no field for a parameter).
+- `-qm.gpu_xc_ao_cache 0.5`: AO values kept on the card between the SCF steps.
+- `-qm.gpu_xc_fp32 on`: FP32 matrix products in the early SCF steps (`auto` stays off on ROCm).
+- `-qm.gpu_xc_incremental 1e-3`: V_xc from the change of the density, FP32 products.
+
+The last three act on the closed-shell AO screening path only; open shell (UKS) and the orbital products there are unchanged.
+
+Caffeine (24 atoms) def2-SVP, `-sp -gradient`, resident loop, median of 3; V_xc = time of all V_xc builds, wall = whole process:
+
+| Switch | pbe V_xc / wall (s) | b3lyp V_xc / wall (s) | benzene pbe V_xc / wall (s) |
+|---|---|---|---|
+| none | 3.32 / 18.13 | 3.02 / 17.54 | 0.405 / 2.93 |
+| orbitals | 2.75 / 17.60 | 2.52 / 17.01 | 0.351 / 2.86 |
+| AO cache | 3.12 / 17.97 | 2.83 / 17.33 | 0.362 / 2.88 |
+| FP32 phase | 2.10 / 16.99 | 2.00 / 16.54 | 0.330 / 2.83 |
+| incremental | 2.21 / 17.01 | 1.91 / 16.42 | 0.322 / 2.85 |
+| orbitals + cache + FP32 | 1.64 / 16.61 | | |
+| all four | 1.03 / 16.07 | | |
+
+- Stage times (caffeine pbe, `CURCUMA_QM_GPU_XC_PROFILE=1`, n = 1): AO 354 / X = phi P 1314 / density and functional 258 /
+  W = phi^T Y 1633 ms without a switch, 20 / 468 / 291 / 1007 ms with orbitals + cache + FP32.
+- Energies within 4.3e-11 Eh of the runs without a switch (b3lyp incremental; all others within 1.1e-11), gradients within
+  2.1e-9 Eh/A (benzene FP32 phase); two runs without a switch differ by up to 1.7e-10 Eh/A. Against the CPU the caffeine gradient
+  differs by 3.3e-8 (pbe) and 6.2e-8 Eh/A (b3lyp) with or without the switches, also in the build before the port.
+- Iterations: equal with and without a switch in the resident loop above (21, 19, 13). FP32 phase in the host loop
+  (`qm_gpu_dft` benzene cases, `-qm.gpu_scf on -qm.gpu_direct off`, n = 1): pbe with RI-J 20 iterations against 14 without
+  the switch (device and CPU), tpss with RI-J 18 and b3lyp (device loop, no RI) 17 against 14 on the CPU, same energy; the
+  AO cache alone keeps 14. Cause not examined, so the FP32 cases of `qm_gpu_dft` stay skipped on ROCm.
+- Caffeine def2-TZVP pbe (494 functions, energy, n = 1): V_xc is 12.2 of 355 s; J/K dominates there.
+- Tests: `ctest -R qm_gpu_rocm_xc` (each switch on benzene pbe, orbitals on benzene tpss, each switch on the methyl radical UKS
+  where it must change nothing; switch on against off and the CPU).
+- Not tested: other cards, g shells, charged or metallic systems, `-opt`/`-md`, the host SCF loop with RI.
+
 ## Limits
 
 - **FP64 rate**: gfx1200 runs FP64 at about 1/28 of FP32 (measured 0.40 TFLOP/s FP64, 11.3 TFLOP/s FP32). H2O and
