@@ -366,8 +366,15 @@ struct LocalDensity::Impl {
     }
     /// C <- C (C^T S C)^-1/2 by the series, only while E = C^T S C - 1 is above `limit`. Orbitals cut at the reach are not exactly orthonormal
     /// at the minimum of the energy: forcing them to be would undo a part of every correction. The metric is kept instead (Inv).
+    /// S C of the reference (C, after the swap of rotate()) where the device has kept it and the host needs it. Claude Generated.
+    void freshSC()
+    {
+        if (sc_stale) product(S, C, SC);
+        sc_stale = false;
+    }
     bool orthonormalise(double limit, bool have_x = false)
     {
+        p_ok = false;
         Tiles& SC = fixed ? FC : this->SC;   // S C of the reference stays; FC is free here
         double before = 1e30;
         for (int it = 0; it < 20; ++it) {
@@ -402,6 +409,15 @@ struct LocalDensity::Impl {
     }
     Tiles B;            // occupied x occupied, all pairs with common rows
     Tiles Cr, Invr;
+    // orthonormalisation on the device: its S C and C^T S C - 1 (state), and what of the host's copy is out of date
+    std::uint64_t state_id = 0;   // 0: the device has no valid state
+    bool ref_new = false;         // the reference was taken after the last call of the device
+    bool sc_stale = false;        // SC is not that of the reference
+    bool updated = false;         // the device has made the metric of this step, its largest element is emax
+    bool p_ok = false;            // P is the density of the orbitals of the last step (its memory is that of FC)
+    bool p_made = false;          // the device has made P of this step
+    bool dev_p = false;           // the device has the density of the last step of the state state_id
+    double emax = 0.0;
     TilesF X0;   // reference orbitals and the correction of the step before
     TilesF Ef, Vf, Wf;   // invert()
     bool fixed = false;
@@ -438,6 +454,7 @@ struct LocalDensity::Impl {
     /// R = -dE/dC = S C Inv G Inv - F C Inv (G = C^T F C) on the rows of each orbital, so that R = 0 is the minimum within the reach
     void residual()
     {
+        p_ok = false;
         product(F, C, FC);
         gram(C, FC, G, true);
         sandwich();
@@ -455,10 +472,16 @@ struct LocalDensity::Impl {
         if (fixed) { std::swap(C, Cr); std::swap(Inv, Invr); }
         // FP32 residual on the device: changes the correction by about 6e-7, enough for the default threshold, not for 1e-7 (docs).
         const bool single = device && in.single_residual && ++steps <= kSingleSteps;
+        static const bool host_ortho = std::getenv("CURCUMA_LOCAL_HOST_ORTHO") != nullptr;
+        const bool resident = single && !device_check && !host_ortho && device->residentState();
+        updated = p_made = false;
+        if (!resident) { freshSC(); state_id = 0; }
         if (!single || device_check) residual();
-        const bool on_device = device && !device_check && solveOnDevice(accuracy, most, single);
+        const bool on_device = device && !device_check && solveOnDevice(accuracy, most, single, resident);
         if (!err.empty()) return false;
         if (!on_device) {
+        freshSC();
+        state_id = 0;
         if (single && !device_check) residual();
         if (fixed) {   // start with the correction of the step before
             each(nb, [&](int k) { Df.col[k] = X0.col[k]; });
@@ -488,7 +511,7 @@ struct LocalDensity::Impl {
             std::vector<std::vector<float>> mine(nb);
             for (int k = 0; k < nb; ++k) mine[k].assign(Xf.col[k].begin(), Xf.col[k].end());
             if (!single) residual();   // the loop above used the right-hand side up
-            if (solveOnDevice(accuracy, most, single)) {
+            if (solveOnDevice(accuracy, most, single, false)) {
                 float d = 0.0f, big = 0.0f;
                 for (int k = 0; k < nb; ++k)
                     for (std::size_t i = 0; i < mine[k].size(); ++i) { d = std::max(d, std::fabs(mine[k][i] - Xf.col[k].data()[i])); big = std::max(big, std::fabs(mine[k][i])); }
@@ -507,7 +530,14 @@ struct LocalDensity::Impl {
         if (trace) std::fprintf(stderr, "LOCAL               largest correction %.2e\n", angle);
         lap("conjugate gradients");
         if (!(angle < 1.0)) { err = "the orbitals change too much"; return false; }
-        if (!orthonormalise(kMetric, true)) { err = "the occupied orbitals cannot be made orthonormal within the reach"; return false; }
+        if (updated && emax < kMetric) {   // Inv = 1 + V, made on the device
+            each(nb, [&](int k) { Inv.flat(k) = Wf.flat(k).cast<double>(); Inv.tile(oo.find(k, k), k).diagonal().array() += 1.0; });
+            sc_stale = true;
+            if (trace) std::fprintf(stderr, "LOCAL               |C^T S C - 1| %.2e (device)\n", emax);
+        } else {
+            if (updated) { state_id = 0; if (!fixed) sc_stale = false; }   // too large for the series: all on the host from C (writes SC if not fixed)
+            if (!orthonormalise(kMetric, !updated)) { err = "the occupied orbitals cannot be made orthonormal within the reach"; return false; }
+        }
         lap("orthonormal");
         // Mixing of the occupied orbitals with each other hardly changes the energy, but the cut at the reach leaves a force along it, and the
         // orbitals would drift for hundreds of steps. With a fixed reference the density depends on F only.
@@ -519,12 +549,13 @@ struct LocalDensity::Impl {
         else if (!fixed && (angle < kFix || stalled)) {
             fixed = true;
             taken = angle;
+            ref_new = true;
             each(nb, [&](int k) { Cr.col[k] = C.col[k]; Invr.col[k] = Inv.col[k]; X0.zero(k); });
         }
         return true;
     }
     /// residual() and the conjugate-gradient loop of rotate() on the device; true: Xf is filled. false with err empty: the CPU does it. Claude Generated.
-    bool solveOnDevice(double accuracy, int most, bool single)
+    bool solveOnDevice(double accuracy, int most, bool single, bool resident)
     {
         struct Flat {
             std::vector<int> first, row;
@@ -535,7 +566,18 @@ struct LocalDensity::Impl {
             }
             LocalCgPattern get() const { return { first.data(), row.data() }; }
         };
-        if (single) each(nb, [&](int k) { copy(C, Rf, k); copy(Inv, Gf, k); copy(SC, SCf, k); });   // Rf, Gf: C and Inv in FP32 here
+        if (single) each(nb, [&](int k) { copy(C, Rf, k); copy(Inv, Gf, k); if (!resident) copy(SC, SCf, k); });   // Rf, Gf: C and Inv in FP32 here
+        // Opt-in: saves 0.2-0.4 s, but the energy moves by up to 2e-6 Eh and the cause is not found (docs).
+        static const bool device_density = std::getenv("CURCUMA_LOCAL_DEVICE_DENSITY") != nullptr;
+        const bool send = resident && !state_id;
+        if (send) dev_p = false;
+        const bool dens = resident && device_density && (dev_p || p_ok);
+        if (send) {   // the device gets S C and C^T S C - 1 of the reference; C is the reference here
+            freshSC();
+            gram(C, SC, E, true);
+            each(nb, [&](int k) { E.tile(oo.find(k, k), k).diagonal().array() -= 1.0; });
+            state_id = newId();
+        }
         const Flat fnear(near), fwide(wide), fints(ints), fmeet(meet), foo(oo), fguess(guess);
         const auto ptr = [&](const TilesF& t) { std::vector<const float*> p(nb); for (int k = 0; k < nb; ++k) p[k] = t.col[k].data(); return p; };
         const auto F_ = ptr(Ff), S_ = ptr(Sf), G_ = ptr(Gf), SC_ = ptr(SCf), R_ = ptr(Rf), U_ = ptr(Uf), X0_ = ptr(X0);
@@ -546,21 +588,48 @@ struct LocalDensity::Impl {
         i.nb = nb; i.nao = nao.data(); i.no = no.data();
         i.near = fnear.get(); i.wide = fwide.get(); i.ints = fints.get(); i.meet = fmeet.get(); i.oo = foo.get(); i.guess = fguess.get();
         i.F = F_.data(); i.S = S_.data(); if (single) { i.C = R_.data(); i.Inv = G_.data(); } else { i.G = G_.data(); i.R = R_.data(); i.g = g_.data(); }
-        i.SC = SC_.data(); i.U = U_.data();
+        i.SC = resident ? nullptr : SC_.data(); i.U = U_.data();
+        std::vector<const double*> SC64_(nb), E_(nb), P0_(nb);
+        std::vector<const float*> Vlast_(nb);
+        std::vector<float*> V_(nb);
+        std::vector<double*> P_(nb);
         i.X0 = fixed ? X0_.data() : nullptr;
         i.level = level_.data(); i.S_id = s_id; i.U_id = u_id;
         i.shift = kShift; i.accuracy = accuracy; i.floor = 1.0e-22 * n; i.max_steps = most;
         LocalCgOutput o;
         o.X = X_.data();
+        if (resident) {
+            for (int k = 0; k < nb; ++k) { V_[k] = Wf.col[k].data(); SC64_[k] = send ? SC.col[k].data() : nullptr; E_[k] = send ? E.col[k].data() : nullptr; }
+            i.state_id = state_id;
+            i.take = !fixed || ref_new;
+            if (send) { i.SC64 = SC64_.data(); i.E = E_.data(); }
+            o.V = V_.data();
+            if (dens) {
+                i.metric_limit = kMetric;
+                for (int k = 0; k < nb; ++k) P_[k] = P.col[k].data();
+                o.P = P_.data();
+                if (!dev_p) {   // Inv of the last step: after the swap of rotate() it is in Invr with a fixed reference
+                    for (int k = 0; k < nb; ++k) {
+                        const Tiles& last = fixed ? Invr : Inv;   // 1 is taken off in FP64: V is small
+                        copy(last, Vf, k);
+                        Vf.tile(oo.find(k, k), k).diagonal() = (last.tile(oo.find(k, k), k).diagonal().array() - 1.0).matrix().cast<float>();
+                        P0_[k] = P.col[k].data(); Vlast_[k] = Vf.col[k].data();
+                    }
+                    i.P = P0_.data(); i.Vlast = Vlast_.data();
+                }
+            }
+        }
         char why[200] = "";
         if (!device->solve(i, o, why, sizeof why)) {
             std::fprintf(stderr, "local density: GPU steps failed: %s; CPU from here on\n", why);
             device.reset();
+            state_id = 0;
             each(nb, [&](int k) { Xf.zero(k); });
             return false;
         }
         if (trace) std::fprintf(stderr, "LOCAL               r.z %.2e -> %.2e in %d steps (device)\n", o.r0, o.rz, o.steps);
         if (!o.positive) err = "the occupied orbitals are not the lowest ones, or the gap is too small";
+        if (resident) { updated = true; emax = o.emax; ref_new = false; p_made = dev_p = o.density; }
         return true;
     }
     /// The orbitals of the pieces for the present F: start and preconditioner
@@ -674,7 +743,8 @@ bool LocalDensity::begin(const LocalDensityInput& in, const Pairs& overlap)
     I.t0 = std::chrono::steady_clock::now();
     I.in = in;
     I.nat = static_cast<int>(in.z.size());
-    I.have = I.fixed = I.released = I.charged = false;
+    I.have = I.fixed = I.released = I.charged = I.ref_new = I.sc_stale = I.p_ok = I.p_made = false;
+    I.state_id = 0;
     I.before = 1.0e30;
     std::vector<int> ao2at;
     for (int a = 0; a < I.nat; ++a) ao2at.insert(ao2at.end(), in.n_ao[a], a);
@@ -773,7 +843,8 @@ bool LocalDensity::step(const Pairs& fock, double accuracy, const Pairs& density
         I.solvePieces(false, 0.01);
         if (!I.err.empty()) { I.err += ", charges in the wrong place"; I.have = false; return false; }
     }
-    I.density(I.Inv);
+    if (!I.p_made) I.density(I.Inv);
+    I.p_ok = true;
     I.scatter(I.P, density);
     I.lap("density");
     return true;
@@ -796,6 +867,8 @@ bool LocalDensity::weighted(const Pairs& w)
 {
     Impl& I = *m;
     if (!I.have) return false;
+    I.p_ok = false;
+    I.state_id = 0;
     I.product(I.F, I.C, I.FC);
     I.gram(I.C, I.FC, I.G, true);
     I.sandwich();

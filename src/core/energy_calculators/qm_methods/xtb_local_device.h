@@ -48,10 +48,25 @@ struct LocalCgInput {
     double accuracy = 0.1;
     double floor = 0.0;                  ///< stop as soon as r.z is below this
     int max_steps = 30;
+    // Orthonormalisation on the device (residentState()): S C and E = C^T S C - 1 of the reference stay there in FP64, SC is not read.
+    /// Id of the state. The device has it from the call before: SC64 and E are not read.
+    std::uint64_t state_id = 0;
+    bool take = false;                   ///< the reference is the state the call before has made, else still its reference
+    const double* const* SC64 = nullptr; ///< wide, S C of the reference
+    const double* const* E = nullptr;    ///< oo, C^T S C - 1 of the reference
+    // Density on the device (with state_id): P stays there in FP64 and gets its change in FP32, if emax < metric_limit.
+    double metric_limit = 0.0;
+    const double* const* P = nullptr;    ///< ints, rows <= column (the first tiles of each column): the density of the call before
+    const float* const* Vlast = nullptr; ///< oo, (C^T S C)^-1 - 1 of that density
 };
 
 struct LocalCgOutput {
     float* const* X = nullptr;           ///< near, the correction
+    /// Only with state_id: V = (C^T S C)^-1 - 1 (series to the third order) of the reference plus X.
+    float* const* V = nullptr;           ///< oo
+    double emax = 0.0;                   ///< largest element of C^T S C - 1 of the reference plus X
+    double* const* P = nullptr;          ///< ints, rows <= column: 2 C (1 + V) C^T of the reference plus X
+    bool density = false;                ///< set by the device: P is written
     int steps = 0;
     double r0 = 0.0, rz = 0.0;
     bool positive = true;                ///< false: a direction with d.A.d <= 0 (no minimum)
@@ -60,6 +75,8 @@ struct LocalCgOutput {
 class LocalCgDevice {
 public:
     virtual ~LocalCgDevice() = default;
+    /// true: takes state_id, take, SC64, E and fills V and emax. Else the caller makes the metric itself.
+    virtual bool residentState() const { return false; }
     /// The right-hand side R = S C Inv G Inv - F C Inv (G = C^T F C) on the rows of the orbitals, if not given, then the steps.
     /// false: the device could not do it (memory), why says it; the CPU takes over.
     virtual bool solve(const LocalCgInput& in, LocalCgOutput& out, char* why, int why_len) = 0;

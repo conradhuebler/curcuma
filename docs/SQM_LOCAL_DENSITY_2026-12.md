@@ -241,6 +241,29 @@ Energies agree to the 8 printed digits, largest gradient component difference be
 against 0.02 s without (3 atoms, start of the card). Ctest `xtb_local_device_{sycl,cuda}` runs the device check on the 1410 atoms (limit 5e-5); the CUDA
 one was not run yet.
 
+## Orthonormalisation and density on the card (Jan 2, 2027)
+
+The state that made the increments of the next section too slow on the card stays there now (FP64): `S C`, `E = C^T S C - 1` and the density `P`. The device
+gets no new data for them; it adds the FP32 changes (`S X`, `dE`, `dP`), makes `(C^T S C)^-1` by the same series and returns it with `P`. Plugin ABI 76,
+`LocalCgDevice::residentState()`; a solver without it (SYCL, ROCm) runs as before. Same rule as the FP32 residual (`scf_threshold` >= 1e-5, at most 25 SCF
+steps). **The density on the card is opt-in** (`CURCUMA_LOCAL_DEVICE_DENSITY=1`), the metric is the default. A metric of 1e-2 or more, or a failure of the card, falls back to the host, which rebuilds `S C` from `C`.
+
+| A4500, 8 threads, single point with gradient, wall seconds, n = 3 | before | metric on the card | metric and density |
+|---|---:|---:|---:|
+| gfn2, 2910 atoms | 5.07 | 4.55 | 4.35 |
+| gfn2, 7320 atoms | 12.58 | 11.27 | 10.87 |
+
+- Energy differences to the host path: metric alone <= 4e-7 Eh; with the density 0.8e-6 to 2.1e-6 Eh (1410, 2910, 7320 atoms; gfn1 2910: 3.5e-7), n = 1-3.
+  Largest gradient component difference 2.7e-7 Eh/Angstrom. Compared elementwise at 1410 atoms, `P` of card and host differ by at most 2.4e-8, made in the
+  first step on the card and not growing afterwards; **its cause is not found**.
+- MD, 10 steps at 1410 atoms: same energies as the host path to 1e-5 K in T. Both fallbacks were forced once with the card (2910 atoms). A too large metric
+  with a fixed reference was not forced.
+- Default: metric on the card, density on the host. `CURCUMA_LOCAL_DEVICE_DENSITY=1`: density on the card too (opt-in). `CURCUMA_LOCAL_HOST_ORTHO=1`: both on the host.
+- Not run: other cards, more than one card, longer MD or optimisations, SYCL and ROCm (not compiled with these changes).
+- Tried and dropped: size classes for the block products instead of padding to the largest block. cuBLAS needs almost the same time for a product of
+  96x48x96 as of 110x72x110 (0.24 against 0.29 us, batches of 2000), and more batches cost more than the saved flops: 7320 atoms, all steps 2.1 s padded,
+  2.3 to 3.8 s with classes.
+
 ## Orthonormalisation and density in FP32: increments only (Dec 31, 2026)
 
 Written as a change on the FP64 state of the step before, both phases tolerate FP32 (CPU probe, 2910 atoms, error against FP64): `E = E0 + X^T (S C) + (S C0)^T X`
@@ -325,7 +348,7 @@ Against eigensolves, both filled as at 0 K, reach 12 Bohr:
   without a refusal. Each geometry starts again from the pieces.
 - Not tested: transition metals, solvation, long molecular dynamics, optimisation of a molecule larger than the reach by much, conjugated or
   metallic systems, more than 15000 atoms.
-- Diagnostics: `CURCUMA_LOCAL_TRACE=1` (times and steps), `CURCUMA_LOCAL_PIECE`, `CURCUMA_LOCAL_EXTRA`, `CURCUMA_LOCAL_ACCURACY`, `CURCUMA_SIMD=avx2|plain`.
+- Diagnostics: `CURCUMA_LOCAL_TRACE=1` (times and steps), `CURCUMA_LOCAL_PIECE`, `CURCUMA_LOCAL_EXTRA`, `CURCUMA_LOCAL_ACCURACY`, `CURCUMA_LOCAL_HOST_ORTHO`, `CURCUMA_LOCAL_DEVICE_DENSITY`, `CURCUMA_SIMD=avx2|plain`.
 
 ## Checks
 
