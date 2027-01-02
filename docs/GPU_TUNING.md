@@ -561,3 +561,14 @@ A4500 box for validation (polymer_2x, 2 repeats, subset of knobs): `auto` 19.13,
 `gpu_eeq_mixed_rho` 1e-5 / 1e-4 / 1e-6: 19.05 / 19.13 / 19.20 ms/step (noise floor 0.6 ms); the energies of all settings agree with the baseline within the tolerance.
 The H200 procedure is item 8 of docs/MULTI_GPU.md.
 
+
+## `large_system_mode local` on CUDA: what stays on the host (Jan 2027)
+
+Default: the card does the correction steps and the orthonormalisation (same conditions as the FP32 residual), the host makes the density.
+
+| Variable | Effect | When | Measured (A4500, gfn2, 2910 / 7320 atoms) |
+|---|---|---|---|
+| `CURCUMA_LOCAL_DEVICE_DENSITY=1` | density on the card too | speed matters more than about 2e-6 Eh | 4.55 to 4.35 s / 11.27 to 10.87 s |
+| `CURCUMA_LOCAL_HOST_ORTHO=1` | metric and density on the host | reference for the device path | 4.55 to 5.07 s / 11.27 to 12.58 s |
+
+Details and accuracy: [SQM_LOCAL_DENSITY_2026-12.md](SQM_LOCAL_DENSITY_2026-12.md).
