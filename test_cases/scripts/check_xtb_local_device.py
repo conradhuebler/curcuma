@@ -38,4 +38,19 @@ with tempfile.TemporaryDirectory(prefix="local_device_") as work:
               % ("PASS" if ok else "FAIL", method, len(diffs), "%.1e" % max(diffs) if diffs else "none", LIMIT, r.returncode))
         if not ok:
             print(out[-3000:])
+
+    # The state kept on the device (metric; density with CURCUMA_LOCAL_DEVICE_DENSITY) is off under DEVICE_CHECK: compare energies.
+    for method in ("gfn2", "gfn1"):
+        energy = {}
+        for name, extra in (("host", {"CURCUMA_LOCAL_HOST_ORTHO": "1"}), ("metric", {}), ("density", {"CURCUMA_LOCAL_DEVICE_DENSITY": "1"})):
+            r = subprocess.run([curcuma, "-sp", molecule, "-method", method, "-gradient", "true", "-large_system_mode", "local",
+                                "-gpu", backend, "-gpu_strict", "true", "-threads", "4", "-no_bmt", "-verbosity", "2"],
+                               capture_output=True, text=True, errors="replace", cwd=work, stdin=subprocess.DEVNULL,
+                               env=dict(os.environ, CURCUMA_LOCAL_TRACE="1", **extra))
+            out = re.sub(r"\x1b\[[0-9;]*m", "", r.stdout + r.stderr)
+            found = re.findall(r"Single Point Energy = *(-?[0-9]+\.[0-9]+)", out)
+            energy[name] = float(found[-1]) if r.returncode == 0 and found else None
+        ok = None not in energy.values() and all(abs(energy[k] - energy["host"]) < 1e-5 for k in energy)
+        failed |= not ok
+        print("%s  %s: energies host/metric/density on the card %s (limit 1e-05 Eh)" % ("PASS" if ok else "FAIL", method, energy))
 sys.exit(1 if failed else 0)

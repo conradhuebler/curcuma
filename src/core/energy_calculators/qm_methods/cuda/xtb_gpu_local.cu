@@ -60,14 +60,15 @@ struct Mat {
             if (row[i] == b) return i;
         return -1;
     }
-    bool shape(int nb, const LocalCgPattern& p, int r, int c)
+    bool shape(int nb, const LocalCgPattern& p, int r, int c, std::size_t element = sizeof(float))
     {
         first.assign(p.first, p.first + nb + 1);
         row.assign(p.row, p.row + p.first[nb]);
         rows = r; cols = c;
-        return data.need(std::max<std::size_t>(1, size()) * sizeof(float));
+        return data.need(std::max<std::size_t>(1, size()) * element);
     }
     float* at(int i) const { return data.f() + tile() * i; }
+    double* d() const { return static_cast<double*>(data.p); }
 };
 
 #ifdef USE_SYCL
@@ -103,11 +104,11 @@ struct Product {
         cudaMemcpy(db.p, b.data(), b.size() * sizeof(float*), cudaMemcpyHostToDevice);
         return cudaMemcpy(dc.p, c.data(), c.size() * sizeof(float*), cudaMemcpyHostToDevice) == cudaSuccess;
     }
-    bool run(cublasHandle_t h, bool transposed, int m, int n, int k, int lda, int ldb, float f) const
+    bool run(cublasHandle_t h, bool transposed, int m, int n, int k, int lda, int ldb, float f, bool turned_b = false) const
     {
         const float one = 1.0f;
         for (const Batch& x : batches)
-            if (cublasSgemmBatched(h, transposed ? CUBLAS_OP_T : CUBLAS_OP_N, CUBLAS_OP_N, m, n, k, &f,
+            if (cublasSgemmBatched(h, transposed ? CUBLAS_OP_T : CUBLAS_OP_N, turned_b ? CUBLAS_OP_T : CUBLAS_OP_N, m, n, k, &f,
                     static_cast<const float* const*>(da.p) + x.first, lda, static_cast<const float* const*>(db.p) + x.first, ldb, &one,
                     static_cast<float* const*>(dc.p) + x.first, m, x.count) != CUBLAS_STATUS_SUCCESS)
                 return false;
@@ -155,6 +156,44 @@ __global__ void k_local_scale(float* t, const float* s, std::size_t n)
 }
 
 /// Makes the symmetric matrix from its blocks l <= k: dst = src^T, a diagonal block (dst == src) the mean of both triangles.
+/// y = a + b
+__global__ void k_local_sum(float* y, const float* a, const float* b, std::size_t n)
+{
+    for (std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x; i < n; i += static_cast<std::size_t>(gridDim.x) * blockDim.x)
+        y[i] = a[i] + b[i];
+}
+
+/// y = a + d, a and y FP64, d the FP32 change
+__global__ void k_local_add(double* y, const double* a, const float* d, std::size_t n)
+{
+    for (std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x; i < n; i += static_cast<std::size_t>(gridDim.x) * blockDim.x)
+        y[i] = a[i] + static_cast<double>(d[i]);
+}
+
+/// y = f a in FP32
+__global__ void k_local_float(float* y, const double* a, float f, std::size_t n)
+{
+    for (std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x; i < n; i += static_cast<std::size_t>(gridDim.x) * blockDim.x)
+        y[i] = f * static_cast<float>(a[i]);
+}
+
+/// Largest |a[i]|, one partial maximum per block of threads.
+__global__ void k_local_absmax(const double* a, std::size_t n, int parts, double* out)
+{
+    __shared__ double s[256];
+    const int t = threadIdx.x;
+    double v = 0.0;
+    for (std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + t; i < n; i += static_cast<std::size_t>(parts) * blockDim.x)
+        v = fmax(v, fabs(a[i]));
+    s[t] = v;
+    __syncthreads();
+    for (int w = blockDim.x / 2; w > 0; w /= 2) {
+        if (t < w) s[t] = fmax(s[t], s[t + w]);
+        __syncthreads();
+    }
+    if (t == 0) out[blockIdx.x] = s[0];
+}
+
 struct Mirror { long long dst, src; };
 
 __global__ void k_local_mirror(const Mirror* list, float* m, int n)
@@ -171,6 +210,19 @@ __global__ void k_local_mirror(const Mirror* list, float* m, int n)
     }
 }
 
+/// block(k)(j, j) += 1
+__global__ void k_local_unit(const long long* at, float* m, int n)
+{
+    for (int j = threadIdx.x; j < n; j += blockDim.x) m[at[blockIdx.x] + j * static_cast<long long>(n) + j] += 1.0f;
+}
+
+/// y = a + f b
+__global__ void k_local_plus(float* y, const float* a, const float* b, float f, std::size_t n)
+{
+    for (std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x; i < n; i += static_cast<std::size_t>(gridDim.x) * blockDim.x)
+        y[i] = a[i] + f * b[i];
+}
+
 /// out[k * n + j] = block(k)(j, j)
 __global__ void k_local_diag(const long long* at, const float* m, float* out, int n)
 {
@@ -181,14 +233,14 @@ __global__ void k_local_diag(const long long* at, const float* m, float* out, in
 /// A block in the host's block column (packed) and in the padded array.
 struct Tile { long long raw, padded; int rows, cols; };
 
-__global__ void k_local_pad(const Tile* tiles, const float* raw, float* padded, int lead)
+template <typename T> __global__ void k_local_pad(const Tile* tiles, const T* raw, T* padded, int lead)
 {
     const Tile t = tiles[blockIdx.x];
     for (int e = threadIdx.x; e < t.rows * t.cols; e += blockDim.x)
         padded[t.padded + static_cast<long long>(e / t.rows) * lead + e % t.rows] = raw[t.raw + e];
 }
 
-__global__ void k_local_cut(const Tile* tiles, const float* padded, float* raw, int lead)
+template <typename T> __global__ void k_local_cut(const Tile* tiles, const T* padded, T* raw, int lead)
 {
     const Tile t = tiles[blockIdx.x];
     for (int e = threadIdx.x; e < t.rows * t.cols; e += blockDim.x)
@@ -199,13 +251,25 @@ class LocalCgCuda : public LocalCgDevice {
 public:
     ~LocalCgCuda() override { if (m_blas) cublasDestroy(m_blas); }
     bool solve(const LocalCgInput& in, LocalCgOutput& out, char* why, int why_len) override;
+#ifndef USE_SYCL   // not built or run there yet
+    bool residentState() const override { return true; }
+#endif
 
 private:
     static constexpr int kParts = 256, kThreads = 256;
     cublasHandle_t m_blas = nullptr;
     double m_shift = 1.5;
     Mat F, S, G, SC, U, X, R, Z, D, AD, T, W, SX, B, inv, C, Inv, FC, H;
-    Product p_fd, p_sd, p_scd, p_sxg, p_scb, p_ur, p_ut, p_fc, p_cfc, p_gi, p_ib, p_fci, p_sch;
+    Product p_fd, p_sd, p_scd, p_sxg, p_scb, p_ur, p_ut, p_fc, p_cfc, p_gi, p_ib, p_fci, p_sch, p_sx, p_xsc, p_scx, p_ev, p_ew;
+    Mat SCref, SCcur, Eref, Ecur;   // FP64: S C and C^T S C - 1, reference and last state
+    std::uint64_t m_state = 0, m_P_state = 0, m_P_lists = 0;   // state whose density is in Pd, geometry of the lists of density()
+    // density(): X0, V of the last density, the rows (1 + V) C^T of the orbitals, the change of P and P
+    Mat X0m, Vlast, Row1, Row2, dP, Pd;
+    Product p_r1, p_r2, p_r3, p_p1, p_p2;
+    std::vector<int> m_up_first, m_up_row;   // integral blocks with row <= column
+    std::vector<int> m_row_first, m_row_row; // orbital blocks k whose rows reach block c
+    Buf m_unit, m_sym;
+    int m_syms = 0;
     Buf m_dot, m_raw, m_tiles, m_mirror, m_diag, m_g;
     int m_mirrors = 0;
     std::uint64_t m_S_id = 0, m_U_id = 0;
@@ -213,16 +277,22 @@ private:
     std::vector<float> m_stage;
     std::vector<double> m_sum;
 
-    bool transfer(const Mat& m, int nb, const float* const* from, float* const* to, const int* nr, const int* nc);
+    template <typename E> bool transfer(const Mat& m, int nb, const E* const* from, E* const* to, const int* nr, const int* nc);
+    bool update(int na, int no, double& emax);
+    bool density(int nb, int na, int no, bool with_x0);
+    void densityProducts(int nb, int na, int no);
+    std::vector<int> m_ints_first, m_ints_row;
+    std::vector<Mirror> m_sym_list;
     void products(int nb);
     bool apply(int na, int no);
     bool residual(int nb, int na, int no);
+    bool metric(int na, int no);
     bool precondition(int na, int no);
     double dot(const Mat& a, const Mat& b);
     static int grid(std::size_t n) { return static_cast<int>(std::min<std::size_t>(4096, n / kThreads + 1)); }
 };
 
-bool LocalCgCuda::transfer(const Mat& m, int nb, const float* const* from, float* const* to, const int* nr, const int* nc)
+template <typename E> bool LocalCgCuda::transfer(const Mat& m, int nb, const E* const* from, E* const* to, const int* nr, const int* nc)
 {
     // block column by block column as it lies on the host, padded (or cut) on the device
     std::vector<Tile> tiles(m.row.size());
@@ -236,18 +306,20 @@ bool LocalCgCuda::transfer(const Mat& m, int nb, const float* const* from, float
         base[k + 1] = base[k] + n;
     }
     if (tiles.empty()) return true;
-    if (!m_raw.need(std::max<std::size_t>(1, base[nb]) * sizeof(float)) || !m_tiles.need(tiles.size() * sizeof(Tile))) return false;
+    if (!m_raw.need(std::max<std::size_t>(1, base[nb]) * sizeof(E)) || !m_tiles.need(tiles.size() * sizeof(Tile))) return false;
+    E* raw = static_cast<E*>(m_raw.p);
+    E* padded = static_cast<E*>(m.data.p);
     cudaMemcpy(m_tiles.p, tiles.data(), tiles.size() * sizeof(Tile), cudaMemcpyHostToDevice);
     const int ntiles = static_cast<int>(tiles.size());
     if (from) {
         for (int k = 0; k < nb; ++k)
-            cudaMemcpyAsync(m_raw.f() + base[k], from[k], (base[k + 1] - base[k]) * sizeof(float), cudaMemcpyHostToDevice);
-        cudaMemset(m.data.p, 0, m.size() * sizeof(float));
-        k_local_pad<<<ntiles, kThreads>>>(static_cast<const Tile*>(m_tiles.p), m_raw.f(), m.data.f(), m.rows);
+            cudaMemcpyAsync(raw + base[k], from[k], (base[k + 1] - base[k]) * sizeof(E), cudaMemcpyHostToDevice);
+        cudaMemset(m.data.p, 0, m.size() * sizeof(E));
+        k_local_pad<E><<<ntiles, kThreads>>>(static_cast<const Tile*>(m_tiles.p), raw, padded, m.rows);
     } else {
-        k_local_cut<<<ntiles, kThreads>>>(static_cast<const Tile*>(m_tiles.p), m.data.f(), m_raw.f(), m.rows);
+        k_local_cut<E><<<ntiles, kThreads>>>(static_cast<const Tile*>(m_tiles.p), padded, raw, m.rows);
         for (int k = 0; k < nb; ++k)
-            cudaMemcpyAsync(to[k], m_raw.f() + base[k], (base[k + 1] - base[k]) * sizeof(float), cudaMemcpyDeviceToHost);
+            cudaMemcpyAsync(to[k], raw + base[k], (base[k + 1] - base[k]) * sizeof(E), cudaMemcpyDeviceToHost);
         cudaDeviceSynchronize();
     }
     return cudaPeekAtLastError() == cudaSuccess;
@@ -305,6 +377,29 @@ void LocalCgCuda::products(int nb)
     plain(p_ib, H, Inv, B, nullptr);
     plain(p_fci, R, FC, Inv, nullptr);
     plain(p_sch, R, SC, H, nullptr);
+    // metric(): S X, then the blocks l <= k of X^T (S C + S X) (the sum lies in FC) and of (S C)^T X
+    plain(p_sx, SX, S, X, nullptr);
+    {
+        const auto upper = [&](Product& p, const Mat& a, const Mat& b) {
+            std::vector<float*> out(G.row.size());
+            Terms t(G.row.size());
+            std::vector<int> in_b(nb);
+            for (int k = 0; k < nb; ++k) {
+                std::fill(in_b.begin(), in_b.end(), -1);
+                for (int j = b.first[k]; j < b.first[k + 1]; ++j) in_b[b.row[j]] = j;
+                for (int o = G.first[k]; o < G.first[k + 1]; ++o) {
+                    const int l = G.row[o];
+                    out[o] = G.at(o);
+                    if (l > k) continue;
+                    for (int i = a.first[l]; i < a.first[l + 1]; ++i)
+                        if (in_b[a.row[i]] >= 0) t[o].push_back({ a.at(i), b.at(in_b[a.row[i]]) });
+                }
+            }
+            p.build(out, t);
+        };
+        upper(p_xsc, X, FC);
+        upper(p_scx, SC, X);
+    }
     {
         std::vector<float*> out(G.row.size());
         Terms t(G.row.size());
@@ -322,6 +417,35 @@ void LocalCgCuda::products(int nb)
         }
         p_cfc.build(out, t);
     }
+
+    // update(): V <- -E (1 + V) twice, E in H, from Inv = -E over G to Inv
+    plain(p_ev, G, H, Inv, nullptr);
+    plain(p_ew, Inv, H, G, nullptr);
+
+#ifndef USE_SYCL
+    {
+        // integral blocks with row <= column: the first tiles of every column
+        m_up_first.assign(1, 0); m_up_row.clear();
+        for (int c = 0; c < nb; ++c) {
+            for (int i = m_ints_first[c]; i < m_ints_first[c + 1]; ++i)
+                if (m_ints_row[i] <= c) m_up_row.push_back(m_ints_row[i]);
+            m_up_first.push_back(static_cast<int>(m_up_row.size()));
+        }
+        // across[c]: the orbitals l with rows in block c, and the place of that tile
+        std::vector<std::vector<std::pair<int, int>>> across(nb);
+        for (int l = 0; l < nb; ++l)
+            for (int i = X.first[l]; i < X.first[l + 1]; ++i) across[X.row[i]].push_back({ l, i });
+        m_row_first.assign(1, 0); m_row_row.clear();
+        std::vector<char> on(nb);
+        for (int c = 0; c < nb; ++c) {
+            std::fill(on.begin(), on.end(), 0);
+            for (const auto& [l, i] : across[c])
+                for (int o = G.first[l]; o < G.first[l + 1]; ++o) on[G.row[o]] = 1;
+            for (int k = 0; k < nb; ++k) if (on[k]) m_row_row.push_back(k);
+            m_row_first.push_back(static_cast<int>(m_row_row.size()));
+        }
+    }
+#endif
 
     // preconditioner: T(q, k) = sum_a U(a, q)^T R(a, k) for (q, k) in near; Z(a, k) += U(a, q) T(q, k)
     std::vector<float*> out_t(T.row.size()), out_z(Z.row.size());
@@ -344,6 +468,59 @@ void LocalCgCuda::products(int nb)
     p_ut.build(out_z, to_z);
 }
 
+#ifndef USE_SYCL
+/// The block products of density(), once per geometry, after products(): row(k, c) = sum_l W(k, l) B(c, l)^T, then
+/// P(b, c) = sum_k A(b, k) row(k, c) for b <= c.
+void LocalCgCuda::densityProducts(int nb, int na, int no)
+{
+    using Lists = std::vector<std::vector<std::pair<const float*, const float*>>>;
+    std::vector<std::vector<std::pair<int, int>>> across(nb);
+    for (int l = 0; l < nb; ++l)
+        for (int i = X.first[l]; i < X.first[l + 1]; ++i) across[X.row[i]].push_back({ l, i });
+    const std::size_t rows = m_row_row.size();
+    std::vector<float*> out1(rows), out2(rows);
+    Lists r1(rows), r2(rows), r3(rows);
+    std::vector<int> at(nb, -1);
+    for (int c = 0; c < nb; ++c) {
+        std::fill(at.begin(), at.end(), -1);
+        for (int o = m_row_first[c]; o < m_row_first[c + 1]; ++o) { at[m_row_row[o]] = o; out1[o] = Row1.at(o); out2[o] = Row2.at(o); }
+        for (const auto& [l, i] : across[c])
+            for (int o = G.first[l]; o < G.first[l + 1]; ++o) {
+                const int k = G.row[o], t = at[k], w = G.find(l, k);   // W(k, l): tile k of column l; its pair (l, k) is in the pattern too
+                if (w < 0) continue;
+                r1[t].push_back({ Inv.at(o), AD.at(i) });
+                r2[t].push_back({ Inv.at(o), Z.at(i) });
+                r3[t].push_back({ H.at(o), C.at(i) });
+            }
+    }
+    const std::size_t up = m_up_row.size();
+    std::vector<float*> outp(up);
+    Lists p1(up), p2(up);
+    std::vector<Mirror> sym;
+    for (int c = 0; c < nb; ++c) {
+        std::fill(at.begin(), at.end(), -1);
+        for (int o = m_row_first[c]; o < m_row_first[c + 1]; ++o) at[m_row_row[o]] = o;
+        for (int u = m_up_first[c]; u < m_up_first[c + 1]; ++u) {
+            const int b = m_up_row[u];
+            outp[u] = dP.at(u);
+            if (b == c) sym.push_back({ static_cast<long long>(dP.tile() * u), static_cast<long long>(dP.tile() * u) });
+            for (const auto& [k, i] : across[b]) {
+                if (at[k] < 0) continue;
+                p1[u].push_back({ Z.at(i), Row1.at(at[k]) });
+                p2[u].push_back({ C.at(i), Row2.at(at[k]) });
+            }
+        }
+    }
+    p_r1.build(out1, r1);
+    p_r2.build(out2, r2);
+    p_r3.build(out2, r3);
+    p_p1.build(outp, p1);
+    p_p2.build(outp, p2);
+    m_syms = static_cast<int>(sym.size());
+    m_sym_list = sym;
+}
+#endif
+
 /// R = S C Inv G Inv - F C Inv and the diagonal of G = C^T F C (to m_gdiag).
 bool LocalCgCuda::residual(int nb, int na, int no)
 {
@@ -358,6 +535,64 @@ bool LocalCgCuda::residual(int nb, int na, int no)
         && p_fci.run(m_blas, false, na, no, no, na, no, -1.0f)
         && p_sch.run(m_blas, false, na, no, no, na, no, 1.0f);
 }
+
+/// SX = S X and dE = X^T (S C + S X) + (S C)^T X (to G), with the S C the residual was made from. FC and G are free after
+/// the steps. Claude Generated.
+bool LocalCgCuda::metric(int na, int no)
+{
+    cudaMemset(SX.data.p, 0, SX.size() * sizeof(float));
+    cudaMemset(G.data.p, 0, G.size() * sizeof(float));
+    if (!p_sx.run(m_blas, false, na, no, na, na, na, 1.0f)) return false;
+    k_local_sum<<<grid(SX.size()), kThreads>>>(FC.data.f(), SC.data.f(), SX.data.f(), SX.size());
+    if (!p_xsc.run(m_blas, true, no, no, na, na, na, 1.0f) || !p_scx.run(m_blas, true, no, no, na, na, na, 1.0f)) return false;
+    k_local_mirror<<<m_mirrors, kThreads>>>(static_cast<const Mirror*>(m_mirror.p), G.data.f(), no);
+    return true;
+}
+
+/// The state of the reference plus X: S C and E = C^T S C - 1 in FP64 from the FP32 change of metric(), then Inv = (1 + E)^-1 - 1
+/// as in LocalDensity::Impl::invert. Needs nothing of the conjugate gradients any more: G, H and Inv are overwritten. Claude Generated.
+bool LocalCgCuda::update(int na, int no, double& emax)
+{
+    if (!metric(na, no)) return false;
+    k_local_add<<<grid(SCcur.size()), kThreads>>>(SCcur.d(), SCref.d(), SX.data.f(), SCcur.size());
+    k_local_add<<<grid(Ecur.size()), kThreads>>>(Ecur.d(), Eref.d(), G.data.f(), Ecur.size());
+    k_local_absmax<<<kParts, kThreads>>>(Ecur.d(), Ecur.size(), kParts, static_cast<double*>(m_dot.p));
+    m_sum.resize(kParts);
+    cudaMemcpy(m_sum.data(), m_dot.p, kParts * sizeof(double), cudaMemcpyDeviceToHost);
+    emax = *std::max_element(m_sum.begin(), m_sum.end());
+    k_local_float<<<grid(H.size()), kThreads>>>(H.data.f(), Ecur.d(), 1.0f, H.size());
+    k_local_float<<<grid(Inv.size()), kThreads>>>(Inv.data.f(), Ecur.d(), -1.0f, Inv.size());
+    k_local_float<<<grid(G.size()), kThreads>>>(G.data.f(), Ecur.d(), -1.0f, G.size());
+    if (!p_ev.run(m_blas, false, no, no, no, no, no, -1.0f)) return false;
+    k_local_float<<<grid(Inv.size()), kThreads>>>(Inv.data.f(), Ecur.d(), -1.0f, Inv.size());
+    return p_ew.run(m_blas, false, no, no, no, no, no, -1.0f);
+}
+
+#ifndef USE_SYCL
+/// P += 2 [ (C_new Inv_new C_new^T) - (C_last Inv_last C_last^T) ] on the blocks with row <= column, all in FP32 but the sum:
+/// with DC = X - X0, C_new = C + X, C_last = C + X0 (C: reference), Inv_new = 1 + V and dV = V - Vlast this is
+/// DC (Inv_new C_new^T) + C_last (Inv_new DC^T + dV C_last^T). DC is small, so FP32 is enough. Overwrites C, AD, Z, Inv, H.
+/// Claude Generated.
+bool LocalCgCuda::density(int nb, int na, int no, bool with_x0)
+{
+    const std::size_t n = X.size();
+    k_local_sum<<<grid(n), kThreads>>>(AD.data.f(), C.data.f(), X.data.f(), n);              // C_new
+    if (with_x0) {
+        k_local_plus<<<grid(n), kThreads>>>(Z.data.f(), X.data.f(), X0m.data.f(), -1.0f, n);  // DC
+        k_local_sum<<<grid(n), kThreads>>>(C.data.f(), C.data.f(), X0m.data.f(), n);          // C_last
+    } else cudaMemcpy(Z.data.p, X.data.p, n * sizeof(float), cudaMemcpyDeviceToDevice);
+    k_local_plus<<<grid(H.size()), kThreads>>>(H.data.f(), Inv.data.f(), Vlast.data.f(), -1.0f, H.size());   // dV
+    cudaMemcpy(Vlast.data.p, Inv.data.p, Inv.size() * sizeof(float), cudaMemcpyDeviceToDevice);
+    k_local_unit<<<nb, kThreads>>>(static_cast<const long long*>(m_unit.p), Inv.data.f(), no);               // Inv_new
+    for (Mat* m : { &Row1, &Row2, &dP }) cudaMemset(m->data.p, 0, m->size() * sizeof(float));
+    if (!p_r1.run(m_blas, false, no, na, no, no, na, 1.0f, true) || !p_r2.run(m_blas, false, no, na, no, no, na, 1.0f, true)
+        || !p_r3.run(m_blas, false, no, na, no, no, na, 1.0f, true)) return false;
+    if (!p_p1.run(m_blas, false, na, na, no, na, no, 2.0f) || !p_p2.run(m_blas, false, na, na, no, na, no, 2.0f)) return false;
+    k_local_mirror<<<m_syms, kThreads>>>(static_cast<const Mirror*>(m_sym.p), dP.data.f(), na);
+    k_local_add<<<grid(Pd.size()), kThreads>>>(Pd.d(), Pd.d(), dP.data.f(), Pd.size());
+    return true;
+}
+#endif
 
 bool LocalCgCuda::apply(int na, int no)
 {
@@ -412,23 +647,47 @@ bool LocalCgCuda::solve(const LocalCgInput& in, LocalCgOutput& out, char* why, i
         t0 = t;
     };
     const bool have_S = in.S_id && in.S_id == m_S_id, have_U = in.U_id && in.U_id == m_U_id;
-    m_S_id = m_U_id = 0;   // until the upload has happened
+    const bool resident = in.state_id != 0, have_state = resident && in.state_id == m_state;
+    const bool dens = resident && out.P;
+    const bool have_P = have_state && in.state_id == m_P_state, have_lists = in.S_id && in.S_id == m_P_lists;
+    m_P_state = 0;
+    m_S_id = m_U_id = m_state = 0;   // until the upload has happened
     bool ok = F.shape(nb, in.ints, na, na) && S.shape(nb, in.ints, na, na) && G.shape(nb, in.oo, no, no)
         && SC.shape(nb, in.wide, na, no) && SX.shape(nb, in.wide, na, no) && B.shape(nb, in.meet, no, no)
         && U.shape(nb, in.guess, na, na) && FC.shape(nb, in.wide, na, no) && Inv.shape(nb, in.oo, no, no) && H.shape(nb, in.oo, no, no)
         && m_dot.need(kParts * sizeof(double)) && m_g.need(static_cast<std::size_t>(nb) * no * sizeof(float));
+    if (resident) {
+        for (Mat* m : { &SCref, &SCcur }) ok = ok && m->shape(nb, in.wide, na, no, sizeof(double));
+        for (Mat* m : { &Eref, &Ecur }) ok = ok && m->shape(nb, in.oo, no, no, sizeof(double));
+    }
     for (Mat* m : { &X, &R, &Z, &D, &AD, &T, &inv, &C }) ok = ok && m->shape(nb, in.near, na, no);
     if (!ok) return refuse("not enough device memory for the blocks");
-    auto up = [&](const Mat& m, const float* const* col, const int* nr, const int* nc) { return transfer(m, nb, col, nullptr, nr, nc); };
-    ok = up(F, in.F, in.nao, in.nao) && (have_S || up(S, in.S, in.nao, in.nao)) && up(SC, in.SC, in.nao, in.no) && (have_U || up(U, in.U, in.nao, in.nao));
+    m_ints_first.assign(in.ints.first, in.ints.first + nb + 1);
+    m_ints_row.assign(in.ints.row, in.ints.row + in.ints.first[nb]);
+    auto up = [&](const Mat& m, const float* const* col, const int* nr, const int* nc) { return transfer<float>(m, nb, col, nullptr, nr, nc); };
+    ok = up(F, in.F, in.nao, in.nao) && (have_S || up(S, in.S, in.nao, in.nao)) && (have_U || up(U, in.U, in.nao, in.nao));
+    if (!resident) ok = ok && up(SC, in.SC, in.nao, in.no);
+    else {
+        if (!have_state) {
+            if (!in.SC64 || !in.E) return refuse("the device has lost the state of the orbitals");
+            ok = ok && transfer<double>(SCref, nb, in.SC64, nullptr, in.nao, in.no) && transfer<double>(Eref, nb, in.E, nullptr, in.no, in.no);
+        } else if (in.take) {   // the state made by the last call becomes the reference
+            std::swap(SCref.data.p, SCcur.data.p); std::swap(SCref.data.cap, SCcur.data.cap);
+            std::swap(Eref.data.p, Ecur.data.p); std::swap(Eref.data.cap, Ecur.data.cap);
+        }
+        if (ok) k_local_float<<<grid(SC.size()), kThreads>>>(SC.data.f(), SCref.d(), 1.0f, SC.size());
+    }
     if (in.C) ok = ok && up(C, in.C, in.nao, in.no) && up(Inv, in.Inv, in.no, in.no);
     else ok = ok && up(G, in.G, in.no, in.no) && up(R, in.R, in.nao, in.no);
-    if (ok && in.X0) ok = up(D, in.X0, in.nao, in.no);
+    if (ok && in.X0) {
+        ok = X0m.shape(nb, in.near, na, no) && up(X0m, in.X0, in.nao, in.no);
+        if (ok) cudaMemcpy(D.data.p, X0m.data.p, X0m.size() * sizeof(float), cudaMemcpyDeviceToDevice);
+    }
     if (!ok) return refuse("upload failed");
     lap("pack and upload");
     if (!have_S) {   // patterns, and with them the lists, are those of one geometry
         products(nb);
-        for (Product* p : { &p_fd, &p_sd, &p_scd, &p_sxg, &p_scb, &p_ur, &p_ut, &p_fc, &p_cfc, &p_gi, &p_ib, &p_fci, &p_sch })
+        for (Product* p : { &p_fd, &p_sd, &p_scd, &p_sxg, &p_scb, &p_ur, &p_ut, &p_fc, &p_cfc, &p_gi, &p_ib, &p_fci, &p_sch, &p_sx, &p_xsc, &p_scx, &p_ev, &p_ew })
             if (!p->upload()) return refuse("not enough device memory for the block lists");
         {
             std::vector<Mirror> mirror;
@@ -447,10 +706,32 @@ bool LocalCgCuda::solve(const LocalCgInput& in, LocalCgOutput& out, char* why, i
             cudaMemcpy(m_diag.p, diag.data(), nb * sizeof(long long), cudaMemcpyHostToDevice);
         }
     }
+#ifndef USE_SYCL
+    if (dens && !have_lists) {
+        m_P_lists = 0;
+        const LocalCgPattern up_pattern { m_up_first.data(), m_up_row.data() }, row_pattern { m_row_first.data(), m_row_row.data() };
+        ok = Vlast.shape(nb, in.oo, no, no) && Row1.shape(nb, row_pattern, no, na) && Row2.shape(nb, row_pattern, no, na)
+            && dP.shape(nb, up_pattern, na, na) && Pd.shape(nb, up_pattern, na, na, sizeof(double)) && m_unit.need(nb * sizeof(long long));
+        if (!ok) return refuse("not enough device memory for the density");
+        densityProducts(nb, na, no);
+        for (Product* p : { &p_r1, &p_r2, &p_r3, &p_p1, &p_p2 })
+            if (!p->upload()) return refuse("not enough device memory for the block lists");
+        if (!m_sym.need(m_sym_list.size() * sizeof(Mirror))) return refuse("not enough device memory for the block lists");
+        cudaMemcpy(m_sym.p, m_sym_list.data(), m_sym_list.size() * sizeof(Mirror), cudaMemcpyHostToDevice);
+        std::vector<long long> unit(nb);
+        for (int k = 0; k < nb; ++k) unit[k] = static_cast<long long>(Inv.tile() * Inv.find(k, k));
+        cudaMemcpy(m_unit.p, unit.data(), nb * sizeof(long long), cudaMemcpyHostToDevice);
+        m_P_lists = in.S_id;
+    }
+    if (dens && !have_P) {
+        if (!in.P || !in.Vlast) return refuse("the device has lost the density");
+        if (!transfer<double>(Pd, nb, in.P, nullptr, in.nao, in.nao) || !up(Vlast, in.Vlast, in.no, in.no)) return refuse("upload failed");
+    }
+#endif
     lap("block lists");
 #ifdef USE_SYCL
     // the lists stay for a geometry, the tiles behind them (S C, C, U) do not: transpose them again
-    for (Product* p : { &p_scd, &p_cfc, &p_ur }) p->turned = false;
+    for (Product* p : { &p_scd, &p_cfc, &p_ur, &p_xsc, &p_scx }) p->turned = false;
 #endif
     if (in.C && !residual(nb, na, no)) return refuse("block product failed");
     m_S_id = in.S_id; m_U_id = in.U_id;
@@ -494,9 +775,24 @@ bool LocalCgCuda::solve(const LocalCgInput& in, LocalCgOutput& out, char* why, i
     lap("steps");
     out.steps = it;
     out.rz = rz;
-    if (!transfer(X, nb, nullptr, out.X, in.nao, in.no)) return refuse("download failed");
+    if (resident) {
+        if (!update(na, no, out.emax)) return refuse("block product failed");
+        lap("metric");
+        if (!transfer<float>(Inv, nb, nullptr, out.V, in.no, in.no)) return refuse("download failed");
+    }
+#ifndef USE_SYCL
+    if (dens && out.emax < in.metric_limit) {
+        if (!density(nb, na, no, in.X0 != nullptr)) return refuse("block product failed");
+        lap("density");
+        if (!transfer<double>(Pd, nb, nullptr, out.P, in.nao, in.nao)) return refuse("download failed");
+        out.density = true;
+        m_P_state = in.state_id;
+    }
+#endif
+    if (!transfer<float>(X, nb, nullptr, out.X, in.nao, in.no)) return refuse("download failed");
     lap("download");
     if (cudaGetLastError() != cudaSuccess) return refuse("device error");
+    m_state = in.state_id;
     return true;
 }
 

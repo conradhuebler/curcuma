@@ -185,6 +185,8 @@ Stand.
 
 ## 2. Leistung
 
+- **`xtb_fp64_refine_*` rot auf i9-10980XE mit MKL** (02.01.2027, n=10, auch auf `devel/methods` b29f84f9 ohne CUDA): zwei gleiche CPU-Läufe weichen
+  im Gradienten um 1e-16 bis 3e-15 ab, der Test verlangt bitgleich. Ursache offen.
 - **`pbc_xtb_gpu_parity`, `gfnff_gpu_tuned_ab_{small,large}` rot auf A4500** (29.12.2026, auch ohne die CUDA-Änderungen): gfn2, 216 Wasser: Paarkerne an |dE| über 1e-8 Eh, aus: Virial über 1e-7 Eh. Ursache offen.
 - **`xtb_fp64_refine_*` (10), `cli_deltaml_03-05` rot im `release/`-Bau** (29.12.2026, i9-10980XE, auch 12f8b627 ohne Änderungen): mit USE_MARCH_NATIVE, USE_AVX2/512, USE_GFNFF_FAST_EXP an; `deltaml` ohne sie grün, ebenso refine.
 - **`local` auf CUDA: weitere Teile aufs Gerät** (2026-12-30): Orthonormalisierung und Dichte rechnen auf der CPU (FP32 nur inkrementell genau genug; lohnt auf der Karte erst mit dort gehaltenem FP64-Stand); offen: Test für den Gerätepfad, MD, geladene Systeme, mehrere Karten - [SQM_LOCAL_DENSITY](docs/SQM_LOCAL_DENSITY_2026-12.md#correction-steps-on-an-nvidia-gpu-dec-30-2026)

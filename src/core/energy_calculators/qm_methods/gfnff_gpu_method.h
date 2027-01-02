@@ -63,7 +63,7 @@ struct GFNFFCudaBackend {
     /// since Dec 24, 2026 (before: the FP64 column split, which ignored the FP32 request).
     static constexpr bool has_fp32_tile_split = true;
     /// Claude Generated (Dec 2026): EEQ matrix of the projected PCG as packed lower triangle (EEQSolverGPU ctor). On CUDA
-    /// since Jan 1, 2027: same results to 1e-12, 4419 -> 2629 MiB and 13 % less MD time at 21960 atoms (docs/GFNFF_SYCL.md).
+    /// since Jan 1, 2027: same results to 2e-12, 4419 -> 2629 MiB and 13 % less MD time at 21960 atoms (docs/GFNFF_SYCL.md).
     static constexpr bool eeq_packed_matrix = true;
     /// G3 (Dec 2026, Claude Generated): -gfnff.cuda_eeq_fp32, FP32 storage of the projected-PCG matrix (EEQSolverGPU ctor).
     static constexpr bool has_eeq_fp32_matrix = true;
