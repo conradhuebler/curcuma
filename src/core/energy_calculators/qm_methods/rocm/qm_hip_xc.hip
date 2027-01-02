@@ -15,6 +15,11 @@
 // qm_xc_kernels.h, qm_xc_spin_kernels.h, qm_xc_fxc_kernels.h (device math: OCML instead of libdevice, so the device
 // values may differ from glibc and from CUDA by an ulp). File names below refer to the CUDA originals.
 //
+// Opt-in levers ported from cuda/qm_gpu_xc.cu (Claude Generated, Jan 2027; every one off by default on ROCm, docs/QM_ROCM.md):
+// orbital products (CURCUMA_QM_GPU_XC_ORB=1; CUDA: on unless =0; factor from the host density or from the resident loop of
+// rocm/qm_hip_scf.hip), AO values kept between the builds (-qm.gpu_xc_ao_cache), FP32 products in the early SCF steps
+// (-qm.gpu_xc_fp32 on) and incremental builds (-qm.gpu_xc_incremental); the last three on the AO screening path only.
+//
 // Original (CUDA) description, Claude Generated (Oct 2026, GPU KS-DFT G1/G3 of docs/QM_GPU_ROADMAP.md section 4).
 //
 // Device version of qmxc::buildVxc, qmxc::buildXCGradient and qmgrid::gridWeightGradient (formulas: qm_xc.h,
@@ -84,6 +89,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -185,7 +191,8 @@ __global__ void densityXCKernel(const double* __restrict__ ao, const double* __r
                                 int begin, const double* __restrict__ wgt, DevTerms terms, int gga, double rho_min,
                                 int mode, double* __restrict__ c0, double* __restrict__ cx, double* __restrict__ cy,
                                 double* __restrict__ cz, double* __restrict__ exw, double* __restrict__ ecw,
-                                double* __restrict__ ne, double* __restrict__ used, double* __restrict__ edens)
+                                double* __restrict__ ne, double* __restrict__ used, double* __restrict__ edens,
+                                double* __restrict__ ref, int npts, int incr)
 {
     const int q = blockIdx.x * blockDim.x + threadIdx.x;
     if (q >= count) return;
@@ -204,10 +211,25 @@ __global__ void densityXCKernel(const double* __restrict__ ao, const double* __r
     gx *= 2.0;
     gy *= 2.0;
     gz *= 2.0;
+    // Claude Generated (Jan 2027, port of the CUDA incremental V_xc): ref = 8 arrays of npts (rho, d rho, c0, cj);
+    // incr adds the reference density to that of dP and returns c - c_ref. ref == nullptr: the former kernel.
+    const int p = begin + q;
+    const size_t N = (size_t)npts;
+    if (ref) {
+        if (incr) {
+            rho += ref[p];
+            gx += ref[N + p];
+            gy += ref[2 * N + p];
+            gz += ref[3 * N + p];
+        }
+        ref[p] = rho;
+        ref[N + p] = gx;
+        ref[2 * N + p] = gy;
+        ref[3 * N + p] = gz;
+    }
     const double sigma = gx * gx + gy * gy + gz * gz;
     double ex = 0.0, ec = 0.0, vr = 0.0, vs = 0.0;
     const bool ok = qmxc::kern::evaluatePoint(terms.t, terms.n, gga != 0, rho_min, rho, sigma, ex, ec, vr, vs);
-    const int p = begin + q;
     const double w = wgt[p];
     const double wv = w * vr;
     ne[p] = w * rho;
@@ -220,6 +242,20 @@ __global__ void densityXCKernel(const double* __restrict__ ao, const double* __r
         cx[q] = w2s * gx;
         cy[q] = w2s * gy;
         cz[q] = w2s * gz;
+        if (ref) {
+            double* rc = ref + 4 * N;
+            const double o0 = rc[p], o1 = rc[N + p], o2 = rc[2 * N + p], o3 = rc[3 * N + p];
+            rc[p] = c0[q];
+            rc[N + p] = cx[q];
+            rc[2 * N + p] = cy[q];
+            rc[3 * N + p] = cz[q];
+            if (incr) {
+                c0[q] -= o0;
+                cx[q] -= o1;
+                cy[q] -= o2;
+                cz[q] -= o3;
+            }
+        }
     } else {
         c0[q] = wv;
         cx[q] = ok && gga ? w2s * gx : 0.0;
@@ -398,6 +434,91 @@ __global__ void gradColKernel(const double* __restrict__ ao, const double* __res
         const int mg = idx ? idx[m] : m;
         for (int k = 0; k < 3; ++k) gfun[3 * mg + k] += sh[k][0];
     }
+}
+
+// Claude Generated (Jan 2027): helpers of the four opt-in V_xc levers ported from cuda/qm_gpu_xc.cu (orbital products,
+// AO cache, FP32 phase, incremental builds); same kernels as there.
+
+/// Orbital products: Wg(i, j) = Wf(idx[i], j), ns x r column-major from Wf (n x r column-major).
+__global__ void gatherRowsKernel(const double* __restrict__ Wf, int n, const int* __restrict__ idx, int ns, int r,
+                                 double* __restrict__ Wg)
+{
+    const size_t k = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (k >= (size_t)ns * r) return;
+    const int i = (int)(k % ns), j = (int)(k / ns);
+    Wg[k] = Wf[(size_t)idx[i] + (size_t)j * n];
+}
+
+/// Wf = s C (n x r, column-major); also a plain device copy (s = 1).
+__global__ void scaleCopyKernel(const double* __restrict__ C, double s, double* __restrict__ Wf, long long count)
+{
+    const long long k = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (k < count) Wf[k] = s * C[k];
+}
+
+/// out = a + s b, element-wise.
+__global__ void addScaledKernel(const double* __restrict__ a, const double* __restrict__ b, double s, double* out,
+                                long long count)
+{
+    const long long k = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (k < count) out[k] = a[k] + s * b[k];
+}
+
+/// b[k] = a[k] (FP64 <-> FP32), k < count.
+template <typename A, typename Bt>
+__global__ void castKernel(const A* __restrict__ a, Bt* __restrict__ b, long long count)
+{
+    const long long k = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (k < count) b[k] = (Bt)a[k];
+}
+
+/// Rank factor of a symmetric positive semidefinite P (row-major n x n): P = W W^T by pivoted Cholesky on the largest
+/// remaining diagonal element, W (n x r, column-major) with r ~ n_occ. False when r would reach rmax or the factor does not
+/// reproduce P to 1e-11 (indefinite P): the caller keeps the full products. Same method as factorDensityRankHost of
+/// cuda/qm_gpu_xc.cu and qmxc::factorDensityRank (qm_xc.cpp).
+static bool factorDensityRankHost(const double* P, int n, int rmax, std::vector<double>& W, int& r)
+{
+    std::vector<double> diag(n);
+    double dmax = 0.0;
+    for (int i = 0; i < n; ++i) {
+        diag[i] = P[(size_t)i * n + i];
+        dmax = std::max(dmax, diag[i]);
+    }
+    if (!(dmax > 0.0)) return false;
+    W.assign((size_t)n * rmax, 0.0);
+    r = 0;
+    std::vector<double> col(n);
+    while (r < rmax) {
+        int p = 0;
+        for (int i = 1; i < n; ++i)
+            if (diag[i] > diag[p]) p = i;
+        const double dp = diag[p];
+        if (dp <= 1.0e-13 * dmax) break;
+        for (int i = 0; i < n; ++i) col[i] = P[(size_t)i * n + p];
+        for (int k = 0; k < r; ++k) {
+            const double lp = W[(size_t)k * n + p];
+            const double* Lk = &W[(size_t)k * n];
+            for (int i = 0; i < n; ++i) col[i] -= Lk[i] * lp;
+        }
+        const double piv = std::sqrt(dp);
+        double* Lr = &W[(size_t)r * n];
+        for (int i = 0; i < n; ++i) {
+            Lr[i] = col[i] / piv;
+            diag[i] -= Lr[i] * Lr[i];
+        }
+        diag[p] = 0.0;
+        ++r;
+    }
+    if (r >= rmax) return false;
+    double pmax = 1.0, res = 0.0;
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j <= i; ++j) {
+            double a = 0.0;
+            for (int k = 0; k < r; ++k) a += W[(size_t)k * n + i] * W[(size_t)k * n + j];
+            res = std::max(res, std::abs(a - P[(size_t)i * n + j]));
+            pmax = std::max(pmax, std::abs(P[(size_t)i * n + j]));
+        }
+    return res <= 1.0e-11 * pmax;
 }
 
 /// AO screening: Ps(i, j) = P(idx[i], idx[j]) (ns x ns, column-major; P n x n symmetric).
@@ -873,6 +994,7 @@ class QmGpuXCHip final : public qmint::QMGpuXC {
 public:
     ~QmGpuXCHip() override
     {
+        dropAOCache();
         for (void* p : m_owned) (void)hipFree(p);
         qmhip::destroyBlas(m_blas);
     }
@@ -889,6 +1011,9 @@ public:
         m_mgga = s.mgga;
         m_fxc = s.fxc;
         m_spin = s.spin;
+        m_max_device_mb = s.max_device_mb;
+        m_cache_share = s.ao_cache_share;  // Claude Generated (Jan 2027): -qm.gpu_xc_ao_cache (0 = off, the ROCm default)
+        m_incr_thr = s.incremental;        // Claude Generated (Jan 2027): -qm.gpu_xc_incremental (0 = off)
         if (m_nbf <= 0 || m_npts <= 0 || m_na <= 0) { why = "empty grid or basis"; return false; }
         if (m_spin && (m_mgga || m_fxc || s.screen_nblocks > 0)) {
             why = "open-shell XC setup with a meta-GGA, the double-hybrid buffers or AO screening (not implemented)";
@@ -971,6 +1096,7 @@ public:
         }
         m_B = (int)B;
         const size_t plane = (size_t)m_B * ncol;
+        m_xcol = (int)ncol;
         ok = alloc(&m_ao, plane * m_nder) && alloc(&m_X, plane * nxp) && alloc(&m_Y, plane * nxp) && alloc(&m_ZP, plane)
             && alloc(&m_c0, (size_t)m_B) && alloc(&m_cx, (size_t)m_B) && alloc(&m_cy, (size_t)m_B) && alloc(&m_cz, (size_t)m_B)
             && alloc(&m_spoint, 3 * np) && (!m_mgga || alloc(&m_ct, (size_t)m_B));
@@ -1002,26 +1128,119 @@ public:
     {
         const size_t bytes = (size_t)m_nbf * m_nbf * sizeof(double);
         if (hipMemcpy(m_P, P, bytes, hipMemcpyHostToDevice) != hipSuccess) return false;
+        m_factor_r = 0;
+        prepareOrbitalProducts(P);
+        struct OrbOff { int& r; ~OrbOff() { r = 0; } } orb_off { m_orb_r };
         if (!vxcDevice(m_P, m_V, out)) return false;
         return hipMemcpy(V, m_V, bytes, hipMemcpyDeviceToHost) == hipSuccess;
+    }
+
+    /// Orbital products (port of cuda/qm_gpu_xc.cu, Jan 2027; on ROCm opt-in with CURCUMA_QM_GPU_XC_ORB=1, CUDA has them
+    /// on by default): from the host density P = W W^T (rank r ~ n_occ) the forward products run as [phi, d_k phi] W
+    /// (n x r) instead of [phi, d_k phi] P (n x n); LDA/GGA use the factor for X only, X = (phi W) W^T. Equal to the P
+    /// form to rounding. The resident loop hands its factor over instead (setOrbitalFactor). Claude Generated.
+    void prepareOrbitalProducts(const double* P)
+    {
+        m_orb_r = 0;
+        if (!orbitalsOn() || (m_mgga && m_low) || m_fxc || m_spin) return;
+        const int n = m_nbf;
+        const int rmax = (3 * n) / 5;
+        std::vector<double> W;
+        int r = 0;
+        if (rmax < 8 || !factorDensityRankHost(P, n, rmax, W, r)) return;
+        if (r > m_xcol) return;  // the orbital planes must fit the X buffer (screened groups keep fewer columns)
+        if (!m_Wf && (!alloc(&m_Wf, (size_t)n * rmax) || !alloc(&m_Wg, (size_t)n * rmax))) return;
+        if (hipMemcpy(m_Wf, W.data(), (size_t)n * r * sizeof(double), hipMemcpyHostToDevice) != hipSuccess) return;
+        m_orb_r = r;
+        m_orb_rmax = rmax;
+    }
+
+    /// The density of the NEXT vxcDevice call is P = (s C)(s C)^T, C = n x r occupied orbitals on the device (column-major),
+    /// from the resident SCF loop (rocm/qm_hip_scf.hip). Claude Generated (Jan 2027, port).
+    void setOrbitalFactor(const double* dC, int r, double s) override
+    {
+        m_factor_r = 0;
+        const int n = m_nbf;
+        const int rmax = (3 * n) / 5;
+        if (!orbitalsOn() || m_fxc || m_spin || r < 1 || r >= rmax || r > m_xcol) return;
+        if (!m_Wf && (!alloc(&m_Wf, (size_t)n * rmax) || !alloc(&m_Wg, (size_t)n * rmax))) return;
+        const long long count = (long long)n * r;
+        scaleCopyKernel<<<g1((size_t)count), 256>>>(dC, s, m_Wf, count);
+        if (hipGetLastError() != hipSuccess) return;
+        m_factor_r = r;
+        m_orb_rmax = rmax;
+    }
+
+    /// Buffers of the incremental V_xc; false (full builds) if the card has no room. Claude Generated (Jan 2027, port).
+    bool allocRef()
+    {
+        if (m_ref) return true;
+        const size_t n2 = (size_t)m_nbf * m_nbf;
+        double* ref = nullptr;
+        if (!alloc(&m_Wref, n2) || !alloc(&m_Pref, n2) || !alloc(&m_D, n2) || !alloc(&ref, 8 * (size_t)m_npts)) return false;
+        m_ref = ref;
+        return true;
+    }
+
+    /// ROCm switch of the orbital products: CURCUMA_QM_GPU_XC_ORB=1 (default off; the plugin setup has no field for it).
+    static bool orbitalsOn()
+    {
+        static const bool on = [] { const char* e = std::getenv("CURCUMA_QM_GPU_XC_ORB"); return e && e[0] == '1'; }();
+        return on;
+    }
+
+    /// Whether a block of ns functions takes the orbital products: meta-GGA 4 r columns against 4 ns (kept below 0.6 ns,
+    /// as the host), LDA/GGA X = (phi W) W^T with 2 r ns against ns^2.
+    bool useOrbitals(int ns, int mode) const
+    {
+        if (m_orb_r <= 0 || mode != 0) return false;
+        return m_mgga ? !m_low && 5 * m_orb_r < 3 * ns : 2 * m_orb_r < ns;
     }
 
     bool vxcDevice(const double* dP, double* dV, qmint::QMGpuXCScalars& out) override
     {
         const auto t0 = std::chrono::steady_clock::now();
+        if (m_factor_r > 0) m_orb_r = m_factor_r;
+        struct FactorOff { int &r, &f; bool own; ~FactorOff() { if (own) r = 0; f = 0; } } factor_off { m_orb_r, m_factor_r, m_factor_r > 0 };
+        if (m_orb_r > 0) ++m_norb;
         const int n = m_nbf;
         const int deriv = m_gga ? 1 : 0;
         const double one = 1.0, zero = 0.0;
+        // Claude Generated (Jan 2027, port of the CUDA incremental V_xc, -qm.gpu_xc_incremental <max |dP|>, 0: off): an FP64
+        // build keeps rho, grad rho, the coefficients, P and W; later builds form W_ref + phi^T dY with the products of
+        // dP = P - P_ref and dY in FP32 (density sums, functional and energy stay FP64).
+        const double* P_in = dP;
+        const bool ref_build = m_incr_thr > 0.0 && !m_low && !m_mgga && !m_fxc && !m_spin && !m_groups.empty() && allocRef();
+        bool incr = false;
+        if (ref_build && m_ref_valid) {
+            addScaledKernel<<<g1((size_t)n * n), 256>>>(dP, m_Pref, -1.0, m_D, (long long)n * n);
+            m_hD.resize((size_t)n * n);
+            if (hipMemcpy(m_hD.data(), m_D, m_hD.size() * sizeof(double), hipMemcpyDeviceToHost) != hipSuccess) return false;
+            double dmax = 0.0;
+            for (double v : m_hD) dmax = std::max(dmax, std::abs(v));
+            incr = dmax < m_incr_thr && setFP32(true);
+            if (incr) {
+                dP = m_D;
+                m_orb_r = 0;  // dP has no low-rank factor
+            }
+        }
+        struct RefOff { double*& ref; int& incr; bool& low; bool was; ~RefOff() { ref = nullptr; incr = 0; low = was; } }
+            ref_off { m_ref_now, m_incr, m_low, m_low && !incr };
+        m_ref_now = ref_build ? m_ref : nullptr;
+        m_incr = incr ? 1 : 0;
         if (!m_groups.empty()) {  // AO screening
             if (!clearPointArrays() || hipMemsetAsync(m_W, 0, (size_t)n * n * sizeof(double), 0) != hipSuccess) return false;
-            for (const Group& g : m_groups) {
+            planAOCache(deriv > 0 ? 4 : 1);
+            struct Restore { double*& p; double* v; ~Restore() { p = v; } } restore { m_ao, m_ao };
+            for (Group& g : m_groups) {
                 if (g.ns == 0) continue;
-                if (!groupDensity(dP, g, deriv, 0)) return false;
+                m_ao = g.cache ? g.cache : restore.v;
+                if (!groupDensity(dP, g, deriv, 0, g.cached)) return false;
+                g.cached = g.cache != nullptr;
                 combineKernel<<<g1((size_t)m_B * g.ns), 256>>>(m_ao, g.ns, m_B, g.count, m_gga, m_c0, m_cx, m_cy, m_cz, m_Y);
                 if (m_mgga) {
                     if (!metaVxcProduct(g.ns, g.count, m_Ws, false)) return false;
-                } else if (qmhip::gemm(m_blas, qmhip::OP_T, qmhip::OP_N, g.ns, g.ns, g.count, &one, m_ao, m_B, m_Y, m_B, &zero,
-                                       m_Ws, g.ns) != rocblas_status_success)
+                } else if (!blockProduct(qmhip::OP_T, g.ns, g.ns, g.count, m_ao, m_Y, m_B, 1, m_Ws, g.ns))
                     return false;
                 scatterAddKernel<<<g1((size_t)g.ns * g.ns), 256>>>(m_Ws, g.ns, m_g_idx + g.idx_off, n, m_W);
                 profile(3);
@@ -1039,10 +1258,22 @@ public:
                 return false;
             profile(3);
         }
-        symmetrizeKernel<<<g1((size_t)n * n), 256>>>(m_W, dV, n);  // V = W + W^T (CPU: V += X + X^T per block)
+        const double* W = m_W;
+        if (ref_build) {
+            if (incr) {
+                addScaledKernel<<<g1((size_t)n * n), 256>>>(m_Wref, m_W, 1.0, m_Wref, (long long)n * n);
+                W = m_Wref;
+                ++m_nincr;
+            } else
+                scaleCopyKernel<<<g1((size_t)n * n), 256>>>(m_W, 1.0, m_Wref, (long long)n * n);
+            scaleCopyKernel<<<g1((size_t)n * n), 256>>>(P_in, 1.0, m_Pref, (long long)n * n);
+            m_ref_valid = true;
+        }
+        symmetrizeKernel<<<g1((size_t)n * n), 256>>>(W, dV, n);  // V = W + W^T (CPU: V += X + X^T per block)
         if (!energySums(out)) return false;
         profile(4);
         ++m_nvxc;
+        if (m_low) ++m_nlow;
         m_t_vxc += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         return hipGetLastError() == hipSuccess;
     }
@@ -1056,6 +1287,7 @@ public:
         (void)hipMemsetAsync(m_gfun, 0, 3 * (size_t)n * sizeof(double), 0);
         const int deriv = m_gga ? 2 : 1;
         const double one = 1.0, zero = 0.0;
+        dropAOCache();  // the gradient needs more AO planes than the cache holds
         if (!m_groups.empty()) {  // AO screening
             if (!clearPointArrays()) return false;
             for (const Group& g : m_groups) {
@@ -1122,6 +1354,18 @@ public:
         return hipGetLastError() == hipSuccess;
     }
 
+    /// FP32 phase of the SCF (-qm.gpu_xc_fp32 on; ROCm auto = off): the matrix products of V_xc in FP32 while the host
+    /// says so; AO screening only. Claude Generated (Jan 2027, port of cuda/qm_gpu_xc.cu).
+    bool setFP32(bool on) override
+    {
+        m_low = false;
+        if (!on || m_groups.empty()) return false;
+        const size_t plane = std::max((size_t)m_B, (size_t)m_sub_max) * m_sub_max;
+        if (!m_fA && !(alloc(&m_fA, plane) && alloc(&m_fB, plane) && alloc(&m_fC, plane))) return false;
+        m_low = m_fA && m_fB && m_fC;
+        return m_low;
+    }
+
     std::string stats() const override
     {
         char buf[320];
@@ -1141,6 +1385,14 @@ public:
             std::snprintf(sc, sizeof sc, "; AO screening: %d groups (<= %d points), %.1f %% of the functions kept on average",
                           (int)m_groups.size(), m_group_max, 100.0 * m_kept_frac);
             out += sc;
+        }
+        if (m_nlow > 0) out += "; " + std::to_string(m_nlow) + " builds with FP32 products";
+        if (m_nincr > 0) out += "; " + std::to_string(m_nincr) + " incremental builds";
+        if (m_norb > 0) out += "; " + std::to_string(m_norb) + " builds with an orbital factor";
+        if (m_cache_groups > 0) {
+            char ca[96];
+            std::snprintf(ca, sizeof ca, "; AO values of %d groups kept (%.1f MB)", m_cache_groups, m_cache_bytes / 1.0e6);
+            out += ca;
         }
         if (m_wgrad_waves > 0) {
             char wg[160];
@@ -1366,7 +1618,74 @@ private:
     struct Group {
         int begin = 0, count = 0, ns = 0, nsh = 0, sh_off = 0, idx_off = 0;
         int nblk = 0, bstart_off = 0, mask_off = 0;  // host blocks of the group, their starts, shell masks
+        double* cache = nullptr;                     // AO values of the V_xc builds kept on the device (planAOCache)
+        bool cached = false;                         // ... and already computed
     };
+
+    /// The grid does not move during an SCF, so the AO values of a group are the same in every V_xc build. Keep them for as many
+    /// groups as fit into the share ao_cache_share of the free device memory (and into -qm.gpu_xc_max_memory_mb); the others are
+    /// evaluated per build as before. Same values, same results. Planned at the first build; freed by dropAOCache() before the
+    /// gradient. Claude Generated (Jan 2027, port of cuda/qm_gpu_xc.cu).
+    void planAOCache(int nder)
+    {
+        if (m_cache_planned) return;
+        m_cache_planned = true;
+        if (!(m_cache_share > 0.0)) return;
+        size_t free_b = 0, total_b = 0;
+        (void)hipMemGetInfo(&free_b, &total_b);
+        double budget = m_cache_share * (double)free_b;
+        if (m_max_device_mb > 0.0) budget = std::min(budget, m_max_device_mb * 1.0e6 - (double)m_bytes);
+        size_t count = 0, ng = 0;
+        for (const Group& g : m_groups) {
+            const size_t c = (size_t)g.ns * m_B * nder;
+            if ((double)(count + c) * sizeof(double) > budget) break;
+            count += c;
+            ++ng;
+        }
+        if (count == 0 || hipMalloc(&m_ao_cache, count * sizeof(double)) != hipSuccess) { m_ao_cache = nullptr; return; }
+        m_cache_bytes = count * sizeof(double);
+        m_cache_groups = (int)ng;
+        double* q = m_ao_cache;
+        for (size_t k = 0; k < ng; ++k) {
+            m_groups[k].cache = q;
+            q += (size_t)m_groups[k].ns * m_B * nder;
+        }
+    }
+
+    void dropAOCache()
+    {
+        if (m_ao_cache) (void)hipFree(m_ao_cache);
+        m_ao_cache = nullptr;
+        for (Group& g : m_groups) g.cache = nullptr, g.cached = false;
+    }
+
+    /// The two products of a V_xc block, C = A B (op N: A = nk planes of phi, m_B x k; B = P, k x k) or C = A^T B (op T:
+    /// A = phi, B = Y, both m_B x k). In the FP32 phase of the SCF (setFP32) the factors are rounded to FP32, multiplied
+    /// and the product widened: the density, the functional and all sums stay FP64. Claude Generated (Jan 2027, port).
+    bool blockProduct(rocblas_operation op, int m, int n, int k, const double* A, const double* B, int ldb, int nk, double* C, int ldc,
+                      rocblas_operation opB = qmhip::OP_N)
+    {
+        const double one = 1.0, zero = 0.0;
+        const size_t plane = (size_t)m_B * n;
+        if (!m_low) {
+            for (int s = 0; s < nk; ++s)
+                if (qmhip::gemm(m_blas, op, opB, m, n, k, &one, A + s * plane, m_B, B, ldb, &zero, C + s * plane, ldc)
+                    != rocblas_status_success)
+                    return false;
+            return true;
+        }
+        const float onef = 1.0f, zerof = 0.0f;
+        const size_t nB = (size_t)ldb * (opB == qmhip::OP_N ? n : k), nC = (size_t)ldc * n;
+        const size_t nA = (size_t)m_B * (op == qmhip::OP_N ? k : m);
+        castKernel<double, float><<<g1(nB), 256>>>(B, m_fB, (long long)nB);
+        for (int s = 0; s < nk; ++s) {
+            castKernel<double, float><<<g1(nA), 256>>>(A + s * plane, m_fA, (long long)nA);
+            if (qmhip::gemm(m_blas, op, opB, m, n, k, &onef, m_fA, m_B, m_fB, ldb, &zerof, m_fC, ldc) != rocblas_status_success)
+                return false;
+            castKernel<float, double><<<g1(nC), 256>>>(m_fC, C + s * plane, (long long)nC);
+        }
+        return true;
+    }
 
     /// Groups of <= target points from the host blocks (union of their shell lists, ascending). Claude Generated.
     bool buildGroups(const qmint::QMGpuXCSetup& s, std::string& why)
@@ -1443,23 +1762,33 @@ private:
     }
 
     /// AO screening: AO values of the kept shells of group g, P_SS (m_Ps), X = phi_S P_SS, per-point functional.
-    bool groupDensity(const double* dP, const Group& g, int deriv, int mode)
+    /// have_ao: m_ao already holds the values of this group (AO cache).
+    bool groupDensity(const double* dP, const Group& g, int deriv, int mode, bool have_ao = false)
     {
-        const double one = 1.0, zero = 0.0;
         profile(-1);
-        aoKernel<<<dim3(g1(g.count, 128), g.nsh), 128>>>(m_sh, m_pts, g.begin, g.count, deriv, g.ns, m_B, m_ao,
-                                                         m_g_shells + g.sh_off, m_g_cols + g.sh_off, m_g_bstart + g.bstart_off,
-                                                         m_g_mask + g.mask_off, g.nblk);
-        gatherKernel<<<g1((size_t)g.ns * g.ns), 256>>>(dP, m_nbf, m_g_idx + g.idx_off, g.ns, m_Ps);
+        if (!have_ao)
+            aoKernel<<<dim3(g1(g.count, 128), g.nsh), 128>>>(m_sh, m_pts, g.begin, g.count, deriv, g.ns, m_B, m_ao,
+                                                             m_g_shells + g.sh_off, m_g_cols + g.sh_off, m_g_bstart + g.bstart_off,
+                                                             m_g_mask + g.mask_off, g.nblk);
+        const bool orb = useOrbitals(g.ns, mode);
+        if (orb)
+            m_orb_idx = m_g_idx + g.idx_off;
+        else
+            gatherKernel<<<g1((size_t)g.ns * g.ns), 256>>>(dP, m_nbf, m_g_idx + g.idx_off, g.ns, m_Ps);
         if (hipGetLastError() != hipSuccess) return false;
         profile(0);
         if (m_mgga) return metaDensity(m_Ps, g.ns, g.begin, g.count, mode);
-        if (qmhip::gemm(m_blas, qmhip::OP_N, qmhip::OP_N, g.count, g.ns, g.ns, &one, m_ao, m_B, m_Ps, g.ns, &zero, m_X, m_B)
-            != rocblas_status_success)
+        if (orb) {  // X = (phi Wg) Wg^T; m_Y is free until combineKernel
+            gatherRowsKernel<<<g1((size_t)g.ns * m_orb_r), 256>>>(m_Wf, m_nbf, m_orb_idx, g.ns, m_orb_r, m_Wg);
+            if (hipGetLastError() != hipSuccess || !blockProduct(qmhip::OP_N, g.count, m_orb_r, g.ns, m_ao, m_Wg, g.ns, 1, m_Y, m_B)
+                || !blockProduct(qmhip::OP_N, g.count, g.ns, m_orb_r, m_Y, m_Wg, g.ns, 1, m_X, m_B, qmhip::OP_T))
+                return false;
+        } else if (!blockProduct(qmhip::OP_N, g.count, g.ns, g.ns, m_ao, m_Ps, g.ns, 1, m_X, m_B))
             return false;
         profile(1);
         densityXCKernel<<<g1(g.count, 128), 128>>>(m_ao, m_X, g.ns, m_B, g.count, g.begin, m_w, m_terms, m_gga, m_rho_min, mode,
-                                                   m_c0, m_cx, m_cy, m_cz, m_exw, m_ecw, m_ne, m_used, m_edens);
+                                                   m_c0, m_cx, m_cy, m_cz, m_exw, m_ecw, m_ne, m_used, m_edens,
+                                                   mode == 0 ? m_ref_now : nullptr, m_npts, m_incr);
         profile(2);
         return hipGetLastError() == hipSuccess;
     }
@@ -1480,7 +1809,7 @@ private:
             return false;
         profile(1);
         densityXCKernel<<<g1(count, 128), 128>>>(m_ao, m_X, n, m_B, count, begin, m_w, m_terms, m_gga, m_rho_min, mode, m_c0,
-                                                 m_cx, m_cy, m_cz, m_exw, m_ecw, m_ne, m_used, m_edens);
+                                                 m_cx, m_cy, m_cz, m_exw, m_ecw, m_ne, m_used, m_edens, nullptr, 0, 0);
         profile(2);
         return hipGetLastError() == hipSuccess;
     }
@@ -1552,8 +1881,28 @@ private:
     {
         const double one = 1.0, zero = 0.0;
         const long long plane = (long long)ns * m_B;
-        if (qmhip::gemmStridedBatched(m_blas, qmhip::OP_N, qmhip::OP_N, count, ns, ns, &one, m_ao, m_B, plane, P, ns, 0, &zero,
-                                      m_X, m_B, plane, 4) != rocblas_status_success)
+        if (useOrbitals(ns, mode)) {  // orbital products (Jan 2027 port): Psi = [phi, d_k phi] Wg, r columns per plane
+            const int r = m_orb_r;
+            const double* Wg = nullptr;
+            if (ns == m_nbf && m_groups.empty())
+                Wg = m_Wf;
+            else {
+                gatherRowsKernel<<<g1((size_t)ns * r), 256>>>(m_Wf, m_nbf, m_orb_idx, ns, r, m_Wg);
+                Wg = m_Wg;
+            }
+            if (qmhip::gemmStridedBatched(m_blas, qmhip::OP_N, qmhip::OP_N, count, r, ns, &one, m_ao, m_B, plane, Wg, ns, 0,
+                                          &zero, m_X, m_B, (long long)r * m_B, 4) != rocblas_status_success)
+                return false;
+            profile(1);
+            densityXCMetaKernel<<<g1(count, 128), 128>>>(m_X, m_X, r, m_B, count, begin, m_w, m_terms, m_rho_min, mode, m_c0, m_cx,
+                                                         m_cy, m_cz, m_ct, m_exw, m_ecw, m_ne, m_used, m_edens);
+            profile(2);
+            return hipGetLastError() == hipSuccess;
+        }
+        if (m_low) {  // FP32 phase (Jan 2027 port)
+            if (!blockProduct(qmhip::OP_N, count, ns, ns, m_ao, P, ns, 4, m_X, m_B)) return false;
+        } else if (qmhip::gemmStridedBatched(m_blas, qmhip::OP_N, qmhip::OP_N, count, ns, ns, &one, m_ao, m_B, plane, P, ns, 0,
+                                             &zero, m_X, m_B, plane, 4) != rocblas_status_success)
             return false;
         profile(1);
         densityXCMetaKernel<<<g1(count, 128), 128>>>(m_ao, m_X, ns, m_B, count, begin, m_w, m_terms, m_rho_min, mode, m_c0, m_cx,
@@ -1572,6 +1921,18 @@ private:
         const double one = 1.0, zero = 0.0;
         const size_t plane = (size_t)ns * m_B;
         combineTauKernel<<<g1(3 * plane), 256>>>(m_ao, ns, m_B, count, m_ct, m_Y);
+        if (m_low && !accumulate) {  // FP32 phase (Jan 2027 port): as blockProduct, the four terms summed in FP32
+            const float onef = 1.0f, zerof = 0.0f;
+            for (int k = 0; k < 4; ++k) {
+                castKernel<double, float><<<g1(plane), 256>>>(m_ao + k * plane, m_fA, (long long)plane);
+                castKernel<double, float><<<g1(plane), 256>>>(m_Y + k * plane, m_fB, (long long)plane);
+                if (qmhip::gemm(m_blas, qmhip::OP_T, qmhip::OP_N, ns, ns, count, &onef, m_fA, m_B, m_fB, m_B, k == 0 ? &zerof : &onef,
+                                m_fC, ns) != rocblas_status_success)
+                    return false;
+            }
+            castKernel<float, double><<<g1((size_t)ns * ns), 256>>>(m_fC, Wb, (long long)ns * ns);
+            return hipGetLastError() == hipSuccess;
+        }
         for (int k = 0; k < 4; ++k)
             if (qmhip::gemm(m_blas, qmhip::OP_T, qmhip::OP_N, ns, ns, count, &one, m_ao + k * plane, m_B, m_Y + k * plane, m_B,
                             (k == 0 && !accumulate) ? &zero : &one, Wb, ns) != rocblas_status_success)
@@ -1673,7 +2034,27 @@ private:
            *m_red = nullptr, *m_P = nullptr, *m_V = nullptr, *m_W = nullptr, *m_gfun = nullptr, *m_gpts = nullptr, *m_ao = nullptr,
            *m_X = nullptr, *m_Y = nullptr, *m_ZP = nullptr, *m_c0 = nullptr, *m_cx = nullptr, *m_cy = nullptr, *m_cz = nullptr,
            *m_spoint = nullptr;
-    int m_mgga = 0;          // meta-GGA (WP11 stage 3): m_X has 4 planes, m_ct the per-point v_tau coefficient
+    // Claude Generated (Jan 2027): the four opt-in V_xc levers of cuda/qm_gpu_xc.cu.
+    // orbital products: P = Wf Wf^T, r = m_orb_r columns (0 = off), Wg = gathered rows of one group
+    double *m_Wf = nullptr, *m_Wg = nullptr;
+    int m_orb_r = 0, m_orb_rmax = 0, m_xcol = 0, m_factor_r = 0, m_norb = 0;
+    const int* m_orb_idx = nullptr;
+    // AO cache, FP32 phase
+    double* m_ao_cache = nullptr;
+    size_t m_cache_bytes = 0;
+    int m_cache_groups = 0;
+    bool m_cache_planned = false;
+    double m_cache_share = 0.0, m_max_device_mb = 0.0;
+    float *m_fA = nullptr, *m_fB = nullptr, *m_fC = nullptr;
+    bool m_low = false;
+    int m_nlow = 0;
+    // incremental V_xc: reference per point (8 npts), its W and P, dP; m_ref_now / m_incr are set per build
+    double m_incr_thr = 0.0;
+    double *m_ref = nullptr, *m_ref_now = nullptr, *m_Wref = nullptr, *m_Pref = nullptr, *m_D = nullptr;
+    std::vector<double> m_hD;
+    bool m_ref_valid = false;
+    int m_incr = 0, m_nincr = 0;
+    int m_mgga = 0;         // meta-GGA (WP11 stage 3): m_X has 4 planes, m_ct the per-point v_tau coefficient
     double* m_ct = nullptr;
     // double-hybrid gradient (WP12 stage 3): second density planes, dZ, D or P2 (full and gathered), directional
     // coefficients
