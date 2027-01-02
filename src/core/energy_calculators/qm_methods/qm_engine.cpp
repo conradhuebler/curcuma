@@ -254,6 +254,8 @@ QMEngine::QMEngine(QMFunctional functional, const json& config)
             throw std::invalid_argument(fmt::format("gpu_xc_overlap '{}' is unknown; use off, on or auto", e));
         m_gpu_xc_overlap = e;
     }
+    if (config.contains("gpu_xc_incremental") && config["gpu_xc_incremental"].is_number())  // Claude Generated (Jan 2027)
+        m_gpu_xc_incremental = config["gpu_xc_incremental"].get<double>();
     if (config.contains("gpu_xc_ao_cache") && config["gpu_xc_ao_cache"].is_number())
         m_gpu_xc_ao_cache = std::min(0.9, config["gpu_xc_ao_cache"].get<double>());
     if (config.contains("gpu_scf_min_nbf") && config["gpu_scf_min_nbf"].is_number())

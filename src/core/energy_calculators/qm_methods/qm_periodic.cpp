@@ -3334,7 +3334,7 @@ bool QMEngine::periodicRefusal(bool gradient)
         static bool reported = false;
         if (!reported) {
             reported = true;
-            if (m_gpu != "cuda")
+            if (m_gpu != "cuda" && m_gpu != "sycl")
                 curcuma::reportGpuFallback("qm_pbc", "periodic cell: no " + m_gpu + " device path, everything on the CPU");
             else {
                 if (m_pbc_k_screen <= 0.0)
@@ -3347,12 +3347,13 @@ bool QMEngine::periodicRefusal(bool gradient)
     return true;
 }
 
-// QM_PERIODIC GPU (Claude Generated, Dec 2026): -gpu cuda hands the device to the periodic path; other backends have
+// QM_PERIODIC GPU (Claude Generated, Dec 2026): -gpu cuda|sycl (sycl since Jan 2027, the translated CUDA kernels) hands
+// the device to the periodic path; other backends have
 // no periodic port (their fallback is counted in periodicRefusal).
 void QMEngine::setPeriodicGpuOptions(qmpbc::Options& opt) const
 {
     opt.gpu_backend.clear();
-    if (!gpuRequested() || m_gpu != "cuda") return;
+    if (!gpuRequested() || (m_gpu != "cuda" && m_gpu != "sycl")) return;
     opt.gpu_backend = m_gpu;
     opt.gpu_device = m_gpu_device;
     opt.gpu_emulation = m_gpu_pbc_emulation == "off" ? 0 : m_gpu_pbc_emulation == "on" ? 1 : 2;

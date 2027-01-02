@@ -158,7 +158,7 @@
 // 71 = Dec 30 2026: QMGpuXC::setOrbitalFactor.
 // 72 = Dec 31 2026: xTB local density, correction steps on the device (origin/devel/methods).
 // 73 = Dec 31 2026: QMGpuXCSetup::fp64_emulation.
-// 75 = Jan 2027: taken by the incremental V_xc (feature/qm-sycl-parity, not merged here).
+// 75 = Jan 1 2027: incremental V_xc on the device (-qm.gpu_xc_incremental).
 // 76 = Jan 2 2027: xTB local density, orthonormalisation on the device (LocalCgDevice::residentState, LocalCgInput::state_id, LocalCgOutput::V).
 #define CURCUMA_GPU_PLUGIN_ABI_VERSION 76
 

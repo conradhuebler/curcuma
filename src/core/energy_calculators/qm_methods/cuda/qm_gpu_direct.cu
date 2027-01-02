@@ -382,7 +382,11 @@ public:
         const char* menv = std::getenv("CURCUMA_QM_GPU_DIRECT_MD");
         m_md_all = !(menv && std::strcmp(menv, "large") == 0);
         const char* fenv = std::getenv("CURCUMA_QM_GPU_DIRECT_MD_F");  // diagnostic: 0 = generic kernel for the one-f classes
+#ifdef USE_SYCL
         m_md_f = !(fenv && fenv[0] == '0');
+#else   // CUDA: off unless CURCUMA_QM_GPU_DIRECT_MD_F=1 and built with CURCUMA_CUDA_MD_F
+        m_md_f = fenv && fenv[0] == '1';
+#endif
         if (!(menv && menv[0] == '0') && !m_block_only) {
             size_t mb = 0;
             m_md_ok = qmgpu::mdInit(t, m_d, m_md, m_owned, m_md_why, mb, &m_md_dropped);
@@ -687,7 +691,7 @@ public:
             }
             const bool small = ncomp(LA) * ncomp(LB) * ncomp(LC) * ncomp(LD) <= kThreadKernelMaxNC;
             bool md_f = false;
-#ifdef USE_SYCL   // fixed instances for the classes with one f shell (also in an FP32 phase: FP64)
+#if defined(USE_SYCL) || defined(QM_MD_F)   // fixed instances for the classes with one f shell (also in an FP32 phase: FP64)
             if (fg && m_md_f && m_md_ok && m_md.f_ok) md_f = qmgpu::mdLaunchF(LA, LB, LC, LD, m_d, m_md, src, L.nq, st);
 #endif
             bool md = md_f;
@@ -768,6 +772,7 @@ public:
         }
         out += m_md_ok ? ", large classes: md kernels (Hermite tables " + std::to_string(m_md_bytes / 1000000) + " MB)"
                        : ", large classes: hermite block kernel (md: " + m_md_why + ")";
+        if (m_md_ok && m_md_f && m_md.f_ok) out += ", one-f classes: md kernels";   // Claude Generated (Jan 2027): the test greps this
         if (m_j_builds > 0) {
             std::snprintf(buf, sizeof buf, ", %d of them J only: %.3e primitive contributions, %.1f %% in FP64", m_j_builds, (double)m_j_total,
                           m_j_total > 0 ? 100.0 * (double)m_j_total64 / (double)m_j_total : 0.0);

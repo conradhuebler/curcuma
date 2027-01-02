@@ -6,7 +6,8 @@ the same binary on a cell of reference.json (or reference_ks.json with --ks), en
   --expect-fallback   comma list of GPU fallback categories that MUST be reported (e.g. a device memory cap); every other
                       qm_pbc* category is an error (the device path was expected to run)
   --strict            the -gpu run is made with -gpu_strict true and must stop with exit code 3 (no energy check)
-Exit 77 (ctest SKIP) without libcurcuma_cuda.so next to the binary or without nvidia-smi.
+Exit 77 (ctest SKIP) without the plugin next to the binary (CUDA: or without nvidia-smi); CURCUMA_TEST_GPU=sycl runs it
+on Intel GPUs.
 Claude Generated (Dec 2026). Plain python3.
 """
 import argparse, json, os, re, shutil, subprocess, sys, tempfile
@@ -24,8 +25,10 @@ ap.add_argument("--expect-fallback", default="")
 ap.add_argument("--strict", action="store_true")
 a = ap.parse_args()
 
-if not os.path.exists(os.path.join(os.path.dirname(os.path.abspath(a.curcuma)), "libcurcuma_cuda.so")) or not shutil.which("nvidia-smi"):
-    print("SKIP: no CUDA plugin or device")
+backend = os.environ.get("CURCUMA_TEST_GPU", "cuda")  # cuda | sycl (Jan 2027)
+if not os.path.exists(os.path.join(os.path.dirname(os.path.abspath(a.curcuma)), "libcurcuma_%s.so" % backend)) \
+        or (backend == "cuda" and not shutil.which("nvidia-smi")):
+    print("SKIP: no %s plugin or device" % backend)
     sys.exit(77)
 
 method, extra = a.method, a.extra
@@ -52,7 +55,7 @@ def run(tag, gpu):
     gf = os.path.join(tmp, "g_%s.txt" % tag)
     cmd = [a.curcuma, "-sp", xyz, "-method", method, "-no_bmt", "-verbosity", "2", "-dump_gradient", gf] + TIGHT + extra.split()
     if gpu:
-        cmd += ["-gpu", "cuda"] + (["-gpu_strict", "true"] if a.strict else [])
+        cmd += ["-gpu", backend] + (["-gpu_strict", "true"] if a.strict else [])
     out = subprocess.run(cmd, capture_output=True, text=True, timeout=3000, cwd=tmp)
     txt = re.sub(r"\x1b\[[0-9;]*m", "", out.stdout + out.stderr)
     return out.returncode, txt, gf

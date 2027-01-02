@@ -18,7 +18,7 @@ RENAME = {
     "threadIdx.x": "syclrt::tid_x()", "blockIdx.x": "syclrt::bid_x()", "blockIdx.y": "syclrt::bid_y()",
     "blockDim.x": "syclrt::bdim_x()", "threadIdx.y": "syclrt::tid_y()", "blockDim.y": "syclrt::bdim_y()", "gridDim.x": "syclrt::gdim_x()", "gridDim.y": "syclrt::gdim_y()",
     "__syncthreads": "syclrt::sync_threads", "__syncwarp": "syclrt::sync_warp",
-    "__shfl_down_sync": "syclrt::shfl_down", "__ballot_sync": "syclrt::ballot", "__popc": "syclrt::m_popc",
+    "__shfl_down_sync": "syclrt::shfl_down", "__shfl_sync": "syclrt::shfl", "__ballot_sync": "syclrt::ballot", "__popc": "syclrt::m_popc",
     "atomicAdd": "syclrt::atomic_add", "atomicOr": "syclrt::atomic_or", "atomicMax": "syclrt::atomic_max",
     "atomicExch": "syclrt::atomic_exch",
     "__dmul_rn": "syclrt::m_dmul_rn", "__dadd_rn": "syclrt::m_dadd_rn", "__dsqrt_rn": "syclrt::m_dsqrt_rn",
@@ -146,7 +146,7 @@ def shared(s):
     out, last = [], 0
     for m in re.finditer(r"(extern\s+)?__shared__\s+([^;]+);", b):
         decl = m.group(2).strip()
-        t = re.match(r"((?:typename\s+)?(?:unsigned\s+long\s+long|long\s+long|unsigned|[\w:]+))\s+(.*)", decl, re.S)
+        t = re.match(r"((?:typename\s+)?(?:unsigned\s+long\s+long|long\s+long|signed\s+char|unsigned|[\w:]+))\s+(.*)", decl, re.S)
         typ, rest = t.group(1), t.group(2)
         r = ""
         for v in split(rest):
@@ -168,7 +168,7 @@ def symbols(s):
     b = blank_comments(s)
     names = []
     out, last = [], 0
-    for m in re.finditer(r"^(?:__constant__|__device__)\s+(double|int|float)\s+(\w+)\s*(\[[^;=]*\])?\s*(?:=\s*([^;]+))?;", b, re.M):
+    for m in re.finditer(r"^(?:__constant__|__device__)\s+(double|int|float|signed char)\s+(\w+)\s*(\[[^;=]*\])?\s*(?:=\s*([^;]+))?;", b, re.M):
         typ, name, dims, val = m.group(1), m.group(2), m.group(3) or "", m.group(4)
         names.append(name)
         r = f"static syclrt::sx::device_global<{typ}{dims}> {name}_dg;"

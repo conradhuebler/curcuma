@@ -84,7 +84,10 @@ difference 2.4e-12 Eh/A. HF on 117 atoms (1080 functions): 47 s.
 
 ## Not tested, not implemented
 
-- Periodic cells (`qm_gpu_pbc.cu` is not ported): CPU.
+- Periodic cells: `qm_gpu_pbc.cu` runs on SYCL since Jan 2, 2027 (translated like the other files; exchange-correlation
+  on the CPU as with CUDA). One Arc Pro B70: `qm_periodic_gpu_*` 9/9, card against CPU <= 6e-13 (Eh, Eh/A) on four cells,
+  FD gates pass. No speed gain measured: water_c6_super2 (24 atoms) HF with gradient 10.5 s on the card, 9.7 s on 8 CPU
+  threads. Larger cells not measured.
 - At an SCF threshold of 1e-10 the integral-direct SCF of benzene needs more iterations than the CPU run with the stored tensor (pbe 17
   against 15, b3lyp 19 against 14), same energy.
 - Other Intel GPUs, Windows, two GPUs for one QM calculation, long MD and long optimisations.
@@ -93,6 +96,35 @@ difference 2.4e-12 Eh/A. HF on 117 atoms (1080 functions): 47 s.
   `-verbosity 2`; tests `qm_gpu_dft_scf_benzene_*_fp32xc`. On an RTX 5090 the matrix products take 93 % of V_xc for a meta-GGA (another
   session, one 28-atom complex, 319 functions, FP64).
 - J with K (HF, hybrids): f and g functions run the generic kernel (one sub-group per quartet): benzene/def2-TZVP direct 9.1 s, stored 2.6 s.
+
+## Incremental V_xc (Jan 1, 2027)
+
+`-qm.gpu_xc_incremental 1e-3` (default 0 = off). After the FP32 phase one FP64 build is kept on the card (rho, grad rho,
+the coefficients per point, P, W); the next builds compute `phi dP` and `phi^T dY` in FP32 and add them, while `max|dP|`
+stays below the value. Density sums, functional and energy sums stay FP64. Closed shell, LDA/GGA (and their hybrids)
+with AO screening; 64 bytes per grid point and three matrices of extra card memory.
+
+One Arc Pro B70, one run each, aaa-bglc (117 atoms, 1080 functions), def2-SVP; SCF loop off / on, difference of the
+total energy:
+
+| Run | SCF loop | energy difference |
+|---|---|---|
+| pbe energy | 31.6 / 23.4 s | below 1e-8 Eh (printed digits) |
+| pbe energy, `-qm.gpu_xc_ao_cache 0.9` | 26.7 / 18.5 s | below 1e-8 Eh (printed digits) |
+| pbe `-qm.scf_threshold 1e-7` | 51.9 / 32.0 s | below 1e-8 Eh (printed digits) |
+| pbe energy and gradient | 46.9 / 30.5 s | 3e-11 Eh, gradient 9e-11 Eh/A |
+| b3lyp energy and gradient | 72.6 / 62.6 s | 1.2e-10 Eh, gradient 2e-10 Eh/A |
+
+`-opt` (acetic acid dimer, pbe): 82 steps identical to the printed digits, then the paths drift apart in the flat region,
+final energies 4e-8 Eh apart (106 / 105 steps). ctest `qm_gpu_xc_incremental_sycl` compares energy and gradient.
+
+Not tested: other systems, LDA, charged or metallic systems, `-md`, CUDA (not compiled with nvcc).
+
+## V_xc beside the CPU J/K (`-qm.gpu_xc_overlap on`) on Intel (Jan 2, 2027)
+
+The switch of the CUDA work works unchanged. One Arc Pro B70, 8 threads, two runs each way: urea3-water8 (48 atoms,
+500 functions), gqc-rxn-3c `-qm.ri jk`, SCF loop 14.5 / 14.4 s off and 13.3 / 13.4 s on, same energy in the printed digits.
+Default stays off. 117 atoms with this setting need more than 14 GB of host memory.
 
 ## V_xc over occupied orbitals (Dec 30, 2026)
 
@@ -123,7 +155,7 @@ SYCL compiles the McMurchie-Davidson templates for the 54 classes with exactly o
 (`cuda/qm_gpu_direct_md_f.cu`, FP64, also in the FP32 phase); g shells and two or more f shells stay generic.
 Same case, one run each: these classes 44.0 -> 13.9 s of kernel time (all 54 faster), SCF loop 64.7 -> 37.4 s,
 energy -680.25624240 Eh with and without (`CURCUMA_QM_GPU_DIRECT_MD_F=0`). Split thresholds (`kMdState1/2`) for these classes: 700/400 gives 81 s, 200/120 15.5 s,
-so the d values 340/200 stay. CUDA and ROCm keep the generic kernel.
+so the d values 340/200 stay. ROCm: [QM_ROCM.md](QM_ROCM.md); CUDA: opt-in, [QM_GPU_ROADMAP.md 4.5a](QM_GPU_ROADMAP.md#45a-fixed-jk-kernels-for-classes-with-one-f-shell-cuda-opt-in-jan-1-2027-ai-one-rtx-5090).
 
 ## Two-electron gradient with f shells (Dec 31, 2026)
 

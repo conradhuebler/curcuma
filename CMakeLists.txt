@@ -1257,6 +1257,18 @@ if(USE_CUDA)
         # Claude Generated (Dec 2026, QM_PERIODIC GPU): reciprocal-space part of the periodic native QM gradient
         src/core/energy_calculators/qm_methods/cuda/qm_gpu_pbc.cu
     )
+    # Claude Generated (Jan 2027): fixed J/K kernels for the 54 classes with exactly one f shell (as on SYCL), seven translation
+    # units of qm_gpu_direct_md_f.cu; compile time is the price, so opt-in; runtime switch CURCUMA_QM_GPU_DIRECT_MD_F=1 (default off).
+    option(CURCUMA_CUDA_MD_F "Build the fixed CUDA J/K kernels for quartet classes with one f shell (slow to compile)" OFF)
+    if(CURCUMA_CUDA_MD_F)
+        foreach(_p RANGE 6)
+            set(_w ${CMAKE_CURRENT_BINARY_DIR}/qm_gpu_direct_md_f_p${_p}.cu)
+            file(WRITE ${_w}.tmp "#define QM_MD_PARTS 7\n#define QM_MD_PART ${_p}\n#include \"${CMAKE_CURRENT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/cuda/qm_gpu_direct_md_f.cu\"\n")
+            execute_process(COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_w}.tmp ${_w})
+            list(APPEND CUDA_SOURCES ${_w})
+        endforeach()
+        set_property(SOURCE ${CUDA_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS QM_MD_F=1)
+    endif()
     set_property(SOURCE ${CUDA_SOURCES} PROPERTY LANGUAGE CUDA)
     set_property(SOURCE ${CUDA_SOURCES} PROPERTY CUDA_SEPARABLE_COMPILATION ON)
 
@@ -1625,7 +1637,8 @@ if(USE_ROCM)
         ${_qm_hip_dir}/qm_hip_mp2.hip
         ${_qm_hip_dir}/qm_hip_rimp2.hip
         ${_qm_hip_dir}/qm_hip_mp2_grad.hip
-        ${_qm_hip_dir}/qm_hip_ecp.hip)
+        ${_qm_hip_dir}/qm_hip_ecp.hip
+        ${_qm_hip_dir}/xtb_hip_local.hip)   # large_system_mode local, correction steps (Claude Generated, Jan 2027)
     set(QM_HIP_HEADERS
         ${_qm_hip_dir}/qm_hip_common.hiph
         ${_qm_hip_dir}/qm_hip_jk.hiph
@@ -1648,7 +1661,8 @@ if(USE_ROCM)
         ${_qm_hip_dir}/../qm_gpu_rimp2_backend.h
         ${_qm_hip_dir}/../qm_gpu_mp2_grad_backend.h
         ${_qm_hip_dir}/../qm_ecp_kernels.h
-        ${_qm_hip_dir}/../qm_gpu_ecp_backend.h)
+        ${_qm_hip_dir}/../qm_gpu_ecp_backend.h
+        ${_qm_hip_dir}/../xtb_local_device.h)
     set(_qm_hip_objs "")
     foreach(_qm_src IN LISTS QM_HIP_SOURCES)
         get_filename_component(_qm_name ${_qm_src} NAME)
@@ -1736,10 +1750,10 @@ if(USE_SYCL)
     set(_gen ${CMAKE_CURRENT_BINARY_DIR}/sycl_gen)
     file(MAKE_DIRECTORY ${_gen})
     set(_gen_files "")
-    # native QM (hf, DFT, RI, MP2, gradients, ECP; docs/QM_SYCL.md); the periodic part (qm_gpu_pbc.cu) is not ported
+    # native QM (hf, DFT, RI, MP2, gradients, ECP, periodic part; docs/QM_SYCL.md)
     set(_qm_src qm_gpu_jk.cu qm_gpu_eri.cu qm_gpu_eri_generic.cu qm_gpu_direct.cu qm_gpu_direct_md.cu qm_gpu_direct_md_f.cu qm_gpu_direct_fp32.cu qm_gpu_direct_j.cu
         qm_gpu_scf.cu qm_gpu_grad.cu qm_gpu_grad1e.cu qm_gpu_xc.cu qm_gpu_ri.cu qm_gpu_ri_fit.cu qm_gpu_ri_lowmem.cu
-        qm_gpu_ri_grad.cu qm_gpu_mp2.cu qm_gpu_mp2_grad.cu qm_gpu_rimp2.cu qm_gpu_ecp.cu
+        qm_gpu_ri_grad.cu qm_gpu_mp2.cu qm_gpu_mp2_grad.cu qm_gpu_rimp2.cu qm_gpu_ecp.cu qm_gpu_pbc.cu
         qm_gpu_grad_md_sycl.cu)   # two-electron gradient written for Intel GPUs (used by qm_gpu_grad.cu)
     file(GLOB _qm_hdr RELATIVE ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/cuda CONFIGURE_DEPENDS
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/cuda/qm_gpu_*.cuh)

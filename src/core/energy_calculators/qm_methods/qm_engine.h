@@ -213,6 +213,9 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(gpu_xc_overlap, String, "off",
           "Host SCF loop with gpu_xc and -qm.ri jk: the RI J/K of a Fock build runs on the CPU threads while the device builds V_xc (two host threads), instead of one after the other (Claude Generated, Dec 31, 2026; AI-generated, machine-tested on one RTX 5090 only; docs/GQC_RXN_3C.md). off (default) | on | auto = per grid (coarse and fine stage) two builds each both ways, then the faster one. Same energies up to rounding; one device (index 0) only, otherwise ignored. gqc-rxn-3c ED14: 18.6 to 15.3 s.",
           "Performance", {})
+    PARAM(gpu_xc_incremental, Double, 0.0,
+          "With gpu_xc (closed shell, LDA/GGA and their hybrids, AO screening): after the FP32 phase one FP64 V_xc build is kept as reference and the following builds form it from the change of the density matrix, with FP32 matrix products (density, functional and sums stay FP64), while max|dP| to the previous build is below this value; 1e-3 is the tested one. 0 (default) = off (Claude Generated, Jan 2027; AI-generated, machine-tested on one Arc Pro B70 only; docs/QM_SYCL.md). Energy within 2e-10 Eh of the FP64 builds there. Not for meta-GGA, open shell or double hybrids; the CUDA build of this path is not tested.",
+          "Performance", {})
     PARAM(gpu_xc_ao_cache, Double, -1.0,
           "With gpu_xc (AO screening): share of the free device memory (0 - 0.9) that keeps AO values between the SCF steps; 0 = off, -1 (default) = 0.3 with -gpu sycl, 0 on the other backends (not measured there). gpu_xc_max_memory_mb limits it further.",
           "Performance", {})
@@ -897,6 +900,7 @@ private:
     mutable bool m_overlap_erf_dev = false;   ///< overlap auto: K_erf may run on the device while the host builds J/K (Claude Generated, Dec 31, 2026)      // set only around that overlap: gpuRIBuild/gpuRIBuildErf return false
     std::string m_gpu_xc_emulation = "off";   // off | on | auto (-qm.gpu_xc_emulation, Dec 31 2026)
     std::string m_gpu_xc_fp32 = "auto";       // on | off | auto (-qm.gpu_xc_fp32)
+    double m_gpu_xc_incremental = 0.0;        // max |dP| of an incremental V_xc build, 0 = off (-qm.gpu_xc_incremental)
     double m_gpu_xc_ao_cache = -1.0;          // share of the free device memory, < 0 = backend default
     mutable std::unique_ptr<qmint::QMGpuXC> m_gpu_xc_obj;
     mutable bool m_gpu_xc_failed = false;
